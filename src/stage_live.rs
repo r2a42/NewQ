@@ -548,7 +548,15 @@ impl StageLive {
         if new_scene || movable_key != self.movable_key {
             self.movable_key = movable_key;
             self.depth_wanted = !movable.is_empty();
-            let still = lensmap::still_scene_of(show, &self.scene, &movable);
+            // A venue with *Shown* off still stands in the projectors' light.
+            let hidden_venue =
+                stage.venue.as_ref().is_some_and(|v| !v.visible) && self.venue.loaded.is_some();
+            let still = if hidden_venue {
+                let lit = stage.light_scene(show, self.venue.loaded.as_deref());
+                lensmap::still_scene_of(show, &lit, &movable)
+            } else {
+                lensmap::still_scene_of(show, &self.scene, &movable)
+            };
             self.still_key = lensmap::still_key(&still);
             self.map_feeds = stage
                 .projectors

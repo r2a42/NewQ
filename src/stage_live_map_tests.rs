@@ -329,6 +329,62 @@ fn a_venue_that_lands_later_is_baked_into_the_map_again() {
 }
 
 #[test]
+fn a_venue_with_shown_off_still_stands_in_the_projectors_light() {
+    let Some(gpu) = map_gpu() else { return };
+    let dir = std::env::temp_dir().join(format!("newq-stage-live-hidden-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("room.obj");
+    // A wall across the screen's top half, a metre in front of it.
+    std::fs::write(
+        &path,
+        "v -5 0 1\nv 5 0 1\nv 5 5 1\nv -5 5 1\nf 1 2 3\nf 1 3 4\n",
+    )
+    .unwrap();
+    let (mut show, _, _, p) = flat_show();
+    let asks = [(p, (32, 18), MapUse::Window)];
+    // With no venue, for comparing.
+    let mut bare = StageLive::default();
+    let mut bare_shared = StageShared::default();
+    let without = passes_still(&mut bare, &gpu, &show, &mut bare_shared, &asks)[0]
+        .clone()
+        .expect("a map with no venue");
+
+    show.stage3d.venue = Some(Venue::new(path.clone()));
+    let mut live = StageLive::default();
+    let count = crate::stage_render::Counters::for_test();
+    live.count_into(count);
+    let mut shared = StageShared::default();
+    let shown = passes_until(&mut live, &gpu, &show, &mut shared, &asks, |m| {
+        m[0].as_ref().is_some_and(|m| m.key != without.key)
+    })[0]
+        .clone()
+        .expect("a map with the venue");
+    assert_ne!(shown.key, without.key, "the wall is in the map");
+    passes_still(&mut live, &gpu, &show, &mut shared, &asks);
+    let baked = count.0.totals().maps_baked;
+    let in_view = shared.scene.parts.len();
+
+    // *Shown* off: the views lose the wall; the map keeps it and isn't baked again.
+    show.stage3d.venue.as_mut().unwrap().visible = false;
+    let hidden = passes_still(&mut live, &gpu, &show, &mut shared, &asks)[0]
+        .clone()
+        .expect("a map with the venue hidden");
+    assert_eq!(hidden.key, shown.key, "the same map with the venue hidden");
+    assert_eq!(count.0.totals().maps_baked, baked, "nothing baked again");
+    assert!(
+        shared.scene.parts.len() < in_view,
+        "the views' scene has lost the venue"
+    );
+    for (l, sh) in [(&mut live, &mut shared), (&mut bare, &mut bare_shared)] {
+        if let Some(h) = l.forget_device(sh) {
+            h.join().unwrap();
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_map_given_by_a_test_is_asked_for_as_any_other_and_never_baked() {
     let Some(gpu) = map_gpu() else { return };
     let (show, a, _, p) = flat_show();

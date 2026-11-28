@@ -691,9 +691,21 @@ impl Stage3d {
     /// and every visible surface (unlit), painted with its display's picture,
     /// or dim grey with none.
     pub fn scene(&self, show: &Show, venue: Option<&LoadedVenue>) -> Scene {
+        self.scene_with(show, venue, false)
+    }
+
+    /// `scene`, with the venue in it whenever it is loaded, shown or not:
+    /// what the projectors' light meets. *Shown* only hides the venue from
+    /// the 3D views; the room is still there in front of the screens
+    /// (`StageLive`'s lens maps are made from this).
+    pub fn light_scene(&self, show: &Show, venue: Option<&LoadedVenue>) -> Scene {
+        self.scene_with(show, venue, true)
+    }
+
+    fn scene_with(&self, show: &Show, venue: Option<&LoadedVenue>, hidden_too: bool) -> Scene {
         let mut parts = Vec::new();
         if let (Some(v), Some(loaded)) = (&self.venue, venue)
-            && v.visible
+            && (v.visible || hidden_too)
         {
             let transform = v.matrix();
             parts.extend(loaded.parts.iter().map(|p| Part {

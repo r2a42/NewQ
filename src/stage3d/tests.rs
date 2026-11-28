@@ -264,6 +264,11 @@ fn a_hidden_venue_isnt_drawn_and_a_viewpoint_gives_a_sensible_camera() {
     assert!(stage.scene(&show, None).parts.is_empty());
     stage.venue.as_mut().unwrap().visible = false;
     assert!(stage.scene(&show, Some(&loaded)).parts.is_empty());
+    // Hidden from the views, but still in the projectors' light.
+    let lit = stage.light_scene(&show, Some(&loaded));
+    assert_eq!(lit.parts.len(), 1);
+    assert!(lit.parts[0].lit);
+    assert!(stage.light_scene(&show, None).parts.is_empty());
     assert!(stage.venue_bounds(&loaded).is_none());
 
     let v = Viewpoint {

@@ -6,6 +6,9 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+- **A hidden venue still blocks the projectors** (mapping, tried only in simulation). Turning a venue
+  model's *Shown* off hides it from the 3D views, but a mapped projector still treats the room as
+  there: it sends no picture onto the parts of a screen the room stands in front of, as before.
 - **Screens that move on a cue** (tried only in simulation; no real scenery, winch or projector
   yet). A *Move a screen* cue (*Cue ▸ Add*) takes a screen of the 3D stage to a place over a time
   (each of across, up, towards the audience, turn, tilt and roll, or left where it is), and the
