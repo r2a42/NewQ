@@ -4179,6 +4179,7 @@ fn active_panel(
         }
         ui.add_space(4.0);
     }
+    stage_edit::active_screens(ui, show, st, actions);
 }
 
 /// Ask a cue to jump to `pos`, not more often than `SCRUB_EVERY` while it

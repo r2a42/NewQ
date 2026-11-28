@@ -1388,7 +1388,8 @@ bright the picture is, on any screen, curved wall or set.
   the 3D views, in their light and through mapped projectors (left out of their baked picture and
   drawn live, hidden behind what stands in front of it). Its row on the Screens tab says where it
   is *Now at*, and *Put at ▸* puts it at home or where one of its cues leaves it, at once, without
-  changing the show: for rehearsals, and after a restart mid-show. Making a screen movable redraws
+  changing the show: for rehearsals, and after a restart mid-show. The Active panel has the same
+  rows under *Screens that move*, and they work in Show mode too. Making a screen movable redraws
   the mapped projectors' pictures once; a GO never does. NewQ moves the picture as the cue says;
   it doesn't know where the scenery is. Tried only in simulation.
 - **A screen's kind.** Each screen has a *Kind* on the Screens tab:

@@ -6,6 +6,9 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+- ***Put at* in Show mode** (tried only in simulation). The Active panel lists the screens that move
+  on a cue, where each is now, and *Put at ▸*, which works in Show mode too: after a restart mid-show,
+  a screen can be put where the scenery really is without leaving Show mode.
 - **A line-up says when its screen has moved** (mapping, tried only in simulation). Moving or
   reshaping a screen in the 3D stage after a projector was lined up on it makes the projector's row
   say the line-up is out of date, so you know to line it up again. A cue moving the screen doesn't,
