@@ -98,6 +98,12 @@ Cargo.lock or build.rs. `CHECK_CARGO_ARGS` passes extra cargo arguments. `script
   against MediaMTX's `checksums.sha256`; packaging downloads from the mirror. To move to a newer one:
   change `version`, `release` and the SHA-256s, commit, merge, run Mirror MediaMTX, then a release dry
   run. `scripts/mirror_mediamtx.sh --check` verifies without uploading.
+- **Rust is pinned too**: every workflow's `dtolnay/rust-toolchain@master` step names one
+  `toolchain:` (1.100.0), and `main.rs`'s `rust_pin_tests` fails if a workflow names another or
+  uses `@stable`. A new Rust can add clippy lints that fail CI on code that was green (PR 86). To
+  move: change every `toolchain:` line, `rustup toolchain install <v> && rustup default <v>` here,
+  fix what clippy finds, merge, then a release dry run. `scripts/check.sh` warns when the Rust it
+  runs with is not the pinned one.
 - Cloud sessions can't push tags (the git proxy only accepts branches), which
   is why releases go through that comment.
 - **Claude can't post the comment, but can run the workflow.** The GitHub
