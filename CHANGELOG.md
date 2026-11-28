@@ -6,88 +6,71 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
-- ***Put at* in Show mode** (tried only in simulation). The Active panel lists the screens that move
-  on a cue, where each is now, and *Put at ▸*, which works in Show mode too: after a restart mid-show,
-  a screen can be put where the scenery really is without leaving Show mode.
-- **A line-up says when its screen has moved** (mapping, tried only in simulation). Moving or
-  reshaping a screen in the 3D stage after a projector was lined up on it makes the projector's row
-  say the line-up is out of date, so you know to line it up again. A cue moving the screen doesn't,
-  and line-ups saved before this version never read as out of date.
-- **A hidden venue still blocks the projectors** (mapping, tried only in simulation). Turning a venue
-  model's *Shown* off hides it from the 3D views, but a mapped projector still treats the room as
-  there: it sends no picture onto the parts of a screen the room stands in front of, as before.
-- **Screens that move on a cue** (tried only in simulation; no real scenery, winch or projector
-  yet). A *Move a screen* cue (*Cue ▸ Add*) takes a screen of the 3D stage to a place over a time
-  (each of across, up, towards the audience, turn, tilt and roll, or left where it is), and the
-  picture goes with it. NewQ moves the picture as the cue says; it doesn't know where the scenery
-  really is. The screen stays where the cue left it; *Stop all* doesn't send it back. *Use where it
-  is now* and *Put the screen there now* save typing numbers. Every computer of a show network moves
-  it together, and one that joins late or takes control has it where it is. An older NewQ keeps the
-  cue and doesn't play it.
-- **Screens that move: where they are, and *Put at*** (tried only in simulation; no real scenery,
-  projector or second computer yet). A screen a *Move a screen* cue names is drawn where it is now in
-  the 3D views and their light, and a mapped projector leaves it out of its baked picture so it can be
-  drawn where it is, hidden behind what stands in front of it. Making a screen movable redraws the
-  mapped projectors' pictures once; a GO never does. In *Settings ▸ 3D stage ▸ Screens* such a
-  screen says where it is *Now at*, and *Put at ▸* puts it at home or where any of its cues leaves
-  it, at once and without changing the show: for rehearsals, and after a restart mid-show. Test
-  Mode's 3D stage part has a last leg with one of those screens swinging in front of a mapped
-  projector, judged like the others.
+## 0.28.0
 
-- **Canvases for the 3D stage** (mapping; tried only in simulation). A canvas is a display with
-  no monitor that a screen of the 3D stage shows: send cues to it, and the screens show it.
-  *Settings ▸ Displays ▸ + Add ▸ Canvas* makes one, as does a screen's *Shows ▸ New canvas…*. Its
-  row on the Displays page says which screens it is shown on, and every menu of displays names it
-  "Cyc content (canvas)".
-- **Mapped projectors** (tried only in simulation; no real projector, wall or second computer yet).
-  Tick *Mapped* on a projector in *Settings ▸ 3D stage ▸ Projectors* and its display shows the
-  stage's screens as that projector sees them, at most four canvases each. Its display takes no
-  cues and says so; the Displays page keeps its corners and warp for when *Mapped* is switched off.
+**3D projection mapping, and screens that move.** A projector in the 3D stage can now send its
+picture onto the screens as that projector sees them, lined up by points, and screens can move on a
+cue with the picture going with them. **All of this is tried only in simulation**, on a software
+graphics card: no real projector, wall, moving scenery or second computer has been used with it
+yet. Shows that don't use it play exactly as before.
+
+### Mapping
+- **Canvases.** A canvas is a display with no monitor that a screen of the 3D stage shows: send cues
+  to it, and the screens show it. *Settings ▸ Displays ▸ + Add ▸ Canvas* makes one, as does a
+  screen's *Shows ▸ New canvas…*. Its row says which screens it is shown on, and every menu of
+  displays names it "Cyc content (canvas)".
+- **Mapped projectors.** Tick *Mapped* on a projector in *Settings ▸ 3D stage ▸ Projectors* and its
+  display shows the stage's screens as that projector sees them, at most four canvases each. Its
+  display takes no cues and says so; its corners and warp are kept for when *Mapped* is switched off.
   Its fine-tune, edge blend, sub displays, cards and Identify work as on any display, and its stream
-  or recording shows the mapped picture (without the fine-tune or blend). Displays that aren't
-  mapped draw exactly as before. Its place and aim are typed in or found by lining it up (below),
-  and for one flat screen the four corners on the Displays page still do the
-  job with less work. Tried only on a software graphics card.
-- **Mapped projectors follow screens that move** (tried only in simulation, on a software graphics
-  card; no real projector or moving scenery yet). A screen a *Move a screen* cue names is drawn by
-  every mapped projector where the cue has it at that moment, in the same frame as the video on it,
-  so two projectors on one moving screen stay together. It is hidden where the room or a screen
-  that stands still is in front of it, and covers what is behind it. It is drawn where it stands
-  before any cue has moved it too. NewQ moves the picture as the cue says: it doesn't know where
-  the scenery really is.
-- **Line-up crosses from the control desk** (tried only in simulation; no second computer or
-  projector yet). While a projector is lined up, its crosses are drawn on the real projector by the
-  computer that drives it, over black or its picture dimmed, through none of the mapping, the
-  fine-tune or the edge blend, and follow each nudge at once. They go by themselves five seconds
-  after the control desk goes quiet, so a crash or a pulled cable never leaves crosses in front of an
-  audience. The line-up says so when the link to that computer is lost (your points are kept), when
-  that computer runs a NewQ too old to show crosses, and when its monitor isn't the size the points
-  are placed in. Only the primary that computer follows can put crosses on it; finishing a line-up is
-  one ordinary change to the show.
-- **Line a projector up by points** (tried only in simulation: no real projector, wall or second
-  computer yet). *Settings ▸ 3D stage ▸ Projectors ▸ Line up…*: click a corner of a screen on the
-  model, move its cross on the wall onto it with the mouse or the arrow keys (one pixel, Shift ten,
-  Alt a tenth), four times or more, and NewQ works out where the projector is (and, with more
-  points not on one flat surface, its throw and lens shift), saying how well the points agree and
-  naming one that doesn't. *Done* moves it there as one undo step and keeps the points; *Cancel*
-  leaves it be; *Back to before line-up* puts it back. A line-up in progress survives a restart.
-  Not in Show mode.
-- **A mapped projector in the 3D view's light** (tried only in simulation): with the light on, a
-  mapped projector throws its mapped picture, so the screens show what the audience would see.
-  An LED screen takes no projector's light and is never mapped onto, whatever it shows.
-- **Fine-tune a mapped projector** on *Settings ▸ Displays*: *Fine-tune…* on its display puts a
-  grid of points on the display's preview, as the mesh warp does, to bend the mapped picture the
-  last few pixels onto the real screen. Left flat, nothing is kept.
-- **Test Mode's 3D stage part has a fifth leg, a mapped projector** (tried only in simulation):
-  the lap on a canvas the screens show, the last ticked monitor showing them through a mapped
-  projector, judged against previews off by the same line as the other legs.
-- **`newq --soak --mapped`**: the soak show played on a canvas through two mapped projectors on
-  one curved screen (tried only in simulation).
-- **A screen's kind.** Each screen of the 3D stage is *Projection, front*, *Projection, rear*,
-  *LED or monitor*, or *Works it out* (the default: projection where a projector reaches it, else
-  LED), worked out where things stand, never while something moves.
-- A show from a later NewQ keeps the new things it has on its screens, its stage and its
-  projectors (a fine-tune or line-up of a shape this one can't read included) when saved here.
+  or recording shows the mapped picture (without the fine-tune or blend). For one flat screen the
+  four corners on the Displays page still do the job with less work.
+- **Line a projector up by points.** *Settings ▸ 3D stage ▸ Projectors ▸ Line up…*: click a corner
+  of a screen on the model, move its cross on the wall onto it with the mouse or the arrow keys (one
+  pixel, Shift ten, Alt a tenth), four times or more, and NewQ works out where the projector is (with
+  more points, its throw and lens shift too), saying how well the points agree and naming one that
+  doesn't. *Done* is one undo step; *Back to before line-up* puts it back. A line-up in progress
+  survives a restart. Not in Show mode.
+- **Line-up crosses from the control desk.** The crosses are drawn on the real projector by the
+  computer that drives it, and go by themselves five seconds after the control desk goes quiet, so a
+  crash or a pulled cable never leaves crosses in front of an audience. Only that computer's primary
+  can put crosses on it.
+- **A line-up says when its screen has moved.** Moving or reshaping a screen in the 3D stage after
+  lining a projector up on it makes the projector's row say the line-up is out of date. A cue moving
+  the screen doesn't.
+- **Fine-tune a mapped projector** on *Settings ▸ Displays*: *Fine-tune…* bends the mapped picture
+  the last few pixels onto the real screen with a grid of points.
+- **A screen's kind.** Each screen is *Projection, front*, *Projection, rear*, *LED or monitor*, or
+  *Works it out* (the default: projection where a projector reaches it, or will once a cue moves it
+  there; otherwise LED). An LED screen takes no projector's light and is never mapped onto.
+- **A hidden venue still blocks the projectors.** Turning the venue model's *Shown* off hides it from
+  the 3D views only; a mapped projector still sends no picture where the room is in front of a screen.
+- **The 3D view's light** shows a mapped projector's picture on the screens, as the audience would.
+
+### Screens that move on a cue
+- **A *Move a screen* cue** (*Cue ▸ Add*) takes a screen to a place over a time: any of across, up,
+  towards the audience, turn, tilt and roll. NewQ moves the picture as the cue says; it doesn't know
+  where the scenery really is. The screen stays where the cue left it, and *Stop all* doesn't send it
+  back. *Use where it is now* and *Put the screen there now* save typing numbers.
+- **Everything follows it**: mapped projectors (two on one moving screen stay together, and it is
+  hidden behind whatever stands in front of it), the 3D views and their light. A GO never makes the
+  mapped pictures be worked out again.
+- **Every computer of a show network moves it together**, and one that joins late or takes control
+  has it where it is.
+- ***Now at* and *Put at*.** The Screens tab, and the Active panel in Show mode too, say where each
+  moving screen is now, and *Put at ▸* puts it at home or where one of its cues leaves it, at once
+  and without changing the show: for rehearsals, and after a restart mid-show.
+- Not yet: jumping a timeline into or past a screen's clip leaves the screen where it was (use
+  *Put at*).
+
+### Test Mode and testing
+- Test Mode's 3D stage part has two more legs, a mapped projector and a screen moving in front of
+  one, judged by the same line as the other legs.
+- `newq --soak --mapped` plays the soak show through two mapped projectors on one curved screen.
+
+### Compatibility
+- A show with a *Move a screen* cue opens in an older NewQ, which keeps the cue and doesn't play it.
+  A show from a later NewQ keeps what it has on its screens, stage and projectors when saved here.
 
 ## 0.27.2
 
