@@ -924,6 +924,41 @@ fn whereabouts_rows(
     w: &Whereabouts,
     actions: &mut Vec<Action>,
 ) {
+    whereabouts_rows_in(ui, "3D stage", id, screen, w, actions);
+}
+
+/// The movable screens' *Now at* and *Put at ▸*, in the Active panel too:
+/// it isn't greyed in Show mode, as the 3D stage page is, and a jump there is
+/// for a restart mid-show. Nothing when no screen can move.
+pub(super) fn active_screens(ui: &mut Ui, show: &Show, st: &UiState, actions: &mut Vec<Action>) {
+    let whereabouts = Whereabouts::of(show, st);
+    if whereabouts.is_empty() {
+        return;
+    }
+    ui.separator();
+    ui.label(RichText::new("Screens that move").strong());
+    egui::Grid::new("active_screens")
+        .num_columns(2)
+        .spacing([12.0, 4.0])
+        .show(ui, |ui| {
+            for s in &show.stage3d.surfaces {
+                if let Some(w) = whereabouts.get(&s.id) {
+                    ui.label(RichText::new(&s.name).strong());
+                    ui.end_row();
+                    whereabouts_rows_in(ui, "Active", s.id, &s.name, w, actions);
+                }
+            }
+        });
+}
+
+fn whereabouts_rows_in(
+    ui: &mut Ui,
+    place: &str,
+    id: SurfaceId,
+    screen: &str,
+    w: &Whereabouts,
+    actions: &mut Vec<Action>,
+) {
     ui.label(NOW_AT);
     let words = super::screen_cue::place_words(&w.now);
     let r = ui.label(if w.moved {
@@ -931,12 +966,12 @@ fn whereabouts_rows(
     } else {
         format!("{words} (at home)")
     });
-    note(ui, &format!("3D stage ▸ {screen} ▸ {NOW_AT}"), &r);
+    note(ui, &format!("{place} ▸ {screen} ▸ {NOW_AT}"), &r);
     ui.end_row();
     ui.label("");
-    let menu = format!("3D stage ▸ {screen} ▸ {PUT_AT}");
+    let menu = format!("{place} ▸ {screen} ▸ {PUT_AT}");
     let r = ui
-        .push_id(("put_at", id.0), |ui| {
+        .push_id(("put_at", place, id.0), |ui| {
             ui.menu_button(format!("{PUT_AT} ▸"), |ui| {
                 for (label, at) in &w.places {
                     let r = ui

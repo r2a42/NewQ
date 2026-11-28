@@ -223,3 +223,41 @@ fn a_screen_cue_is_added_from_the_cue_menu_and_set_from_where_the_screen_is() {
         );
     }
 }
+
+/// In Show mode the 3D stage page and the cue's page are greyed, but the
+/// Active panel's *Screens that move* still puts a screen at its places:
+/// for a restart mid-show. The show isn't changed.
+#[test]
+fn in_show_mode_the_active_panel_puts_a_screen_at_its_places() {
+    use super::place_words;
+    for modern in [false, true] {
+        let mut show = Show::default();
+        let id = show.add_surface(None);
+        show.stage3d.surface_mut(id).unwrap().name = "Cyc wall".into();
+        let mut cue = show.make_cue(CueType::Screen, None, 0);
+        if let CueKind::Screen(c) = &mut cue.kind {
+            c.screen = Some(id);
+            c.to.x = Some(3.0);
+        }
+        let label = crate::ui::cue_label(&cue);
+        show.cues.push(cue);
+        let home = show.stage3d.surface(id).unwrap().placement;
+        let there = show.screen_places(id)[0].1;
+        let mut st = UiState::default();
+        st.prefs.new_layout = modern;
+        st.show_mode = true;
+        let mut w = Win::new(&mut show, &mut st);
+        assert!(w.has("Screens that move"), "modern {modern}: {:?}", w.spots);
+        assert!(w.has(&format!("{} (at home)", place_words(&home))));
+        let saved = serde_json::to_value(&show).unwrap();
+        w.click(&mut show, &mut st, "Put at ▸");
+        w.click(&mut show, &mut st, &label);
+        assert_eq!(w.e.screen_at(id), Some(there), "modern {modern}");
+        assert!(w.has(&place_words(&there)), "modern {modern}");
+        w.click(&mut show, &mut st, "Put at ▸");
+        w.click(&mut show, &mut st, crate::ui::stage_edit::PUT_HOME);
+        assert_eq!(w.e.screen_at(id), Some(home), "modern {modern}");
+        assert_eq!(serde_json::to_value(&show).unwrap(), saved, "not an edit");
+        assert!(st.show_mode);
+    }
+}

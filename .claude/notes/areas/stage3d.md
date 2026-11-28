@@ -297,6 +297,8 @@ is a piece of a longer entry that covered several areas.
   home) and the projector lines. **The Screens tab**: a movable screen's *Now at* (`NOW_AT`,
   `screen_cue::place_words`, "(at home)") and *Put at ▸* (`PUT_AT`, `PUT_HOME`, then each cue by
   `cue_label`) push `Action::PutScreen` (not an edit; `Whereabouts::of` from `st.screens_now`).
+  The same rows are in the Active panel (`stage_edit::active_screens`, called at the end of
+  `ui::active_panel`), which Show mode doesn't grey: *Put at* in Show mode is there.
   Tests: `lensmap_tests` (`movable_show`; left out and its depth, a box in front; still key;
   `moved_parts` against a scene made there), `bake_tests::a_maps_depth_bakes_as_the_reference_
   works_it_out` (lavapipe, away from depth jumps, within half a neighbour's step and 1 mm), naga
