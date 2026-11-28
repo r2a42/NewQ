@@ -33,6 +33,15 @@ cd "$(dirname "$0")/.." || exit 1
 read -r -a extra <<< "${CHECK_CARGO_ARGS:-}"
 summary=()
 
+# Incremental build files are never reused across agents' worktrees and grew
+# the target folder by 15 GB in one session: off unless asked for.
+export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
+
+# CI builds with the Rust named in the workflows (`toolchain:`); a newer or
+# older one here can pass clippy where CI fails it (PR 86).
+pinned="$(sed -n 's/^ *toolchain: *//p' .github/workflows/ci.yml | head -1)"
+here="$(rustc --version 2>/dev/null | awk '{print $2}')"
+
 # step NAME COMMAND...: run it, time it, stop the script if it fails.
 step() {
   local name="$1" start=$SECONDS rc
@@ -57,6 +66,10 @@ note() {
   echo "== $1"
   summary+=("$1")
 }
+
+if [ -n "$pinned" ] && [ "$here" != "$pinned" ]; then
+  note "warning: Rust here is ${here:-missing}, CI's is $pinned (rustup toolchain install $pinned && rustup default $pinned)"
+fi
 
 finish() {
   echo

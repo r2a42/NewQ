@@ -328,3 +328,50 @@ mod tests {
         );
     }
 }
+
+/// The Rust CI builds with is named once per workflow (`toolchain:`); they
+/// must all be the same one, so a bump can't miss a workflow (and a release
+/// built with another Rust than the one CI checked).
+#[cfg(test)]
+mod rust_pin_tests {
+    fn pins(file: &str) -> Vec<String> {
+        // A Windows checkout has CRLF line ends.
+        file.replace("\r\n", "\n")
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("toolchain:"))
+            .map(|v| v.trim().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn every_workflow_builds_with_the_same_pinned_rust() {
+        let files = [
+            ("ci", include_str!("../.github/workflows/ci.yml")),
+            (
+                "flaky-hunt",
+                include_str!("../.github/workflows/flaky-hunt.yml"),
+            ),
+            (
+                "warm-cache",
+                include_str!("../.github/workflows/warm-cache.yml"),
+            ),
+            ("release", include_str!("../.github/workflows/release.yml")),
+        ];
+        let ci = pins(files[0].1);
+        assert_eq!(ci.len(), 1, "ci.yml names its Rust once: {ci:?}");
+        let v = &ci[0];
+        assert!(
+            v.split('.').count() == 3 && v.split('.').all(|n| n.parse::<u32>().is_ok()),
+            "a pinned version, not a channel: {v}"
+        );
+        for (name, file) in files {
+            assert!(
+                !file.contains("rust-toolchain@stable"),
+                "{name} uses a moving Rust"
+            );
+            let here = pins(file);
+            assert!(!here.is_empty(), "{name} names no Rust");
+            assert!(here.iter().all(|h| h == v), "{name}: {here:?}, ci: {v}");
+        }
+    }
+}
