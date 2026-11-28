@@ -1249,6 +1249,9 @@ the room to plan a rig and their light drawn (below); a projector ticked
   graphics card in one piece is drawn in pieces). A model reads only files in
   its own folder (and folders within it): a name with `..`, a drive or a full
   path is refused, as is anything that isn't a plain file.
+  *Shown* off hides the model from the 3D views only: it still stands in the
+  projectors' light, so a mapped projector still sends no picture where the
+  room is in front of a screen.
   A screen made by a newer NewQ, of a shape this one doesn't know, is kept as
   it is (and saved so) but not drawn.
 - **Screens.** *+ Add a screen*: a flat 16:9 screen, a curved wall (part of a

@@ -740,7 +740,10 @@ fn venue_section(ui: &mut Ui, show: &mut Show, st: &mut UiState, actions: &mut V
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
                         ui.label("Shown");
-                        ui.checkbox(&mut v.visible, "");
+                        ui.checkbox(&mut v.visible, "").on_hover_text(
+                            "Off hides the model from the 3D views only: the projectors' \
+                             light still meets it",
+                        );
                         ui.end_row();
                         if v.sample.is_some() {
                             // A sample is in metres, Y up.

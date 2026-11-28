@@ -17,7 +17,9 @@ is a piece of a longer entry that covered several areas.
   venue's path is kept relative like cues' files. `Stage3d::scene(show, Option<&LoadedVenue>)` makes
   the renderer's `Scene`: venue lit with `Venue::matrix` (units, up axis, placement), screens unlit
   `Paint::Output` with the feed and piece regions composed, `UNFED_GREY` without one (or for a display
-  that isn't there). `scene.rs` the neutral types the renderer draws (`Mesh`, `Paint`, `Part`,
+  that isn't there). `Stage3d::light_scene` is the same with the venue in it even with *Shown* off: a
+  hidden venue still blocks the projectors, so `StageLive` bakes lens maps from it then (tested by
+  `a_venue_with_shown_off_still_stands_in_the_projectors_light`). `scene.rs` the neutral types the renderer draws (`Mesh`, `Paint`, `Part`,
   `Camera`, `Scene`; conventions in its header: CCW front faces, UV (0,0) top-left, column-major
   `m[col][row]`, the renderer applies a region). `geometry.rs` pure meshes (`surface_mesh` ->
   `Piece`s; `arc`, `jumbotron`, `angled_wall` presets; sizes and counts clamped, `MAX_FACETS`) and the
