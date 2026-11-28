@@ -434,7 +434,10 @@ fn what_follows_a_cue_seen_100_ms_past_its_end_starts_from_its_beginning() {
                 (saw - at) * 1000.0
             );
             // Its sound has played from its beginning: no more than the card
-            // has had time to play since it began.
+            // has had time to play since it began. Behind is allowed as far as
+            // the engine lets a voice be before it catches up (`SOUND_SLACK`:
+            // a decoder that hands its first sound over late, as real FFmpeg
+            // on a slow runner did by 21 ms), never ahead.
             let reached = match &s.cue(id).kind {
                 ActiveKind::Audio(vo) => vo.reached(),
                 ActiveKind::Video(v) => v.voice.as_ref().expect("its sound").reached(),
@@ -442,7 +445,7 @@ fn what_follows_a_cue_seen_100_ms_past_its_end_starts_from_its_beginning() {
             };
             let skipped = reached - (s.card.frames as f64 / RATE - at);
             assert!(
-                skipped.abs() < 0.02,
+                skipped < 0.02 && skipped > -crate::media::audio::SOUND_SLACK,
                 "side {k}: the sound skipped {:.0} ms; {:?}",
                 skipped * 1000.0,
                 s.e.take_problems()
