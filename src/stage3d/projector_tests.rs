@@ -632,6 +632,7 @@ fn a_projectors_mapping_fields_are_written_only_when_set_and_read_leniently() {
             max_px: 1.5,
             pixels: (1920, 1080),
             points_key: 42,
+            places_key: 0,
             extra: Default::default(),
         }),
         before: Some(Before::default()),
@@ -895,4 +896,62 @@ fn a_fine_tune_or_line_up_points_change_no_scene_key() {
     assert_eq!(show.stage3d.shape_key(), key);
     show.projector_mut(p).unwrap().placement.position[0] = 1.0;
     assert_ne!(show.stage3d.shape_key(), key, "a move is in it");
+}
+
+/// A line-up is out of date once a screen (or the venue) its points are on
+/// has been moved in the model; a cue's move, another projector's or a
+/// screen it has no point on doesn't count, and one kept before this was
+/// recorded never reads so.
+#[test]
+fn a_line_up_reads_as_out_of_date_once_its_screen_is_moved_in_the_model() {
+    let mut show = Show::default();
+    show.add_surface(None);
+    show.add_surface(None);
+    let (on, other) = (show.stage3d.surfaces[0].id, show.stage3d.surfaces[1].id);
+    let point = |surface| LinePoint {
+        at: [0.5, 0.5, 0.0],
+        surface,
+        pixel: [10.0, 20.0],
+        on: true,
+        extra: Default::default(),
+    };
+    let points = vec![point(Some(on)), point(None)];
+    let key = places_key(&show.stage3d, &points);
+    assert_ne!(key, 0);
+    let mut lu = LineUp {
+        points: points.clone(),
+        pixels: (1920, 1080),
+        ..Default::default()
+    };
+    lu.solved = Some(Solved {
+        points_key: lu.points_key(),
+        places_key: key,
+        ..Default::default()
+    });
+    assert!(lu.is_current() && !lu.places_moved(&show.stage3d));
+    // Written, read back: the same.
+    let back: LineUp = serde_json::from_str(&serde_json::to_string(&lu).unwrap()).unwrap();
+    assert!(!back.places_moved(&show.stage3d));
+
+    // A screen it has no point on, moved: still current.
+    show.stage3d.surface_mut(other).unwrap().placement.position[0] += 1.0;
+    assert!(!lu.places_moved(&show.stage3d));
+    // Its own screen moved, or the venue (a point is on the room): out of date.
+    let mut moved = show.clone();
+    moved.stage3d.surface_mut(on).unwrap().placement.yaw += 5.0;
+    assert!(lu.places_moved(&moved.stage3d));
+    let mut room = show.clone();
+    room.stage3d.venue = Some(crate::stage3d::Venue::new("room.glb".into()));
+    assert!(lu.places_moved(&room.stage3d), "a point is on the room");
+    // Moved back: current again.
+    let mut back_home = moved.clone();
+    back_home.stage3d.surface_mut(on).unwrap().placement.yaw -= 5.0;
+    assert!(!lu.places_moved(&back_home.stage3d));
+
+    // Kept by an older NewQ (no key): never out of date, and none written.
+    let mut old = lu.clone();
+    old.solved.as_mut().unwrap().places_key = 0;
+    assert!(!old.places_moved(&moved.stage3d));
+    let v = serde_json::to_value(&old).unwrap();
+    assert!(v["solved"].get("places_key").is_none(), "{v}");
 }

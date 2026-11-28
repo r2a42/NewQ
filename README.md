@@ -1437,7 +1437,10 @@ bright the picture is, on any screen, curved wall or set.
   after a restart the page offers to carry on. It isn't possible in Show
   mode (one in progress is put away and offered again after), on a computer
   that follows a primary, or while Test Mode runs. From the primary the
-  crosses go to the computer that drives the projector.
+  crosses go to the computer that drives the projector. Moving a screen the
+  points are on in the model afterwards (its place or its shape) makes the row
+  say the line-up is out of date: *Line up…* again to check it. A cue moving
+  the screen doesn't.
 - Screens can move on a cue (*Screens that move*, below); line up with them at
   home. The points go on screens only (not on the
   venue model's own corners). The read-outs, the

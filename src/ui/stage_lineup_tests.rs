@@ -416,6 +416,11 @@ fn four_points_on_a_flat_screen_line_a_projector_up_by_mouse_and_arrow_keys() {
         assert_eq!(p.lens, entered.lens, "four points keep the lens");
         let lu = p.line_up.clone().unwrap();
         assert!(lu.is_current());
+        assert!(
+            lu.solved.as_ref().unwrap().places_key != 0,
+            "where the screen stood is kept"
+        );
+        assert!(!lu.places_moved(&show.stage3d));
         assert_eq!(lu.points.len(), 4);
         assert_eq!(lu.pixels, HD);
         let before = lu.before.clone().unwrap();
@@ -441,6 +446,33 @@ fn four_points_on_a_flat_screen_line_a_projector_up_by_mouse_and_arrow_keys() {
             "one undo is all of it"
         );
         assert!(!st.history.can_undo(), "and it was one step");
+        // Redone, then the screen moved in the model: the line-up says it is
+        // out of date.
+        w.frame(
+            &mut show,
+            &mut st,
+            vec![Event::Key {
+                key: Key::Y,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::COMMAND,
+            }],
+        );
+        w.settle(&mut show, &mut st);
+        assert!(
+            w.says("Lined up from 4 points, to within"),
+            "{:?}",
+            w.words()
+        );
+        show.stage3d.surface_mut(s).unwrap().placement.position[0] += 0.5;
+        w.settle(&mut show, &mut st);
+        assert!(
+            w.says("has been moved in the model since"),
+            "{:?}",
+            w.words()
+        );
+        assert!(!w.says("to within"), "{:?}", w.words());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

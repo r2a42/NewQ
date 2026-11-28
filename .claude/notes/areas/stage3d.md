@@ -339,7 +339,7 @@ is a piece of a longer entry that covered several areas.
   gone (`Refusal::NoScreen`, a switched-off one is passed by). `projector::points_key` (FNV-1a of each
   kept point's `at`, screen, pixel and `on`, f32 bits, and the picture size) is the one fingerprint:
   `LineUp::points_key`/`is_current`, carried as `Problem::key` into `Solution::points_key`; worked out
-  from the kept numbers, so a moved screen or another system's last bit leaves a line-up current. Every
+  from the kept numbers, so another system's last bit leaves a line-up current. Where the screens (and the venue, for a point on the room) stood in the model is `projector::places_key` (serde bytes of their `placement` and `shape`), kept as `Solved::places_key` by `stage_lineup::done`; `LineUp::places_moved(stage)` says the model moved since (0, an older file, never does; a cue's move is engine state and never does). Every
   type is serde with defaults and lenient enums (`Unknown`). `project(placement, lens, pixels, world)` is the forward sum on the show's types
   (what the solver fits); `fit_rigid(from, to)` a rigid fit (Horn) for later. `Solution::capped`: the
   refinement hit `MAX_ROUNDS` (100; starts get 30). Deterministic on one computer; solve once and send the answer (another

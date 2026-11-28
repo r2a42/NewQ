@@ -823,6 +823,7 @@ enum End {
 /// kept, as one undo step of its own.
 fn done(show: &mut Show, st: &mut UiState, draft: &LineUpDraft, sol: &Solution, time: f64) {
     st.history.end_burst();
+    let places = crate::stage3d::projector::places_key(&show.stage3d, &draft.points);
     let Some(p) = show.projector_mut(draft.projector) else {
         return;
     };
@@ -831,7 +832,9 @@ fn done(show: &mut Show, st: &mut UiState, draft: &LineUpDraft, sol: &Solution, 
     let mut lu = p.line_up.take().unwrap_or_default();
     lu.points = draft.points.clone();
     lu.pixels = draft.pixels;
-    lu.solved = Some(sol.solved());
+    let mut solved = sol.solved();
+    solved.places_key = places;
+    lu.solved = Some(solved);
     // The first line-up's "before" stays.
     if lu.before.is_none() {
         lu.before = draft.before.clone();
@@ -1466,6 +1469,10 @@ pub(super) fn row_buttons(ui: &mut Ui, show: &mut Show, st: &mut UiState, id: Pr
     if let Some(lu) = &p.line_up {
         let n = lu.points.iter().filter(|p| p.on).count();
         let words = match &lu.solved {
+            Some(_) if lu.is_current() && lu.places_moved(&show.stage3d) => format!(
+                "Lined up from {n} points, but a screen (or the venue) they are on has been moved \
+                 in the model since: open Line up… to check them."
+            ),
             Some(s) if lu.is_current() => format!(
                 "Lined up from {n} points, to within about {:.1} pixels (worst {:.1}).",
                 s.rms_px, s.max_px

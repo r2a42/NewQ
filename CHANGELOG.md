@@ -6,6 +6,10 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+- **A line-up says when its screen has moved** (mapping, tried only in simulation). Moving or
+  reshaping a screen in the 3D stage after a projector was lined up on it makes the projector's row
+  say the line-up is out of date, so you know to line it up again. A cue moving the screen doesn't,
+  and line-ups saved before this version never read as out of date.
 - **A hidden venue still blocks the projectors** (mapping, tried only in simulation). Turning a venue
   model's *Shown* off hides it from the 3D views, but a mapped projector still treats the room as
   there: it sends no picture onto the parts of a screen the room stands in front of, as before.
