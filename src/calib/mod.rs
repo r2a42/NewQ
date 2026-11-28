@@ -1038,6 +1038,8 @@ impl Solution {
             max_px: self.max_px as f32,
             pixels: self.pixels,
             points_key: self.points_key,
+            // Set by the caller, who has the stage (`projector::places_key`).
+            places_key: 0,
             extra: serde_json::Map::new(),
         }
     }

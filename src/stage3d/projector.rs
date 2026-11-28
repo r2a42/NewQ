@@ -498,15 +498,58 @@ impl LineUp {
             .as_ref()
             .is_some_and(|s| s.points_key == self.points_key())
     }
+
+    /// Whether a screen (or the venue) its points are on has been moved in
+    /// the model since it was solved: the projector's place was worked out
+    /// against where they stood then. A screen a cue moves doesn't count:
+    /// a cue never changes where a screen stands in the model.
+    pub fn places_moved(&self, stage: &super::Stage3d) -> bool {
+        self.solved
+            .as_ref()
+            .is_some_and(|s| s.places_key != 0 && s.places_key != places_key(stage, &self.points))
+    }
+}
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
+}
+
+/// The fingerprint of where the things line-up points are on stand in the
+/// model: each screen a point is on (its place and shape, as kept), and the
+/// venue if a point is on the room. From the kept numbers, as `points_key`
+/// is, so every computer works out the same. Never 0.
+pub fn places_key(stage: &super::Stage3d, points: &[LinePoint]) -> u64 {
+    let mut h = super::scene::Fnv::new();
+    let screens: std::collections::BTreeSet<_> = points.iter().filter_map(|p| p.surface).collect();
+    for id in screens {
+        h.bytes(&id.0.to_le_bytes());
+        match stage.surface(id) {
+            Some(s) => {
+                h.bytes(&serde_json::to_vec(&s.placement).unwrap_or_default());
+                h.bytes(&serde_json::to_vec(&s.shape).unwrap_or_default());
+            }
+            None => h.bytes(&[0]),
+        }
+    }
+    if points.iter().any(|p| p.surface.is_none()) {
+        h.bytes(&[1]);
+        if let Some(v) = &stage.venue {
+            h.bytes(
+                &serde_json::to_vec(&(&v.path, &v.sample, &v.placement, &v.units, &v.up))
+                    .unwrap_or_default(),
+            );
+        }
+    }
+    h.0.max(1)
 }
 
 /// The fingerprint of line-up points (all of them, on or off) and the
 /// picture's size, as they are kept: each point's `at` (in its screen's own
 /// frame), its screen, its pixel and whether it is on. The one definition:
 /// `Solved::points_key` and `calib::Solution::points_key` are both this.
-/// Worked out from the kept numbers, not from room positions, so a screen
-/// that is moved (or a computer whose `sin` differs in the last bit) never
-/// makes a line-up read as stale. FNV-1a over the numbers' f32 bits.
+/// Worked out from the kept numbers, not from room positions, so a computer
+/// whose `sin` differs in the last bit never makes a line-up read as stale.
+/// A screen moved in the model is `places_key`'s. FNV-1a over the f32 bits.
 pub fn points_key(points: &[LinePoint], pixels: (u32, u32)) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut eat = |bytes: &[u8]| {
@@ -635,6 +678,11 @@ pub struct Solved {
     /// `calib::points_key` of the points it was solved from.
     #[serde(default)]
     pub points_key: u64,
+    /// `places_key` of where the screens and the venue its points are on
+    /// stood in the model when it was solved. 0 (a line-up from before this
+    /// was kept) is never read as out of date.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub places_key: u64,
     #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
