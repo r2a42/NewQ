@@ -64,6 +64,10 @@ pub const WARN_ALL_TRIANGLES: usize = 1_000_000;
 pub const MAX_CORNERS: usize = 2_000;
 /// The picture layout check's grid, each way.
 const UV_GRID: usize = 128;
+/// The picture layout check tries at most this many grid cells in all (a
+/// thousand triangles each over the whole picture); past it the layout is
+/// `UvLayout::NotChecked`, never a reading that hangs.
+pub const UV_CHECK_CELLS: u64 = 1 << 24;
 
 /// The file's coordinates to the screen's own frame: metres, Y up.
 pub fn file_to_screen(units: LengthUnit, up: UpAxis) -> Mat4 {
@@ -146,6 +150,8 @@ pub enum UvLayout {
     /// Parts of it lie over each other: the same part of the picture is on
     /// two places.
     Overlaps,
+    /// Too big to check (`UV_CHECK_CELLS`).
+    NotChecked,
 }
 
 /// What reading a model screen found: said in words on its row.
@@ -168,6 +174,7 @@ impl ModelChecks {
             UvLayout::Fine => {}
             UvLayout::None => out.push(NO_UVS_WORDS.to_string()),
             UvLayout::Overlaps => out.push(OVERLAP_WORDS.to_string()),
+            UvLayout::NotChecked => out.push(NOT_CHECKED_WORDS.to_string()),
         }
         if self.left_out > 0 {
             out.push(format!(
@@ -217,6 +224,11 @@ pub const OVERLAP_WORDS: &str = "Its picture layout overlaps itself: the same pa
                                  picture is on more than one place. Lay its canvas out from a \
                                  seat, or lay out its UVs again in your 3D program.";
 
+/// A model screen whose picture layout is too big to check.
+pub const NOT_CHECKED_WORDS: &str = "Its picture layout is too big to check for overlaps: if \
+                                     part of the picture shows in two places, lay its canvas \
+                                     out from a seat.";
+
 /// What a model screen showing `key` is made of, from `file` (read for it),
 /// and what was found. An object not in the file is a failure in words.
 pub fn loaded_model(
@@ -238,10 +250,12 @@ pub fn loaded_model(
     }
     let uvs = if !info.uvs {
         UvLayout::None
-    } else if uv_overlaps(&mesh) {
-        UvLayout::Overlaps
     } else {
-        UvLayout::Fine
+        match uv_check(&mesh, UV_CHECK_CELLS).overlaps {
+            Some(true) => UvLayout::Overlaps,
+            Some(false) => UvLayout::Fine,
+            None => UvLayout::NotChecked,
+        }
     };
     let transform = file_to_screen(key.units, key.up);
     let mut h = Fnv::new();
@@ -269,14 +283,31 @@ pub fn loaded_model(
     ))
 }
 
+/// `uv_check` within `UV_CHECK_CELLS`: true only when it found an overlap.
+pub fn uv_overlaps(mesh: &Mesh) -> bool {
+    uv_check(mesh, UV_CHECK_CELLS).overlaps == Some(true)
+}
+
+/// What `uv_check` found, and how many grid cells it tried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UvChecked {
+    /// None: not decided within the cells it may try.
+    pub overlaps: Option<bool>,
+    pub cells_tried: u64,
+}
+
 /// Whether `mesh`'s picture layout lies over itself: its triangles, their
 /// UVs wrapped into 0..1 as the picture is, drawn on a `UV_GRID` grid; more
 /// than one cell in a hundred of those covered had two triangles' centres
 /// on it. Cheap and rough: a fold of a few cells isn't seen, an edge shared
 /// never counts (a cell is a triangle's only when its centre is inside).
-pub fn uv_overlaps(mesh: &Mesh) -> bool {
+/// It stops once the answer can't change (more cells twice than a hundredth
+/// of the whole grid), and tries no more than `most` cells in all: a
+/// triangle that would take it past is not tried, and the answer is None.
+pub fn uv_check(mesh: &Mesh, most: u64) -> UvChecked {
     let n = UV_GRID;
     let mut count = vec![0u8; n * n];
+    let (mut covered, mut twice, mut tried) = (0usize, 0usize, 0u64);
     // Wrapped as the shaders wrap them (`fract`); NaN and infinite are 0.
     let wrap = |v: f32| {
         if v.is_finite() { v - v.floor() } else { 0.0 }
@@ -326,20 +357,42 @@ pub fn uv_overlaps(mesh: &Mesh) -> bool {
         };
         let (cx0, cx1) = ((x0 - 0.5).ceil() as i64, (x1 - 0.5).floor() as i64);
         let (cy0, cy1) = ((y0 - 0.5).ceil() as i64, (y1 - 0.5).floor() as i64);
+        let cells = (cx1 - cx0 + 1).max(0) as u64 * (cy1 - cy0 + 1).max(0) as u64;
+        if tried + cells > most {
+            return UvChecked {
+                overlaps: None,
+                cells_tried: tried,
+            };
+        }
+        tried += cells;
         for cy in cy0..=cy1 {
             for cx in cx0..=cx1 {
                 if inside(cx as f32 + 0.5, cy as f32 + 0.5) {
                     let gx = cx.rem_euclid(n as i64) as usize;
                     let gy = cy.rem_euclid(n as i64) as usize;
                     let c = &mut count[gy * n + gx];
+                    match *c {
+                        0 => covered += 1,
+                        1 => twice += 1,
+                        _ => {}
+                    }
                     *c = c.saturating_add(1);
                 }
             }
         }
+        // Decided: however much more is covered, it can't be more than the
+        // grid.
+        if twice * 100 > n * n {
+            return UvChecked {
+                overlaps: Some(true),
+                cells_tried: tried,
+            };
+        }
     }
-    let covered = count.iter().filter(|c| **c > 0).count();
-    let twice = count.iter().filter(|c| **c > 1).count();
-    covered > 0 && twice * 100 > covered
+    UvChecked {
+        overlaps: Some(covered > 0 && twice * 100 > covered),
+        cells_tried: tried,
+    }
 }
 
 /// A model screen's corners in its own frame, for a line-up to snap to: its

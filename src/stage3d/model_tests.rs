@@ -490,3 +490,63 @@ fn a_model_screens_file_is_kept_relative_and_travels() {
     assert_eq!(crate::net::store::manifest::media_paths(&back), vec![model]);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// The picture layout check stops once an overlap is certain, and tries no
+/// more than `UV_CHECK_CELLS` cells, saying "not checked" past it: a model
+/// of 200,000 triangles each over the whole picture is read at once, never
+/// 200,000 times the whole grid.
+#[test]
+fn the_picture_layout_check_stops_when_decided_and_never_runs_on() {
+    // `quads` quads, each mapped to the whole picture.
+    let quads = |n: usize| {
+        let mut m = Mesh::default();
+        for i in 0..n {
+            let base = m.positions.len() as u32;
+            let x = i as f32;
+            m.positions.extend([
+                [x, 0.0, 0.0],
+                [x, 1.0, 0.0],
+                [x + 1.0, 1.0, 0.0],
+                [x + 1.0, 0.0, 0.0],
+            ]);
+            m.normals.extend([[0.0, 0.0, 1.0]; 4]);
+            m.uvs
+                .extend([[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]]);
+            m.indices
+                .extend([0, 1, 2, 0, 2, 3].iter().map(|k| base + k));
+        }
+        m
+    };
+    let many = quads(MAX_SCREEN_TRIANGLES / 2);
+    let c = uv_check(&many, UV_CHECK_CELLS);
+    assert_eq!(c.overlaps, Some(true), "{c:?}");
+    // Decided within the first few triangles' worth of the grid.
+    let grid = 128 * 128;
+    assert!(c.cells_tried <= 4 * grid, "{c:?}");
+    // Thin slivers across the picture: each tries a whole grid's worth of
+    // cells and covers none, so it is never decided. Past the cap, not
+    // checked (and no more cells tried than the cap).
+    let mut slivers = Mesh::default();
+    for i in 0..MAX_SCREEN_TRIANGLES as u32 {
+        let x = i as f32;
+        slivers
+            .positions
+            .extend([[x, 0.0, 0.0], [x + 1.0, 1.0, 0.0], [x + 1.0, 1.001, 0.0]]);
+        slivers.normals.extend([[0.0, 0.0, 1.0]; 3]);
+        slivers
+            .uvs
+            .extend([[0.0, 0.0], [0.999, 0.999], [0.999, 0.9999]]);
+        slivers.indices.extend([3 * i, 3 * i + 1, 3 * i + 2]);
+    }
+    let c = uv_check(&slivers, UV_CHECK_CELLS);
+    assert_eq!(c.overlaps, None, "{c:?}");
+    assert!(c.cells_tried <= UV_CHECK_CELLS, "{c:?}");
+    assert!(c.cells_tried > UV_CHECK_CELLS / 2, "it did try: {c:?}");
+    let checks = ModelChecks {
+        triangles: 1,
+        left_out: 0,
+        uvs: UvLayout::NotChecked,
+        warnings: Vec::new(),
+    };
+    assert_eq!(checks.words(), [NOT_CHECKED_WORDS]);
+}
