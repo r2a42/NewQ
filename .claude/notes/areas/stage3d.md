@@ -542,6 +542,20 @@ is a piece of a longer entry that covered several areas.
   lists, relinks and copies a model screen's file (`relink.rs`, in `media-and-streams.md`); a
   venue object's screen follows the venue. Imports in flight carry the `show_epoch` they were asked
   in (`StageShared::imports`), and `take_imports` drops one for a show since closed.
+  End to end (plan decision 6): `stage_live_model_e2e_tests.rs` (lavapipe): a show with two
+  screens of .glb files written by `glb::write` beside it (one with UVs on a display each its part,
+  one without on a canvas laid out from the seat the mapped projector stands at) and a screen cue,
+  saved and opened by `Show::load` (paths relative), `StageLive` reading the models and baking;
+  the card's map against `reference_with(live.still)` (`model::bake_tests::agree`: feed exact,
+  place within 3e-5 + 5% of a pixel's step away from edges), the reference against the room (the
+  UV screen's place by its plane within 1e-3, the laid-out screen's place the seat's own pixel
+  within 2e-4), then the moved screen drawn live over the baked map (with depth) at home and where
+  the engine's cue (`Engine::tick`, the test's clock) left it, against `reference` of it standing
+  there (`mapped::live_tests::agree`, 3 steps); a GO bakes nothing. Run with each screen the moved
+  one. A follower's late model through the real store: `net/store/tests.rs::a_model_screens_file_
+  reaches_a_follower_late_…` (a `StoreFinder` with no puller is "on its way"; the kind and the map's
+  canvases the primary's before it lands, read from the store's objects and baked once after).
+  Test Mode's full check draws a screen made of a model (`testmode.md`).
 
 - Laid out from a seat (0.29, agent A; `.claude/notes/model-screens-plan.md` section 1; tried
   only in simulation). **The contract** (commit 60c0beb, shared with agent B's model screens):
