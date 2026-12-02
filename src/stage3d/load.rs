@@ -618,7 +618,10 @@ impl Builder {
     }
 
     pub(super) fn finish(mut self, name: &str, venue: &Venue) -> Result<LoadedVenue, String> {
-        if self.triangles == 0 {
+        // Every object of it made a screen of its own (`hide`): an empty
+        // venue, read (still listing its objects), not a failure.
+        let all_taken = self.objects.iter().any(|o| self.hide.contains(&o.name));
+        if self.triangles == 0 && !all_taken {
             return Err(format!("{name} has no triangles to show."));
         }
         self.warn_left_out();

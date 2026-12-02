@@ -499,7 +499,7 @@ is a piece of a longer entry that covered several areas.
   mesh name, else "Node N"; OBJ last `o`/`g`, `unnamed_object` before any; the same name is one
   object; glTF nodes met as 0.28 met them, the last root first and of each node its last child first, so a venue past `MAX_TRIANGLES` keeps the same triangles: `a_venues_parts_come_in_0_28s_order`), `Builder::add_object`, each `VenuePart::objects` ranges
   (`object_of(triangle)`, kept through `split_mesh` by `ranges_within`), `LoadedVenue::objects` and
-  `hidden`, `load_venue_hiding` (objects left out, still listed), `read_model_file` -> `ModelFile`
+  `hidden`, `load_venue_hiding` (objects left out, still listed; every object left out is an empty venue read, not a failure: `stage_live_model_tests::a_venue_whose_every_object_is_a_screen_is_read_empty_and_comes_back`), `read_model_file` -> `ModelFile`
   (per object one mesh, `mesh_of`, `object`; None is the whole file). `stage3d/model.rs` (pure):
   `file_to_screen` (up x units), `screen_bounds`, `rebound` (the row's units/up menus),
   `sane_bounds`/`stored_box` (finite, ordered, not the unwritten zeros, within 10 km: never

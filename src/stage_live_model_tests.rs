@@ -305,3 +305,62 @@ fn a_model_screen_that_lands_later_is_baked_into_the_map() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A venue whose every object is made a screen loads as an empty venue (its
+/// objects still listed), not a failure that would keep the old venue drawn
+/// with the objects in it as well as the screens; given one back, it is
+/// read and drawn again.
+#[test]
+fn a_venue_whose_every_object_is_a_screen_is_read_empty_and_comes_back() {
+    let dir = temp_dir("venue-all-taken");
+    let path = dir.join("room.obj");
+    std::fs::write(
+        &path,
+        "v -1 0 0\nv 1 0 0\nv 1 1 0\nv -1 1 0\nv -5 0 -5\nv 5 0 -5\nv 5 0 5\n\
+         o Wall\nf 1 2 3\nf 1 3 4\no Floor\nf 5 6 7\n",
+    )
+    .unwrap();
+    let mut show = Show::default();
+    show.stage3d.venue = Some(Venue::new(path.clone()));
+    let mut live = StageLive::default();
+    let mut shared = StageShared::default();
+    let venue_triangles = |shared: &StageShared| match shared.venue {
+        VenueStatus::Loaded { triangles, .. } => Some(triangles),
+        _ => None,
+    };
+    let venue_parts = |shared: &StageShared| shared.scene.parts.iter().filter(|p| p.lit).count();
+    passes_until(&mut live, &show, &mut shared, |live, shared| {
+        venue_triangles(shared) == Some(3) && !live.venue_busy()
+    });
+    let loaded = shared.venue_model.clone().expect("the venue as read");
+    let mut ids = Vec::new();
+    for name in ["Wall", "Floor"] {
+        let (shape, placement) =
+            crate::ui::stage_edit::venue_object_screen(&show, &loaded, name).unwrap();
+        ids.push(crate::ui::stage_edit::add_model_screen(
+            &mut show, shape, placement, name,
+        ));
+    }
+    let said = passes_until(&mut live, &show, &mut shared, |live, shared| {
+        venue_triangles(shared) == Some(0) && screen_parts(shared) == 2 && !live.venue_busy()
+    });
+    assert_eq!(venue_triangles(&shared), Some(0), "read, empty: {said:?}");
+    assert!(
+        !said.iter().any(|s| s.contains("didn't load")),
+        "no failure: {said:?}"
+    );
+    assert_eq!(venue_parts(&shared), 0, "nothing of the venue drawn");
+    assert_eq!(screen_parts(&shared), 2, "both are screens");
+    let empty = shared.venue_model.clone().expect("the empty venue");
+    assert!(empty.parts.is_empty());
+    assert_eq!(empty.objects.len(), 2, "its objects still listed");
+    // The floor given back: read again, and drawn.
+    show.remove_surface(ids[1]);
+    passes_until(&mut live, &show, &mut shared, |live, shared| {
+        venue_triangles(shared) == Some(1) && !live.venue_busy()
+    });
+    assert_eq!(venue_triangles(&shared), Some(1), "the floor is back");
+    assert!(venue_parts(&shared) > 0);
+    assert_eq!(screen_parts(&shared), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
