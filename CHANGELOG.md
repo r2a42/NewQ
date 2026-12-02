@@ -6,31 +6,50 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
-- **Screens made of a model.** *Settings ▸ 3D stage ▸ Screens ▸ + Add a screen* can now make a
-  screen of an object of the venue model (from a list, or by clicking it in the 3D view; it is then
-  no longer drawn as part of the venue) or of a whole glTF or OBJ file. The picture goes on through
-  the model's own picture layout; its row says when there is none or it overlaps itself. On the show
-  network the file travels with the venue's. The *Media manager* lists the model files with the
-  venue's: found again, relinked (a screen made of a venue object follows the venue) and copied with
-  the media. Tried only in simulation.
-- **A canvas laid out from a seat** (tried only in simulation). A canvas's row on *Settings ▸
-  Displays* has *Laid out*: *Seen from a seat* throws its picture from one point onto every screen
-  that shows it, so from that seat it is one unbroken picture across screens at different depths
-  and angles; *Straight across* throws it in parallel, a set width wide. *From viewpoint ▸* copies
-  a saved viewpoint in. It looks right from that one seat only, and the row says so. Mapped
-  projectors, moving screens, the 3D views and the light all follow it. NewQ 0.28 shows such a
-  canvas each screen its part, and drops the layout if it saves the show.
-- A screen made of a model keeps up with its file: when the file is exported again at another
-  size, NewQ writes the new size into the show by itself, so mapped projectors and which screens
-  count as projection screens follow it (on a show network, the primary does, and the other
-  computers get it with the show). In Show mode, in Test Mode or on a computer following a primary,
-  the screen's row says what has changed instead, until the show can be edited.
+## 0.29.0
+
+**Screens made of a model, and a picture laid out from a seat.** Any object of the venue model,
+or a glTF or OBJ file, can now be a screen, and a canvas can be thrown from one seat across all
+the screens that show it so that it reads as one unbroken picture from there. **Both are tried only
+in simulation**, on a software graphics card: no real projector, room or second computer has been
+used with them yet. Shows that don't use them play exactly as before.
+
+### Screens made of a model
+- *Settings ▸ 3D stage ▸ Screens ▸ + Add a screen* can make a screen of an object of the venue
+  model (from a list, or by clicking it in the 3D view; it is then no longer drawn as part of the
+  venue, and comes back when the screen is deleted) or of a whole glTF or OBJ file. It is a screen
+  like any other: it shows a display, is mapped and lined up onto (the points snap to its corners),
+  moves on a cue and takes the light.
+- The picture goes on through the model's own picture layout (its UVs). The row says when there is
+  none or it overlaps itself: lay its canvas out from a seat instead, which needs none.
+- The file is read again when it changes on disk. When it is exported again at another size, NewQ
+  writes the new size into the show by itself, so mapped projectors and which screens count as
+  projection screens follow it. In Show mode, in Test Mode or on a computer following a primary,
+  the screen's row says what has changed instead.
+- On a show network the file travels with the venue's files; a computer still waiting for it works
+  out the same as the others and draws the screen once it has come.
+- The *Media manager* lists the model files with the venue's: found again, relinked (a screen made
+  of a venue object follows the venue) and copied with the media.
+
+### A canvas laid out from a seat
+- A canvas's row on *Settings ▸ Displays* has *Laid out*: *Seen from a seat* throws its picture
+  from one point onto every screen that shows it, whatever their depth and angle; *Straight across*
+  throws it in parallel, a set width wide (a wash across a floor or a cyc). *From viewpoint ▸* copies
+  a saved viewpoint in. It looks right from that one seat only, and the row says so. A screen
+  outside the throw, or behind the seat, is black.
+- Mapped projectors, moving screens, the 3D views and the light all follow it.
+
+### Also
 - A mapped projector's row says when the moving screens have more pieces than it can draw live
   (256), and how many are left out.
-- Test Mode's full check also makes a screen of a model file (written as .glb and read back) and
-  draws it with its display's picture; a show's own screens made of a model are judged when drawn,
-  not as missing their picture. Across a show network a test leaves screens made of a model file
-  out with the venue model, so the other computers don't fetch their files first.
+- Test Mode's full check also makes a screen of a model file and draws it; a show's own screens
+  made of a model are judged when drawn, not as missing their picture. Across a show network a test
+  leaves screens made of a model file out with the venue model, so the other computers don't fetch
+  their files first.
+
+### Compatibility
+- NewQ 0.28 opens a 0.29 show: it keeps a screen made of a model without drawing it, shows a
+  laid-out canvas each screen its part, and drops the layout if it saves the show.
 
 ## 0.28.0
 
