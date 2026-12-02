@@ -636,10 +636,20 @@ stays on the computer until you send it yourself.
   their overlap (with each projector's corner pin or mesh warp, if it needs
   one), and a display's own test pattern is drawn on that display alone. Cues
   can't be sent to a display that shows part of another's picture, only to the
-  picture itself; colour matching between projectors and black-level
-  compensation are not done. The preview in the control window shows what a
-  projector shows, not the fade: look at the screen. The fade and the parts
-  were checked in tests against a software GPU, not against projectors.
+  picture itself; colour matching between projectors is not done. The preview
+  in the control window shows what a projector shows, not the fade: look at
+  the screen. The fade and the parts were checked in tests against a software
+  GPU, not against projectors.
+- **Black level (edge blend):** a projector showing black still gives some
+  light, so in a dark scene the overlap, where two projectors' black adds up,
+  is a grey band. *Edge blend ▸ Black level* (off at 0) raises the floor of
+  the rest of that projector's picture, outside its faded edges, to match:
+  put a black picture up and raise it on each projector until the band is
+  gone (it is how bright the projector's black is, as a share of its white;
+  usually well under 1%). The lift is exact at black and fades out towards
+  white, which it leaves alone. It matches overlaps of two projectors; the
+  corner where four meet in a 2 × 2 grid stays a little brighter. Tried only
+  in simulation (the sums, and a software GPU).
 - **Send a display out as video (virtual camera, OBS, streaming):** a display's
   *Send out* section sends its picture (the one cues are sent to, without any
   corner pin or blend) to a video call, OBS or a stream, as an FFmpeg output

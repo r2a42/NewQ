@@ -6,7 +6,9 @@ mod app;
 mod autostart;
 mod awake;
 mod bench;
-#[cfg(test)]
+// The fade is drawn by the shader (this is its reference); the lift's floor
+// is worked out here.
+#[cfg_attr(not(test), allow(dead_code))]
 mod blend;
 mod branding;
 mod bulk_edit;

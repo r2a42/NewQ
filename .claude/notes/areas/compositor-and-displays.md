@@ -54,7 +54,22 @@ restart and `adapters::look_every`.
   the vertex shader in `gpu.rs` does the same sums, cutting each layer into
   a 48x48 grid of cells, and a test renders it and compares.
   `src/blend.rs`: the edge blend maths (test-only reference for the blend
-  shader in `gpu.rs`). A display can show a part of another's picture
+  shader in `gpu.rs`). The black-level lift (0.30, gaps plan "Projection
+  rules"): `EdgeBlend::black` (the projector's black as a share of its white;
+  serde default, unwritten at 0; `OutputConfig::blend` is now skipped by
+  `EdgeBlend::is_unset`, so a level kept with no fades is not lost; `clamped`
+  keeps it in 0..`MOST_BLACK`). `blend::lift` (0 inside any fade, else
+  `k = (b/(1-b))^(1/gamma)`) and `drawn` are the reference; `BlendPass` draws
+  `LIFT_SHADER` (its own module: `BLEND_SHADER` is unchanged) after the fade
+  with `One`/`OneMinusSrc`, `k + (1-k)s`, only while `EdgeBlend::lifts` (a
+  level and a fade): off records exactly the 0.29 commands and uniform bytes.
+  Exact at black only (no read of the picture); a 2 × 2 grid's four-black
+  corner isn't matched. UI: `black_level_row` in `edge_blend_editor`. Tests:
+  `blend.rs` (two projectors' floor flat in a CPU light model with a black
+  term), gpu.rs `the_black_level_lift_…` (lavapipe: bands byte for byte as
+  off, floor within 2 steps, off's ways all equal), naga HLSL/MSL of the
+  fade, lift and compositor, `ui/projection_tests.rs` (by mouse).
+  A display can show a part of another's picture
   (`OutputConfig::part_of`): `app.rs::update_outputs` draws the other
   display's layers through that part; windows drawing the same layers need
   different `Slot::Window`s or their uniforms overwrite each other.

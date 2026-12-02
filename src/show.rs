@@ -750,7 +750,7 @@ pub struct OutputConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<(u32, u32)>,
     /// Display: edges that fade out where projectors overlap.
-    #[serde(default, skip_serializing_if = "EdgeBlend::is_off")]
+    #[serde(default, skip_serializing_if = "EdgeBlend::is_unset")]
     pub blend: EdgeBlend,
     /// Display: its picture is also sent out as a video stream. (One of a
     /// kind a newer NewQ wrote reads as none, `compat::lenient`.)
@@ -1189,7 +1189,22 @@ pub struct EdgeBlend {
     /// The projector's gamma, which the fade allows for (2.2 is typical).
     #[serde(default = "default_blend_gamma")]
     pub gamma: f32,
+    /// The black-level lift: how bright this projector's black is, as a
+    /// share of its white (0 = off). Outside the faded edges the picture's
+    /// floor is raised by that much light again, so it matches the overlap,
+    /// where two projectors' black adds up (`blend::lift`). Written only when
+    /// set.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub black: f32,
 }
+
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
+
+/// The most black-level lift a display takes (a fifth of its white: no
+/// projector's black is near it).
+pub const MOST_BLACK: f32 = 0.2;
 
 fn default_blend_gamma() -> f32 {
     2.2
@@ -1203,6 +1218,7 @@ impl Default for EdgeBlend {
             top: 0.0,
             bottom: 0.0,
             gamma: default_blend_gamma(),
+            black: 0.0,
         }
     }
 }
@@ -1211,6 +1227,19 @@ impl EdgeBlend {
     /// No edge fades.
     pub fn is_off(&self) -> bool {
         self.left <= 0.0 && self.right <= 0.0 && self.top <= 0.0 && self.bottom <= 0.0
+    }
+
+    /// Nothing to write: no fades and no black-level lift (a lift kept with
+    /// no fades does nothing, but is not forgotten).
+    pub fn is_unset(&self) -> bool {
+        self.is_off() && self.black == 0.0
+    }
+
+    /// Whether the black-level lift is drawn: a level, and a fade for it to
+    /// match (outside the fades is where it goes).
+    pub fn lifts(&self) -> bool {
+        let b = self.clamped();
+        !b.is_off() && b.black > 0.0
     }
 
     /// The same with every width kept in range (0 to half the display) and
@@ -1232,6 +1261,11 @@ impl EdgeBlend {
                 self.gamma.clamp(1.0, 4.0)
             } else {
                 default_blend_gamma()
+            },
+            black: if self.black.is_finite() {
+                self.black.clamp(0.0, MOST_BLACK)
+            } else {
+                0.0
             },
         }
     }
@@ -5666,6 +5700,7 @@ mod tests {
             top: -1.0,
             bottom: 0.2,
             gamma: 99.0,
+            black: 9.0,
         };
         right_o.picture = Some((0, 100_000));
         let path = dir.join("bad.newq");
@@ -5679,11 +5714,41 @@ mod tests {
         // the check, so that's gone too; the numbers are in range regardless.
         let b = o(right).blend;
         assert_eq!(
-            (b.left, b.right, b.top, b.bottom, b.gamma),
-            (0.5, 0.5, 0.0, 0.2, 4.0)
+            (b.left, b.right, b.top, b.bottom, b.gamma, b.black),
+            (0.5, 0.5, 0.0, 0.2, 4.0, crate::show::MOST_BLACK)
         );
         assert_eq!(o(right).picture, Some((1, 16_384)));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_black_level_lift_is_written_only_when_set_and_old_blends_load_without_it() {
+        let mut show = Show::default();
+        show.outputs[0].blend.right = 0.1;
+        let plain = serde_json::to_string(&show).unwrap();
+        assert!(plain.contains("\"blend\""), "{plain}");
+        assert!(
+            !plain.contains("\"black\""),
+            "the default isn't written: {plain}"
+        );
+        // A 0.29 show's blend (no level) loads with none.
+        let back: Show = serde_json::from_str(&plain).unwrap();
+        assert_eq!(back.outputs[0].blend, show.outputs[0].blend);
+        assert_eq!(back.outputs[0].blend.black, 0.0);
+        assert_eq!(serde_json::to_string(&back).unwrap(), plain);
+        // Set, it round-trips.
+        show.outputs[0].blend.black = 0.004;
+        let lifted = serde_json::to_string(&show).unwrap();
+        assert!(lifted.contains("\"black\":0.004"), "{lifted}");
+        let back: Show = serde_json::from_str(&lifted).unwrap();
+        assert_eq!(back.outputs[0].blend.black, 0.004);
+        // A level kept with no fades is kept too (it does nothing until a fade
+        // comes back), and no blend at all is still not written.
+        show.outputs[0].blend.right = 0.0;
+        let kept = serde_json::to_string(&show).unwrap();
+        assert!(kept.contains("\"black\":0.004"), "{kept}");
+        show.outputs[0].blend.black = 0.0;
+        assert!(!serde_json::to_string(&show).unwrap().contains("\"blend\""));
     }
 
     #[test]

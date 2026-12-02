@@ -28,6 +28,10 @@ release page, and a release is refused if it has none.
   unless you turn it on (300 ms when you do), and saved in the show.
 - The README no longer says video with transparency can't be played: it can (ProRes 4444, Hap
   Alpha, QuickTime Animation). A WebM's VP8/VP9 transparency is still not shown.
+- **Black level for edge blends.** In a dark scene the overlap of two blended projectors is a grey
+  band, because both projectors' black adds up there. *Edge blend ▸ Black level* on each display
+  lifts the rest of its picture to match. Off unless you set it; shows that don't use it look
+  exactly as before. Tried only in simulation.
 
 ## 0.29.0
 
