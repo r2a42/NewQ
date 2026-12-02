@@ -144,69 +144,135 @@ fn a_model_screens_layout_outside_the_picture_bakes_wrapped() {
 }
 
 fn bake_against_reference(shift: f32) {
-    let Some(gpu) = test_gpu() else { return };
-    let dir = std::env::temp_dir().join(format!("newq-model-bake-{shift}-{}", std::process::id()));
+    let Some((gpu_map, cpu)) = bake_model(&panel(shift), &format!("panel{shift}")) else {
+        return;
+    };
+    let (compared, shown) = agree(&gpu_map, &cpu);
+    assert!(compared > 1000 && shown > 500, "{compared} {shown}");
+    // Upside down: the top of what the projector sees is the picture's
+    // bottom.
+    let top = unpack_place(cpu.place[(8 * SIZE.0 + SIZE.0 / 2) as usize]);
+    assert!(top[1] > 0.5, "shift {shift}: {top:?}");
+}
+
+/// The OBJ `obj` (its object "Panel") as the flat screen of
+/// `lensmap::tests::flat_show`, mapped from a little off centre: the
+/// card's map and the reference's. None with no GPU.
+fn bake_model(obj: &str, name: &str) -> Option<(CpuMap, CpuMap)> {
+    let gpu = test_gpu()?;
+    let dir = std::env::temp_dir().join(format!("newq-model-bake-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut r = Renderer::new(&gpu);
+    let path = dir.join(format!("{name}.obj"));
+    std::fs::write(&path, obj).unwrap();
+    let (mut show, a, s, p) = crate::stage3d::lensmap::tests::flat_show();
+    let file = read_model_file(&path, &|q| Found::Here(q.to_path_buf())).unwrap();
+    let info = file.object(Some("Panel")).unwrap();
+    let shape = crate::ui::stage_edit::model_shape(
+        path.clone(),
+        Some("Panel".into()),
+        &info,
+        LengthUnit::Metres,
+        UpAxis::Y,
+    )
+    .unwrap();
+    let k = ModelKey::of(&shape).unwrap();
+    let (model, _) = loaded_model(&file, &k, "panel.obj").unwrap();
     {
-        let path = dir.join(format!("panel{shift}.obj"));
-        std::fs::write(&path, panel(shift)).unwrap();
-        let (mut show, a, s, p) = crate::stage3d::lensmap::tests::flat_show();
-        let file = read_model_file(&path, &|q| Found::Here(q.to_path_buf())).unwrap();
-        let info = file.object(Some("Panel")).unwrap();
-        let shape = crate::ui::stage_edit::model_shape(
-            path.clone(),
-            Some("Panel".into()),
-            &info,
-            LengthUnit::Metres,
-            UpAxis::Y,
-        )
-        .unwrap();
-        let k = ModelKey::of(&shape).unwrap();
-        let (model, checks) = loaded_model(&file, &k, "panel.obj").unwrap();
-        assert_eq!(checks.uvs, UvLayout::Fine);
-        {
-            let sf = show.stage3d.surface_mut(s).unwrap();
-            sf.shape = shape;
-            sf.feed = Feed::Display {
-                output: a,
-                region: WHOLE,
-            };
-        }
-        let mut models = LoadedModels::default();
-        models.read.insert(k, Arc::new(model));
-        let scene = show.stage3d.scene(&show, None, &models);
-        let still = still_scene(&show, &scene);
-        let pr = show.projector_mut(p).unwrap();
-        pr.placement.position[0] = 0.4;
-        pr.placement.position[2] *= 1.3;
-        let pr = show.projector(p).unwrap();
-        let aspect = pr.aspect(SIZE);
-        let feeds = feeds_for(&show, p);
-        assert_eq!(feeds, vec![a], "the model screen is mapped");
-        let key = map_key(still_key(&still), pr, aspect, SIZE, false, &feeds);
-        let baked = r
-            .bake(
-                &gpu,
-                &Bake {
-                    scene: &still,
-                    projector: pr,
-                    aspect,
-                    size: SIZE,
-                    key,
-                    feeds: &feeds,
-                    depth: false,
-                },
-            )
-            .expect("baked");
-        let cpu = reference_with(&still, pr, SIZE, aspect, &feeds);
-        let (compared, shown) = agree(&read_map(&gpu, &baked), &cpu);
-        assert!(compared > 1000 && shown > 500, "{compared} {shown}");
-        // Upside down: the top of what the projector sees is the picture's
-        // bottom.
-        let top = unpack_place(cpu.place[(8 * SIZE.0 + SIZE.0 / 2) as usize]);
-        assert!(top[1] > 0.5, "shift {shift}: {top:?}");
+        let sf = show.stage3d.surface_mut(s).unwrap();
+        sf.shape = shape;
+        sf.feed = Feed::Display {
+            output: a,
+            region: WHOLE,
+        };
     }
+    let mut models = LoadedModels::default();
+    models.read.insert(k, Arc::new(model));
+    let scene = show.stage3d.scene(&show, None, &models);
+    let still = still_scene(&show, &scene);
+    let pr = show.projector_mut(p).unwrap();
+    pr.placement.position[0] = 0.4;
+    pr.placement.position[2] *= 1.3;
+    let pr = show.projector(p).unwrap();
+    let aspect = pr.aspect(SIZE);
+    let feeds = feeds_for(&show, p);
+    assert_eq!(feeds, vec![a], "the model screen is mapped");
+    let key = map_key(still_key(&still), pr, aspect, SIZE, false, &feeds);
+    let baked = r
+        .bake(
+            &gpu,
+            &Bake {
+                scene: &still,
+                projector: pr,
+                aspect,
+                size: SIZE,
+                key,
+                feeds: &feeds,
+                depth: false,
+            },
+        )
+        .expect("baked");
+    let cpu = reference_with(&still, pr, SIZE, aspect, &feeds);
     let _ = std::fs::remove_dir_all(&dir);
+    Some((read_map(&gpu, &baked), cpu))
+}
+
+/// A panel of two halves whose picture layouts are swapped (the left half
+/// shows the picture's right half: islands with a jump between them), and
+/// one whose layout crosses the picture's edge (wrapped, a jump from 1 to
+/// 0): no projector pixel on the seam lands in the middle of the picture,
+/// as averaging the places either side would put it. Every pixel's place
+/// is near the reference's there or at a neighbour.
+#[test]
+fn a_seam_in_a_models_picture_layout_bakes_no_line_across_the_picture() {
+    // (Seams a little off the middle, so not on a pixel's edge.)
+    let halves = "v -2 -1.125 0\nv 0.13 -1.125 0\nv 0.13 1.125 0\nv -2 1.125 0\n\
+                  v 0.13 -1.125 0\nv 2 -1.125 0\nv 2 1.125 0\nv 0.13 1.125 0\n\
+                  vt 0.5 0\nvt 1 0\nvt 1 1\nvt 0.5 1\nvt 0 0\nvt 0.5 0\nvt 0.5 1\nvt 0 1\n\
+                  o Panel\nf 1/1 2/2 3/3\nf 1/1 3/3 4/4\nf 5/5 6/6 7/7\nf 5/5 7/7 8/8\n";
+    let across = "v -2 -1.125 0\nv 2 -1.125 0\nv 2 1.125 0\nv -2 1.125 0\n\
+                  vt 0.47 0\nvt 1.47 0\nvt 1.47 1\nvt 0.47 1\n\
+                  o Panel\nf 1/1 2/2 3/3\nf 1/1 3/3 4/4\n";
+    for (name, obj) in [("halves", halves), ("across", across)] {
+        let Some((g, c)) = bake_model(obj, name) else {
+            return;
+        };
+        let (w, h) = c.size;
+        let at = |m: &CpuMap, x: u32, y: u32| {
+            let i = (y * w + x) as usize;
+            (unpack_how(m.how[i]).feed, unpack_place(m.place[i]))
+        };
+        let mut seen_seam = false;
+        for y in 1..h - 1 {
+            for x in 1..w - 1 {
+                let (feed, got) = at(&g, x, y);
+                if feed.is_none() || at(&c, x, y).0.is_none() {
+                    continue;
+                }
+                // The reference's places here and round about.
+                let near: Vec<[f32; 2]> = (y - 1..y + 2)
+                    .flat_map(|ny| (x - 1..x + 2).map(move |nx| (nx, ny)))
+                    .filter_map(|(nx, ny)| {
+                        let (f, p) = at(&c, nx, ny);
+                        f.map(|_| p)
+                    })
+                    .collect();
+                let spread = near
+                    .iter()
+                    .map(|p| (p[0] - near[0][0]).abs())
+                    .fold(0.0, f32::max);
+                seen_seam |= spread > 0.3;
+                let off = near
+                    .iter()
+                    .map(|p| (p[0] - got[0]).abs().max((p[1] - got[1]).abs()))
+                    .fold(f32::INFINITY, f32::min);
+                assert!(
+                    off < 0.05,
+                    "{name}: at ({x}, {y}) the card has {got:?}, nowhere near {near:?}"
+                );
+            }
+        }
+        assert!(seen_seam, "{name}: the projector sees the seam");
+    }
 }
