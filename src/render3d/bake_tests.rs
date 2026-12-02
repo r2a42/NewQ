@@ -683,3 +683,93 @@ fn a_models_uvs_past_the_picture_bake_wrapped() {
         .count();
     assert!(wrapped > 50, "{wrapped}");
 }
+
+/// Two screens of one laid-out canvas at different depths, seen from away
+/// from the seat: where the front one's edge stands before the back one,
+/// the picture jumps. No pixel on that silhouette lands between the two
+/// sides (as averaging the four samples' places would put it, a line of
+/// the wrong part of the picture): each is near the reference's place
+/// there or at a neighbour.
+#[test]
+fn a_silhouette_between_two_thrown_screens_bakes_no_line_of_the_wrong_part() {
+    use crate::stage3d::layout::tests::{screens_seen, seat_show};
+    let Some(gpu) = test_gpu() else { return };
+    let mut r = Renderer::new(&gpu);
+    let (mut show, _, [_, back, _], p) = seat_show();
+    // The back screen made big and six metres behind the front one, which
+    // stands before it from the projector off to the right: the picture
+    // jumps by a fifth of it and more where the front one's edge is.
+    let b = show.stage3d.surface_mut(back).unwrap();
+    b.shape = crate::stage3d::SurfaceShape::Flat {
+        width: 10.0,
+        height: 6.0,
+    };
+    b.placement = crate::stage3d::Placement {
+        position: [0.0, 1.5, -6.0],
+        ..Default::default()
+    };
+    let pr = show.projector_mut(p).unwrap();
+    pr.placement.position = [4.0, 1.5, 6.0];
+    pr.placement.yaw = 32.0;
+    let still = still_of(&show);
+    let (g, c) = both(&gpu, &mut r, &show, &still, p);
+    let seen = screens_seen(&still, show.projector(p).unwrap(), SIZE);
+    let (w, h) = SIZE;
+    let at = |m: &CpuMap, x: u32, y: u32| {
+        let i = (y * w + x) as usize;
+        (unpack_how(m.how[i]).feed, unpack_place(m.place[i]))
+    };
+    let (mut silhouettes, mut big_jumps) = (0, 0);
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            let (feed, got) = at(&g, x, y);
+            if feed.is_none() {
+                continue;
+            }
+            // Two screens met round about: a silhouette.
+            let here = seen[(y * w + x) as usize];
+            let around: Vec<(u32, u32)> = (y - 1..y + 2)
+                .flat_map(|ny| (x - 1..x + 2).map(move |nx| (nx, ny)))
+                .collect();
+            let two = around.iter().any(|(nx, ny)| {
+                let s = seen[(ny * w + nx) as usize];
+                s.is_some() && here.is_some() && s != here
+            });
+            if !two {
+                continue;
+            }
+            silhouettes += 1;
+            let near: Vec<[f32; 2]> = around
+                .iter()
+                .filter_map(|(nx, ny)| {
+                    let (f, p) = at(&c, *nx, *ny);
+                    f.map(|_| p)
+                })
+                .collect();
+            let spread = near
+                .iter()
+                .flat_map(|a| near.iter().map(move |b| apart(*a, *b)))
+                .fold(0.0, f32::max);
+            if spread > 0.15 {
+                big_jumps += 1;
+            }
+            let off = near
+                .iter()
+                .map(|p| apart(*p, got))
+                .fold(f32::INFINITY, f32::min);
+            assert!(
+                off < 0.05,
+                "at ({x}, {y}) the card has {got:?}, nowhere near {near:?}"
+            );
+        }
+    }
+    assert!(
+        silhouettes > 10 && big_jumps > 5,
+        "the projector sees the screens meet, with a jump: {silhouettes} {big_jumps}"
+    );
+}
+
+/// How far apart two places are (the larger of across and down).
+fn apart(a: [f32; 2], b: [f32; 2]) -> f32 {
+    (a[0] - b[0]).abs().max((a[1] - b[1]).abs())
+}

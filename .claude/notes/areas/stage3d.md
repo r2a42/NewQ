@@ -533,7 +533,7 @@ is a piece of a longer entry that covered several areas.
   a search). `glb::write` writes UVs when a part has any. Tests: `load_tests.rs` (objects in a glb,
   names by rule, OBJ), `model_tests.rs`, `model_bake_tests.rs` (lavapipe: a mapped projector's
   bake on a model screen against `lensmap::reference_with`, its layout wrapped, and a seam: swapped
-  halves and a wrapped edge leave no mid-picture line; `bake.wgsl`'s `bake_at` marks a model's
+  halves and a wrapped edge leave no mid-picture line; `bake.wgsl`'s `bake_at` marks a model's (and a thrown part's)
   samples with blue 0.5 in the big map and `resolve_at` then averages only the side of a jump
   most samples are on, apart by at most `max(0.05, 8 x the nearest two)`; every other screen
   resolves byte for byte as 0.28), `stage_live_model_tests.rs` (late, changed on disk, venue object out and back,
@@ -611,6 +611,7 @@ is a piece of a longer entry that covered several areas.
   `wrap`, against the reference away from the seams); `mapped_live_tests::moving_screens_each_
   their_part_draw_exactly_as_before` (0.28's live shader, `LiveKit::with_source`). The wrapped
   mode is not drawn in a test in the 3D view or the live pass, nor the lit view with a thrown
-  screen. The bake's resolve averages the four samples' places, so across a wrapped UV seam (or
-  between a model's UV islands) a pixel lands mid-picture. Lavapipe only; never a real
+  screen. The bake's resolve keeps to one side of a jump for a model's layout and a thrown
+  part alike (both marked blue 0.5 by `bake_at`; mode 0 resolves as 0.28):
+  `bake_tests::a_silhouette_between_two_thrown_screens_bakes_no_line_of_the_wrong_part`. Lavapipe only; never a real
   projector, seat or room.
