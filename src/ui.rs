@@ -533,6 +533,11 @@ pub struct UiState {
     pub test: crate::testmode::TestMode,
     /// A test show is in place of the show: nothing may be saved, opened or edited.
     pub test_locked: bool,
+    /// Model screens whose file's changed size was said in the log where
+    /// it couldn't be written (`stage3d::model::size_changed_words`), each
+    /// once: the Settings pane, where its row says so too, is inert in Show
+    /// mode.
+    pub model_sizes_said: HashSet<(crate::stage3d::SurfaceId, [u32; 6], u32)>,
     /// Between the parts of a Test Mode run: the user's show stays put aside
     /// (see `TestCarry`).
     pub test_carry: TestCarry,
@@ -1277,13 +1282,34 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
     // where it may be edited (said on its row where it can't). Not a step
     // of its own in the undo history: undoing past it would only write it
     // again, and lose what could be redone.
-    if stage_edit::model_sizes_held(st).is_none()
-        && crate::stage3d::model::bring_sizes_up_to_date(&mut show.stage3d, &st.stage.model_status)
-    {
-        if let Ok(json) = serde_json::to_string(show) {
-            st.history.absorb(json);
+    // (Where it can't be, said once in the log too.)
+    match stage_edit::model_sizes_held(st) {
+        None => {
+            if crate::stage3d::model::bring_sizes_up_to_date(
+                &mut show.stage3d,
+                &st.stage.model_status,
+            ) {
+                if let Ok(json) = serde_json::to_string(show) {
+                    st.history.absorb(json);
+                }
+                st.json_stale = true;
+            }
         }
-        st.json_stale = true;
+        Some(held) => {
+            use crate::stage3d::model::{size_changed_words, sizes_changed};
+            for (id, now, tris) in sizes_changed(&show.stage3d, &st.stage.model_status) {
+                let bits = [0, 1, 2, 3, 4, 5].map(|i| now[i / 3][i % 3].to_bits());
+                if st.model_sizes_said.insert((id, bits, tris))
+                    && let Some(s) = show.stage3d.surface(id)
+                {
+                    engine.problem(format!(
+                        "Screen {}: {}",
+                        s.name,
+                        size_changed_words(now, tris, held)
+                    ));
+                }
+            }
+        }
     }
     if !locked {
         keyboard(ui.ctx(), show, st, &mut actions);

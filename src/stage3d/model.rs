@@ -328,23 +328,40 @@ pub fn bring_sizes_up_to_date(
     stage: &mut super::Stage3d,
     status: &std::collections::BTreeMap<ModelKey, ModelStatus>,
 ) -> bool {
-    let mut changed = false;
-    for s in &mut stage.surfaces {
-        let Some(ModelStatus::Read(checks)) = ModelKey::of(&s.shape).and_then(|k| status.get(&k))
-        else {
-            continue;
-        };
-        if let Some((now, tris)) = size_changed(&s.shape, checks)
+    let changed = sizes_changed(stage, status);
+    for (id, now, tris) in &changed {
+        if let Some(s) = stage.surface_mut(*id)
             && let SurfaceShape::Model {
                 bounds, triangles, ..
             } = &mut s.shape
         {
-            *bounds = now;
-            *triangles = tris;
-            changed = true;
+            *bounds = *now;
+            *triangles = *tris;
         }
     }
-    changed
+    !changed.is_empty()
+}
+
+/// The model screens of `stage` whose file has changed size
+/// (`size_changed`, by what `status` says was read), and the box and
+/// triangles to write.
+pub fn sizes_changed(
+    stage: &super::Stage3d,
+    status: &std::collections::BTreeMap<ModelKey, ModelStatus>,
+) -> Vec<(super::SurfaceId, [[f32; 3]; 2], u32)> {
+    stage
+        .surfaces
+        .iter()
+        .filter_map(|s| {
+            let Some(ModelStatus::Read(checks)) =
+                ModelKey::of(&s.shape).and_then(|k| status.get(&k))
+            else {
+                return None;
+            };
+            let (now, tris) = size_changed(&s.shape, checks)?;
+            Some((s.id, now, tris))
+        })
+        .collect()
 }
 
 /// Why a model screen's changed size can't be written into the show here.

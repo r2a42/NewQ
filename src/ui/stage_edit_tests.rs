@@ -1397,7 +1397,12 @@ fn a_model_screens_changed_size_is_written_in_edit_mode_and_said_where_it_cant_b
     let old = [[-1.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
     let now = [[-2.0, 0.0, 0.0], [2.0, 3.0, 0.0]];
     for modern in [false, true] {
-        for held in [None, Some(SizeHeld::ShowMode), Some(SizeHeld::Test)] {
+        for held in [
+            None,
+            Some(SizeHeld::ShowMode),
+            Some(SizeHeld::Test),
+            Some(SizeHeld::Follower),
+        ] {
             let mut show = Show::default();
             let shape = SurfaceShape::Model {
                 path: "/models/panel.obj".into(),
@@ -1419,6 +1424,14 @@ fn a_model_screens_changed_size_is_written_in_edit_mode_and_said_where_it_cant_b
             w.see(&mut show, &mut st, &row);
             st.show_mode = held == Some(SizeHeld::ShowMode);
             st.test_locked = held == Some(SizeHeld::Test);
+            if held == Some(SizeHeld::Follower) {
+                // A display computer following a primary.
+                let mut v = crate::net::hub::NetView::default();
+                v.me.on = true;
+                v.me.network = Some(crate::net::node::NetworkId(7));
+                v.me.role = crate::net::node::Role::Display;
+                st.net = std::sync::Arc::new(v);
+            }
             let checks = ModelChecks {
                 triangles: 3,
                 left_out: 0,
@@ -1460,12 +1473,21 @@ fn a_model_screens_changed_size_is_written_in_edit_mode_and_said_where_it_cant_b
                         .unwrap_or_else(|| panic!("{what}: said: {:?}", w.texts));
                     assert!(said.contains("4.00 × 3.00 × 0.00 m"), "{said}");
                     assert!(said.contains("projectors reach it"), "{said}");
-                    let how = if held == Some(SizeHeld::ShowMode) {
-                        "edit mode"
-                    } else {
-                        "test stops"
+                    let how = match held {
+                        Some(SizeHeld::ShowMode) => "edit mode",
+                        Some(SizeHeld::Test) => "test stops",
+                        _ => "primary brings it",
                     };
                     assert!(said.contains(how), "{said}");
+                    // Said in the log too (the Settings pane is inert in
+                    // Show mode), once.
+                    w.settle(&mut show, &mut st);
+                    let logged =
+                        w.e.messages
+                            .iter()
+                            .filter(|(_, m)| m.contains("has changed since"))
+                            .count();
+                    assert_eq!(logged, 1, "{what}: {:?}", w.e.messages);
                 }
             }
         }
