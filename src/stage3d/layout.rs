@@ -182,6 +182,29 @@ pub fn wrap(v: f32) -> f32 {
     }
 }
 
+impl crate::show::Show {
+    /// The size of canvas `output`'s picture, as every computer works it out
+    /// (its own picture size, else 1920 × 1080: a canvas has no monitor).
+    pub fn canvas_size(&self, output: crate::show::OutputId) -> (u32, u32) {
+        self.output(output)
+            .and_then(|o| o.picture)
+            .filter(|(w, h)| *w > 0 && *h > 0)
+            .unwrap_or((1920, 1080))
+    }
+
+    /// The throw a screen showing display `output` takes its picture by: Some
+    /// only for a canvas (`is_canvas`) laid out from a seat or straight
+    /// across. An LED wall's display (with a monitor) is never laid out.
+    pub fn canvas_throw(&self, output: crate::show::OutputId) -> Option<Mat4> {
+        let o = self.output(output)?;
+        if !o.layout.is_thrown() || !self.is_canvas(output) {
+            return None;
+        }
+        let (w, h) = self.canvas_size(output);
+        throw_matrix(&o.layout, w as f32 / h as f32)
+    }
+}
+
 #[cfg(test)]
 #[path = "layout_tests.rs"]
 mod tests;

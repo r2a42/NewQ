@@ -77,6 +77,7 @@ struct BakePart {
     n: [[f32; 4]; 3],
     region: [f32; 4],
     flags: [f32; 4],
+    throw_m: [[f32; 4]; 4],
 }
 
 #[repr(C)]
@@ -474,12 +475,12 @@ impl Renderer {
             }
             let feed = lensmap::part_feed(part, &feeds).map_or(0.0, |f| f32::from(f) + 1.0);
             let n = maths::normal_matrix(&part.transform);
+            let from = lensmap::part_canvas(part);
+            let (mode, throw_m) = super::canvas_mode(from);
             uniforms.push(BakePart {
                 model: part.transform,
                 n: n.map(|c| [c[0], c[1], c[2], 0.0]),
-                region: lensmap::part_canvas(part)
-                    .region()
-                    .unwrap_or([0.0, 0.0, 1.0, 1.0]),
+                region: from.region().unwrap_or([0.0, 0.0, 1.0, 1.0]),
                 flags: [
                     feed,
                     if feed > 0.0 && part.catch.front_only {
@@ -487,9 +488,10 @@ impl Renderer {
                     } else {
                         0.0
                     },
-                    0.0,
+                    mode,
                     0.0,
                 ],
+                throw_m,
             });
             draws.push(part.mesh_key);
         }

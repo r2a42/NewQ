@@ -869,7 +869,9 @@ impl Stage3d {
                 Feed::Display { output, region }
                     if show.output(output).is_some() && !show.shows_stage(output) =>
                 {
-                    Some((output, geometry::region(region)))
+                    // A canvas laid out from a seat: thrown onto every piece,
+                    // the screen's own part set aside (`layout`).
+                    Some((output, geometry::region(region), show.canvas_throw(output)))
                 }
                 _ => None,
             };
@@ -882,7 +884,11 @@ impl Stage3d {
                     .or_insert_with(|| Arc::new(piece.mesh))
                     .clone();
                 let paint = match feed {
-                    Some((output, region)) => Paint::Output {
+                    Some((output, _, Some(matrix))) => Paint::Output {
+                        output,
+                        from: scene::CanvasFrom::Throw { matrix },
+                    },
+                    Some((output, region, None)) => Paint::Output {
                         output,
                         from: scene::CanvasFrom::Uv {
                             region: geometry::compose_region(region, piece.region),

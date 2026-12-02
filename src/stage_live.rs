@@ -529,6 +529,16 @@ impl StageLive {
             if let Some(p) = o.part_of {
                 h.bytes(&p.display.0.to_le_bytes());
             }
+            // A canvas laid out from a seat: its layout, its shape and
+            // whether it is a canvas at all (a monitor makes it an LED
+            // wall's) change every screen's throw; a change re-bakes once.
+            if !o.layout.is_default() {
+                h.bytes(format!("{:?}", o.layout).as_bytes());
+                h.bytes(&[u8::from(o.monitor.is_some())]);
+                let (w, ht) = show.canvas_size(o.id);
+                h.bytes(&w.to_le_bytes());
+                h.bytes(&ht.to_le_bytes());
+            }
         }
         // The screens that can move: a show edit (a screen cue added, or
         // pointed at another screen) makes the still scene again; a GO,
