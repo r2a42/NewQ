@@ -112,7 +112,10 @@ fn bake_at(i: VOut) -> Baked {
     }
     var o: Baked;
     o.place = pack_place(at);
-    o.how = vec4<f32>(1.0, feed / 255.0, 1.0, 1.0);
+    // A model's own layout is marked (blue a half) for the resolve, which
+    // averages its samples' places only on one side of a seam.
+    let model = p.flags.z > 0.5 && p.flags.z < 1.5;
+    o.how = vec4<f32>(1.0, feed / 255.0, select(1.0, 0.5, model), 1.0);
     return o;
 }
 
@@ -166,8 +169,9 @@ fn vs_whole(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 }
 
 // The feed most of the four samples show (the first of a tie), the average
-// of their places (the pixel's middle when all four agree) and the share of
-// the samples that show it as the coverage.
+// of their places (the pixel's middle when all four agree; never across a
+// jump in the picture, `resolve_at`) and the share of the samples that show
+// it as the coverage.
 @fragment
 fn fs_resolve(@builtin(position) pos: vec4<f32>) -> Baked {
     return resolve_at(pos);
@@ -178,9 +182,13 @@ fn resolve_at(pos: vec4<f32>) -> Baked {
     var counts = array<u32, 5>(0u, 0u, 0u, 0u, 0u);
     var feeds = array<u32, 4>(0u, 0u, 0u, 0u);
     var places = array<vec2<f32>, 4>(vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0));
+    var seams = false;
     for (var k = 0; k < 4; k++) {
         let s = local * 2 + vec2<i32>(k & 1, k >> 1u);
-        let fd = min(unpack_feed(textureLoad(big_how, s, 0)), 4u);
+        let h = textureLoad(big_how, s, 0);
+        let fd = min(unpack_feed(h), 4u);
+        // (A model's layout, `bake_at`: it may jump between samples.)
+        seams = seams || (fd > 0u && h.b < 0.75);
         feeds[k] = fd;
         places[k] = unpack_place(textureLoad(big_place, s, 0));
         counts[fd] = counts[fd] + 1u;
@@ -194,17 +202,57 @@ fn resolve_at(pos: vec4<f32>) -> Baked {
     if best == 0u {
         return nothing();
     }
+    // Their places averaged, but on a model's own layout never across a
+    // jump (a UV seam, between its islands, or where its layout wraps):
+    // that would land the pixel mid-picture, a thin line of the wrong part.
+    // A jump is a place more than `within` from the others (eight times the
+    // nearest two apart, at least 0.05 of the picture); the side most
+    // samples are on is kept. Any other screen averages all four, as 0.28.
+    var near = 1e9;
+    for (var j = 0; j < 4; j++) {
+        for (var k = j + 1; k < 4; k++) {
+            if feeds[j] == best && feeds[k] == best {
+                near = min(near, apart(places[j], places[k]));
+            }
+        }
+    }
+    let within = select(1e9, max(0.05, 8.0 * near), seams);
+    var pick = -1;
+    var most = 0u;
+    for (var j = 0; j < 4; j++) {
+        if feeds[j] != best {
+            continue;
+        }
+        var c = 0u;
+        for (var k = 0; k < 4; k++) {
+            if feeds[k] == best && apart(places[j], places[k]) <= within {
+                c = c + 1u;
+            }
+        }
+        if c > most {
+            most = c;
+            pick = j;
+        }
+    }
     var sum = vec2<f32>(0.0);
+    var kept = 0.0;
     for (var k = 0; k < 4; k++) {
-        if feeds[k] == best {
+        if feeds[k] == best && apart(places[pick], places[k]) <= within {
             sum = sum + places[k];
+            kept = kept + 1.0;
         }
     }
     let n = f32(counts[best]);
     var o: Baked;
-    o.place = pack_place(sum / n);
+    o.place = pack_place(sum / max(kept, 1.0));
     o.how = vec4<f32>(1.0, f32(best) / 255.0, n / 4.0, 1.0);
     return o;
+}
+
+// How far apart two places are (the larger of across and down).
+fn apart(a: vec2<f32>, b: vec2<f32>) -> f32 {
+    let d = abs(a - b);
+    return max(d.x, d.y);
 }
 
 @group(0) @binding(4) var big_depth: texture_2d<f32>;
