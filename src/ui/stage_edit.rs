@@ -1276,10 +1276,12 @@ fn surfaces_section(ui: &mut Ui, show: &mut Show, st: &mut UiState, actions: &mu
             .iter()
             .filter_map(|s| {
                 let k = crate::stage3d::ModelKey::of(&s.shape)?;
-                let words = match st.stage.model_status.get(&k) {
+                let status = st.stage.model_status.get(&k);
+                let mut words = match status {
                     Some(status) => status.words(),
                     None => crate::stage3d::model::ModelStatus::Loading.words(),
                 };
+                words.extend(size_words(&s.shape, status, model_sizes_held(st)));
                 Some((s.id, words))
             })
             .collect();
@@ -1624,11 +1626,50 @@ fn shape_rows(ui: &mut Ui, id: SurfaceId, shape: &mut SurfaceShape, unit: Length
     }
 }
 
+/// Why a model screen's changed size can't be written into the show here
+/// (None: it is, `model::bring_sizes_up_to_date` in `ui::draw`).
+pub(super) fn model_sizes_held(st: &UiState) -> Option<crate::stage3d::model::SizeHeld> {
+    use crate::stage3d::model::SizeHeld;
+    if st.show_mode {
+        Some(SizeHeld::ShowMode)
+    } else if super::network::locked(st) {
+        Some(SizeHeld::Follower)
+    } else if st.test_locked {
+        Some(SizeHeld::Test)
+    } else {
+        None
+    }
+}
+
+/// The words for a model screen whose file has changed size, where that
+/// can't be written into the show (`held`).
+fn size_words(
+    shape: &SurfaceShape,
+    status: Option<&crate::stage3d::model::ModelStatus>,
+    held: Option<crate::stage3d::model::SizeHeld>,
+) -> Option<String> {
+    use crate::stage3d::model::{ModelStatus, size_changed, size_changed_words};
+    let (Some(ModelStatus::Read(checks)), Some(held)) = (status, held) else {
+        return None;
+    };
+    let (now, triangles) = size_changed(shape, checks)?;
+    Some(size_changed_words(now, triangles, held))
+}
+
 /// A model screen's words (`model::ModelStatus::words`) on its row.
 fn model_status_rows(ui: &mut Ui, screen: &str, words: &[String]) {
     for (i, w) in words.iter().enumerate() {
         ui.label(if i == 0 { "Its model" } else { "" });
-        let r = ui.label(RichText::new(w).color(egui::Color32::from_rgb(230, 180, 80)));
+        // (Wrapped as wide as the row's menus: some are a few sentences.)
+        let r = ui
+            .vertical(|ui| {
+                ui.set_max_width(260.0);
+                ui.add(
+                    egui::Label::new(RichText::new(w).color(egui::Color32::from_rgb(230, 180, 80)))
+                        .wrap(),
+                )
+            })
+            .inner;
         note(ui, &format!("3D stage ▸ {screen} ▸ model ▸ {i}"), &r);
         ui.end_row();
     }

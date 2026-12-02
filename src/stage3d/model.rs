@@ -165,6 +165,11 @@ pub struct ModelChecks {
     pub uvs: UvLayout,
     /// What the file's reading said (parts it can't read).
     pub warnings: Vec<String>,
+    /// Its box in its own frame and its triangles as read, as import writes
+    /// them into the shape (`SurfaceShape::Model::bounds`, `triangles`):
+    /// when the stored ones differ, the file changed since (`size_changed`).
+    /// None when it has no box that can be used.
+    pub size: Option<([[f32; 3]; 2], u32)>,
 }
 
 impl ModelChecks {
@@ -258,6 +263,11 @@ pub fn loaded_model(
             None => UvLayout::NotChecked,
         }
     };
+    let size = info
+        .bounds
+        .map(|b| screen_bounds(&b, key.units, key.up))
+        .filter(|b| sane_bounds(b).is_some())
+        .map(|b| (b, u32::try_from(info.triangles).unwrap_or(u32::MAX)));
     let transform = file_to_screen(key.units, key.up);
     let mut h = Fnv::new();
     let pieces: Vec<Piece> = load::split_mesh(mesh, load::MAX_PART_VERTICES)
@@ -282,8 +292,86 @@ pub fn loaded_model(
             left_out,
             uvs,
             warnings: file.warnings.clone(),
+            size,
         },
     ))
+}
+
+/// The box and triangles to write into model shape `shape` for its file as
+/// read (`checks.size`), when the stored ones are not those: the file was
+/// exported again larger or moved, or they are missing or can't be used.
+/// None when they agree (to a tenth of a millimetre a metre), or for any
+/// other shape. The stored ones are what every computer works out kinds and
+/// maps from (plan decision 2): the primary writes these into the show,
+/// and the followers get them with it.
+pub fn size_changed(shape: &SurfaceShape, checks: &ModelChecks) -> Option<([[f32; 3]; 2], u32)> {
+    let SurfaceShape::Model {
+        bounds, triangles, ..
+    } = shape
+    else {
+        return None;
+    };
+    let (now, tris) = checks.size?;
+    sane_bounds(&now)?;
+    let near = |a: f32, b: f32| (a - b).abs() <= 1e-4 * a.abs().max(b.abs()).max(1.0);
+    let same = sane_bounds(bounds).is_some()
+        && (0..2).all(|i| (0..3).all(|k| near(bounds[i][k], now[i][k])))
+        && *triangles == tris;
+    (!same).then_some((now, tris))
+}
+
+/// Bring every model screen of `stage` whose file has changed size
+/// (`size_changed`, by what `status` says was read) up to date. True when
+/// one was. Only where the show may be edited: the primary, in edit mode,
+/// with no test running.
+pub fn bring_sizes_up_to_date(
+    stage: &mut super::Stage3d,
+    status: &std::collections::BTreeMap<ModelKey, ModelStatus>,
+) -> bool {
+    let mut changed = false;
+    for s in &mut stage.surfaces {
+        let Some(ModelStatus::Read(checks)) = ModelKey::of(&s.shape).and_then(|k| status.get(&k))
+        else {
+            continue;
+        };
+        if let Some((now, tris)) = size_changed(&s.shape, checks)
+            && let SurfaceShape::Model {
+                bounds, triangles, ..
+            } = &mut s.shape
+        {
+            *bounds = now;
+            *triangles = tris;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Why a model screen's changed size can't be written into the show here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SizeHeld {
+    ShowMode,
+    Test,
+    /// A follower of a show network: the primary writes it.
+    Follower,
+}
+
+/// The words on a model screen's row when its file's size has changed and
+/// the show can't be brought up to date here (`held`).
+pub fn size_changed_words(now: [[f32; 3]; 2], triangles: u32, held: SizeHeld) -> String {
+    let [w, h, d] = [0, 1, 2].map(|k| now[1][k] - now[0][k]);
+    let when = match held {
+        SizeHeld::ShowMode => "Switch to edit mode to bring it up to date.",
+        SizeHeld::Test => "It is brought up to date once the test stops.",
+        SizeHeld::Follower => "The primary brings it up to date.",
+    };
+    format!(
+        "Its file has changed since the screen was made: it is now {w:.2} × {h:.2} × {d:.2} m, \
+         {} triangles. Until the show is brought up to date, which projectors reach it, whether \
+         it is a projection screen or an LED one, and what the mapped projectors put on it are \
+         worked out from its old size. {when}",
+        group_digits(triangles as usize)
+    )
 }
 
 /// `uv_check` within `UV_CHECK_CELLS`: true only when it found an overlap.

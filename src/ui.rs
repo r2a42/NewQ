@@ -1273,6 +1273,18 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
     leave::window(ui.ctx(), engine, st);
     // A computer following a primary is locked: the show is run from there.
     let locked = network::locked(st);
+    // A model screen whose file has changed size: written into the show
+    // where it may be edited (said on its row where it can't). Not a step
+    // of its own in the undo history: undoing past it would only write it
+    // again, and lose what could be redone.
+    if stage_edit::model_sizes_held(st).is_none()
+        && crate::stage3d::model::bring_sizes_up_to_date(&mut show.stage3d, &st.stage.model_status)
+    {
+        if let Ok(json) = serde_json::to_string(show) {
+            st.history.absorb(json);
+        }
+        st.json_stale = true;
+    }
     if !locked {
         keyboard(ui.ctx(), show, st, &mut actions);
         leave::keys_behind(st, &mut actions);

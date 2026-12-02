@@ -551,6 +551,7 @@ fn the_picture_layout_check_stops_when_decided_and_never_runs_on() {
         left_out: 0,
         uvs: UvLayout::NotChecked,
         warnings: Vec::new(),
+        size: None,
     };
     assert_eq!(checks.words(), [NOT_CHECKED_WORDS]);
 }
@@ -631,5 +632,97 @@ fn a_model_screens_pieces_are_shared_not_copied() {
             );
         }
     }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A model screen's stored box and triangles are what import wrote: when its
+/// file is read and they are the same (a whole file, and a venue object),
+/// nothing is to be written; when the file was exported again larger, or
+/// the stored ones are missing or can't be used, the file's as read are.
+/// Written once (`bring_sizes_up_to_date`), they agree.
+#[test]
+fn a_model_files_changed_size_is_found_and_an_unchanged_one_is_not() {
+    let d = temp_dir("size");
+    let path = d.join("panel.obj");
+    std::fs::write(&path, OBJ).unwrap();
+    let read = |object: Option<&str>, shape: &SurfaceShape| {
+        let file = read_model_file(&path, &here).unwrap();
+        let k = ModelKey::of(shape).unwrap();
+        let name = object.unwrap_or("all");
+        loaded_model(&file, &k, name).unwrap().1
+    };
+    // A whole file, made a screen.
+    let file = read_model_file(&path, &here).unwrap();
+    let whole = crate::ui::stage_edit::model_shape(
+        path.clone(),
+        None,
+        &file.object(None).unwrap(),
+        LengthUnit::Centimetres,
+        UpAxis::Z,
+    )
+    .unwrap();
+    assert_eq!(size_changed(&whole, &read(None, &whole)), None, "unchanged");
+    // A venue object, made a screen from the venue as read.
+    let mut venue = Venue::new(path.clone());
+    venue.units = LengthUnit::Centimetres;
+    venue.up = UpAxis::Z;
+    let loaded = load::load_venue(&path, &venue).unwrap();
+    let mut show = Show::default();
+    show.stage3d.venue = Some(venue);
+    let (object, _) = crate::ui::stage_edit::venue_object_screen(&show, &loaded, "Panel").unwrap();
+    let checks = read(Some("Panel"), &object);
+    assert_eq!(size_changed(&object, &checks), None, "unchanged");
+    // Exported again twice as big, with one more triangle.
+    std::fs::write(
+        &path,
+        "v -200 0 0\nv 200 0 0\nv 200 0 200\nv -200 0 200\nv 0 0 300\n\
+         vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n\
+         o Panel\nf 1/1 2/2 3/3\nf 1/1 3/3 4/4\nf 3 4 5\n",
+    )
+    .unwrap();
+    let checks = read(Some("Panel"), &object);
+    let (now, tris) = size_changed(&object, &checks).expect("changed");
+    assert!(
+        close3(now[0], [-2.0, 0.0, 0.0]) && close3(now[1], [2.0, 3.0, 0.0]),
+        "{now:?}"
+    );
+    assert_eq!(tris, 3);
+    // Written into the show: then the same.
+    let id = show.add_surface(Some(object.clone()));
+    let mut status = std::collections::BTreeMap::new();
+    status.insert(
+        ModelKey::of(&object).unwrap(),
+        ModelStatus::Read(checks.clone()),
+    );
+    assert!(bring_sizes_up_to_date(&mut show.stage3d, &status));
+    let written = show.stage3d.surface(id).unwrap().shape.clone();
+    let SurfaceShape::Model {
+        bounds, triangles, ..
+    } = &written
+    else {
+        panic!("a model");
+    };
+    assert_eq!((*bounds, *triangles), (now, 3));
+    assert_eq!(size_changed(&written, &checks), None);
+    assert!(!bring_sizes_up_to_date(&mut show.stage3d, &status), "once");
+    // Missing (an older import) or unusable stored bounds: written.
+    for bad in [
+        [[0.0; 3]; 2],
+        [[1.0, 0.0, 0.0], [-1.0, 1.0, 0.0]],
+        [[0.0; 3], [1e9; 3]],
+    ] {
+        let mut shape = written.clone();
+        if let SurfaceShape::Model { bounds, .. } = &mut shape {
+            *bounds = bad;
+        }
+        assert_eq!(size_changed(&shape, &checks), Some((now, 3)), "{bad:?}");
+    }
+    // Another shape, or nothing read with a box: nothing.
+    assert_eq!(size_changed(&SurfaceShape::default(), &checks), None);
+    let no_box = ModelChecks {
+        size: None,
+        ..checks
+    };
+    assert_eq!(size_changed(&whole, &no_box), None);
     let _ = std::fs::remove_dir_all(&d);
 }

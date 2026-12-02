@@ -20,6 +20,11 @@ release page, and a release is refused if it has none.
   a saved viewpoint in. It looks right from that one seat only, and the row says so. Mapped
   projectors, moving screens, the 3D views and the light all follow it. NewQ 0.28 shows such a
   canvas each screen its part, and drops the layout if it saves the show.
+- A screen made of a model keeps up with its file: when the file is exported again at another
+  size, NewQ writes the new size into the show by itself, so mapped projectors and which screens
+  count as projection screens follow it (on a show network, the primary does, and the other
+  computers get it with the show). In Show mode, in Test Mode or on a computer following a primary,
+  the screen's row says what has changed instead, until the show can be edited.
 - A mapped projector's row says when the moving screens have more pieces than it can draw live
   (256), and how many are left out.
 - Test Mode's full check also makes a screen of a model file (written as .glb and read back) and
