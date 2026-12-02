@@ -10,7 +10,9 @@ release page, and a release is refused if it has none.
   screen of an object of the venue model (from a list, or by clicking it in the 3D view; it is then
   no longer drawn as part of the venue) or of a whole glTF or OBJ file. The picture goes on through
   the model's own picture layout; its row says when there is none or it overlaps itself. On the show
-  network the file travels with the venue's. Tried only in simulation.
+  network the file travels with the venue's. The *Media manager* lists the model files with the
+  venue's: found again, relinked (a screen made of a venue object follows the venue) and copied with
+  the media. Tried only in simulation.
 - **A canvas laid out from a seat** (tried only in simulation). A canvas's row on *Settings ▸
   Displays* has *Laid out*: *Seen from a seat* throws its picture from one point onto every screen
   that shows it, so from that seat it is one unbroken picture across screens at different depths

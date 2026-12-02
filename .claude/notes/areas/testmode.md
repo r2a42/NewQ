@@ -82,7 +82,7 @@ in its "after the real tests" blocks. The cross-target clippy note ends the `src
   (`ask` returns paused; `previews::drawn_level` and `update_outputs` treat it as previews off),
   so the hold ends however the test does. The window's view is `gui::stage_running` calling
   `ui::stage_view::draw` with `StageRun::show` (a copy of the live test show: the window gets no
-  show) as `stage::VIEW`. Decision 9: `plan::leave_venue_out` in `network::build`, `session::build`
+  show) as `stage::VIEW`. Decision 9: `plan::leave_venue_out` (the venue model file, and the screens made of a model file: theirs travel too) in `network::build`, `session::build`
   across and after `full::plan_for`, unless the run has the 3D part (`Prep::keep_venue`). With no monitor ticked `unshow_stage` clears
   every display's source. The fifth leg, `Leg::Mapped` (mapping round 2; tried only in
   simulation): `testmode/mapped.rs` `setup` (from `stage_setup`, after the stage display) adds

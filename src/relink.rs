@@ -11,6 +11,14 @@
 //! pictures, an OBJ's materials and textures) are listed as missing but can't
 //! be pointed elsewhere: the model names them, so they belong beside it, and
 //! copying the media together takes them along in their own folders.
+//!
+//! The 3D stage's screens made of a model file (`SurfaceShape::Model`) are
+//! the show's files in the same way, each file once however many screens
+//! use it: found, relinked and copied as the venue's model is, with the
+//! files each reads beside it. A screen made of one of the venue's own
+//! objects names the venue's file: it is listed with the venue, and follows
+//! the venue when the venue is relinked (else its object would come back in
+//! the venue, and the screen would read a file that is gone).
 
 use crate::show::{CueId, Show};
 use parking_lot::Mutex;
@@ -112,9 +120,9 @@ pub fn venue_missing_among(show: &Show, side: &VenueSide, gone: &HashSet<PathBuf
         .collect()
 }
 
-/// Every file that can be found again and isn't there: the cues' and the
-/// venue model (not the files beside it: they can't be pointed elsewhere).
-/// Each once.
+/// Every file that can be found again and isn't there: the cues', the
+/// venue model and the model screens' models (not the files beside them:
+/// they can't be pointed elsewhere). Each once.
 pub fn missing_files(show: &Show) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = missing(show).into_iter().map(|m| m.1).collect();
     if let Some(model) = venue_model(show)
@@ -122,33 +130,213 @@ pub fn missing_files(show: &Show) -> Vec<PathBuf> {
     {
         v.push(model.to_path_buf());
     }
+    v.extend(
+        screen_model_paths(show)
+            .into_iter()
+            .filter(|m| !m.is_file()),
+    );
     v.sort();
     v.dedup();
     v
 }
 
-/// Point the venue at its model's new place, if it moved. Whether it did.
+/// Point the venue at its model's new place, if it moved, and with it the
+/// screens made of the venue's own objects (they name its file). Whether
+/// it moved.
 pub fn apply_venue(show: &mut Show, moved: &HashMap<PathBuf, PathBuf>) -> bool {
-    match &mut show.stage3d.venue {
+    let stage = &mut show.stage3d;
+    let (old, new) = match &mut stage.venue {
         Some(v) if v.sample.is_none() => match moved.get(&v.path) {
-            Some(new) => {
-                v.path = new.clone();
-                true
-            }
-            None => false,
+            Some(new) => (std::mem::replace(&mut v.path, new.clone()), new.clone()),
+            None => return false,
         },
-        _ => false,
+        _ => return false,
+    };
+    for p in stage.model_paths_mut() {
+        if *p == old {
+            *p = new.clone();
+        }
+    }
+    true
+}
+
+/// A model file screens are made of (not the venue's), with the files it
+/// reads beside it, and the screens made of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScreenModel {
+    /// The model file, then the files it reads beside it (as last listed).
+    pub files: Vec<PathBuf>,
+    /// The screens made of it, by name, in the show's order.
+    pub screens: Vec<String>,
+}
+
+/// The model files the 3D stage's screens are made of, each once (not the
+/// venue's: a screen made of one of its objects is listed with it), in
+/// the screens' order.
+pub fn screen_model_paths(show: &Show) -> Vec<PathBuf> {
+    let venue = venue_model(show);
+    let mut out: Vec<PathBuf> = Vec::new();
+    for s in &show.stage3d.surfaces {
+        if let crate::stage3d::SurfaceShape::Model { path, .. } = &s.shape
+            && !path.as_os_str().is_empty()
+            && Some(path.as_path()) != venue
+            && !out.contains(path)
+        {
+            out.push(path.clone());
+        }
+    }
+    out
+}
+
+/// The files each model screen's model reads beside it, as last listed (on
+/// a thread: listing reads the model), one `VenueSide` per model file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ScreenSides(Vec<VenueSide>);
+
+impl ScreenSides {
+    /// For the models at `models`: each as it was while it stands as it did
+    /// (`old`), else listed again (reads the models: never on the main
+    /// thread).
+    pub fn for_models(old: ScreenSides, models: &[PathBuf]) -> ScreenSides {
+        let mut old = old.0;
+        ScreenSides(
+            models
+                .iter()
+                .map(|m| {
+                    let was = old
+                        .iter()
+                        .position(|s| s.model == *m)
+                        .map(|i| old.swap_remove(i))
+                        .unwrap_or_default();
+                    VenueSide::for_model(was, m)
+                })
+                .collect(),
+        )
+    }
+
+    fn of(&self, model: &Path) -> Option<&VenueSide> {
+        self.0.iter().find(|s| s.model == model)
+    }
+
+    /// Every file the models read beside them, as listed.
+    pub fn files(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.0.iter().flat_map(|s| s.files.iter().cloned())
+    }
+}
+
+/// The model screens' files (`screen_model_paths`), each with what it reads
+/// beside it (if `sides` was listed for it) and the screens made of it.
+pub fn screen_models(show: &Show, sides: &ScreenSides) -> Vec<ScreenModel> {
+    screen_model_paths(show)
+        .into_iter()
+        .map(|model| {
+            let screens = show
+                .stage3d
+                .surfaces
+                .iter()
+                .filter(|s| {
+                    matches!(&s.shape, crate::stage3d::SurfaceShape::Model { path, .. } if *path == model)
+                })
+                .map(|s| s.name.clone())
+                .collect();
+            let mut files = vec![model.clone()];
+            if let Some(side) = sides.of(&model) {
+                files.extend(side.files.iter().filter(|f| **f != model).cloned());
+            }
+            ScreenModel { files, screens }
+        })
+        .collect()
+}
+
+/// Every file of `screen_models`, each model before what it reads.
+pub fn screen_files(show: &Show, sides: &ScreenSides) -> Vec<PathBuf> {
+    screen_models(show, sides)
+        .into_iter()
+        .flat_map(|m| m.files)
+        .collect()
+}
+
+/// Of `screen_files`, those in `gone` (the control window's check).
+pub fn screen_missing_among(
+    show: &Show,
+    sides: &ScreenSides,
+    gone: &HashSet<PathBuf>,
+) -> Vec<PathBuf> {
+    screen_files(show, sides)
+        .into_iter()
+        .filter(|f| gone.contains(f))
+        .collect()
+}
+
+/// Point every model screen whose file moved at its new place. How many
+/// screens changed.
+pub fn apply_screens(show: &mut Show, moved: &HashMap<PathBuf, PathBuf>) -> usize {
+    let mut n = 0;
+    for p in show.stage3d.model_paths_mut() {
+        if let Some(new) = moved.get(p) {
+            *p = new.clone();
+            n += 1;
+        }
+    }
+    n
+}
+
+/// What a relink changed (`relink`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Linked {
+    pub cues: usize,
+    /// The venue's model (and the screens made of its objects with it).
+    pub venue: bool,
+    /// Screens made of a model file of their own.
+    pub screens: usize,
+}
+
+impl Linked {
+    /// In words (`linked_words`).
+    pub fn words(&self) -> String {
+        linked_words(self.cues, self.venue, self.screens)
+    }
+
+    /// Whether one thing changed ("uses" rather than "use").
+    pub fn one(&self) -> bool {
+        self.cues + usize::from(self.venue) + self.screens == 1
+    }
+}
+
+/// Point everything that used a file in `moved` at its new place: the
+/// cues, the venue (and the screens made of its objects), the screens made
+/// of a model file of their own.
+pub fn relink(show: &mut Show, moved: &HashMap<PathBuf, PathBuf>) -> Linked {
+    let cues = apply(show, moved);
+    let venue = apply_venue(show, moved);
+    let screens = apply_screens(show, moved);
+    Linked {
+        cues,
+        venue,
+        screens,
     }
 }
 
 /// What a relink changed, in words: "2 cues", "the venue model", "1 cue and
-/// the venue model".
-pub fn linked_words(cues: usize, venue: bool) -> String {
-    let cues_words = format!("{cues} cue{}", if cues == 1 { "" } else { "s" });
-    match (cues, venue) {
-        (0, true) => "the venue model".into(),
-        (_, true) => format!("{cues_words} and the venue model"),
-        _ => cues_words,
+/// the venue model", "1 cue, the venue model and 2 screens' models".
+pub fn linked_words(cues: usize, venue: bool, screens: usize) -> String {
+    let mut parts = Vec::new();
+    if cues > 0 || (!venue && screens == 0) {
+        parts.push(format!("{cues} cue{}", if cues == 1 { "" } else { "s" }));
+    }
+    if venue {
+        parts.push("the venue model".to_string());
+    }
+    if screens > 0 {
+        parts.push(if screens == 1 {
+            "1 screen's model".to_string()
+        } else {
+            format!("{screens} screens' models")
+        });
+    }
+    match parts.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => parts.concat(),
     }
 }
 
@@ -648,29 +836,38 @@ pub fn collect(dest: &Path, files: &[PathBuf], progress: &Arc<AtomicUsize>) -> C
     out
 }
 
-/// `collect`, and the venue's model (`venue`: it and the files it reads
-/// beside it) with it: the model is placed as a cue's file is (and is in
-/// `moved`), the files beside it go where the copy of the model will look
-/// for them, in their own folders under it, never renamed.
-pub fn collect_with_venue(
+/// `collect`, and the models (the venue's, the model screens'), each with
+/// the files it reads beside it: a model is placed as a cue's file is (and
+/// is in `moved`), the files beside it go where the copy of the model will
+/// look for them, in their own folders under it, never renamed.
+pub fn collect_with_models(
     dest: &Path,
     files: &[PathBuf],
-    venue: Option<(&Path, &[PathBuf])>,
+    models: &[(PathBuf, Vec<PathBuf>)],
     progress: &Arc<AtomicUsize>,
 ) -> Collected {
     let mut all = files.to_vec();
-    if let Some((model, _)) = venue {
-        all.push(model.to_path_buf());
-    }
+    all.extend(models.iter().map(|(m, _)| m.clone()));
     let mut out = collect(dest, &all, progress);
-    let Some((model, side)) = venue else {
-        return out;
-    };
+    for (model, side) in models {
+        beside_the_copy(&mut out, model, side, progress);
+    }
+    out
+}
+
+/// The files `side` that `model` reads beside it, put where the copy of
+/// the model (as `collect` placed it: `out.moved`) will look for them.
+fn beside_the_copy(
+    out: &mut Collected,
+    model: &Path,
+    side: &[PathBuf],
+    progress: &Arc<AtomicUsize>,
+) {
     // Where the model is now: its copy, or where it was (already in the
     // folder, or missing: then its files can't be placed either).
     let new_model = out.moved.get(model).cloned().unwrap_or(model.to_path_buf());
     let (Some(from), Some(to)) = (model.parent(), new_model.parent()) else {
-        return out;
+        return;
     };
     for f in side {
         let target = f.strip_prefix(from).ok().map(|rel| to.join(rel));
@@ -678,7 +875,7 @@ pub fn collect_with_venue(
             _ if !f.is_file() => out.failed.push((f.clone(), "the file is missing".into())),
             None => out
                 .failed
-                .push((f.clone(), "it isn't in the venue model's folder".into())),
+                .push((f.clone(), "it isn't in its model's folder".into())),
             Some(t) if t == *f || same_file(&t, f) => out.already_there += 1,
             Some(t) if t.exists() => out.failed.push((
                 f.clone(),
@@ -697,7 +894,6 @@ pub fn collect_with_venue(
         }
         progress.fetch_add(1, Ordering::Relaxed);
     }
-    out
 }
 
 #[cfg(test)]
@@ -762,9 +958,15 @@ mod tests {
             d.join("new/venue/room.obj")
         );
         assert!(missing_files(&show).iter().all(|f| f.ends_with("clip.mp4")));
-        assert_eq!(linked_words(0, true), "the venue model");
-        assert_eq!(linked_words(1, true), "1 cue and the venue model");
-        assert_eq!(linked_words(2, false), "2 cues");
+        assert_eq!(linked_words(0, true, 0), "the venue model");
+        assert_eq!(linked_words(1, true, 0), "1 cue and the venue model");
+        assert_eq!(linked_words(2, false, 0), "2 cues");
+        assert_eq!(linked_words(0, false, 0), "0 cues");
+        assert_eq!(linked_words(0, false, 1), "1 screen's model");
+        assert_eq!(
+            linked_words(1, true, 2),
+            "1 cue, the venue model and 2 screens' models"
+        );
         // Saved, its path is kept beside the show's, as a cue's is.
         let saved = d.join("new/show.newq");
         show.save(&saved).unwrap();
@@ -806,7 +1008,12 @@ mod tests {
             .collect();
         let dest = d.join("together");
         let progress = Arc::new(AtomicUsize::new(0));
-        let got = collect_with_venue(&dest, &files, Some((&model, &side.files)), &progress);
+        let got = collect_with_models(
+            &dest,
+            &files,
+            &[(model.clone(), side.files.clone())],
+            &progress,
+        );
         assert!(got.failed.is_empty(), "{:?}", got.failed);
         assert_eq!(got.copied, 5);
         assert_eq!(progress.load(Ordering::Relaxed), 5);
@@ -840,10 +1047,196 @@ mod tests {
             .map(|m| m.file.clone())
             .filter(|f| !f.as_os_str().is_empty())
             .collect();
-        let again = collect_with_venue(&dest, &files, Some((&copied, &side.files)), &progress);
+        let again = collect_with_models(&dest, &files, &[(copied.clone(), side.files)], &progress);
         assert!(again.failed.is_empty(), "{:?}", again.failed);
         assert_eq!(again.copied, 0);
         assert_eq!(again.already_there, 5);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A model screen whose file is `path` (None: the whole file), named.
+    fn model_screen(show: &mut Show, path: &Path, object: Option<&str>, name: &str) {
+        use crate::stage3d::{LengthUnit, SurfaceShape, UpAxis};
+        let id = show.add_surface(Some(SurfaceShape::Model {
+            path: path.to_path_buf(),
+            object: object.map(String::from),
+            units: LengthUnit::Metres,
+            up: UpAxis::Y,
+            bounds: [[0.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+            triangles: 1,
+        }));
+        show.stage3d.surface_mut(id).unwrap().name = name.into();
+    }
+
+    /// `venue_show`'s venue with a screen made of one of its objects, and
+    /// two screens made of a model file of their own (`screens/panel.obj`,
+    /// with its materials and a picture in a folder beside it).
+    fn screens_show(d: &Path) -> (Show, PathBuf, PathBuf) {
+        let (mut show, venue) = venue_show(d);
+        let panel = d.join("screens/panel.obj");
+        touch(
+            &panel,
+            "mtllib panel.mtl\nusemtl p\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+        );
+        touch(
+            &d.join("screens/panel.mtl"),
+            "newmtl p\nmap_Kd maps/p.png\n",
+        );
+        touch(&d.join("screens/maps/p.png"), "the panel's picture");
+        model_screen(&mut show, &venue, Some("Wall"), "Wall");
+        model_screen(&mut show, &panel, None, "Panel L");
+        model_screen(&mut show, &panel, None, "Panel R");
+        (show, venue, panel)
+    }
+
+    /// The model screens' files are the show's files: each model once with
+    /// what it reads beside it (the venue's file, which a screen made of its
+    /// object names, with the venue), missing ones found again by name and
+    /// relinked; the venue relinked takes the screens made of its objects
+    /// with it, so their objects stay out of the venue.
+    #[test]
+    fn model_screens_files_are_listed_found_and_relinked_with_the_venue() {
+        let d = dir("screens");
+        let (mut show, venue, panel) = screens_show(&d.join("old"));
+        assert_eq!(screen_model_paths(&show), vec![panel.clone()]);
+        let sides = ScreenSides::for_models(ScreenSides::default(), &screen_model_paths(&show));
+        // Listed again only when a model changes.
+        assert_eq!(
+            ScreenSides::for_models(sides.clone(), &screen_model_paths(&show)),
+            sides
+        );
+        let models = screen_models(&show, &sides);
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].screens, vec!["Panel L", "Panel R"]);
+        assert_eq!(
+            models[0].files,
+            vec![
+                panel.clone(),
+                d.join("old/screens/panel.mtl"),
+                d.join("old/screens/maps/p.png")
+            ]
+        );
+        assert_eq!(screen_files(&show, &sides), models[0].files);
+        assert_eq!(missing_files(&show), vec![d.join("old/clip.mp4")]);
+        // A missing picture of the model: one of the show's files, but not
+        // one to look for.
+        std::fs::remove_file(d.join("old/screens/maps/p.png")).unwrap();
+        let gone: HashSet<PathBuf> = screen_files(&show, &sides)
+            .into_iter()
+            .filter(|f| !f.is_file())
+            .collect();
+        assert_eq!(
+            screen_missing_among(&show, &sides, &gone),
+            vec![d.join("old/screens/maps/p.png")]
+        );
+        assert_eq!(missing_files(&show).len(), 1);
+        touch(&d.join("old/screens/maps/p.png"), "the panel's picture");
+        // The show moved: the venue and the panel are missing, once each
+        // (sorted), and found again by name.
+        std::fs::rename(d.join("old"), d.join("new")).unwrap();
+        let wanted = missing_files(&show);
+        assert_eq!(
+            wanted,
+            vec![d.join("old/clip.mp4"), panel.clone(), venue.clone()]
+        );
+        let found = search_all(&d.join("new"), &wanted);
+        let linked = relink(&mut show, &found);
+        assert_eq!(
+            linked,
+            Linked {
+                cues: 0,
+                venue: true,
+                screens: 2
+            }
+        );
+        assert_eq!(linked.words(), "the venue model and 2 screens' models");
+        assert!(!linked.one());
+        let paths: Vec<PathBuf> = show.stage3d.model_paths_mut().map(|p| p.clone()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                d.join("new/venue/room.obj"),
+                d.join("new/screens/panel.obj"),
+                d.join("new/screens/panel.obj")
+            ],
+            "the screen made of the venue's object followed the venue"
+        );
+        assert!(
+            show.stage3d.venue_objects_taken().contains("Wall"),
+            "its object stays out of the venue"
+        );
+        assert!(missing_files(&show).iter().all(|f| f.ends_with("clip.mp4")));
+        // The venue alone relinked (Locate… on its row): its object's screen
+        // follows it, the others stay.
+        let moved = HashMap::from([(d.join("new/venue/room.obj"), d.join("x/room.obj"))]);
+        assert!(apply_venue(&mut show, &moved));
+        let paths: Vec<PathBuf> = show.stage3d.model_paths_mut().map(|p| p.clone()).collect();
+        assert_eq!(paths[0], d.join("x/room.obj"));
+        assert_eq!(paths[1], d.join("new/screens/panel.obj"));
+        assert!(show.stage3d.venue_objects_taken().contains("Wall"));
+        // A screen's model relinked by itself.
+        let moved = HashMap::from([(d.join("new/screens/panel.obj"), d.join("y/panel.obj"))]);
+        assert_eq!(relink(&mut show, &moved).words(), "2 screens' models");
+        // With a sample venue, a screen once made of the venue's file is a
+        // model file of its own to find.
+        show.stage3d.venue.as_mut().unwrap().sample =
+            Some(crate::stage3d::samples::SampleVenue::Arena);
+        assert_eq!(
+            screen_model_paths(&show),
+            vec![d.join("x/room.obj"), d.join("y/panel.obj")]
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Copying the media together takes the model screens' files along, each
+    /// with what it reads beside it, and points the screens at the copies.
+    #[test]
+    fn copying_the_media_together_takes_the_model_screens_files_along() {
+        let d = dir("screens_collect");
+        let (mut show, venue, panel) = screens_show(&d.join("src"));
+        touch(&d.join("src/clip.mp4"), "x");
+        let venue_side = VenueSide::for_model(VenueSide::default(), &venue);
+        let sides = ScreenSides::for_models(ScreenSides::default(), &screen_model_paths(&show));
+        let models: Vec<(PathBuf, Vec<PathBuf>)> =
+            std::iter::once((venue.clone(), venue_side.files))
+                .chain(
+                    screen_models(&show, &sides)
+                        .into_iter()
+                        .map(|m| (m.files[0].clone(), m.files[1..].to_vec())),
+                )
+                .collect();
+        let dest = d.join("together");
+        let progress = Arc::new(AtomicUsize::new(0));
+        let got = collect_with_models(&dest, &[d.join("src/clip.mp4")], &models, &progress);
+        assert!(got.failed.is_empty(), "{:?}", got.failed);
+        // The clip, the venue and its two, the panel and its two.
+        assert_eq!(got.copied, 7);
+        assert_eq!(progress.load(Ordering::Relaxed), 7);
+        assert_eq!(got.moved[&panel], dest.join("panel.obj"));
+        assert_eq!(
+            std::fs::read_to_string(dest.join("maps/p.png")).unwrap(),
+            "the panel's picture",
+            "in its own folder, beside the model"
+        );
+        let linked = relink(&mut show, &got.moved);
+        assert_eq!(
+            linked.words(),
+            "1 cue, the venue model and 2 screens' models"
+        );
+        let paths: Vec<PathBuf> = show.stage3d.model_paths_mut().map(|p| p.clone()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                dest.join("room.obj"),
+                dest.join("panel.obj"),
+                dest.join("panel.obj")
+            ]
+        );
+        // The copy reads, with its materials and picture.
+        assert_eq!(
+            crate::stage3d::load::venue_files(&dest.join("panel.obj")),
+            vec![dest.join("panel.mtl"), dest.join("maps/p.png")]
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 

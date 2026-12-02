@@ -97,7 +97,17 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   `linked_words`; the files it reads beside it (`VenueSide`, `load::venue_files` listed again by
   `refresh_missing`'s thread only when the model changes, `UiState::venue_side`) are listed
   (`venue_missing_among`, `UiState::missing_count` for the badges) but can't be relinked;
-  `collect_with_venue` copies them to their places under the model's copy, never renamed.
+  `collect_with_models` copies them to their places under the model's copy, never renamed.
+  0.29: the model screens' files the same way (`screen_model_paths`: each once, not the venue's
+  file, which a venue object's screen names; `ScreenSides` per model, `UiState::screen_sides`,
+  listed by the same thread; `screen_models` (files and the screens' names, for the media window's
+  `screen_model_rows`), `screen_files`, `screen_missing_among`, `apply_screens`,
+  `Action::RelinkScreenModel`/`DialogFor::LocateScreenModel`); `apply_venue` moves the screens made
+  of the venue's objects with it; `relink` (cues, venue, screens: `Linked`, `words`) is what the
+  folder search, *Use all suggestions* and the copy call. Tests: `relink.rs`
+  (`model_screens_files_are_listed_found_and_relinked_with_the_venue`,
+  `copying_the_media_together_takes_the_model_screens_files_along`), `ui.rs`
+  (`a_missing_model_screens_file_is_in_the_media_window_and_found_again`).
 
 ## Part of the `src/remote.rs` entry (a run of other files' notes): autosave copies, cameras, waveforms
 

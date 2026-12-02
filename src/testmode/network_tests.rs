@@ -611,6 +611,40 @@ fn a_test_across_the_network_leaves_the_venue_model_out_and_keeps_a_sample() {
     assert!(media_paths(&show).contains(&model));
 }
 
+/// The screens made of a model file are left out with the venue, for the
+/// same reason: their files would be fetched before the test could start.
+#[test]
+fn a_test_across_the_network_leaves_the_model_screens_out() {
+    use crate::net::store::manifest::media_paths;
+    use crate::stage3d::{LengthUnit, SurfaceShape, UpAxis};
+    let mut show = user_show();
+    let panel = media_dir().join("panel.glb");
+    let model = show.add_surface(Some(SurfaceShape::Model {
+        path: panel.clone(),
+        object: None,
+        units: LengthUnit::Metres,
+        up: UpAxis::Y,
+        bounds: [[0.0; 3], [1.0, 1.0, 0.0]],
+        triangles: 2,
+    }));
+    let flat = show.add_surface(None);
+    assert!(media_paths(&show).contains(&panel));
+    let flash = PathBuf::from("/m/flash.mp4");
+    let b = build(&show, &res(), Some(&flash), &[], &[]);
+    assert!(!media_paths(&b.show).contains(&panel));
+    assert!(b.show.stage3d.surface(model).is_none());
+    assert!(b.show.stage3d.surface(flat).is_some(), "the others stay");
+    assert!(
+        b.notes
+            .iter()
+            .any(|n| n.contains("screens made of a model file are left out")),
+        "{:?}",
+        b.notes
+    );
+    // The user's show keeps them.
+    assert!(show.stage3d.surface(model).is_some());
+}
+
 #[test]
 fn a_lap_is_about_two_minutes_and_the_long_test_about_twenty() {
     let one = script(1);
