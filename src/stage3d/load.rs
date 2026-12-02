@@ -945,10 +945,12 @@ fn read_gltf(
                 .collect()
         }
     };
-    // (Last first on the stack: the file's nodes are met in its order.)
+    // On a stack, as 0.28 read them: the last root first, and of each node
+    // its last child first. A venue past `MAX_TRIANGLES` keeps the same
+    // triangles as it did (`a_venues_parts_come_in_0_28s_order`); objects
+    // by name are listed in the order met, which is this one.
     let mut stack: Vec<(gltf::Node, Mat4, usize)> = roots
         .into_iter()
-        .rev()
         .map(|n| (n, super::scene::IDENTITY, 0))
         .collect();
     let mut skipped_modes = false;
@@ -1055,8 +1057,7 @@ fn read_gltf(
                 );
             }
         }
-        let children: Vec<gltf::Node> = node.children().collect();
-        for child in children.into_iter().rev() {
+        for child in node.children() {
             stack.push((child, m, depth + 1));
         }
     }
