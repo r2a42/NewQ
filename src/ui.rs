@@ -7600,6 +7600,53 @@ fn draw_qr(ui: &mut Ui, text: &str) {
     }
 }
 
+/// The black-level lift's row of the edge blend (`blend.rs`): how bright
+/// the projector's black is, which raises the floor outside the fades to
+/// match the overlap. Off (0) unless set.
+fn black_level_row(ui: &mut Ui, d: &mut OutputConfig) {
+    ui.label("Black level");
+    ui.horizontal(|ui| {
+        let most = crate::show::MOST_BLACK * 100.0;
+        // In percent of the projector's white; kept in range for the slider
+        // whatever the file says (`within`, never a clamp of the file's).
+        let mut pct = if d.blend.black.is_finite() {
+            within(d.blend.black * 100.0, 0.0, most)
+        } else {
+            0.0
+        };
+        let r = ui
+            .add_enabled(
+                !d.blend.is_off(),
+                egui::Slider::new(&mut pct, 0.0..=most)
+                    .fixed_decimals(2)
+                    .suffix(" %"),
+            )
+            .on_hover_text(
+                "In a dark scene the overlap is brighter than the rest: two projectors' black \
+                 adds up. Set how bright this projector's black is (a share of its white) and \
+                 the rest of its picture is lifted to match. Raise it until the band \
+                 disappears on a black picture. Off at 0.",
+            )
+            .on_disabled_hover_text("Set the width of an edge's fade first: the lift matches it");
+        stage_edit::note(ui, &format!("Displays ▸ {} ▸ Black level", d.name), &r);
+        if r.changed() {
+            d.blend.black = (pct / 100.0).max(0.0);
+        }
+        if d.blend.black > 0.0 {
+            let off = ui.small_button("Off");
+            stage_edit::note(
+                ui,
+                &format!("Displays ▸ {} ▸ Black level ▸ Off", d.name),
+                &off,
+            );
+            if off.clicked() {
+                d.blend.black = 0.0;
+            }
+        }
+    });
+    ui.end_row();
+}
+
 /// How far in from each edge a display fades to black, so projectors that
 /// overlap don't show the overlap.
 fn edge_blend_editor(ui: &mut Ui, d: &mut OutputConfig, size: (u32, u32)) {
@@ -7650,6 +7697,7 @@ fn edge_blend_editor(ui: &mut Ui, d: &mut OutputConfig, size: (u32, u32)) {
                          comes out even. 2.2 suits most.",
                     );
                     ui.end_row();
+                    black_level_row(ui, d);
                 });
             ui.label(
                 RichText::new(
@@ -13241,6 +13289,10 @@ mod fine_tune_tests;
 #[cfg(test)]
 #[path = "ui/follow_timecode_tests.rs"]
 mod follow_timecode_tests;
+
+#[cfg(test)]
+#[path = "ui/projection_tests.rs"]
+mod projection_tests;
 
 #[cfg(test)]
 mod tests {

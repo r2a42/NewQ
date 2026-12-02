@@ -1039,10 +1039,57 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// The black-level lift (`blend.rs`): drawn after the fade, with a blend of
+/// `src + dst * (1 - src)`, so the picture becomes `k + (1 - k) s`. `k` is
+/// the floor outside every faded edge and 0 inside one. Uses the fade's
+/// uniform (`gamma.y` is `k`). Its own module, so the fade's shader is
+/// exactly as it was.
+const LIFT_SHADER: &str = r#"
+struct Blend {
+    edges: vec4<f32>,
+    // (gamma, the lift's floor k, -, -).
+    gamma: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> b: Blend;
+
+struct VOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> VOut {
+    var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+    var o: VOut;
+    o.pos = vec4<f32>(p[i], 0.0, 1.0);
+    o.uv = vec2<f32>((p[i].x + 1.0) * 0.5, (1.0 - p[i].y) * 0.5);
+    return o;
+}
+
+// blend.rs `lift`: inside a faded edge, nothing.
+fn inside(pos: f32, width: f32) -> bool {
+    return width > 0.0 && pos < width;
+}
+
+@fragment
+fn fs(in: VOut) -> @location(0) vec4<f32> {
+    var k = b.gamma.y;
+    if (inside(in.uv.x, b.edges.x) || inside(1.0 - in.uv.x, b.edges.y)
+        || inside(in.uv.y, b.edges.z) || inside(1.0 - in.uv.y, b.edges.w)) {
+        k = 0.0;
+    }
+    return vec4<f32>(k, k, k, 0.0);
+}
+"#;
+
 /// The fade at the edges of a window's picture: a pass drawn last that
-/// multiplies what is there by the fade (see `blend.rs`).
+/// multiplies what is there by the fade (see `blend.rs`), then, with a
+/// black-level lift, the lift.
 pub struct BlendPass {
     pipeline: wgpu::RenderPipeline,
+    /// The lift's pass (drawn only while `lifting`).
+    lift: wgpu::RenderPipeline,
+    lifting: std::sync::atomic::AtomicBool,
     buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
 }
@@ -1123,18 +1170,82 @@ impl BlendPass {
             multiview_mask: None,
             cache: None,
         });
+        // What is there times (1 - k), plus k (colour); alpha as it was.
+        let lift_blend = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::OneMinusSrc,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        };
+        let lift_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("black-level lift"),
+            source: wgpu::ShaderSource::Wgsl(LIFT_SHADER.into()),
+        });
+        let lift = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("black-level lift"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &lift_shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &lift_shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(lift_blend),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         BlendPass {
             pipeline,
+            lift,
+            lifting: std::sync::atomic::AtomicBool::new(false),
             buffer,
             bind_group,
         }
     }
 
-    /// Set the fade to draw.
+    /// Set the fade to draw (and its black-level lift, if it has one: see
+    /// `EdgeBlend::lifts`).
     pub fn set(&self, queue: &wgpu::Queue, blend: &EdgeBlend) {
         let b = blend.clamped();
-        let data = [b.left, b.right, b.top, b.bottom, b.gamma, 0.0, 0.0, 0.0];
+        let lifts = blend.lifts();
+        let k = if lifts {
+            crate::blend::lift_floor(&b)
+        } else {
+            0.0
+        };
+        let data = [b.left, b.right, b.top, b.bottom, b.gamma, k, 0.0, 0.0];
         queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&data));
+        self.lifting
+            .store(lifts, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Record the fade (and the lift, if set) into `pass`.
+    fn record(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.draw(0..3, 0..1);
+        if self.lifting.load(std::sync::atomic::Ordering::Relaxed) {
+            pass.set_pipeline(&self.lift);
+            pass.draw(0..3, 0..1);
+        }
     }
 }
 
@@ -1807,9 +1918,7 @@ impl Gpu {
                 }
             }
             if let Some(b) = blend {
-                pass.set_pipeline(&b.pipeline);
-                pass.set_bind_group(0, &b.bind_group, &[]);
-                pass.draw(0..3, 0..1);
+                b.record(&mut pass);
             }
         }
         encoder.finish()
@@ -2529,6 +2638,7 @@ mod tests {
             top: 0.2,
             bottom: 0.0,
             gamma: 2.2,
+            black: 0.0,
         };
         let out = render_faded(&gpu, &white, SIZE, identity_geometry(SIZE), Some(blend));
         let at = |x: u32, y: u32| out[((y * SIZE + x) * 4) as usize];
@@ -2560,6 +2670,130 @@ mod tests {
         assert_eq!(out[3], 255);
         let plain = render_faded(&gpu, &white, SIZE, identity_geometry(SIZE), None);
         assert!(plain.iter().all(|&b| b == 255));
+    }
+
+    /// A shader goes through naga's HLSL and MSL writers, as wgpu does on
+    /// Windows and the Mac: a first check that those systems take it.
+    fn written_for_direct3d_and_metal(source: &str, what: &str) {
+        let module = naga::front::wgsl::parse_str(source)
+            .unwrap_or_else(|e| panic!("{what} doesn't read: {e}"));
+        let info = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::default(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("{what} isn't valid: {e:?}"));
+        for model in [
+            naga::back::hlsl::ShaderModel::V5_1,
+            naga::back::hlsl::ShaderModel::V6_0,
+        ] {
+            let options = naga::back::hlsl::Options {
+                shader_model: model,
+                ..Default::default()
+            };
+            let mut hlsl = String::new();
+            naga::back::hlsl::Writer::new(&mut hlsl, &options, &Default::default())
+                .write(&module, &info, None)
+                .unwrap_or_else(|e| panic!("{what}, HLSL {model:?}: {e}"));
+        }
+        naga::back::msl::write_string(&module, &info, &Default::default(), &Default::default())
+            .unwrap_or_else(|e| panic!("{what}, MSL: {e}"));
+    }
+
+    #[test]
+    fn the_fade_and_the_lift_shaders_are_written_for_direct3d_and_metal() {
+        written_for_direct3d_and_metal(BLEND_SHADER, "the fade");
+        written_for_direct3d_and_metal(LIFT_SHADER, "the black-level lift");
+        written_for_direct3d_and_metal(SHADER, "the compositor");
+    }
+
+    /// A dark picture (red across, green down, both under a quarter).
+    fn dark_gradient(size: u32) -> Vec<u8> {
+        gradient(size)
+            .chunks(4)
+            .flat_map(|p| [p[0] / 5, p[1] / 5, 7, 255])
+            .collect()
+    }
+
+    #[test]
+    fn the_black_level_lift_raises_the_floor_outside_the_fades_and_off_draws_as_before() {
+        let Some(gpu) = test_gpu() else {
+            eprintln!("no GPU adapter here; skipping the black-level lift test");
+            return;
+        };
+        const SIZE: u32 = 64;
+        let pixels = dark_gradient(SIZE);
+        let blend = EdgeBlend {
+            left: 0.25,
+            right: 0.1,
+            top: 0.2,
+            bottom: 0.0,
+            gamma: 2.2,
+            black: 0.0,
+        };
+        let draw =
+            |b: EdgeBlend| render_faded(&gpu, &pixels, SIZE, identity_geometry(SIZE), Some(b));
+        // Off, every way a show can say it, draws the same bytes: no level,
+        // a level that isn't a number, below none; and a level with no fade
+        // to match draws what no blend draws.
+        let off = draw(blend);
+        for black in [f32::NAN, -0.5, f32::NEG_INFINITY] {
+            assert!(draw(EdgeBlend { black, ..blend }) == off, "black {black}");
+        }
+        let none = render_faded(&gpu, &pixels, SIZE, identity_geometry(SIZE), None);
+        let lift_alone = EdgeBlend {
+            black: 0.05,
+            ..EdgeBlend::default()
+        };
+        assert!(
+            render_faded(
+                &gpu,
+                &pixels,
+                SIZE,
+                identity_geometry(SIZE),
+                Some(lift_alone)
+            ) == none
+        );
+        // The fade alone still draws what the blend maths says (the lift
+        // pass isn't recorded: `lifting` false).
+        let fade = BlendPass::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        fade.set(&gpu.queue, &blend);
+        assert!(!fade.lifting.load(std::sync::atomic::Ordering::Relaxed));
+        // On: inside the fades byte for byte as off; outside, the floor
+        // raised as `blend::drawn` says; alpha left alone.
+        let lifted = EdgeBlend {
+            black: 0.01,
+            ..blend
+        };
+        let on = draw(lifted);
+        let k = crate::blend::lift(&lifted, 0.5, 0.5);
+        assert!(k > 0.1, "a 1% black lifts the floor to {k}");
+        let mut raised = 0;
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let (u, v) = (
+                    (x as f32 + 0.5) / SIZE as f32,
+                    (y as f32 + 0.5) / SIZE as f32,
+                );
+                let i = ((y * SIZE + x) * 4) as usize;
+                assert_eq!(on[i + 3], 255, "alpha at ({x},{y})");
+                if crate::blend::lift(&lifted, u, v) == 0.0 {
+                    assert_eq!(on[i..i + 4], off[i..i + 4], "in a fade at ({x},{y})");
+                    continue;
+                }
+                raised += 1;
+                for c in 0..3 {
+                    let s = f32::from(pixels[i + c]) / 255.0;
+                    let want = crate::blend::drawn(&lifted, u, v, s) * 255.0;
+                    let got = f32::from(on[i + c]);
+                    assert!(
+                        (got - want).abs() <= 2.0,
+                        "({x},{y}) channel {c}: {got}, not {want}"
+                    );
+                }
+            }
+        }
+        assert!(raised > 1000, "the lift is drawn ({raised} pixels)");
     }
 
     #[test]
