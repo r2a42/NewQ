@@ -265,10 +265,15 @@ pub fn add_model_screen(
 }
 
 /// The model files read for new screens since last looked: each a
-/// `StageEdit` to make (the screen, or why not).
+/// `StageEdit` to make (the screen, or why not). One asked for while
+/// another show was open (another opened, a test's show put in or taken
+/// out since: `show_epoch`) is dropped, read or not: it would add a screen
+/// to the wrong show.
 pub(super) fn take_imports(st: &mut UiState) -> Vec<Action> {
     let mut out = Vec::new();
-    st.stage.imports.retain(|rx| match rx.try_recv() {
+    let epoch = st.show_epoch;
+    st.stage.imports.retain(|(asked_in, _)| *asked_in == epoch);
+    st.stage.imports.retain(|(_, rx)| match rx.try_recv() {
         Ok(Ok((shape, name))) => {
             out.push(Action::Stage(StageEdit::ModelScreen {
                 shape,
@@ -430,7 +435,7 @@ pub fn apply(e: StageEdit, show: &mut Show, engine: &mut crate::engine::Engine, 
                     let _ = tx.send(import_model_file(&path));
                 });
             match spawned {
-                Ok(_) => st.stage.imports.push(rx),
+                Ok(_) => st.stage.imports.push((st.show_epoch, rx)),
                 Err(e) => engine.problem(format!("The model wasn't read: {e}")),
             }
         }
@@ -1220,7 +1225,7 @@ fn surfaces_section(ui: &mut Ui, show: &mut Show, st: &mut UiState, actions: &mu
                 }
             });
         }
-        if !st.stage.imports.is_empty() {
+        if st.stage.imports.iter().any(|(e, _)| *e == st.show_epoch) {
             hint(ui, "Reading the model for the new screen…");
         }
         let all: u64 = show
