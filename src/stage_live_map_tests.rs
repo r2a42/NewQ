@@ -8,13 +8,13 @@ use crate::stage3d::lensmap::tests::flat_show;
 /// Long enough for anything to happen.
 const LONG: Duration = Duration::from_secs(20);
 
-type Ask = (ProjectorId, (u32, u32), MapUse);
+pub(super) type Ask = (ProjectorId, (u32, u32), MapUse);
 
 /// One pass of the app's as far as the lens maps go: `begin`, the asks,
 /// `send` with nothing else to draw but something playing (`fresh`, every
 /// display's pictures given): nothing a cue changes may bake; what each ask
 /// was given.
-fn map_pass(
+pub(super) fn map_pass(
     live: &mut StageLive,
     gpu: &Gpu,
     show: &Show,
@@ -45,7 +45,7 @@ fn map_pass(
 
 /// Passes until `done` says yes to what the asks were given (at most
 /// `LONG`); the last answers.
-fn passes_until(
+pub(super) fn passes_until(
     live: &mut StageLive,
     gpu: &Gpu,
     show: &Show,
@@ -63,13 +63,13 @@ fn passes_until(
     }
 }
 
-fn all_there(maps: &[Option<Arc<LensMap>>]) -> bool {
+pub(super) fn all_there(maps: &[Option<Arc<LensMap>>]) -> bool {
     maps.iter().all(Option::is_some)
 }
 
 /// Passes until nothing is in hand: every map asked for is up to date and
 /// the thread has drawn all it was given (or the time is up).
-fn passes_still(
+pub(super) fn passes_still(
     live: &mut StageLive,
     gpu: &Gpu,
     show: &Show,
@@ -86,7 +86,7 @@ fn passes_still(
     }
 }
 
-fn map_gpu() -> Option<Gpu> {
+pub(super) fn map_gpu() -> Option<Gpu> {
     let gpu = Gpu::headless();
     if gpu.is_none() {
         assert!(std::env::var_os("NEWQ_REQUIRE_GPU").is_none(), "no GPU");

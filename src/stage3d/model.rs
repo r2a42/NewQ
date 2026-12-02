@@ -454,4 +454,4 @@ mod tests;
 
 #[cfg(test)]
 #[path = "model_bake_tests.rs"]
-mod bake_tests;
+pub(crate) mod bake_tests;

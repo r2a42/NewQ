@@ -69,7 +69,7 @@ fn read(gpu: &Gpu, tex: &wgpu::Texture) -> Vec<[u8; 4]> {
     out
 }
 
-fn read_map(gpu: &Gpu, map: &LensMap) -> CpuMap {
+pub(crate) fn read_map(gpu: &Gpu, map: &LensMap) -> CpuMap {
     CpuMap {
         size: map.size,
         place: read(gpu, &map.place),
@@ -83,7 +83,7 @@ fn read_map(gpu: &Gpu, map: &LensMap) -> CpuMap {
 /// Interior pixels (all eight neighbours seeing the same feed) agree on
 /// the feed and, where one is seen, on the place within a share of a pixel.
 /// (pixels compared, of them showing a feed).
-fn agree(g: &CpuMap, c: &CpuMap) -> (usize, usize) {
+pub(crate) fn agree(g: &CpuMap, c: &CpuMap) -> (usize, usize) {
     assert_eq!(g.feeds, c.feeds);
     let (w, h) = c.size;
     let feed = |m: &CpuMap, x: u32, y: u32| unpack_how(m.how[(y * w + x) as usize]).feed;

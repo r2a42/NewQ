@@ -46,7 +46,7 @@ fn still(show: &Show, extra: &[Part]) -> Scene {
 
 /// `show` with every screen in `places` standing still there (no cue moves
 /// it): what the bake would make of it.
-fn standing(show: &Show, places: &[(SurfaceId, Placement)]) -> Show {
+pub(crate) fn standing(show: &Show, places: &[(SurfaceId, Placement)]) -> Show {
     let mut s = show.clone();
     s.cues.retain(|c| !matches!(c.kind, CueKind::Screen(_)));
     for (id, at) in places {
@@ -74,7 +74,7 @@ fn depth_of(scene: &Scene, p: &crate::stage3d::projector::Projector) -> Vec<[u8;
 }
 
 /// A canvas showing `px` (a `W`×`H` picture) as display `output`.
-fn canvas(gpu: &Gpu, output: OutputId, px: &[u8]) -> FeedFrame {
+pub(crate) fn canvas(gpu: &Gpu, output: OutputId, px: &[u8]) -> FeedFrame {
     let mut f = super::gpu_tests::feed(0, &layer(gpu, px));
     f.output = output;
     f
@@ -82,7 +82,12 @@ fn canvas(gpu: &Gpu, output: OutputId, px: &[u8]) -> FeedFrame {
 
 /// Draw `frame` by `drawer` as `owner`, then show its target as a window
 /// (or a stream) of `W`×`H` does, and read that back.
-fn drawn(gpu: &Gpu, drawer: &mut Option<Drawer>, owner: MapOwner, frame: &MappedFrame) -> Vec<u8> {
+pub(crate) fn drawn(
+    gpu: &Gpu,
+    drawer: &mut Option<Drawer>,
+    owner: MapOwner,
+    frame: &MappedFrame,
+) -> Vec<u8> {
     let (tex, view) = window_target(gpu);
     let pipeline = gpu.compositor.pipeline(&gpu.device, FORMAT);
     let mut cmds = draw_mapped(drawer, gpu, owner, std::slice::from_ref(frame));
@@ -117,17 +122,17 @@ fn frame_of(
 
 /// What was compared: pixels where the baked picture shows a canvas, and
 /// how many of those were compared.
-struct Agreed {
-    fed: usize,
-    compared: usize,
+pub(crate) struct Agreed {
+    pub(crate) fed: usize,
+    pub(crate) compared: usize,
     /// Pixels the live side's map (of what stands still) shows a canvas at.
-    live_fed: usize,
+    pub(crate) live_fed: usize,
 }
 
 /// The pixels of `got` and `want` agree, within `within` of a step, where
 /// `map` (the baked reference) is the same feed all round and its places
 /// run on smoothly (away from a screen's edge and a facet's seam).
-fn agree(map: &CpuMap, want: &[u8], got: &[u8], within: i16, what: &str) -> Agreed {
+pub(crate) fn agree(map: &CpuMap, want: &[u8], got: &[u8], within: i16, what: &str) -> Agreed {
     let feed = |x: u32, y: u32| unpack_how(map.how[(y * W + x) as usize]).feed;
     let place = |x: u32, y: u32| unpack_place(map.place[(y * W + x) as usize]);
     let mut a = Agreed {
