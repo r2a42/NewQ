@@ -532,8 +532,11 @@ is a piece of a longer entry that covered several areas.
   `corners(shape, models)` and `outline(stage, models, ..)` (the boundary joined through a map, not
   a search). `glb::write` writes UVs when a part has any. Tests: `load_tests.rs` (objects in a glb,
   names by rule, OBJ), `model_tests.rs`, `model_bake_tests.rs` (lavapipe: a mapped projector's
-  bake on a model screen against `lensmap::reference_with`; the wrapped-UV case is ignored until
-  `bake.wgsl` wraps), `stage_live_model_tests.rs` (late, changed on disk, venue object out and back,
+  bake on a model screen against `lensmap::reference_with`, its layout wrapped, and a seam: swapped
+  halves and a wrapped edge leave no mid-picture line; `bake.wgsl`'s `bake_at` marks a model's
+  samples with blue 0.5 in the big map and `resolve_at` then averages only the side of a jump
+  most samples are on, apart by at most `max(0.05, 8 x the nearest two)`; every other screen
+  resolves byte for byte as 0.28), `stage_live_model_tests.rs` (late, changed on disk, venue object out and back,
   a map baked again once when the model lands), `stage_edit_tests.rs` (by mouse, both interfaces;
   `UiState::dialogs_asked` writes a file dialog down instead of showing it). Not done: the Media
   manager (`relink`), the missing-files check and *Copy the media into…* know only the venue's
