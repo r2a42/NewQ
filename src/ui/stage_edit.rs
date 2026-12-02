@@ -137,6 +137,22 @@ pub enum StageEdit {
     /// Use this model file as the venue (keeping the old one's settings).
     SetVenue(PathBuf),
     AddSurface(Preset),
+    /// Make the venue's object of this name a screen of its own (*From the
+    /// venue model…*): where it is in the room, and no longer drawn as venue.
+    VenueObject(String),
+    /// Read this model file for a new screen (*From a model file…*), on a
+    /// thread; `ModelScreen` adds it once read.
+    ModelFile(PathBuf),
+    /// Add a screen of this model shape (bounds and triangles written),
+    /// placed so, named so.
+    ModelScreen {
+        shape: SurfaceShape,
+        placement: Placement,
+        name: String,
+    },
+    /// A model file that couldn't be made a screen, and why (said, not an
+    /// edit).
+    ModelRefused(String),
     AddViewpoint(Viewpoint),
     /// Use one of NewQ's sample venues, and with `usual` its usual screens
     /// (showing the first display) and viewpoints.
@@ -151,8 +167,124 @@ pub enum StageEdit {
 
 impl StageEdit {
     pub fn edits_the_show(&self) -> bool {
-        !matches!(self, StageEdit::ExportGlb(..))
+        !matches!(self, StageEdit::ExportGlb(..) | StageEdit::ModelRefused(_))
     }
+}
+
+/// A model file read for a new screen (`StageEdit::ModelFile`): its shape
+/// and name, or why not.
+pub type Imported = Result<(SurfaceShape, String), String>;
+
+/// The shape of a screen made of `object` (None: the whole file) of the
+/// model file at `path`, read in units `units` with `up` up: its bounds in
+/// its own frame and its triangles written (`SurfaceShape::Model`). None
+/// for an object with no triangles.
+pub fn model_shape(
+    path: PathBuf,
+    object: Option<String>,
+    info: &crate::stage3d::load::ModelObject,
+    units: LengthUnit,
+    up: UpAxis,
+) -> Option<SurfaceShape> {
+    let b = info.bounds?;
+    Some(SurfaceShape::Model {
+        path,
+        object,
+        units,
+        up,
+        bounds: crate::stage3d::model::screen_bounds(&b, units, up),
+        triangles: u32::try_from(info.triangles).unwrap_or(u32::MAX),
+    })
+}
+
+/// Read the model file at `path` for a screen made of all of it, through
+/// the venue's reader (on a thread: a big file takes seconds).
+pub fn import_model_file(path: &std::path::Path) -> Imported {
+    use crate::stage3d::load::{Found, Unread, read_model_file};
+    let file = read_model_file(path, &|p| Found::Here(p.to_path_buf())).map_err(|e| match e {
+        Unread::Failed(why) => why,
+        Unread::Arriving => "it is still arriving".into(),
+    })?;
+    let info = file.object(None).ok_or("it has no triangles to show")?;
+    let shape = model_shape(
+        path.to_path_buf(),
+        None,
+        &info,
+        LengthUnit::Metres,
+        UpAxis::Y,
+    )
+    .ok_or("it has no triangles to show")?;
+    let name = path
+        .file_stem()
+        .map_or_else(|| "Model".to_string(), |n| n.to_string_lossy().into_owned());
+    Ok((shape, name))
+}
+
+/// The screen a venue object would be (`StageEdit::VenueObject`): its
+/// shape and the venue's placement, so it stays where it is. None with no
+/// venue file read, or no such object.
+pub fn venue_object_screen(
+    show: &Show,
+    loaded: &crate::stage3d::load::LoadedVenue,
+    name: &str,
+) -> Option<(SurfaceShape, Placement)> {
+    let v = show.stage3d.venue.as_ref().filter(|v| v.sample.is_none())?;
+    if loaded.loaded_for.path != v.path {
+        return None;
+    }
+    let info = loaded.objects.iter().find(|o| o.name == name)?;
+    let shape = model_shape(v.path.clone(), Some(name.to_string()), info, v.units, v.up)?;
+    Some((shape, v.placement))
+}
+
+/// Add a screen of model shape `shape` at `placement`, named `name` (or
+/// `name 2` and so on), showing the first display. Its id.
+pub fn add_model_screen(
+    show: &mut Show,
+    shape: SurfaceShape,
+    placement: Placement,
+    name: &str,
+) -> SurfaceId {
+    let feed = first_feed(show);
+    let taken = |n: &str| show.stage3d.surfaces.iter().any(|s| s.name == n);
+    let name = if taken(name) {
+        (2..)
+            .map(|i| format!("{name} {i}"))
+            .find(|n| !taken(n))
+            .unwrap_or_else(|| name.to_string())
+    } else {
+        name.to_string()
+    };
+    let id = show.add_surface(Some(shape));
+    if let Some(s) = show.stage3d.surface_mut(id) {
+        s.name = name;
+        s.feed = feed;
+        s.placement = placement;
+    }
+    id
+}
+
+/// The model files read for new screens since last looked: each a
+/// `StageEdit` to make (the screen, or why not).
+pub(super) fn take_imports(st: &mut UiState) -> Vec<Action> {
+    let mut out = Vec::new();
+    st.stage.imports.retain(|rx| match rx.try_recv() {
+        Ok(Ok((shape, name))) => {
+            out.push(Action::Stage(StageEdit::ModelScreen {
+                shape,
+                placement: Placement::default(),
+                name,
+            }));
+            false
+        }
+        Ok(Err(why)) => {
+            out.push(Action::Stage(StageEdit::ModelRefused(why)));
+            false
+        }
+        Err(std::sync::mpsc::TryRecvError::Empty) => true,
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+    });
+    out
 }
 
 /// Use sample `kind` as the venue (keeping where the old venue was put), and
@@ -273,6 +405,44 @@ pub fn apply(e: StageEdit, show: &mut Show, engine: &mut crate::engine::Engine, 
         StageEdit::AddSurface(preset) => {
             let id = add_surface(show, preset);
             st.stage.picked = Some(id);
+        }
+        StageEdit::VenueObject(name) => {
+            st.stage.choosing_object = false;
+            let made = st
+                .stage
+                .venue_model
+                .clone()
+                .and_then(|l| venue_object_screen(show, &l, &name));
+            match made {
+                Some((shape, placement)) => {
+                    st.stage.picked = Some(add_model_screen(show, shape, placement, &name));
+                }
+                None => engine.problem(format!(
+                    "{name} can't be made a screen: the venue model isn't read yet"
+                )),
+            }
+        }
+        StageEdit::ModelFile(path) => {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let spawned = std::thread::Builder::new()
+                .name("model-import".into())
+                .spawn(move || {
+                    let _ = tx.send(import_model_file(&path));
+                });
+            match spawned {
+                Ok(_) => st.stage.imports.push(rx),
+                Err(e) => engine.problem(format!("The model wasn't read: {e}")),
+            }
+        }
+        StageEdit::ModelScreen {
+            shape,
+            placement,
+            name,
+        } => {
+            st.stage.picked = Some(add_model_screen(show, shape, placement, &name));
+        }
+        StageEdit::ModelRefused(why) => {
+            engine.problem(format!("The model can't be made a screen: {why}"));
         }
         StageEdit::UseSample { kind, usual } => {
             use_sample(show, kind, usual);
@@ -1011,16 +1181,69 @@ fn surfaces_section(ui: &mut Ui, show: &mut Show, st: &mut UiState, actions: &mu
                     }
                 });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.menu_button("+ Add a screen", |ui| {
-                    for p in Preset::ALL {
-                        if ui.button(p.label()).on_hover_text(p.hint()).clicked() {
-                            st.stage.picked = Some(add_surface(show, p));
+                let r = ui
+                    .menu_button(ADD_SCREEN, |ui| {
+                        for p in Preset::ALL {
+                            let r = ui.button(p.label()).on_hover_text(p.hint());
+                            note(ui, &format!("3D stage ▸ {ADD_SCREEN} ▸ {}", p.label()), &r);
+                            if r.clicked() {
+                                st.stage.picked = Some(add_surface(show, p));
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
+                        venue_object_menu(ui, show, st, actions);
+                        let r = ui.button(FROM_FILE).on_hover_text(
+                            "A screen made of a whole model file (glTF or OBJ, as the venue \
+                             reads): its shape, and its own picture layout (UVs)",
+                        );
+                        note(ui, &format!("3D stage ▸ {ADD_SCREEN} ▸ {FROM_FILE}"), &r);
+                        if r.clicked() {
+                            actions.push(Action::AskFile(super::DialogFor::ScreenModel));
                             ui.close();
                         }
-                    }
-                });
+                    })
+                    .response;
+                note(ui, &format!("3D stage ▸ {ADD_SCREEN}"), &r);
             });
         });
+        if st.stage.choosing_object {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(
+                        "Click an object of the venue in the 3D view to make it a screen.",
+                    )
+                    .color(egui::Color32::from_rgb(255, 210, 90)),
+                );
+                if ui.button("Cancel").clicked() {
+                    st.stage.choosing_object = false;
+                }
+            });
+        }
+        if !st.stage.imports.is_empty() {
+            hint(ui, "Reading the model for the new screen…");
+        }
+        let all: u64 = show
+            .stage3d
+            .surfaces
+            .iter()
+            .map(|s| match s.shape {
+                SurfaceShape::Model { triangles, .. } => u64::from(triangles),
+                _ => 0,
+            })
+            .sum();
+        if all > crate::stage3d::model::WARN_ALL_TRIANGLES as u64 {
+            warning(
+                ui,
+                &format!(
+                    "The screens made of models have {} triangles between them, which may slow \
+                     the 3D views and the mapped projectors down. Over {} is a lot: simplify \
+                     them in your 3D program.",
+                    crate::stage3d::model::group_digits(all as usize),
+                    crate::stage3d::model::group_digits(crate::stage3d::model::WARN_ALL_TRIANGLES)
+                ),
+            );
+        }
         if show.stage3d.surfaces.is_empty() {
             hint(
                 ui,
@@ -1038,6 +1261,19 @@ fn surfaces_section(ui: &mut Ui, show: &mut Show, st: &mut UiState, actions: &mu
             .map(|s| (s.id, show.kind_of(s)))
             .collect();
         let whereabouts = Whereabouts::of(show, st);
+        let model_words: HashMap<SurfaceId, Vec<String>> = show
+            .stage3d
+            .surfaces
+            .iter()
+            .filter_map(|s| {
+                let k = crate::stage3d::ModelKey::of(&s.shape)?;
+                let words = match st.stage.model_status.get(&k) {
+                    Some(status) => status.words(),
+                    None => crate::stage3d::model::ModelStatus::Loading.words(),
+                };
+                Some((s.id, words))
+            })
+            .collect();
         // The canvases laid out from a seat (a screen's own part is set aside).
         let laid_out: HashMap<OutputId, String> = show
             .outputs
@@ -1091,6 +1327,9 @@ fn surfaces_section(ui: &mut Ui, show: &mut Show, st: &mut UiState, actions: &mu
                             whereabouts_rows(ui, id, &s.name, w, actions);
                         }
                         shape_rows(ui, id, &mut s.shape, unit);
+                        if let Some(words) = model_words.get(&id) {
+                            model_status_rows(ui, &s.name, words);
+                        }
                     });
             });
             if picked && newly_picked {
@@ -1312,16 +1551,60 @@ fn shape_rows(ui: &mut Ui, id: SurfaceId, shape: &mut SurfaceShape, unit: Length
             });
             ui.end_row();
         }
-        SurfaceShape::Model { path, object, .. } => {
+        SurfaceShape::Model { .. } => {
             ui.label("Model");
-            let file = path.file_name().map_or_else(
-                || path.display().to_string(),
-                |n| n.to_string_lossy().into_owned(),
-            );
-            ui.label(RichText::new(match object {
-                Some(o) => format!("{o} in {file}"),
-                None => file,
-            }));
+            let words = crate::stage3d::model::model_words(shape).unwrap_or_default();
+            let SurfaceShape::Model {
+                path,
+                units,
+                up,
+                bounds,
+                triangles,
+                ..
+            } = shape
+            else {
+                return;
+            };
+            ui.label(RichText::new(words))
+                .on_hover_text(path.display().to_string());
+            ui.end_row();
+            ui.label("Its file");
+            ui.horizontal(|ui| {
+                let (was_units, was_up) = (*units, *up);
+                egui::ComboBox::from_id_salt(("model_units", id.0))
+                    .selected_text(units.label())
+                    .show_ui(ui, |ui| {
+                        for u in LengthUnit::ALL {
+                            ui.selectable_value(units, u, u.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text("What the file's numbers are in");
+                egui::ComboBox::from_id_salt(("model_up", id.0))
+                    .selected_text(match up {
+                        UpAxis::Y => "Y up",
+                        UpAxis::Z => "Z up",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(up, UpAxis::Y, "Y up");
+                        ui.selectable_value(up, UpAxis::Z, "Z up");
+                    })
+                    .response
+                    .on_hover_text("Which way is up in the file");
+                if (*units, *up) != (was_units, was_up) {
+                    *bounds =
+                        crate::stage3d::model::rebound(*bounds, (was_units, was_up), (*units, *up));
+                }
+                if *triangles > 0 {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} triangles",
+                            crate::stage3d::model::group_digits(*triangles as usize)
+                        ))
+                        .weak(),
+                    );
+                }
+            });
             ui.end_row();
         }
         SurfaceShape::Unknown(_) => {
@@ -1330,6 +1613,88 @@ fn shape_rows(ui: &mut Ui, id: SurfaceId, shape: &mut SurfaceShape, unit: Length
             ui.end_row();
         }
     }
+}
+
+/// A model screen's words (`model::ModelStatus::words`) on its row.
+fn model_status_rows(ui: &mut Ui, screen: &str, words: &[String]) {
+    for (i, w) in words.iter().enumerate() {
+        ui.label(if i == 0 { "Its model" } else { "" });
+        let r = ui.label(RichText::new(w).color(egui::Color32::from_rgb(230, 180, 80)));
+        note(ui, &format!("3D stage ▸ {screen} ▸ model ▸ {i}"), &r);
+        ui.end_row();
+    }
+}
+
+/// What *+ Add a screen* is called.
+pub const ADD_SCREEN: &str = "+ Add a screen";
+/// Its entry for a screen made of a venue object, and of a model file.
+pub const FROM_VENUE: &str = "From the venue model…";
+pub const FROM_FILE: &str = "From a model file…";
+/// The entry under *From the venue model…* that picks it in a 3D view.
+pub const PICK_IN_VIEW: &str = "Pick it in the 3D view";
+
+/// *From the venue model…*: the venue's objects not yet screens, each a
+/// button, and *Pick it in the 3D view*; why not, in words, when it can't.
+fn venue_object_menu(ui: &mut Ui, show: &Show, st: &mut UiState, actions: &mut Vec<Action>) {
+    let r = ui
+        .menu_button(FROM_VENUE, |ui| {
+            let menu = format!("3D stage ▸ {ADD_SCREEN} ▸ {FROM_VENUE}");
+            let venue = show.stage3d.venue.as_ref();
+            let loaded = st
+                .stage
+                .venue_model
+                .clone()
+                .filter(|l| venue.is_some_and(|v| l.loaded_for.path == v.path));
+            let no_venue = format!(
+                "There is no venue model: load one on {}.",
+                StageTab::Venue.section().path()
+            );
+            let why = match (venue, &loaded) {
+                (None, _) => Some(no_venue.as_str()),
+                (Some(v), _) if v.sample.is_some() => Some(
+                    "A sample venue's objects can't be screens: export it as .glb, load that, \
+                     and pick from it.",
+                ),
+                (Some(_), None) => Some("The venue model isn't read yet."),
+                _ => None,
+            };
+            if let Some(why) = why {
+                ui.label(RichText::new(why).weak());
+                return;
+            }
+            let Some(loaded) = loaded else { return };
+            let r = ui.button(PICK_IN_VIEW).on_hover_text(
+                "Then click the object in the 3D view: it becomes a screen where it is",
+            );
+            note(ui, &format!("{menu} ▸ {PICK_IN_VIEW}"), &r);
+            if r.clicked() {
+                st.stage.choosing_object = true;
+                ui.close();
+            }
+            ui.separator();
+            let taken = show.stage3d.venue_objects_taken();
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    for o in loaded.objects.iter().filter(|o| !taken.contains(&o.name)) {
+                        let r = ui.button(&o.name).on_hover_text(format!(
+                            "{} triangles",
+                            crate::stage3d::model::group_digits(o.triangles)
+                        ));
+                        note(ui, &format!("{menu} ▸ {}", o.name), &r);
+                        if r.clicked() {
+                            actions.push(Action::Stage(StageEdit::VenueObject(o.name.clone())));
+                            ui.close();
+                        }
+                    }
+                });
+        })
+        .response
+        .on_hover_text(
+            "An object of the venue's model made a screen: it stays where it is, and is no \
+             longer drawn as part of the venue (deleting the screen gives it back)",
+        );
+    note(ui, &format!("3D stage ▸ {ADD_SCREEN} ▸ {FROM_VENUE}"), &r);
 }
 
 /// What a faceted screen can be made again as.

@@ -446,8 +446,15 @@ fn begin(show: &Show, st: &mut UiState, draft: LineUpDraft) {
 }
 
 /// The panes' key for a solve: everything it is made from.
-fn solve_key(show: &Show, draft: &LineUpDraft, p: &Projector) -> u64 {
+fn solve_key(
+    show: &Show,
+    models: &crate::stage3d::LoadedModels,
+    draft: &LineUpDraft,
+    p: &Projector,
+) -> u64 {
     let mut h = DefaultHasher::new();
+    // The model screens as read: the outline is drawn from their meshes.
+    models.key().hash(&mut h);
     crate::stage3d::projector::points_key(&draft.points, draft.pixels).hash(&mut h);
     format!("{:?}", (p.placement, &p.lens, p.resolution)).hash(&mut h);
     let mut screens: Vec<SurfaceId> = draft.points.iter().filter_map(|p| p.surface).collect();
@@ -473,11 +480,16 @@ fn kept(draft: &LineUpDraft) -> LineUp {
 
 /// Solve `draft` again if what it is made from changed; the outline then
 /// goes with it.
-fn solve_if_due(show: &Show, panes: &mut Panes, draft: &mut LineUpDraft) {
+fn solve_if_due(
+    show: &Show,
+    models: &crate::stage3d::LoadedModels,
+    panes: &mut Panes,
+    draft: &mut LineUpDraft,
+) {
     let Some(p) = show.projector(draft.projector) else {
         return;
     };
-    let key = solve_key(show, draft, p);
+    let key = solve_key(show, models, draft, p);
     if panes.solve.as_ref().is_some_and(|s| s.key == key) {
         return;
     }
@@ -491,6 +503,7 @@ fn solve_if_due(show: &Show, panes: &mut Panes, draft: &mut LineUpDraft) {
     let outline = match &result {
         Ok(sol) => outline(
             &show.stage3d,
+            models,
             &sol.placement(),
             &sol.lens_onto(&p.lens, draft.pixels),
             draft.pixels,
@@ -556,9 +569,18 @@ fn wrong_side(show: &Show, draft: &LineUpDraft, sol: &Solution) -> bool {
 /// The corners of screen `s` in its own frame: each piece's mesh's corners
 /// (a flat screen's four, a curved one's edge, each facet's), a corner two
 /// facets share once.
-pub fn corners(shape: &SurfaceShape) -> Vec<[f32; 3]> {
+///
+/// A model screen's are its mesh's corners as read (`models`), each once and
+/// at most `model::MAX_CORNERS`; none until it is read.
+pub fn corners(shape: &SurfaceShape, models: &crate::stage3d::LoadedModels) -> Vec<[f32; 3]> {
+    if let SurfaceShape::Model { .. } = shape {
+        return models
+            .get(shape)
+            .map(|m| crate::stage3d::model::corners_kept(m).to_vec())
+            .unwrap_or_default();
+    }
     let mut out: Vec<[f32; 3]> = Vec::new();
-    for piece in geometry::surface_mesh(shape, crate::stage3d::LoadedModels::none()) {
+    for piece in geometry::surface_mesh(shape, models) {
         for v in &piece.mesh.positions {
             let c = geometry::point(&piece.transform, *v);
             let near = |o: &[f32; 3]| (0..3).all(|k| (o[k] - c[k]).abs() < 1e-3);
@@ -572,6 +594,8 @@ pub fn corners(shape: &SurfaceShape) -> Vec<[f32; 3]> {
 
 /// The edges of a mesh that only one triangle has (its outline), joined
 /// into runs of corners.
+/// (Edges are found from their start through a map: a model screen's
+/// outline has many.)
 fn boundary(indices: &[u32]) -> Vec<Vec<u32>> {
     let mut count: std::collections::HashMap<(u32, u32), (u32, (u32, u32))> = Default::default();
     for t in indices.as_chunks::<3>().0 {
@@ -586,14 +610,35 @@ fn boundary(indices: &[u32]) -> Vec<Vec<u32>> {
         .map(|(_, e)| e)
         .collect();
     edges.sort();
+    // Each edge's index by where it starts, the unused ones last-in first.
+    let mut from: std::collections::HashMap<u32, Vec<usize>> = Default::default();
+    for (i, (x, _)) in edges.iter().enumerate() {
+        from.entry(*x).or_default().push(i);
+    }
+    let mut used = vec![false; edges.len()];
+    let mut take_from = |at: u32, used: &mut Vec<bool>| -> Option<usize> {
+        let list = from.get_mut(&at)?;
+        while let Some(i) = list.pop() {
+            if !used[i] {
+                used[i] = true;
+                return Some(i);
+            }
+        }
+        None
+    };
     let mut runs: Vec<Vec<u32>> = Vec::new();
-    while let Some((a, b)) = edges.pop() {
+    for start in (0..edges.len()).rev() {
+        if used[start] {
+            continue;
+        }
+        used[start] = true;
+        let (a, b) = edges[start];
         let mut run = vec![a, b];
         loop {
             let end = *run.last().unwrap_or(&a);
-            match edges.iter().position(|(x, _)| *x == end) {
+            match take_from(end, &mut used) {
                 Some(i) => {
-                    let (_, y) = edges.swap_remove(i);
+                    let y = edges[i].1;
                     run.push(y);
                     if y == run[0] {
                         break;
@@ -613,6 +658,7 @@ fn boundary(indices: &[u32]) -> Vec<Vec<u32>> {
 /// lens; at most `lineup::MAX_OUTLINE_PIECES`.
 pub fn outline(
     stage: &Stage3d,
+    models: &crate::stage3d::LoadedModels,
     placement: &crate::stage3d::Placement,
     lens: &crate::stage3d::projector::Lens,
     pixels: (u32, u32),
@@ -620,7 +666,7 @@ pub fn outline(
     let mut pieces: Vec<Vec<[f32; 2]>> = Vec::new();
     for s in stage.surfaces.iter().filter(|s| s.visible) {
         let to_room = s.placement.matrix();
-        for piece in geometry::surface_mesh(&s.shape, crate::stage3d::LoadedModels::none()) {
+        for piece in geometry::surface_mesh(&s.shape, models) {
             let m = geometry::mul(&to_room, &piece.transform);
             for run in boundary(&piece.mesh.indices) {
                 let mut now: Vec<[f32; 2]> = Vec::new();
@@ -763,7 +809,8 @@ pub(super) fn panes(ui: &mut Ui, show: &mut Show, st: &mut UiState) {
         r.set_clip_rect(rect.intersect(ui.clip_rect()));
         picture_pane(&mut r, &mut panes, &mut draft, editable);
     });
-    solve_if_due(show, &mut panes, &mut draft);
+    let models = st.stage.models.clone();
+    solve_if_due(show, &models, &mut panes, &mut draft);
     let words = match panes.solve.as_ref().map(|s| &s.result) {
         Some(Ok(sol)) => sol.words(),
         Some(Err(r)) => r.words(),
@@ -1012,7 +1059,7 @@ fn model_pane(
     // The corners a click snaps to.
     for s in show.stage3d.surfaces.iter().filter(|s| s.visible) {
         let m = s.placement.matrix();
-        for c in corners(&s.shape) {
+        for c in corners(&s.shape, &st.stage.models) {
             if let Some(at) = model_pos(&camera, rect, geometry::point(&m, c))
                 && rect.contains(at)
             {
@@ -1086,7 +1133,7 @@ fn click_model(
     let snapped = if free {
         None
     } else {
-        corners(&s.shape)
+        corners(&s.shape, &st.stage.models)
             .into_iter()
             .filter_map(|c| {
                 let pos = model_pos(camera, rect, geometry::point(&m, c))?;

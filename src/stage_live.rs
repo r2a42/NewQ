@@ -30,7 +30,7 @@ use crate::stage3d::ProjectorId;
 use crate::stage3d::Venue;
 use crate::stage3d::lensmap;
 use crate::stage3d::light::{self, MAX_THROWS};
-use crate::stage3d::load::{Found, LoadedVenue, Unread, load_venue_with};
+use crate::stage3d::load::{Found, LoadedVenue, Unread, load_venue_hiding};
 use crate::stage3d::samples::SampleVenue;
 use crate::ui::stage_view::{StageShared, VenueStatus};
 use std::collections::{HashMap, HashSet};
@@ -156,9 +156,21 @@ pub struct PictureLayers {
 /// found it, its length and when it was last written (None: not here).
 type Stamp = Vec<Option<(std::path::PathBuf, u64, Option<std::time::SystemTime>)>>;
 
+/// The settings of a venue a load depends on (`reload_key`).
+type ReloadKey = (
+    std::path::PathBuf,
+    Option<SampleVenue>,
+    u32,
+    std::collections::BTreeSet<String>,
+);
+
+/// A venue as wanted: its settings, and the objects of it made screens of
+/// their own (`Stage3d::venue_objects_taken`), left out as it is read.
+type VenueWant = (Venue, std::collections::BTreeSet<String>);
+
 /// What a venue load reads, and how its files stood just before.
 struct Read {
-    key: (std::path::PathBuf, Option<SampleVenue>, u32),
+    key: ReloadKey,
     files: Arc<Vec<std::path::PathBuf>>,
     stamp: Stamp,
 }
@@ -174,7 +186,7 @@ struct VenueState {
     /// Where its files are (`locate`; a test's stand-in for a show network).
     locate: fn(&std::path::Path) -> Found,
     loaded: Option<Arc<LoadedVenue>>,
-    loading: Option<(Venue, Receiver<LoadDone>)>,
+    loading: Option<(VenueWant, Receiver<LoadDone>)>,
     /// The files of the venue last read (loaded or failed) and how they
     /// stood: looked at every `WATCH_EVERY` for a change on disk.
     read: Option<Read>,
@@ -189,24 +201,24 @@ struct VenueState {
     stale: bool,
     /// What last failed to load, so it isn't tried every pass (until the
     /// media change: `media_generation`).
-    failed: Option<(Venue, u64)>,
+    failed: Option<(VenueWant, u64)>,
     /// A venue whose files are on their way from a show network's primary,
     /// and when to look again.
-    arriving: Option<(Venue, Instant)>,
+    arriving: Option<(VenueWant, Instant)>,
     /// A wanted venue, and when it may be read (once its settings have rested).
-    settling: Option<(Venue, Instant)>,
+    settling: Option<(VenueWant, Instant)>,
 }
 
 impl VenueState {
     /// Look after the watch on `want`'s files: take a look's answer (two in
     /// a row the same and not as read: `stale`), and start the next every
     /// `WATCH_EVERY` while nothing is being read.
-    fn watch(&mut self, want: &Venue, now: Instant) {
+    fn watch(&mut self, want: &VenueWant, now: Instant) {
         let key = reload_key(want);
         let watched = self
             .read
             .as_ref()
-            .filter(|r| r.key == key && want.sample.is_none());
+            .filter(|r| r.key == key && want.0.sample.is_none());
         if let Some(rx) = &self.look {
             match rx.try_recv() {
                 Ok(stamp) => {
@@ -282,6 +294,8 @@ pub struct StageLive {
     /// thread (`IDLE_RELEASE`).
     wanted_at: Option<Instant>,
     venue: VenueState,
+    /// Model screens' files, read (`stage_live_models`).
+    models: models::ModelsState,
     /// The stage as last seen, and its key: the key is worked out again only
     /// when the stage is not the same (a cheap comparison each pass).
     stage_seen: Option<crate::stage3d::Stage3d>,
@@ -411,9 +425,14 @@ fn equal_to_itself(stage: &crate::stage3d::Stage3d) -> bool {
 /// A preview's target is kept this long after it last asked for a picture.
 const PREVIEW_KEPT: Duration = Duration::from_secs(30);
 
-/// The settings of a venue a load depends on.
-fn reload_key(v: &Venue) -> (std::path::PathBuf, Option<SampleVenue>, u32) {
-    (v.path.clone(), v.sample, v.brightness().to_bits())
+/// The settings of a venue a load depends on, and the objects left out.
+fn reload_key((v, hidden): &VenueWant) -> ReloadKey {
+    (
+        v.path.clone(),
+        v.sample,
+        v.brightness().to_bits(),
+        hidden.clone(),
+    )
 }
 
 /// Where a file a venue model reads is on this computer: the file itself, or
@@ -489,6 +508,15 @@ impl StageLive {
             Err(TryRecvError::Disconnected) => false,
         });
         self.look_after_venue(show, shared, say);
+        self.models.look_after(&show.stage3d, say);
+        shared.models = self.models.loaded.clone();
+        if shared.model_status != self.models.status {
+            shared.model_status = self.models.status.clone();
+        }
+        let venue_now = self.venue.loaded.clone();
+        if shared.venue_model.as_ref().map(Arc::as_ptr) != venue_now.as_ref().map(Arc::as_ptr) {
+            shared.venue_model = venue_now;
+        }
         // A mapped projector the card won't draw: said once a refusal lands.
         self.take_baked();
         if std::mem::take(&mut self.refusal_to_say) {
@@ -522,6 +550,8 @@ impl StageLive {
             .as_ref()
             .map_or(0, |l| Arc::as_ptr(l) as usize);
         h.bytes(&loaded.to_le_bytes());
+        // What the model screens were read as (one landing re-bakes once).
+        h.bytes(&self.models.loaded.key().to_le_bytes());
         // Which displays exist and which show the stage changes what is fed.
         for o in &show.outputs {
             h.bytes(&o.id.0.to_le_bytes());
@@ -547,14 +577,9 @@ impl StageLive {
         let new_scene = h.0 != self.scene_key || shared.scene_key != h.0;
         if new_scene {
             self.scene_key = h.0;
-            let scene = stage.scene(
-                show,
-                self.venue.loaded.as_deref(),
-                crate::stage3d::LoadedModels::none(),
-            );
+            let scene = stage.scene(show, self.venue.loaded.as_deref(), &self.models.loaded);
             self.bounds = stage_bounds(stage, &scene, self.venue.loaded.as_deref());
-            self.pieces =
-                lensmap::screen_pieces(show, &scene, crate::stage3d::LoadedModels::none());
+            self.pieces = lensmap::screen_pieces(show, &scene, &self.models.loaded);
             self.scene = Arc::new(scene);
             shared.scene = self.scene.clone();
             shared.scene_key = h.0;
@@ -567,11 +592,8 @@ impl StageLive {
             let hidden_venue =
                 stage.venue.as_ref().is_some_and(|v| !v.visible) && self.venue.loaded.is_some();
             let still = if hidden_venue {
-                let lit = stage.light_scene(
-                    show,
-                    self.venue.loaded.as_deref(),
-                    crate::stage3d::LoadedModels::none(),
-                );
+                let lit =
+                    stage.light_scene(show, self.venue.loaded.as_deref(), &self.models.loaded);
                 lensmap::still_scene_of(show, &lit, &movable)
             } else {
                 lensmap::still_scene_of(show, &self.scene, &movable)
@@ -613,7 +635,7 @@ impl StageLive {
                 Ok(Ok(loaded)) => {
                     say.push(Said::Note(format!(
                         "Venue loaded: {} ({} triangles)",
-                        venue_name(venue),
+                        venue_name(&venue.0),
                         loaded.triangles
                     )));
                     for w in &loaded.warnings {
@@ -641,8 +663,12 @@ impl StageLive {
                 Err(TryRecvError::Disconnected) => v.loading = None,
             }
         }
-        let wanted = show.stage3d.venue.as_ref();
-        match wanted {
+        let wanted = show
+            .stage3d
+            .venue
+            .as_ref()
+            .map(|v| (v.clone(), show.stage3d.venue_objects_taken()));
+        match wanted.as_ref() {
             None => {
                 v.loaded = None;
                 v.settling = None;
@@ -657,7 +683,10 @@ impl StageLive {
             Some(want) => {
                 v.watch(want, now);
                 let have = v.loaded.as_ref().map(|l| &l.loaded_for);
-                let current = have.is_some_and(|h| !want.needs_reload(h)) && !v.stale;
+                let current = v.loaded.as_ref().is_some_and(|l| {
+                    !want.0.needs_reload(&l.loaded_for)
+                        && (l.hidden == want.1 || l.loaded_for.sample.is_some())
+                }) && !v.stale;
                 let busy = v
                     .loading
                     .as_ref()
@@ -684,9 +713,9 @@ impl StageLive {
                     v.arriving = None;
                 } else if arriving && !look_again {
                     // Still on its way: looked at again at `ARRIVING_LOOK`.
-                } else if want.sample.is_none()
+                } else if want.0.sample.is_none()
                     && !busy
-                    && (v.locate)(&want.path) == Found::Arriving
+                    && (v.locate)(&want.0.path) == Found::Arriving
                 {
                     // The model itself isn't here yet: not read until it is.
                     v.arriving = Some((want.clone(), now + ARRIVING_LOOK));
@@ -695,10 +724,14 @@ impl StageLive {
                     let ready_at = match &v.settling {
                         Some((s, at)) if reload_key(s) == reload_key(want) => *at,
                         _ => {
-                            // A new file is read at once; a change of brightness waits.
-                            let at = if have
-                                .is_some_and(|h| h.path == want.path && h.sample == want.sample)
-                            {
+                            // A new file, or an object made a screen or
+                            // given back, is read at once; a change of
+                            // brightness waits.
+                            let same_hidden = v.loaded.as_ref().is_some_and(|l| l.hidden == want.1);
+                            let at = if same_hidden
+                                && have.is_some_and(|h| {
+                                    h.path == want.0.path && h.sample == want.0.sample
+                                }) {
                                 now + RELOAD_SETTLE
                             } else {
                                 now
@@ -710,8 +743,9 @@ impl StageLive {
                     if now >= ready_at {
                         v.settling = None;
                         let (tx, rx) = std::sync::mpsc::channel();
-                        let venue = want.clone();
-                        let path = want.path.clone();
+                        let venue = want.0.clone();
+                        let hidden = want.1.clone();
+                        let path = want.0.path.clone();
                         let locate = v.locate;
                         let count = self.count;
                         let spawned = std::thread::Builder::new().name("venue-load".into()).spawn(
@@ -725,7 +759,7 @@ impl StageLive {
                                 };
                                 let stamp = stamp_of(&files, &locate);
                                 let began = Instant::now();
-                                let loaded = load_venue_with(&path, &venue, &locate);
+                                let loaded = load_venue_hiding(&path, &venue, &hidden, &locate);
                                 match &loaded {
                                     Ok(l) => count.venue_read(
                                         began.elapsed(),
@@ -760,14 +794,14 @@ impl StageLive {
                     .as_ref()
                     .is_some_and(|(a, _)| reload_key(a) == reload_key(want));
                 shared.venue = if v.loading.is_some() || v.settling.is_some() {
-                    VenueStatus::Loading(venue_name(want))
+                    VenueStatus::Loading(venue_name(&want.0))
                 } else if let Some(l) = v.loaded.as_ref().filter(|_| current) {
                     VenueStatus::Loaded {
                         triangles: l.triangles,
                         warnings: l.warnings.clone(),
                     }
                 } else if arriving {
-                    VenueStatus::Arriving(venue_name(want))
+                    VenueStatus::Arriving(venue_name(&want.0))
                 } else if failed {
                     match &shared.venue {
                         VenueStatus::Failed(w) => VenueStatus::Failed(w.clone()),
@@ -783,7 +817,7 @@ impl StageLive {
     /// Whether a load is under way or waiting for its settings to rest (the
     /// main loop keeps coming round meanwhile).
     pub fn venue_busy(&self) -> bool {
-        self.venue.loading.is_some() || self.venue.settling.is_some()
+        self.venue.loading.is_some() || self.venue.settling.is_some() || self.models.busy()
     }
 
     /// Whether display `id`'s pictures are wanted by a display showing the
@@ -1368,6 +1402,10 @@ impl StageLive {
         if let Some((_, a)) = &self.venue.arriving {
             take(*a);
         }
+        // Model screens' files: on their way, or looked at for a change.
+        if let Some(t) = self.models.wake_at(self.thread.is_some()) {
+            take(t);
+        }
         // While something shows the stage, its venue's files are looked at
         // for a change (and a look's answer taken soon after).
         if self.thread.is_some() && self.venue.read.is_some() {
@@ -1419,12 +1457,14 @@ impl StageLive {
     #[cfg(test)]
     pub fn locate_with(&mut self, f: fn(&std::path::Path) -> Found) {
         self.venue.locate = f;
+        self.models.locate = f;
     }
 
     /// Look at the venue's files at the next pass, not `WATCH_EVERY` after the
     /// last look (for a test).
     #[cfg(test)]
     pub fn look_now(&mut self) {
+        self.models.next_look = None;
         self.venue.next_look = None;
     }
 
@@ -1692,9 +1732,16 @@ pub fn feed_jobs(
         .collect()
 }
 
+#[path = "stage_live_models.rs"]
+mod models;
+
 #[cfg(test)]
 #[path = "stage_live_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "stage_live_model_tests.rs"]
+mod model_tests;
 
 #[cfg(test)]
 #[path = "stage_live_map_tests.rs"]

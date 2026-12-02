@@ -159,6 +159,8 @@ pub enum DialogFor {
     LibraryFolder,
     /// A model of the venue for the 3D stage.
     Venue,
+    /// A model file to make a screen of (*+ Add a screen ▸ From a model file…*).
+    ScreenModel,
     /// Where to write a sample venue as a .glb.
     SampleGlb(crate::stage3d::samples::SampleVenue),
     /// The folder this display's recording is written into.
@@ -181,6 +183,7 @@ impl DialogFor {
             DialogFor::CollectMedia => Action::CollectMedia(path),
             DialogFor::LibraryFolder => Action::AddLibraryFolder(path),
             DialogFor::Venue => Action::Stage(stage_edit::StageEdit::SetVenue(path)),
+            DialogFor::ScreenModel => Action::Stage(stage_edit::StageEdit::ModelFile(path)),
             DialogFor::SampleGlb(kind) => {
                 Action::Stage(stage_edit::StageEdit::ExportGlb(kind, path))
             }
@@ -492,6 +495,10 @@ pub struct UiState {
     /// Tests: called on the save's thread before it writes (a slow disk).
     #[cfg(test)]
     save_hold: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    /// Tests: when set, a file dialog asked for is written down here
+    /// instead of shown (`start_dialog`).
+    #[cfg(test)]
+    dialogs_asked: Option<Vec<DialogFor>>,
     /// The show as last serialised, for the unsaved-changes mark and the undo
     /// history, and when (egui time). It is redone when something may have
     /// changed it, not every frame: serialising a big show is over a
@@ -1234,6 +1241,8 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
     let mut actions: Vec<Action> = Vec::new();
     // What a 3D view asked for (it has no `actions` of its own).
     actions.append(&mut st.stage.actions);
+    // Model files read for new screens.
+    actions.extend(stage_edit::take_imports(st));
     if let Some(path) = st.handed_show.take() {
         actions.push(Action::OpenShowFile(path, true));
     }
@@ -3035,6 +3044,11 @@ fn start_dialog_with(
 
 /// Open the dialog `purpose` asks for.
 fn start_dialog(st: &mut UiState, show: &Show, purpose: DialogFor) {
+    #[cfg(test)]
+    if let Some(asked) = &mut st.dialogs_asked {
+        asked.push(purpose);
+        return;
+    }
     let name = show.name.clone();
     let show_dir = st
         .show_path
@@ -3074,6 +3088,11 @@ fn start_dialog(st: &mut UiState, show: &Show, purpose: DialogFor) {
         DialogFor::Venue => rfd::FileDialog::new()
             .set_title("A model of the venue")
             .add_filter("3D models", &["glb", "gltf", "obj", "fbx"])
+            .add_filter("All files", &["*"])
+            .pick_file(),
+        DialogFor::ScreenModel => rfd::FileDialog::new()
+            .set_title("A model to make a screen of")
+            .add_filter("3D models", &["glb", "gltf", "obj"])
             .add_filter("All files", &["*"])
             .pick_file(),
         DialogFor::LibraryFolder => rfd::FileDialog::new()

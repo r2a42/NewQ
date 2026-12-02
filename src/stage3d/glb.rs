@@ -47,6 +47,16 @@ pub fn write(parts: &[GlbPart]) -> Vec<u8> {
         let pos = view(&floats(&m.positions), ARRAY_BUFFER);
         let normals =
             (m.normals.len() == m.positions.len()).then(|| view(&floats(&m.normals), ARRAY_BUFFER));
+        // A picture layout when it has one (not all zeros).
+        let uvs =
+            (m.uvs.len() == m.positions.len() && m.uvs.iter().any(|t| *t != [0.0; 2])).then(|| {
+                let b: Vec<u8> = m
+                    .uvs
+                    .iter()
+                    .flat_map(|t| t.iter().flat_map(|c| c.to_le_bytes()))
+                    .collect();
+                view(&b, ARRAY_BUFFER)
+            });
         let idx: Vec<u8> = m.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
         let idx = view(&idx, ELEMENT_ARRAY_BUFFER);
 
@@ -70,6 +80,13 @@ pub fn write(parts: &[GlbPart]) -> Vec<u8> {
                 "type": "VEC3",
             }));
             attributes.insert("NORMAL".into(), json!(accessors.len() - 1));
+        }
+        if let Some(t) = uvs {
+            accessors.push(json!({
+                "bufferView": t, "componentType": FLOAT, "count": m.uvs.len(),
+                "type": "VEC2",
+            }));
+            attributes.insert("TEXCOORD_0".into(), json!(accessors.len() - 1));
         }
         accessors.push(json!({
             "bufferView": idx, "componentType": UNSIGNED_INT, "count": m.indices.len(),

@@ -4262,6 +4262,12 @@ impl Show {
         {
             v.path = base.join(&v.path);
         }
+        // Model screens' files, as the venue's.
+        for p in show.stage3d.model_paths_mut() {
+            if p.is_relative() && !p.as_os_str().is_empty() {
+                *p = base.join(&*p);
+            }
+        }
         show.normalize_groups();
         show.normalize_lists();
         show.relay_slides();
@@ -4308,6 +4314,11 @@ impl Show {
             && let Ok(rel) = v.path.strip_prefix(base)
         {
             v.path = rel.to_path_buf();
+        }
+        for p in copy.stage3d.model_paths_mut() {
+            if let Ok(rel) = p.strip_prefix(base) {
+                *p = rel.to_path_buf();
+            }
         }
         // Every file says which NewQ wrote it (see `saved_with`).
         copy.saved_with = Some(THIS_NEWQ.to_string());

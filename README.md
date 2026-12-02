@@ -1264,6 +1264,25 @@ the room to plan a rig and their light drawn (below); a projector ticked
   shows the whole picture the pair makes, as the audience sees it.
   *Duplicate* and *Delete* are beside the name. A new screen shows the first
   display.
+- **Screens made of a model.** *+ Add a screen ▸ From the venue model…* makes
+  one of the venue model's objects a screen: pick it from the list of the
+  objects' names, or choose *Pick it in the 3D view* and click it. It stays
+  where it is in the room, and is no longer drawn as part of the venue;
+  deleting the screen gives it back to the venue. (A sample venue's objects
+  can't be: export it as .glb and load that.) *From a model file…* makes a
+  screen of a whole glTF or OBJ file, read as the venue is, placed where the
+  file puts it. Either way it is a screen like any other: it shows a display,
+  is moved by cues, mapped onto, lined up on (points snap to its corners) and
+  lit. Its picture goes on through the model's own picture layout (its UVs).
+  Its row says, in words, when the model has no picture layout ("lay its
+  canvas out from a seat"), when its layout overlaps itself, and when it has
+  more triangles than are drawn (200,000 a screen). The model is read in the
+  background and read again when its file changes on disk; on the show
+  network its file goes to the other computers with the venue's, and the row
+  says when it is still arriving or why it couldn't be read. Its size is
+  written into the show when it is made, so every computer works out the same
+  kind and the same mapped projectors for it even before its file has come.
+  Tried only in simulation.
 - **Looking round.** Drag to turn round the stage; right-drag, middle-drag or
   Shift-drag to slide; the wheel to come closer; double-click (or **F**) to see
   all of it. Click a screen or a projector to pick it: its settings open on

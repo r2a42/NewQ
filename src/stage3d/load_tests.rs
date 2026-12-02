@@ -964,3 +964,147 @@ fn the_loaded_venue_can_go_to_another_thread() {
     send::<LoadedVenue>();
     send::<Result<LoadedVenue, String>>();
 }
+
+// ----- Objects by name (screens made of a model) -----------------------------
+
+/// A quad `w` x `h` at `x`, facing +Z, with UVs over it.
+fn quad_at(x: f32, w: f32, h: f32) -> Mesh {
+    let mut m = crate::stage3d::geometry::quad(w, h);
+    for p in &mut m.positions {
+        p[0] += x;
+    }
+    m
+}
+
+#[test]
+fn a_glb_gives_its_objects_by_name_and_a_venue_can_leave_one_out() {
+    let d = Dir::new("objects-glb");
+    let wall = quad_at(0.0, 4.0, 2.0);
+    let floor = quad_at(10.0, 2.0, 2.0);
+    let bytes = crate::stage3d::glb::write(&[
+        crate::stage3d::glb::GlbPart {
+            name: "Wall",
+            colour: [1.0; 4],
+            mesh: &wall,
+        },
+        crate::stage3d::glb::GlbPart {
+            name: "Floor",
+            colour: [0.5; 4],
+            mesh: &floor,
+        },
+    ]);
+    let path = d.write("room.glb", bytes);
+    let here = |p: &Path| Found::Here(p.to_path_buf());
+    let file = read_model_file(&path, &here).unwrap();
+    let names: Vec<&str> = file.objects.iter().map(|o| o.name.as_str()).collect();
+    assert_eq!(names, ["Wall 1", "Floor 2"], "the nodes' names, in order");
+    let w = file.object(Some("Wall 1")).unwrap();
+    assert_eq!(w.triangles, 2);
+    assert!(w.uvs, "a picture layout");
+    let b = w.bounds.unwrap();
+    assert!(close3(b.min, [-2.0, -1.0, 0.0]) && close3(b.max, [2.0, 1.0, 0.0]));
+    assert_eq!(file.mesh_of(Some("Wall 1")).unwrap().indices.len(), 6);
+    assert_eq!(
+        file.mesh_of(None).unwrap().indices.len(),
+        12,
+        "the whole file"
+    );
+    assert_eq!(file.object(None).unwrap().triangles, 4);
+    assert!(file.mesh_of(Some("Nothing")).is_none());
+
+    // The venue, with the wall a screen: drawn without it, listed with it.
+    let all = load_venue(&path, &venue()).unwrap();
+    let hidden: BTreeSet<String> = ["Wall 1".to_string()].into();
+    let without = load_venue_hiding(&path, &venue(), &hidden, &here).unwrap();
+    assert_eq!(all.triangles, 4);
+    assert_eq!(without.triangles, 2, "the wall is left out");
+    assert_eq!(without.objects.len(), 2, "still listed");
+    assert_eq!(without.hidden, hidden);
+    // Each part knows whose its triangles are.
+    for part in &all.parts {
+        let o = part.object_of(0).unwrap() as usize;
+        assert!(o < all.objects.len());
+    }
+}
+
+#[test]
+fn unnamed_and_same_named_gltf_nodes_are_named_by_rule() {
+    let d = Dir::new("objects-names");
+    let t = tri(&[]);
+    // Four nodes: unnamed (its mesh's name), named "A" twice, and unnamed
+    // with an unnamed mesh ("Node 4").
+    let j = tri_json(
+        &t,
+        json!({ "byteLength": t.bin.len() }),
+        json!({
+            "scenes": [{ "nodes": [0, 1, 2, 3] }],
+            "nodes": [
+                { "mesh": 0 },
+                { "mesh": 0, "name": "A" },
+                { "mesh": 0, "name": "A", "translation": [5.0, 0.0, 0.0] },
+                { "mesh": 1 }
+            ],
+            "meshes": [
+                { "name": "Panel", "primitives": [{
+                    "attributes": { "POSITION": 0, "TEXCOORD_0": 1 }, "indices": 2 }] },
+                { "primitives": [{ "attributes": { "POSITION": 0 }, "indices": 2 }] }
+            ],
+            "materials": [],
+            "textures": [],
+            "images": []
+        }),
+    );
+    let path = d.write("names.glb", glb(&j, &t.bin));
+    let file = read_model_file(&path, &|p| Found::Here(p.to_path_buf())).unwrap();
+    let mut names: Vec<&str> = file.objects.iter().map(|o| o.name.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["A", "Node 4", "Panel"]);
+    let a = file.object(Some("A")).unwrap();
+    assert_eq!(a.triangles, 2, "the same name is one object");
+    assert!(close(a.bounds.unwrap().max[0], 6.0));
+    assert!(
+        !file.object(Some("Node 4")).unwrap().uvs,
+        "no picture layout"
+    );
+}
+
+#[test]
+fn an_obj_gives_its_objects_by_name() {
+    let d = Dir::new("objects-obj");
+    let path = d.write(
+        "stage.obj",
+        "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 5 0 0\nv 6 0 0\nv 6 1 0\n\
+         vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n\
+         f 1 2 3\n\
+         o Screen\nf 1/1 2/2 3/3\nf 1/1 3/3 4/4\n\
+         o Riser\nf 5 6 7\n",
+    );
+    let file = read_model_file(&path, &|p| Found::Here(p.to_path_buf())).unwrap();
+    let names: Vec<&str> = file.objects.iter().map(|o| o.name.as_str()).collect();
+    assert_eq!(names, ["unnamed_object", "Screen", "Riser"]);
+    let screen = file.object(Some("Screen")).unwrap();
+    assert_eq!(screen.triangles, 2);
+    assert!(screen.uvs);
+    assert!(!file.object(Some("Riser")).unwrap().uvs);
+    let venue = load_venue_hiding(&path, &venue(), &["Screen".to_string()].into(), &|p| {
+        Found::Here(p.to_path_buf())
+    })
+    .unwrap();
+    assert_eq!(venue.triangles, 2, "the screen left out of the venue");
+}
+
+#[test]
+fn a_parts_objects_survive_cutting_it_into_pieces() {
+    let ranges = vec![(0, 0), (3, 1), (5, 2)];
+    assert_eq!(ranges_within(&ranges, 0, 4), vec![(0, 0), (3, 1)]);
+    assert_eq!(ranges_within(&ranges, 4, 10), vec![(0, 1), (1, 2)]);
+    let part = VenuePart {
+        mesh: Arc::new(Mesh::default()),
+        mesh_key: 0,
+        paint: Paint::Colour([1.0; 4]),
+        objects: ranges,
+    };
+    assert_eq!(part.object_of(0), Some(0));
+    assert_eq!(part.object_of(4), Some(1));
+    assert_eq!(part.object_of(99), Some(2));
+}

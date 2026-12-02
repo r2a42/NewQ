@@ -21,6 +21,7 @@ pub mod lensmap;
 pub mod light;
 pub mod lineup_overlay;
 pub mod load;
+pub mod model;
 pub mod projector;
 pub mod samples;
 pub mod scene;
@@ -488,8 +489,15 @@ impl Surface {
     /// `lit::reached` does, but where things stand, not per frame).
     pub fn boxes(&self) -> Vec<[[f32; 3]; 8]> {
         let place = self.placement.matrix();
-        // (A model's screen: its stored `bounds`, never the loaded mesh, so
-        // every computer works out the same; none until that is written.)
+        // A model's screen: its stored `bounds`, never the loaded mesh, so
+        // every computer works out the same (one whose file is still
+        // arriving too); none until they are written.
+        if let SurfaceShape::Model { .. } = self.shape {
+            return model::stored_box(&self.shape)
+                .map(|(min, max)| crate::render3d::lit::box_corners(min, max, &place))
+                .into_iter()
+                .collect();
+        }
         geometry::surface_mesh(&self.shape, LoadedModels::none())
             .iter()
             .filter_map(|piece| {
@@ -814,6 +822,45 @@ impl Stage3d {
                 p.display = None;
             }
         }
+    }
+
+    /// The venue's objects made screens of their own (a model screen of
+    /// the venue's own file and one object of it, shown or not): left out of
+    /// the venue as it is read (`load::load_venue_hiding`). Deleting the
+    /// screen gives the object back. None for a sample venue, and a screen of
+    /// the whole file takes nothing.
+    pub fn venue_objects_taken(&self) -> std::collections::BTreeSet<String> {
+        let Some(v) = self.venue.as_ref().filter(|v| v.sample.is_none()) else {
+            return Default::default();
+        };
+        self.surfaces
+            .iter()
+            .filter_map(|s| match &s.shape {
+                SurfaceShape::Model {
+                    path,
+                    object: Some(o),
+                    ..
+                } if *path == v.path => Some(o.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The model screens' files (kept relative to the show file when saved,
+    /// as the venue's is: `Show::load`/`save`).
+    pub fn model_paths_mut(&mut self) -> impl Iterator<Item = &mut PathBuf> {
+        self.surfaces.iter_mut().filter_map(|s| match &mut s.shape {
+            SurfaceShape::Model { path, .. } => Some(path),
+            _ => None,
+        })
+    }
+
+    /// What the model screens are read by (`ModelKey`), each once.
+    pub fn model_keys(&self) -> std::collections::BTreeSet<ModelKey> {
+        self.surfaces
+            .iter()
+            .filter_map(|s| ModelKey::of(&s.shape))
+            .collect()
     }
 
     /// What the 3D view draws: the venue (lit) if it is loaded and shown,
