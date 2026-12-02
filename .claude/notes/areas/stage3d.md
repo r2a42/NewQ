@@ -491,3 +491,55 @@ is a piece of a longer entry that covered several areas.
   off; Cancel and Back exact; Show mode refuses and puts away; the draft survives a restart; pure:
   arrows, corners, outline, mirrored, first pixel), `lineup_overlay` tests. Not yet: `tend` called
   each pass by the app (only the page calls it), a point on a screen that isn't at home (round 3).
+
+- Laid out from a seat (0.29, agent A; `.claude/notes/model-screens-plan.md` section 1; tried
+  only in simulation). **The contract** (commit 60c0beb, shared with agent B's model screens):
+  `OutputConfig::layout` (`stage3d::layout::CanvasLayout`: `EachItsPart` default and unwritten,
+  `FromSeat { eye, target, fov_deg }`, `Across { eye, target, width }`, untagged `Other(Kept)`
+  drawn as each its part) and `OutputConfig::extra` (flatten; `migrate_legacy` clears it for a
+  version-1 file, whose `fullscreen` is retired); `SurfaceShape::Model` (B's); `LoadedModels`
+  passed into `scene`/`light_scene`/`surface_mesh`/`screen_pieces` as the venue is
+  (`LoadedModels::none()` until B's cache); `Part::surface` (which screen a part is; used by
+  `part_surface`, `still_scene_of`, `screen_pieces`, `stage_projectors::part_kinds`, never a
+  count of pieces); `scene::CanvasFrom` (`Uv { region, wrap }` / `Throw { matrix }`, `sane`,
+  `hash_into`) on `Paint::Output` and `MovingScreen` (`lensmap::part_canvas` replaced
+  `part_region`); `geometry::Piece::wrap` (a model's UVs: `fract`, NaN 0, no edge fade).
+  **The throw's one definition**: `layout::throw_matrix(layout, aspect)` (world to canvas with w,
+  column-major: `(u w, v w, depth, w)`; in the throw where depth > 0, w > 0 and u, v in 0..1, u
+  right, v down; a seat's w is the depth along its aim, across w = 1; Y up, straight up or down
+  the picture's top towards -Z looking down; a seat that can't throw (eye at aim, not numbers) is
+  `NOTHING`, all black; fov brought within `FOV_RANGE` 5..150 as a viewpoint's camera, width by
+  `geometry::size`), `thrown(m, p)` (the shaders' sum on the CPU), `wrap`;
+  `Show::canvas_size` (picture or 1920 × 1080) and `Show::canvas_throw(output)` (Some only for a
+  canvas, `is_canvas`, laid out). `Stage3d::scene` gives every piece of a screen showing a
+  laid-out canvas `CanvasFrom::Throw` (the screen's region set aside). Used per fragment from the
+  world position, never from interpolated UVs: `render3d/shader.wgsl` `base` (`Part::canvas.x`
+  0 uv, 1 wrapped, 2 thrown; `throw_m`; the uv path's expression unchanged), so the light
+  (`fs_lit` calls `base`) follows; `bake.wgsl` (`flags.z`, `throw_m`; outside the throw is
+  `nothing()`, black and still in the way); `mapped_live.rs` (`LivePiece::mode`/`throw_m`, from
+  where the piece is this frame; `fade` only for a one-piece screen in mode 0); `lensmap::
+  place_on` (the reference, the hit point through the throw); `render3d::canvas_mode` packs it
+  for all three. Keys: `still_key` hashes the `CanvasFrom`; `StageLive::begin`'s scene key adds
+  each laid-out output's layout, monitor and `canvas_size` (a change re-bakes once; a GO never).
+  The pointer read-outs read no screen's picture (nothing to change). UI: `ui/canvas_layout.rs`
+  `rows` under a canvas's `stage_role_lines` (*Laid out* menu, *Seat*/*Looking at*/*Field of
+  view* or *From*/*Towards*/*Width*, *From viewpoint ▸* a copy, the words `ONE_SEAT_WORDS`,
+  `ACROSS_WORDS`, `EACH_WORDS`, `LATER_WORDS`; notes "Displays ▸ <canvas> ▸ Laid out[ ▸ …]",
+  "… ▸ From viewpoint[ ▸ name]"); the Screens tab's feed row says `stage_edit::
+  part_set_aside_words` instead of *Only part of the picture* (the region kept). `mapped::live::
+  pieces_past_the_limit`/`pieces_past_words`: the live pass's `MAX_PIECES` said on a mapped
+  projector's row (`LoadedModels::none()` there for now). Tests: `stage3d/layout_tests.rs`
+  (serde both ways, a later layout and display field kept, the throw against a viewpoint's
+  camera, across, degenerate seats; `seat_show`: one canvas on two flat screens at different
+  depths and a curved one, met from the seat, the reference's place equal to the seat's pixel
+  everywhere and at the screens' meeting edges, at home and with one moved, within 2e-4;
+  across against the room's x and y), `render3d/tests.rs` (the 3D view from the seat is the
+  canvas within 2 steps of 255, edges where screens meet included; behind the seat black; each
+  its part byte for byte against 0.28's shader, kept in `render3d/before_0_29/`),
+  `bake_tests.rs` (the bake against the reference from the seat, within 2e-4 of each pixel's
+  middle, from elsewhere away from where screens meet, across; each its part byte for byte
+  against 0.28's bake shader), `mapped_live_tests.rs` (a moved screen of a laid-out canvas live
+  against the reference, within 3 steps, from the seat and elsewhere; the piece limit's words),
+  `stage_live_map_tests::changing_a_canvas_layout_bakes_once_and_a_go_bakes_nothing`,
+  `ui/stage_edit_tests::a_canvas_is_laid_out_from_a_seat_by_mouse_…` (both interfaces,
+  1280×760). Lavapipe only; never a real projector, seat or room.

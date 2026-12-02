@@ -149,3 +149,6 @@ mixer's load, `media-and-streams.md`'s area).
   a flat one sets it to None (nothing written). Notes "Displays ▸ <name> ▸ Fine-tune" and
   "… ▸ Reset". Tests: `ui/fine_tune_tests.rs` (both interfaces, by mouse; a display that isn't
   mapped keeps its own mesh).
+
+- `ui/canvas_layout.rs` (0.29): a canvas's *Laid out* rows on the Displays page, drawn after
+  `stage_role_lines` for `StageRole::Canvas` (details in `stage3d.md`, "Laid out from a seat").

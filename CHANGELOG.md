@@ -6,6 +6,16 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+- **A canvas laid out from a seat** (tried only in simulation). A canvas's row on *Settings ▸
+  Displays* has *Laid out*: *Seen from a seat* throws its picture from one point onto every screen
+  that shows it, so from that seat it is one unbroken picture across screens at different depths
+  and angles; *Straight across* throws it in parallel, a set width wide. *From viewpoint ▸* copies
+  a saved viewpoint in. It looks right from that one seat only, and the row says so. Mapped
+  projectors, moving screens, the 3D views and the light all follow it. NewQ 0.28 shows such a
+  canvas each screen its part, and drops the layout if it saves the show.
+- A mapped projector's row says when the moving screens have more pieces than it can draw live
+  (256), and how many are left out.
+
 ## 0.28.0
 
 **3D projection mapping, and screens that move.** A projector in the 3D stage can now send its
