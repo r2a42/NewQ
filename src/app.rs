@@ -5583,7 +5583,11 @@ mod tests {
         }
         show.cues.push(c);
         let mut shared = crate::ui::stage_view::StageShared::default();
-        shared.scene = Arc::new(show.stage3d.scene(&show, None));
+        shared.scene = Arc::new(show.stage3d.scene(
+            &show,
+            None,
+            crate::stage3d::LoadedModels::none(),
+        ));
         shared.scene_key = 1;
         let mut movable = MovablePieces::default();
         movable.refresh(&show, &shared);

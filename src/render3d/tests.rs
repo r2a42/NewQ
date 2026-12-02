@@ -198,6 +198,7 @@ fn turned_y(deg: f32, to: [f32; 3]) -> Mat4 {
 
 fn part(mesh: Arc<Mesh>, key: u64, transform: Mat4, paint: Paint, lit: bool) -> Part {
     Part {
+        surface: None,
         mesh,
         mesh_key: key,
         transform,
@@ -533,7 +534,7 @@ fn a_screen_shows_its_display_the_right_way_up_and_its_region() {
             moved([0.0; 3], 2.0),
             Paint::Output {
                 output: display,
-                region,
+                from: crate::render3d::CanvasFrom::uv(region),
             },
             false,
         )],
@@ -937,7 +938,7 @@ fn a_little_stage_draws() {
                 moved([0.0, 1.0, 3.0], 1.0),
                 Paint::Output {
                     output: OutputId(1),
-                    region: [0.0, 0.0, 1.0, 1.0],
+                    from: crate::render3d::CanvasFrom::WHOLE,
                 },
                 false,
             ),
@@ -1120,7 +1121,9 @@ fn fitted_projector() -> (crate::show::Show, crate::stage3d::Projector, Scene) {
     p.lens.shift = [0.0, 0.25];
     p.placement = p.fit_to(&surface, 16.0 / 9.0).unwrap();
     let p = p.clone();
-    let scene = show.stage3d.scene(&show, None);
+    let scene = show
+        .stage3d
+        .scene(&show, None, crate::stage3d::LoadedModels::none());
     (show, p, scene)
 }
 
@@ -1140,7 +1143,9 @@ fn a_projectors_cone_and_outline_are_drawn_where_its_picture_lands() {
         *width += 0.01;
         *height += 0.01;
     }
-    let found_on = bigger.stage3d.scene(&bigger, None);
+    let found_on = bigger
+        .stage3d
+        .scene(&bigger, None, crate::stage3d::LoadedModels::none());
     let fp = p.footprint(&found_on, &|i, _| i < from, aspect, 8);
     assert!(fp.corners.iter().all(Option::is_some), "{:?}", fp.corners);
     let yellow = [1.0, 0.85, 0.2, 1.0];

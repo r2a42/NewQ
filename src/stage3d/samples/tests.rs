@@ -164,7 +164,7 @@ fn the_starter_screens_are_in_the_venue_facing_and_seen_from_the_first_viewpoint
             // Every corner is in the venue, and some piece facing the
             // viewpoint is seen from it, nothing of the venue between.
             let mut seen = false;
-            for piece in geometry::surface_mesh(&s.shape) {
+            for piece in geometry::surface_mesh(&s.shape, crate::stage3d::LoadedModels::none()) {
                 let m = geometry::mul(&place, &piece.transform);
                 for p in &piece.mesh.positions {
                     let w = geometry::point(&m, *p);
@@ -261,7 +261,9 @@ fn a_sample_is_loaded_in_place_of_the_file_and_only_its_placement_counts() {
     // A model is drawn in the scene like a file's, lit.
     let mut show = Show::default();
     show.stage3d.venue = Some(made.loaded_for.clone());
-    let scene = show.stage3d.scene(&show, Some(&made));
+    let scene = show
+        .stage3d
+        .scene(&show, Some(&made), crate::stage3d::LoadedModels::none());
     assert_eq!(scene.parts.len(), made.parts.len());
     assert!(scene.parts.iter().all(|p| p.lit));
 }
@@ -362,7 +364,9 @@ fn draw_the_samples() {
         show.stage3d.venue = Some(Venue::sample(kind));
         show.add_sample_screens(kind);
         let made = loaded(kind);
-        let scene = show.stage3d.scene(&show, Some(&made));
+        let scene = show
+            .stage3d
+            .scene(&show, Some(&made), crate::stage3d::LoadedModels::none());
         let b = made.bounds.unwrap();
         eprintln!(
             "{}: {} triangles, {} materials, {:?} m",

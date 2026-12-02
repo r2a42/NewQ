@@ -148,6 +148,7 @@ mod tests {
         m[1][1] = size;
         m[3] = [at[0], at[1], at[2], 1.0];
         Part {
+            surface: None,
             mesh: Arc::new(Mesh {
                 positions: vec![
                     [-0.5, -0.5, 0.0],

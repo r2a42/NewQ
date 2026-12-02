@@ -777,6 +777,20 @@ pub struct OutputConfig {
         deserialize_with = "crate::stage3d::lenient_option"
     )]
     pub source: Option<crate::stage3d::StageSource>,
+    /// A canvas: how its picture lands on the screens that show it
+    /// (`stage3d::layout`): each screen its part (the default, unwritten),
+    /// or thrown from a seat. Only a canvas (`Show::is_canvas`) is laid out;
+    /// any other display keeps it unused. A layout a later NewQ wrote is kept
+    /// as written and drawn as each screen its part.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::stage3d::layout::CanvasLayout::is_default"
+    )]
+    pub layout: crate::stage3d::layout::CanvasLayout,
+    /// What a later NewQ wrote that this one doesn't know: kept as it was
+    /// (from 0.29; an older NewQ drops them when it saves).
+    #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub extra: serde_json::Map<String, serde_json::Value>,
     /// Older shows: where an output was placed, folded into the fields
     /// above by `Show::migrate_legacy`.
     #[serde(default, skip_serializing)]
@@ -813,6 +827,8 @@ impl OutputConfig {
             within: None,
             area: Corners::default(),
             source: None,
+            layout: Default::default(),
+            extra: Default::default(),
             placement: None,
             display: None,
             needs_monitor: false,
@@ -3918,6 +3934,9 @@ impl Show {
         let mut on_subs: Vec<(usize, u64)> = Vec::new();
         for i in 0..self.outputs.len() {
             let o = &mut self.outputs[i];
+            // What such an old file has that isn't read (`fullscreen`) is
+            // retired, never a later NewQ's: not kept.
+            o.extra.clear();
             let placement = match (o.placement.take(), o.display.take()) {
                 (Some(p), _) => p,
                 (None, Some(d)) => LegacyPlacement::Display(d),

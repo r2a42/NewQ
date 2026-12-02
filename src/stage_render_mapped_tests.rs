@@ -99,7 +99,12 @@ fn content_mapped_and_thrown_back_is_the_content_laid_straight_on_a_curved_scree
     let (show, a, p) = curved_show();
     let pr = show.projector(p).unwrap().clone();
     let aspect = 16.0 / 9.0;
-    let still = still_scene(&show, &show.stage3d.scene(&show, None));
+    let still = still_scene(
+        &show,
+        &show
+            .stage3d
+            .scene(&show, None, crate::stage3d::LoadedModels::none()),
+    );
     let feeds = feeds_for(&show, p);
     assert_eq!(feeds, vec![a]);
     let mut drawer = StageDrawer::new(&gpu);
@@ -136,7 +141,9 @@ fn content_mapped_and_thrown_back_is_the_content_laid_straight_on_a_curved_scree
         shares: false,
         gamma: pr.lens.gamma(),
     };
-    let mut scene = show.stage3d.scene(&show, None);
+    let mut scene = show
+        .stage3d
+        .scene(&show, None, crate::stage3d::LoadedModels::none());
     scene.throws = vec![crate::stage3d::light::throw_of(&pr, aspect, THROW, 0, true)];
     let scene = Arc::new(scene);
     let camera = Camera {

@@ -209,7 +209,9 @@ fn the_scene_has_screens_unlit_with_their_pictures_and_grey_without() {
     );
     show.stage3d.surface_mut(hidden).unwrap().visible = false;
     show.stage3d.surface_mut(fed).unwrap().placement.position = [1.0, 2.0, 3.0];
-    let scene = show.stage3d.scene(&show, None);
+    let scene = show
+        .stage3d
+        .scene(&show, None, crate::stage3d::LoadedModels::none());
     // Fed, unfed, gone, and the wall's six panels; the hidden one not.
     assert_eq!(scene.parts.len(), 3 + 6);
     assert!(scene.parts.iter().all(|p| !p.lit));
@@ -217,7 +219,7 @@ fn the_scene_has_screens_unlit_with_their_pictures_and_grey_without() {
         scene.parts[0].paint,
         Paint::Output {
             output: display,
-            region: WHOLE
+            from: crate::stage3d::scene::CanvasFrom::uv(WHOLE)
         }
     );
     assert_eq!(scene.parts[0].transform[3], [1.0, 2.0, 3.0, 1.0]);
@@ -226,9 +228,10 @@ fn the_scene_has_screens_unlit_with_their_pictures_and_grey_without() {
     // The wall's panels: their shares of the right half of the picture,
     // sharing one mesh.
     let panels = &scene.parts[3..];
-    let Paint::Output { region, .. } = panels[4].paint else {
+    let Paint::Output { from, .. } = panels[4].paint else {
         panic!()
     };
+    let region = from.region().unwrap();
     let want = [0.5 + 0.5 / 3.0, 0.5, 0.5 / 3.0, 0.5];
     assert!(
         region.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6),
@@ -239,7 +242,11 @@ fn the_scene_has_screens_unlit_with_their_pictures_and_grey_without() {
     // Two flat screens of one size share a key too; the scene doesn't
     // change from one call to the next.
     assert_eq!(scene.parts[0].mesh_key, scene.parts[1].mesh_key);
-    assert_eq!(show.stage3d.scene(&show, None), scene);
+    assert_eq!(
+        show.stage3d
+            .scene(&show, None, crate::stage3d::LoadedModels::none()),
+        scene
+    );
 }
 
 #[test]
@@ -260,15 +267,36 @@ fn a_hidden_venue_isnt_drawn_and_a_viewpoint_gives_a_sensible_camera() {
         loaded_for: Venue::new("x.glb".into()),
     };
     let show = Show::default();
-    assert_eq!(stage.scene(&show, Some(&loaded)).parts.len(), 1);
-    assert!(stage.scene(&show, None).parts.is_empty());
+    assert_eq!(
+        stage
+            .scene(&show, Some(&loaded), crate::stage3d::LoadedModels::none())
+            .parts
+            .len(),
+        1
+    );
+    assert!(
+        stage
+            .scene(&show, None, crate::stage3d::LoadedModels::none())
+            .parts
+            .is_empty()
+    );
     stage.venue.as_mut().unwrap().visible = false;
-    assert!(stage.scene(&show, Some(&loaded)).parts.is_empty());
+    assert!(
+        stage
+            .scene(&show, Some(&loaded), crate::stage3d::LoadedModels::none())
+            .parts
+            .is_empty()
+    );
     // Hidden from the views, but still in the projectors' light.
-    let lit = stage.light_scene(&show, Some(&loaded));
+    let lit = stage.light_scene(&show, Some(&loaded), crate::stage3d::LoadedModels::none());
     assert_eq!(lit.parts.len(), 1);
     assert!(lit.parts[0].lit);
-    assert!(stage.light_scene(&show, None).parts.is_empty());
+    assert!(
+        stage
+            .light_scene(&show, None, crate::stage3d::LoadedModels::none())
+            .parts
+            .is_empty()
+    );
     assert!(stage.venue_bounds(&loaded).is_none());
 
     let v = Viewpoint {
@@ -362,11 +390,15 @@ fn a_display_showing_the_stage_is_never_a_picture_on_it() {
     let s2 = show.add_surface(None);
     show.stage3d.surface_mut(s1).unwrap().feed = Feed::whole_picture(&show, a);
     show.stage3d.surface_mut(s2).unwrap().feed = Feed::whole_picture(&show, b);
-    let scene = show.stage3d.scene(&show, None);
+    let scene = show
+        .stage3d
+        .scene(&show, None, crate::stage3d::LoadedModels::none());
     assert_eq!(outputs_in(&scene), vec![a, b]);
     // B shows the stage: its surface is unfed, A's still shows A.
     show.outputs.iter_mut().find(|o| o.id == b).unwrap().source = Some(StageSource::default());
-    let scene = show.stage3d.scene(&show, None);
+    let scene = show
+        .stage3d
+        .scene(&show, None, crate::stage3d::LoadedModels::none());
     assert_eq!(outputs_in(&scene), vec![a]);
     assert!(
         scene
@@ -382,14 +414,28 @@ fn a_display_showing_the_stage_is_never_a_picture_on_it() {
         output: left,
         region: WHOLE,
     };
-    assert_eq!(outputs_in(&show.stage3d.scene(&show, None)), vec![a, left]);
+    assert_eq!(
+        outputs_in(
+            &show
+                .stage3d
+                .scene(&show, None, crate::stage3d::LoadedModels::none())
+        ),
+        vec![a, left]
+    );
     show.outputs
         .iter_mut()
         .find(|o| o.id == wide)
         .unwrap()
         .source = Some(StageSource::default());
     assert!(show.shows_stage(left));
-    assert_eq!(outputs_in(&show.stage3d.scene(&show, None)), vec![a]);
+    assert_eq!(
+        outputs_in(
+            &show
+                .stage3d
+                .scene(&show, None, crate::stage3d::LoadedModels::none())
+        ),
+        vec![a]
+    );
 }
 
 #[test]
@@ -459,7 +505,7 @@ fn a_later_newqs_stage_loads_keeping_what_this_one_doesnt_know() {
     assert!(!dome.shape.is_known());
     assert_eq!(dome.feed.output(), None);
     // Drawn as nothing; the known screen is still drawn and picked.
-    let scene = st.scene(&back, None);
+    let scene = st.scene(&back, None, crate::stage3d::LoadedModels::none());
     assert_eq!(scene.parts.len(), 1);
     assert_eq!(st.part_surface(&scene, 0), Some(known));
     // Saved again, the later shape and feed are written as they were.

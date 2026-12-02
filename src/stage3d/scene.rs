@@ -7,9 +7,11 @@
 //!   you (front faces are CCW). Normals point out of the front.
 //! - UVs: (0, 0) is the top-left of a picture, (1, 1) the bottom-right
 //!   (v grows downwards, as image rows do).
-//! - A `region` is `[x, y, w, h]` in 0..1 of the picture, the same as
-//!   `show::PartOf::area`: the part of the picture a mesh's 0..1 UVs cover.
-//!   The renderer applies it: `picture_uv = region.xy + uv * region.zw`.
+//! - A screen's place in its picture comes from `CanvasFrom`: its UVs
+//!   through a `region`, `[x, y, w, h]` in 0..1 of the picture, the same as
+//!   `show::PartOf::area` (the part of the picture a mesh's 0..1 UVs cover;
+//!   `picture_uv = region.xy + uv * region.zw`), or a throw from a seat
+//!   (world to picture). The renderer applies it.
 //! - `Part::transform` is column-major: `transform[col][row]`, so the
 //!   translation is `transform[3][0..3]`.
 
@@ -66,10 +68,88 @@ pub enum Paint {
         height: u32,
         key: u64,
     },
-    /// A display's picture as it is now, or the `region` of it (see the
-    /// module's conventions). The renderer is given the displays' pictures; one
-    /// it doesn't have is drawn as it would draw a missing texture.
-    Output { output: OutputId, region: [f32; 4] },
+    /// A display's picture as it is now, at the places `from` gives (see
+    /// the module's conventions). The renderer is given the displays'
+    /// pictures; one it doesn't have is drawn as it would draw a missing
+    /// texture.
+    Output { output: OutputId, from: CanvasFrom },
+}
+
+/// Where a screen's part finds its place in its display's picture (one value
+/// for the 3D views, the bake, the live pass and the CPU reference).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CanvasFrom {
+    /// From its mesh's UVs, through `region` (`[x, y, w, h]`, the module's
+    /// conventions): `place = region.xy + uv * region.zw`, every screen's way
+    /// before 0.29 (*Each screen its part*). `wrap`: UVs outside 0..1 are
+    /// wrapped (`fract`; NaN is 0) and its edge isn't faded (a model's own
+    /// texture layout, whose islands would show seams); false for the
+    /// built-in shapes, whose UVs are 0..1 exactly.
+    Uv { region: [f32; 4], wrap: bool },
+    /// Thrown from a seat (`stage3d::layout`, *Seen from a seat* or *Straight
+    /// across*): `matrix` (column-major) takes a point of the room to
+    /// `(u w, v w, depth, w)`. In the throw where `depth > 0`, `w > 0` and
+    /// `(u, v)` is within 0..1 (u right, v down, as a picture's); black
+    /// elsewhere (outside the throw, behind the seat). Never faded.
+    Throw { matrix: [[f32; 4]; 4] },
+}
+
+impl CanvasFrom {
+    /// The whole picture through the UVs.
+    pub const WHOLE: CanvasFrom = CanvasFrom::Uv {
+        region: [0.0, 0.0, 1.0, 1.0],
+        wrap: false,
+    };
+
+    /// `region` of the picture through the UVs.
+    pub fn uv(region: [f32; 4]) -> CanvasFrom {
+        CanvasFrom::Uv {
+            region,
+            wrap: false,
+        }
+    }
+
+    /// As every user reads it: a region that isn't numbers is the whole
+    /// picture; a throw's matrix that isn't is no throw at all (black).
+    pub fn sane(self) -> CanvasFrom {
+        match self {
+            CanvasFrom::Uv { region, wrap } if region.iter().all(|v| v.is_finite()) => {
+                CanvasFrom::Uv { region, wrap }
+            }
+            CanvasFrom::Uv { wrap, .. } => CanvasFrom::Uv {
+                region: [0.0, 0.0, 1.0, 1.0],
+                wrap,
+            },
+            CanvasFrom::Throw { matrix } if matrix.iter().flatten().all(|v| v.is_finite()) => {
+                CanvasFrom::Throw { matrix }
+            }
+            CanvasFrom::Throw { .. } => CanvasFrom::Throw {
+                matrix: [[0.0; 4]; 4],
+            },
+        }
+    }
+
+    /// Its region, when it is one (`Uv`).
+    pub fn region(self) -> Option<[f32; 4]> {
+        match self {
+            CanvasFrom::Uv { region, .. } => Some(region),
+            CanvasFrom::Throw { .. } => None,
+        }
+    }
+
+    /// Hashed for a key (`lensmap::still_key`, a frame's shot).
+    pub fn hash_into(self, h: &mut Fnv) {
+        match self {
+            CanvasFrom::Uv { region, wrap } => {
+                h.bytes(&[1, u8::from(wrap)]);
+                region.iter().for_each(|v| h.f32(*v));
+            }
+            CanvasFrom::Throw { matrix } => {
+                h.bytes(&[2]);
+                matrix.iter().flatten().for_each(|v| h.f32(*v));
+            }
+        }
+    }
 }
 
 /// A mesh placed in the world.
@@ -81,6 +161,9 @@ pub struct Part {
     /// Model to world, metres, Y up; column-major (`transform[col][row]`).
     pub transform: [[f32; 4]; 4],
     pub paint: Paint,
+    /// The screen it is a piece of (`Stage3d::scene` sets it); None for the
+    /// venue, a projector's body and anything else.
+    pub surface: Option<crate::stage3d::SurfaceId>,
     /// Shaded by the light (a venue), or drawn at full brightness (a screen).
     pub lit: bool,
     /// How it takes a projector's light (the Light view).

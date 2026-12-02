@@ -201,7 +201,9 @@ fn a_recorded_mapped_display_shows_what_the_reference_says() {
     let venue = show.stage3d.venue.clone().expect("the sample");
     let loaded =
         crate::stage3d::load::load_venue(Path::new(""), &venue).expect("the sample is made");
-    let scene = show.stage3d.scene(&show, Some(&loaded));
+    let scene = show
+        .stage3d
+        .scene(&show, Some(&loaded), crate::stage3d::LoadedModels::none());
     let still = still_scene(&show, &scene);
     let p = show.projector(left).expect("there").clone();
     let feeds = feeds_for(&show, left);

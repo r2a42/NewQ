@@ -20,7 +20,10 @@ fn a_new_screen_shows_the_first_display_and_stands_apart() {
     assert!(sj.placement.position[1] > 4.0);
     // Every preset makes something to draw.
     for p in Preset::ALL {
-        assert!(!geometry::surface_mesh(&p.shape()).is_empty(), "{p:?}");
+        assert!(
+            !geometry::surface_mesh(&p.shape(), crate::stage3d::LoadedModels::none()).is_empty(),
+            "{p:?}"
+        );
     }
 }
 

@@ -26,7 +26,12 @@ pub(crate) fn flat_show() -> (Show, OutputId, SurfaceId, ProjectorId) {
 }
 
 pub(crate) fn still_of(show: &Show) -> Scene {
-    still_scene(show, &show.stage3d.scene(show, None))
+    still_scene(
+        show,
+        &show
+            .stage3d
+            .scene(show, None, crate::stage3d::LoadedModels::none()),
+    )
 }
 
 fn at(map: &CpuMap, x: u32, y: u32) -> (Option<u8>, [f32; 2]) {
@@ -159,6 +164,7 @@ pub(crate) fn box_part(middle: [f32; 3], half: [f32; 3]) -> Part {
         indices,
     };
     Part {
+        surface: None,
         mesh_key: mesh.content_key(),
         mesh: Arc::new(mesh),
         transform: crate::stage3d::scene::IDENTITY,
@@ -278,7 +284,9 @@ fn an_led_screen_is_only_in_the_way_whatever_it_shows() {
 #[test]
 fn a_map_is_made_of_the_still_screens_and_the_venue_never_the_projectors() {
     let (mut show, _, _, p) = flat_show();
-    let scene = show.stage3d.scene(&show, None);
+    let scene = show
+        .stage3d
+        .scene(&show, None, crate::stage3d::LoadedModels::none());
     assert_eq!(scene.parts.len(), 2, "the screen and the projector's body");
     let still = still_scene(&show, &scene);
     assert_eq!(still.parts.len(), 1);
@@ -286,7 +294,12 @@ fn a_map_is_made_of_the_still_screens_and_the_venue_never_the_projectors() {
     // Moving the projector makes a new scene, with the same still key.
     let key = still_key(&still);
     show.projector_mut(p).unwrap().placement.position[0] = 1.0;
-    let moved = still_scene(&show, &show.stage3d.scene(&show, None));
+    let moved = still_scene(
+        &show,
+        &show
+            .stage3d
+            .scene(&show, None, crate::stage3d::LoadedModels::none()),
+    );
     assert_eq!(still_key(&moved), key);
     // Moving the screen, or feeding it another region, doesn't.
     let s = show.stage3d.surfaces[0].id;
@@ -406,7 +419,9 @@ fn a_movable_screen_is_left_out_of_the_map_and_the_depth_is_the_nearest_still_th
     // Its canvas is still the map's (drawn live through it).
     assert_eq!(feeds_for(&show, p), vec![a]);
     let still = still_of(&show);
-    let whole = show.stage3d.scene(&show, None);
+    let whole = show
+        .stage3d
+        .scene(&show, None, crate::stage3d::LoadedModels::none());
     let bodies = show.stage3d.projectors.iter().filter(|p| p.visible).count();
     assert_eq!(
         still.parts.len() + 1 + bodies,
@@ -487,8 +502,10 @@ fn making_a_screen_movable_changes_the_still_key_and_where_it_goes_does_not() {
 #[test]
 fn a_moved_screens_parts_are_put_where_it_is_and_the_rest_stay() {
     let (show, _, s, m, _) = movable_show();
-    let scene = show.stage3d.scene(&show, None);
-    let pieces = screen_pieces(&show, &scene);
+    let scene = show
+        .stage3d
+        .scene(&show, None, crate::stage3d::LoadedModels::none());
+    let pieces = screen_pieces(&show, &scene, crate::stage3d::LoadedModels::none());
     assert_eq!(pieces.len(), 2, "two flat screens, a piece each");
     assert!(moved_parts(&pieces, &[]).is_empty());
     let mut there = show.stage3d.surface(m).unwrap().placement;
@@ -500,7 +517,9 @@ fn a_moved_screens_parts_are_put_where_it_is_and_the_rest_stay() {
     // The same as a scene made with the screen there.
     let mut at = show.clone();
     at.stage3d.surface_mut(m).unwrap().placement = there;
-    let want = at.stage3d.scene(&at, None);
+    let want = at
+        .stage3d
+        .scene(&at, None, crate::stage3d::LoadedModels::none());
     for (i, (a, b)) in after.parts.iter().zip(&want.parts).enumerate() {
         for c in 0..4 {
             for r in 0..4 {

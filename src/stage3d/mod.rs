@@ -16,6 +16,7 @@
 
 pub mod geometry;
 pub mod glb;
+pub mod layout;
 pub mod lensmap;
 pub mod light;
 pub mod lineup_overlay;
@@ -30,7 +31,7 @@ use load::LoadedVenue;
 pub use projector::{Projector, ProjectorId};
 use scene::{Fnv, Mesh, Paint, Part, Scene};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -138,7 +139,9 @@ where
 
 /// A length unit: what a model file's numbers are in, or how the stage's
 /// lengths are shown.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
 pub enum LengthUnit {
     #[default]
     Metres,
@@ -185,7 +188,9 @@ impl LengthUnit {
 
 /// Which way is up in a model file. glTF is Y up by its definition; OBJ
 /// files from programs that work Z up (3ds Max, SketchUp, some CAD) need Z.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
 pub enum UpAxis {
     #[default]
     Y,
@@ -483,7 +488,9 @@ impl Surface {
     /// `lit::reached` does, but where things stand, not per frame).
     pub fn boxes(&self) -> Vec<[[f32; 3]; 8]> {
         let place = self.placement.matrix();
-        geometry::surface_mesh(&self.shape)
+        // (A model's screen: its stored `bounds`, never the loaded mesh, so
+        // every computer works out the same; none until that is written.)
+        geometry::surface_mesh(&self.shape, LoadedModels::none())
             .iter()
             .filter_map(|piece| {
                 let mut ps = piece.mesh.positions.iter();
@@ -534,6 +541,38 @@ pub enum SurfaceShape {
     Faceted {
         facets: Vec<Facet>,
     },
+    /// An object of a model file (glTF or OBJ, read as the venue's are), or
+    /// the whole file: a reference, never the mesh (the show is serialised
+    /// every frame). Its pieces come from `LoadedModels` once read; none
+    /// until then (not drawn).
+    Model {
+        /// The model file, kept relative to the show file as the venue's is.
+        path: PathBuf,
+        /// The object by its name in the file; None: the whole file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<String>,
+        /// What the file's numbers are in.
+        #[serde(
+            default,
+            skip_serializing_if = "LengthUnit::is_default",
+            deserialize_with = "lenient"
+        )]
+        units: LengthUnit,
+        #[serde(
+            default,
+            skip_serializing_if = "UpAxis::is_default",
+            deserialize_with = "lenient"
+        )]
+        up: UpAxis,
+        /// Its box in its own frame, metres (min, max), written at import: what
+        /// `boxes`, `kind_of`, `mapped_feeds` and resting places use, so a
+        /// computer whose file is still arriving works out the same.
+        #[serde(default, skip_serializing_if = "is_no_bounds")]
+        bounds: [[f32; 3]; 2],
+        /// Its triangles, written at import (for the limits' words).
+        #[serde(default, skip_serializing_if = "is_zero_u32")]
+        triangles: u32,
+    },
     /// A shape a later NewQ wrote that this one doesn't know: kept as it was
     /// written (and written back so when saved), drawn as nothing here.
     #[serde(untagged)]
@@ -572,6 +611,96 @@ pub struct Facet {
 
 fn whole() -> [f32; 4] {
     WHOLE
+}
+
+fn is_no_bounds(b: &[[f32; 3]; 2]) -> bool {
+    *b == [[0.0; 3]; 2]
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+/// What a model screen (`SurfaceShape::Model`) was read as: its pieces, as
+/// `geometry::surface_mesh` gives them, and a key of what was read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LoadedModel {
+    pub pieces: Vec<geometry::Piece>,
+    /// Changes when what was read changes (a file read again): goes into
+    /// every key a model screen's geometry goes into.
+    pub key: u64,
+}
+
+/// What a model screen is read by: the file and object, and how its numbers
+/// are taken.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ModelKey {
+    pub path: PathBuf,
+    pub object: Option<String>,
+    pub units: LengthUnit,
+    pub up: UpAxis,
+}
+
+impl ModelKey {
+    /// The key a shape is read by; None for any shape but a model.
+    pub fn of(shape: &SurfaceShape) -> Option<ModelKey> {
+        match shape {
+            SurfaceShape::Model {
+                path,
+                object,
+                units,
+                up,
+                ..
+            } => Some(ModelKey {
+                path: path.clone(),
+                object: object.clone(),
+                units: *units,
+                up: *up,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// The model screens read so far, by what was read: passed to
+/// `Stage3d::scene` and `geometry::surface_mesh` as the venue is (never a
+/// global looked up at the call), so what a scene is made from is in its
+/// caller's hands and in its keys. Empty (`none`) where nothing is read yet.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LoadedModels {
+    pub read: BTreeMap<ModelKey, Arc<LoadedModel>>,
+}
+
+static NO_MODELS: LoadedModels = LoadedModels {
+    read: BTreeMap::new(),
+};
+
+impl LoadedModels {
+    /// None read.
+    pub fn none() -> &'static LoadedModels {
+        &NO_MODELS
+    }
+
+    /// What `shape` was read as, if it is a model and has been.
+    pub fn get(&self, shape: &SurfaceShape) -> Option<&Arc<LoadedModel>> {
+        self.read.get(&ModelKey::of(shape)?)
+    }
+
+    /// A key of what was read (each model's `key`, in order): 0 for none.
+    pub fn key(&self) -> u64 {
+        if self.read.is_empty() {
+            return 0;
+        }
+        let mut h = Fnv::new();
+        for (k, m) in &self.read {
+            h.bytes(k.path.to_string_lossy().as_bytes());
+            h.bytes(&[0]);
+            h.bytes(k.object.as_deref().unwrap_or("").as_bytes());
+            h.bytes(&[u8::from(k.object.is_some()), k.units as u8, k.up as u8]);
+            h.bytes(&m.key.to_le_bytes());
+        }
+        h.0
+    }
 }
 
 /// What a surface shows.
@@ -690,19 +819,30 @@ impl Stage3d {
     /// What the 3D view draws: the venue (lit) if it is loaded and shown,
     /// and every visible surface (unlit), painted with its display's picture,
     /// or dim grey with none.
-    pub fn scene(&self, show: &Show, venue: Option<&LoadedVenue>) -> Scene {
-        self.scene_with(show, venue, false)
+    pub fn scene(&self, show: &Show, venue: Option<&LoadedVenue>, models: &LoadedModels) -> Scene {
+        self.scene_with(show, venue, models, false)
     }
 
     /// `scene`, with the venue in it whenever it is loaded, shown or not:
     /// what the projectors' light meets. *Shown* only hides the venue from
     /// the 3D views; the room is still there in front of the screens
     /// (`StageLive`'s lens maps are made from this).
-    pub fn light_scene(&self, show: &Show, venue: Option<&LoadedVenue>) -> Scene {
-        self.scene_with(show, venue, true)
+    pub fn light_scene(
+        &self,
+        show: &Show,
+        venue: Option<&LoadedVenue>,
+        models: &LoadedModels,
+    ) -> Scene {
+        self.scene_with(show, venue, models, true)
     }
 
-    fn scene_with(&self, show: &Show, venue: Option<&LoadedVenue>, hidden_too: bool) -> Scene {
+    fn scene_with(
+        &self,
+        show: &Show,
+        venue: Option<&LoadedVenue>,
+        models: &LoadedModels,
+        hidden_too: bool,
+    ) -> Scene {
         let mut parts = Vec::new();
         if let (Some(v), Some(loaded)) = (&self.venue, venue)
             && (v.visible || hidden_too)
@@ -713,6 +853,7 @@ impl Stage3d {
                 mesh_key: p.mesh_key,
                 transform,
                 paint: p.paint.clone(),
+                surface: None,
                 lit: true,
                 catch: Default::default(),
             }));
@@ -734,7 +875,7 @@ impl Stage3d {
             };
             // An LED screen takes no projector's light (mapping plan 8).
             let led = show.kind_of(s) == ScreenKind::Led;
-            for piece in geometry::surface_mesh(&s.shape) {
+            for piece in geometry::surface_mesh(&s.shape, models) {
                 let key = piece.mesh.content_key();
                 let mesh = meshes
                     .entry(key)
@@ -743,7 +884,10 @@ impl Stage3d {
                 let paint = match feed {
                     Some((output, region)) => Paint::Output {
                         output,
-                        region: geometry::compose_region(region, piece.region),
+                        from: scene::CanvasFrom::Uv {
+                            region: geometry::compose_region(region, piece.region),
+                            wrap: piece.wrap,
+                        },
                     },
                     None => Paint::Colour(UNFED_GREY),
                 };
@@ -752,6 +896,7 @@ impl Stage3d {
                     mesh_key: key,
                     transform: geometry::mul(&place, &piece.transform),
                     paint,
+                    surface: Some(s.id),
                     lit: false,
                     // A front screen takes light on its front only (`light`).
                     catch: crate::stage3d::scene::Catch {
@@ -772,6 +917,7 @@ impl Stage3d {
                     mesh_key: key,
                     transform: p.placement.matrix(),
                     paint: Paint::Colour(PROJECTOR_GREY),
+                    surface: None,
                     lit: true,
                     catch: Default::default(),
                 });
@@ -814,16 +960,7 @@ impl Stage3d {
         if p.lit || part >= self.projectors_from(scene) {
             return None;
         }
-        let venue_parts = scene.parts.iter().take_while(|p| p.lit).count();
-        let mut i = part.checked_sub(venue_parts)?;
-        for s in self.surfaces.iter().filter(|s| s.visible) {
-            let n = geometry::surface_mesh(&s.shape).len();
-            if i < n {
-                return Some(s.id);
-            }
-            i -= n;
-        }
-        None
+        p.surface
     }
 
     /// A sample venue's viewpoints (`samples::viewpoints`) placed where the

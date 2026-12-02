@@ -30,7 +30,7 @@
 use super::projector::Projector;
 use crate::mapped::{CpuMap, How, MAX_FEEDS};
 use crate::render3d::maths::{self, Mat4, Vec3};
-use crate::render3d::{Paint, Part, Ray, Scene};
+use crate::render3d::{CanvasFrom, Paint, Part, Ray, Scene};
 use crate::show::{OutputId, Show};
 use crate::stage3d::scene::Fnv;
 
@@ -53,27 +53,14 @@ pub fn still_scene_of(
     scene: &Scene,
     movable: &std::collections::BTreeSet<super::SurfaceId>,
 ) -> Scene {
-    let stage = &show.stage3d;
-    let bodies_from = stage.projectors_from(scene);
-    let venue_parts = scene.parts.iter().take_while(|p| p.lit).count();
-    // Which surface each screen part is (as `Stage3d::part_surface`, worked
-    // out once for every part).
-    let mut owner: Vec<Option<super::SurfaceId>> = vec![None; scene.parts.len()];
-    let mut i = venue_parts;
-    for s in stage.surfaces.iter().filter(|s| s.visible) {
-        let n = super::geometry::surface_mesh(&s.shape).len();
-        for o in owner.iter_mut().skip(i).take(n) {
-            *o = Some(s.id);
-        }
-        i += n;
-    }
+    let bodies_from = show.stage3d.projectors_from(scene);
     Scene {
         parts: scene
             .parts
             .iter()
             .enumerate()
             .filter(|(i, _)| *i < bodies_from)
-            .filter(|(i, _)| owner[*i].is_none_or(|s| !movable.contains(&s)))
+            .filter(|(_, p)| p.surface.is_none_or(|s| !movable.contains(&s)))
             .map(|(_, p)| {
                 let mut p = p.clone();
                 if p.catch.led && matches!(p.paint, Paint::Output { .. }) {
@@ -96,10 +83,10 @@ pub fn still_key(scene: &Scene) -> u64 {
         h.bytes(&(p.mesh.positions.len() as u64).to_le_bytes());
         p.transform.iter().flatten().for_each(|v| h.f32(*v));
         match &p.paint {
-            Paint::Output { output, region } => {
+            Paint::Output { output, from } => {
                 h.bytes(&[1]);
                 h.bytes(&output.0.to_le_bytes());
-                region.iter().for_each(|v| h.f32(*v));
+                from.hash_into(&mut h);
             }
             _ => h.bytes(&[0]),
         }
@@ -182,12 +169,13 @@ pub fn part_feed(part: &Part, feeds: &[OutputId]) -> Option<u8> {
     }
 }
 
-/// A part's region, as the renderer reads it (the whole picture for one
-/// that isn't numbers).
-pub fn part_region(part: &Part) -> [f32; 4] {
+/// Where a part's place in its picture comes from, as every user reads it
+/// (`CanvasFrom::sane`; the whole picture through its UVs for a part that
+/// shows no display).
+pub fn part_canvas(part: &Part) -> CanvasFrom {
     match part.paint {
-        Paint::Output { region, .. } if region.iter().all(|v| v.is_finite()) => region,
-        _ => [0.0, 0.0, 1.0, 1.0],
+        Paint::Output { from, .. } => from.sane(),
+        _ => CanvasFrom::WHOLE,
     }
 }
 
@@ -293,16 +281,28 @@ pub struct ScreenPiece {
 
 /// Every visible screen's pieces in `scene` (made by `Stage3d::scene` for
 /// `show`), in the scene's order: what a moved screen's parts are.
-pub fn screen_pieces(show: &Show, scene: &Scene) -> Vec<ScreenPiece> {
-    let venue_parts = scene.parts.iter().take_while(|p| p.lit).count();
+pub fn screen_pieces(show: &Show, scene: &Scene, models: &super::LoadedModels) -> Vec<ScreenPiece> {
     let mut out = Vec::new();
-    let mut i = venue_parts;
-    for s in show.stage3d.surfaces.iter().filter(|s| s.visible) {
-        for piece in super::geometry::surface_mesh(&s.shape) {
-            if i < scene.parts.len() {
+    let bodies_from = show.stage3d.projectors_from(scene);
+    let mut i = 0;
+    while i < bodies_from {
+        let Some(id) = scene.parts[i].surface else {
+            i += 1;
+            continue;
+        };
+        // A screen's parts are together, in its pieces' order: each part's
+        // piece transform exactly as the scene composed it.
+        let pieces = show
+            .stage3d
+            .surface(id)
+            .map(|s| super::geometry::surface_mesh(&s.shape, models))
+            .unwrap_or_default();
+        let mut pieces = pieces.into_iter();
+        while i < bodies_from && scene.parts[i].surface == Some(id) {
+            if let Some(piece) = pieces.next() {
                 out.push(ScreenPiece {
                     part: i,
-                    surface: s.id,
+                    surface: id,
                     piece: piece.transform,
                 });
             }
@@ -356,12 +356,26 @@ fn seen_along(scene: &Scene, fed: &[Option<u8>], ray: &Ray) -> Option<([f32; 2],
     if part.catch.front_only && !screen.front {
         return None;
     }
-    let uv = uv_on(part, ray)?;
-    let r = part_region(part);
-    Some((
-        [r[0] + uv[0] * r[2], r[1] + uv[1] * r[3]],
-        fed[screen.part]?,
-    ))
+    let place = place_on(part, ray, screen.point)?;
+    Some((place, fed[screen.part]?))
+}
+
+/// The place in its picture where `ray` first meets `part` (at `point`, the
+/// hit): through its UVs (wrapped for a model's) or its throw; None where it
+/// shows black (outside the throw, behind the seat).
+fn place_on(part: &Part, ray: &Ray, point: Vec3) -> Option<[f32; 2]> {
+    match part_canvas(part) {
+        CanvasFrom::Uv { region: r, wrap } => {
+            let uv = uv_on(part, ray)?;
+            let uv = if wrap {
+                uv.map(super::layout::wrap)
+            } else {
+                uv
+            };
+            Some([r[0] + uv[0] * r[2], r[1] + uv[1] * r[3]])
+        }
+        CanvasFrom::Throw { matrix } => super::layout::thrown(&matrix, point),
+    }
 }
 
 /// The picture's uv where `ray` first meets `part` (the corners' uvs

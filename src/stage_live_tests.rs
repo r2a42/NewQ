@@ -32,7 +32,9 @@ fn the_pictures_a_stage_needs_include_whole_pictures_and_sub_displays() {
         output: left,
         region: WHOLE,
     };
-    let scene = show.stage3d.scene(&show, None);
+    let scene = show
+        .stage3d
+        .scene(&show, None, crate::stage3d::LoadedModels::none());
     let wanted = feeds_wanted(&show, &scene);
     for o in [a, sub, left, wide] {
         assert!(wanted.contains(&o), "{o:?}");

@@ -163,7 +163,10 @@ fn screen_show() -> (Show, OutputId, Camera) {
 fn a_displays_picture_is_on_its_screen_the_right_way_round() {
     let Some(gpu) = gpu() else { return };
     let (show, output, camera) = screen_show();
-    let scene = Arc::new(show.stage3d.scene(&show, None));
+    let scene = Arc::new(
+        show.stage3d
+            .scene(&show, None, crate::stage3d::LoadedModels::none()),
+    );
     assert_eq!(crate::stage3d::outputs_in(&scene), vec![output]);
     let picture = quarters(&gpu);
     let size = (128, 72);
@@ -231,7 +234,10 @@ fn a_display_that_shows_the_stage_has_a_picture_without_any_feed() {
     let (mut show, output, camera) = screen_show();
     show.outputs[0].source = Some(StageSource::default());
     // It shows the stage, so its own screen is left unfed (no loop).
-    let scene = Arc::new(show.stage3d.scene(&show, None));
+    let scene = Arc::new(
+        show.stage3d
+            .scene(&show, None, crate::stage3d::LoadedModels::none()),
+    );
     assert!(crate::stage3d::outputs_in(&scene).is_empty());
     let size = (96, 54);
     let target = Arc::new(LayerTexture::new_target(&gpu, size.0, size.1));
@@ -269,7 +275,10 @@ fn a_display_that_shows_the_stage_has_a_picture_without_any_feed() {
 fn the_thread_draws_what_it_is_given_and_says_so() {
     let Some(gpu) = gpu() else { return };
     let (show, output, camera) = screen_show();
-    let scene = Arc::new(show.stage3d.scene(&show, None));
+    let scene = Arc::new(
+        show.stage3d
+            .scene(&show, None, crate::stage3d::LoadedModels::none()),
+    );
     let picture = quarters(&gpu);
     let a = Arc::new(LayerTexture::new_target(&gpu, 32, 18));
     let b = Arc::new(LayerTexture::new_target(&gpu, 48, 27));
@@ -362,7 +371,10 @@ fn the_thread_draws_what_it_is_given_and_says_so() {
 fn every_view_drawn_is_counted() {
     let Some(gpu) = gpu() else { return };
     let (show, output, camera) = screen_show();
-    let scene = Arc::new(show.stage3d.scene(&show, None));
+    let scene = Arc::new(
+        show.stage3d
+            .scene(&show, None, crate::stage3d::LoadedModels::none()),
+    );
     let target = Arc::new(LayerTexture::new_target(&gpu, 64, 36));
     let job = |feeds: Vec<FeedJob>| StageJob {
         feeds,
@@ -424,7 +436,9 @@ fn a_view_drawn_without_its_light_is_counted() {
     let p = show.projector_mut(id).unwrap();
     p.placement = p.fit_to(&s, 16.0 / 9.0).unwrap();
     let p = p.clone();
-    let mut scene = show.stage3d.scene(&show, None);
+    let mut scene = show
+        .stage3d
+        .scene(&show, None, crate::stage3d::LoadedModels::none());
     scene.throws = vec![crate::stage3d::light::throw_of(
         &p,
         16.0 / 9.0,
@@ -549,7 +563,9 @@ fn a_projectors_picture_is_drawn_with_its_blend_and_thrown_the_right_way_round()
     p.placement = p.fit_to(&s, 16.0 / 9.0).unwrap();
     let p = p.clone();
     let throw = crate::stage3d::light::throw_of(&p, 16.0 / 9.0, (1920, 1080), 0, true);
-    let mut scene = show.stage3d.scene(&show, None);
+    let mut scene = show
+        .stage3d
+        .scene(&show, None, crate::stage3d::LoadedModels::none());
     scene.throws = vec![throw];
     let scene = Arc::new(scene);
     let picture = quarters(&gpu);
@@ -681,6 +697,7 @@ fn a_blended_pairs_overlap_is_as_bright_as_either_alone() {
     use crate::stage3d::scene::Catch;
     let Some(gpu) = gpu() else { return };
     let wall = Part {
+        surface: None,
         mesh: Arc::new(crate::stage3d::geometry::quad(12.0, 6.0)),
         mesh_key: 77,
         transform: crate::stage3d::scene::IDENTITY,

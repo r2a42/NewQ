@@ -542,7 +542,7 @@ fn an_obj_in_centimetres_and_z_up_comes_out_in_metres_y_up() {
         ..Stage3d::default()
     };
     let show = crate::show::Show::default();
-    let scene = stage.scene(&show, Some(&loaded));
+    let scene = stage.scene(&show, Some(&loaded), crate::stage3d::LoadedModels::none());
     assert_eq!(scene.parts.len(), 1);
     let part = &scene.parts[0];
     assert!(part.lit);

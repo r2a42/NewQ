@@ -2618,7 +2618,9 @@ mod tests {
     /// The displays the 3D view paints its screens with, in order (an unfed
     /// screen is grey: not in the list). The test shows have no venue.
     fn painted(show: &Show) -> Vec<OutputId> {
-        let scene = show.stage3d.scene(show, None);
+        let scene = show
+            .stage3d
+            .scene(show, None, crate::stage3d::LoadedModels::none());
         scene
             .parts
             .iter()
