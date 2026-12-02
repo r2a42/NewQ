@@ -15007,6 +15007,53 @@ mod tests {
         assert!(show.cues.is_empty(), "undo can't reach into the old show");
     }
 
+    /// A model file read for a new screen (*From a model file…*) whose
+    /// answer comes after another show was opened adds no screen to it;
+    /// one answered in the show it was asked in does.
+    #[test]
+    fn a_model_read_for_a_closed_show_adds_no_screen_to_the_next() {
+        use crate::stage3d::{LengthUnit, SurfaceShape, UpAxis};
+        let (mut show, mut e, mut st) = running();
+        let read = || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let shape = SurfaceShape::Model {
+                path: PathBuf::from("/shows/screen.glb"),
+                object: None,
+                units: LengthUnit::Metres,
+                up: UpAxis::Y,
+                bounds: [[-1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+                triangles: 2,
+            };
+            tx.send(Ok((shape, "Screen".to_string()))).unwrap();
+            rx
+        };
+        // Asked for, then another show opened before it is taken.
+        st.stage.imports.push((st.show_epoch, read()));
+        load_into(Show::default(), None, &mut show, &mut e, &mut st);
+        assert!(stage_edit::take_imports(&mut st).is_empty(), "dropped");
+        assert!(st.stage.imports.is_empty(), "and forgotten");
+        // A test's show put in meanwhile is another show too.
+        st.stage.imports.push((st.show_epoch, read()));
+        let stash = st.begin_test(&mut show, &mut e, Show::default());
+        assert!(stage_edit::take_imports(&mut st).is_empty());
+        st.end_test(&mut show, &mut e, stash);
+        // Asked for and answered in the same show: the screen is added.
+        st.stage.imports.push((st.show_epoch, read()));
+        let before = show.stage3d.surfaces.len();
+        let actions = stage_edit::take_imports(&mut st);
+        assert!(
+            matches!(
+                &actions[..],
+                [Action::Stage(stage_edit::StageEdit::ModelScreen { name, .. })] if name == "Screen"
+            ),
+            "the screen, once"
+        );
+        for a in actions {
+            apply(a, &mut show, &mut e, &mut st);
+        }
+        assert_eq!(show.stage3d.surfaces.len(), before + 1);
+    }
+
     #[test]
     fn undo_redo_keys() {
         use egui::Modifiers as M;

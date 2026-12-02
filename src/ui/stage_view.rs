@@ -94,8 +94,10 @@ pub struct StageShared {
     /// The next click in a 3D view on the venue makes the object under it
     /// a screen (*From the venue model ▸ Pick it in the view*).
     pub choosing_object: bool,
-    /// Model files being read for a new screen (*From a model file…*).
-    pub imports: Vec<std::sync::mpsc::Receiver<super::stage_edit::Imported>>,
+    /// Model files being read for a new screen (*From a model file…*),
+    /// each with the show it was asked for in (`UiState::show_epoch`): an
+    /// answer for a show since closed adds nothing.
+    pub imports: Vec<(u64, std::sync::mpsc::Receiver<super::stage_edit::Imported>)>,
 }
 
 /// How the venue's model stands.
