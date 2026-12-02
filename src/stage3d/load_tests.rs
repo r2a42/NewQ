@@ -997,7 +997,8 @@ fn a_glb_gives_its_objects_by_name_and_a_venue_can_leave_one_out() {
     let here = |p: &Path| Found::Here(p.to_path_buf());
     let file = read_model_file(&path, &here).unwrap();
     let names: Vec<&str> = file.objects.iter().map(|o| o.name.as_str()).collect();
-    assert_eq!(names, ["Wall 1", "Floor 2"], "the nodes' names, in order");
+    // (Met as 0.28 read a venue's nodes: the last root first.)
+    assert_eq!(names, ["Floor 2", "Wall 1"], "the nodes' names, as met");
     let w = file.object(Some("Wall 1")).unwrap();
     assert_eq!(w.triangles, 2);
     assert!(w.uvs, "a picture layout");
@@ -1107,4 +1108,67 @@ fn a_parts_objects_survive_cutting_it_into_pieces() {
     assert_eq!(part.object_of(0), Some(0));
     assert_eq!(part.object_of(4), Some(1));
     assert_eq!(part.object_of(99), Some(2));
+}
+
+/// A venue's nodes are read as 0.28 read them (the last root first, then of
+/// each node its last child first), so a venue past `MAX_TRIANGLES` keeps
+/// the same triangles and its parts come in the same order.
+#[test]
+fn a_venues_parts_come_in_0_28s_order() {
+    let d = Dir::new("order");
+    let t = tri(&[]);
+    // Five meshes of one triangle, each its own material; node i shows mesh
+    // i at x = i. Roots 0 and 1; 0 holds 2 and 3, 1 holds 4.
+    let meshes: Vec<serde_json::Value> = (0..5)
+        .map(|i| {
+            json!({ "primitives": [{
+                "attributes": { "POSITION": 0 }, "indices": 2, "material": i
+            }]})
+        })
+        .collect();
+    let materials: Vec<serde_json::Value> = (0..5)
+        .map(|i| {
+            json!({ "pbrMetallicRoughness": {
+                "baseColorFactor": [0.1 * i as f32, 0.0, 0.0, 1.0]
+            }})
+        })
+        .collect();
+    let mut j = tri_json(&t, json!({ "byteLength": t.bin.len() }), json!({}));
+    j["scenes"] = json!([{ "nodes": [0, 1] }]);
+    // (A child's translation adds to its parent's: given as the difference,
+    // so each lands at its own number.)
+    j["nodes"] = json!([
+        { "mesh": 0, "children": [2, 3] },
+        { "mesh": 1, "translation": [1.0, 0.0, 0.0], "children": [4] },
+        { "mesh": 2, "translation": [2.0, 0.0, 0.0] },
+        { "mesh": 3, "translation": [3.0, 0.0, 0.0] },
+        { "mesh": 4, "translation": [3.0, 0.0, 0.0] }
+    ]);
+    j["meshes"] = json!(meshes);
+    j["materials"] = json!(materials);
+    for k in ["textures", "images"] {
+        j.as_object_mut().unwrap().remove(k);
+    }
+    let path = d.write("order.glb", glb(&j, &t.bin));
+    let here = |p: &Path| Found::Here(p.to_path_buf());
+    // Where each part's triangle is along x: which node it is.
+    let order = |v: &LoadedVenue| -> Vec<i32> {
+        v.parts
+            .iter()
+            .map(|p| p.mesh.positions[0][0].round() as i32)
+            .collect()
+    };
+    let all = load_venue_with(&path, &venue(), &here).unwrap();
+    assert_eq!(order(&all), [1, 4, 0, 3, 2], "as 0.28 met them");
+    // Past the limit: the first three as 0.28 kept them.
+    let mut b = Builder::new(1.0);
+    (b.limit, b.warn_at) = (3, 2);
+    read_into(&path, &mut b, &here).unwrap();
+    let cut = b.finish("order", &venue()).unwrap();
+    assert_eq!(order(&cut), [1, 4, 0], "the same three kept");
+    assert!(
+        cut.warnings[0].contains("only the first 3"),
+        "{:?}",
+        cut.warnings
+    );
 }
