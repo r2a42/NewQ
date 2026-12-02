@@ -1227,3 +1227,42 @@ fn a_screen_cue_added_makes_the_still_scene_again_and_a_move_does_not() {
     assert!(Arc::ptr_eq(&live.still, &again));
     let _ = (still, m);
 }
+
+/// A laid-out canvas made a sub display of another display (an undo, a
+/// show from the network) is no longer a canvas (`Stage3d::is_canvas`):
+/// the scene is made again and its screens take their own part, not the
+/// throw. (`within` is in the scene's key.)
+#[test]
+fn a_laid_out_canvas_made_a_sub_display_makes_the_scene_again() {
+    use crate::render3d::{CanvasFrom, Paint};
+    let (mut show, canvas, _, _) = crate::stage3d::layout::tests::seat_show();
+    let other = show.add_display();
+    let mut live = StageLive::default();
+    let mut shared = StageShared::default();
+    let thrown = |shared: &StageShared| {
+        shared
+            .scene
+            .parts
+            .iter()
+            .filter(|p| {
+                matches!(
+                    p.paint,
+                    Paint::Output {
+                        from: CanvasFrom::Throw { .. },
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    live.begin(&show, &mut shared, &mut Vec::new());
+    assert!(thrown(&shared) > 0, "laid out from the seat");
+    show.outputs
+        .iter_mut()
+        .find(|o| o.id == canvas)
+        .unwrap()
+        .within = Some(other);
+    assert!(!show.is_canvas(canvas));
+    live.begin(&show, &mut shared, &mut Vec::new());
+    assert_eq!(thrown(&shared), 0, "each screen its part again");
+}

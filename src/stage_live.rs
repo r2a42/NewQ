@@ -555,9 +555,20 @@ impl StageLive {
         // Which displays exist and which show the stage changes what is fed.
         for o in &show.outputs {
             h.bytes(&o.id.0.to_le_bytes());
-            h.bytes(&[u8::from(o.source.is_some()), u8::from(o.part_of.is_some())]);
+            h.bytes(&[
+                u8::from(o.source.is_some()),
+                u8::from(o.part_of.is_some()),
+                u8::from(o.within.is_some()),
+            ]);
             if let Some(p) = o.part_of {
                 h.bytes(&p.display.0.to_le_bytes());
+            }
+            // (Whether it is a sub display decides whether it is a canvas,
+            // `is_canvas`. The UI only adds a sub display as a new display,
+            // but a show replaced whole (an undo, the network's copy) can
+            // change it for the same display.)
+            if let Some(w) = o.within {
+                h.bytes(&w.0.to_le_bytes());
             }
             // A canvas laid out from a seat: its layout, its shape and
             // whether it is a canvas at all (a monitor makes it an LED
