@@ -2493,8 +2493,9 @@ that NewQ didn't fall over.
 Each part's clock starts when its first cue has its first picture or sound, so a slow
 start of FFmpeg does not spoil the checks; the first cue not playing within five seconds
 is itself a failure. Anything NewQ reports as a problem during a part fails that part.
-It also checks the 3D stage: a sample venue saved as .glb and read back, the screens showing
-their displays' pictures, a display showing the stage while a clip plays, and the projectors'
+It also checks the 3D stage: a sample venue saved as .glb and read back, a screen's model saved
+as .glb, read back and put on the stage as a screen made of a model file, the screens showing
+their displays' pictures (the screen made of a model among them, drawn on a graphics card), a display showing the stage while a clip plays, and the projectors'
 light (a card that refuses the light passes, and says so). Without a graphics card the last two
 say "not checked".
 *Live audio* is listed as not run (it would open a microphone). The sound parts are not
@@ -2629,8 +2630,9 @@ the decode comparison have the three columns in their `stats` files but not yet 
 yours, so an open 3D view shows the test as it plays (with fewer monitors ticked than your show
 has displays, the extra projectors throw no picture), and the report says what the stage was
 pointed at. With no monitor ticked, no display shows the stage during the test, so the test's
-pictures are seen. Across a show network a test leaves your venue model file out (unless *3D
-stage* is ticked), so the other computers don't fetch it first.
+pictures are seen. Across a show network a test leaves your venue model file and your screens
+made of a model file out (unless *3D stage* is ticked), so the other computers don't fetch them
+first.
 
 ### The 3D stage part: does 3D cost the displays here?
 
