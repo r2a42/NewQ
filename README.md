@@ -1176,7 +1176,11 @@ stays on the computer until you send it yourself.
   originals stay put) and points the cues at the copies, so a show and its
   media can move together. Copying runs in the background with a progress bar.
   Each relink or copy is one step in the undo history; the copied files stay on
-  disk if you undo it.
+  disk if you undo it. The 3D stage's venue model and the model files its screens
+  are made of are among the show's files, each once, with the files each reads
+  beside it (its materials and pictures, which can only be put back beside it and
+  are copied into folders of their own beside the model's copy). A screen made of
+  an object of the venue follows the venue when the venue is found again.
 - **Show files** are plain JSON (`.newq`) with media paths stored relative to
   the show file, so a show folder can move between machines. Each file says
   which NewQ saved it. A show saved by a newer NewQ still opens: a strip over

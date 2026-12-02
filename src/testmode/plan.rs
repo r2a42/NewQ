@@ -441,16 +441,34 @@ fn unshow_stage(show: &mut Show) -> Carried {
 /// Owner's decision 9: across a show network a test leaves the venue model
 /// file out (unless the run has the 3D stage part), so the other computers don't
 /// fetch it, and its files, before the test can start. A sample venue is no
-/// file: kept. The note for the report, when it was left out.
+/// file: kept. The screens made of a model file go with it, for the same
+/// reason (their files travel as the venue's does). The note for the report,
+/// when anything was left out.
 pub fn leave_venue_out(show: &mut Show) -> Option<String> {
-    crate::relink::venue_model(show)?;
-    show.stage3d.venue = None;
-    Some(
-        "Your 3D stage's venue model is left out of a test across the show network, so the \
-         other computers don't have to fetch it first: the 3D views show the screens without \
-         the room (a test with the 3D stage part ticked takes the model)"
-            .into(),
-    )
+    use crate::stage3d::SurfaceShape;
+    let venue = crate::relink::venue_model(show).is_some();
+    let is_model = |s: &crate::stage3d::Surface| matches!(s.shape, SurfaceShape::Model { .. });
+    let screens = show.stage3d.surfaces.iter().filter(|s| is_model(s)).count();
+    show.stage3d.surfaces.retain(|s| !is_model(s));
+    if venue {
+        show.stage3d.venue = None;
+    }
+    let what = match (venue, screens) {
+        (false, 0) => return None,
+        (true, 0) => "Your 3D stage's venue model is",
+        (true, _) => "Your 3D stage's venue model and its screens made of a model file are",
+        (false, _) => "Your 3D stage's screens made of a model file are",
+    };
+    Some(format!(
+        "{what} left out of a test across the show network, so the other computers don't have \
+         to fetch them first: the 3D views show {} (a test with the 3D stage part ticked takes \
+         them)",
+        if venue {
+            "the other screens without the room"
+        } else {
+            "the other screens"
+        }
+    ))
 }
 
 /// Across a show network: every picture shown on the test's first display

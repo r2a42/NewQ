@@ -150,6 +150,8 @@ pub enum DialogFor {
     LocateFile(CueId, CueType),
     /// Where the 3D stage's missing venue model is now.
     LocateVenue,
+    /// Where the model file screens are made of, missing from here, is now.
+    LocateScreenModel(PathBuf),
     ExportCueSheet,
     /// A folder to search for missing files.
     RelinkFolder,
@@ -178,6 +180,7 @@ impl DialogFor {
             DialogFor::BrowseFile(id, _) => Action::SetCueFile(id, path),
             DialogFor::LocateFile(id, _) => Action::RelinkCue(id, path),
             DialogFor::LocateVenue => Action::RelinkVenue(path),
+            DialogFor::LocateScreenModel(old) => Action::RelinkScreenModel(old, path),
             DialogFor::ExportCueSheet => Action::ExportCueSheet(path),
             DialogFor::RelinkFolder => Action::RelinkFolder(path),
             DialogFor::CollectMedia => Action::CollectMedia(path),
@@ -513,10 +516,12 @@ pub struct UiState {
     /// asked, and the check being made.
     missing: HashSet<PathBuf>,
     missing_asked: Option<f64>,
-    missing_check: Option<std::sync::mpsc::Receiver<(HashSet<PathBuf>, relink::VenueSide)>>,
+    missing_check: Option<std::sync::mpsc::Receiver<MissingChecked>>,
     /// The files the venue model reads beside it, as the check last listed
     /// them (listed again only when the model changes).
     venue_side: relink::VenueSide,
+    /// The same for each model file the 3D stage's screens are made of.
+    screen_sides: relink::ScreenSides,
     /// The cue waiting for the next key press to become its hotkey.
     pub capture_hotkey: Option<CueId>,
     /// Serialized show at last save/load, for unsaved-change detection.
@@ -823,10 +828,12 @@ impl UiState {
     }
 
     /// How many of the show's files can't be found (the cues', the venue
-    /// model and the files it reads), from the last check.
+    /// model, the model screens' models and the files they read), from the
+    /// last check.
     pub(crate) fn missing_count(&self, show: &Show) -> usize {
         relink::missing_among(show, &self.missing).len()
             + relink::venue_missing_among(show, &self.venue_side, &self.missing).len()
+            + relink::screen_missing_among(show, &self.screen_sides, &self.missing).len()
     }
 
     /// Treat `show` as the one on disk, for the unsaved-changes mark (used
@@ -996,6 +1003,8 @@ enum Action {
     RelinkCue(CueId, PathBuf),
     /// Point the 3D stage's venue at its model's new place.
     RelinkVenue(PathBuf),
+    /// Point the screens made of this model file at its new place.
+    RelinkScreenModel(PathBuf, PathBuf),
     /// Copy all the media into this folder.
     CollectMedia(PathBuf),
     /// Search this computer for the missing files by name.
@@ -1123,6 +1132,7 @@ impl Action {
                 | Action::AddLibraryFolder(_)
                 | Action::RelinkCue(..)
                 | Action::RelinkVenue(_)
+                | Action::RelinkScreenModel(..)
                 | Action::CollectMedia(_)
                 | Action::RelinkMany(_)
                 | Action::SetHotkey(..)
@@ -3085,6 +3095,11 @@ fn start_dialog(st: &mut UiState, show: &Show, purpose: DialogFor) {
             .add_filter("3D models", &["glb", "gltf", "obj"])
             .add_filter("All files", &["*"])
             .pick_file(),
+        DialogFor::LocateScreenModel(_) => rfd::FileDialog::new()
+            .set_title("Where is the screens' model now?")
+            .add_filter("3D models", &["glb", "gltf", "obj"])
+            .add_filter("All files", &["*"])
+            .pick_file(),
         DialogFor::Venue => rfd::FileDialog::new()
             .set_title("A model of the venue")
             .add_filter("3D models", &["glb", "gltf", "obj", "fbx"])
@@ -3114,15 +3129,21 @@ fn start_dialog(st: &mut UiState, show: &Show, purpose: DialogFor) {
 /// How often the media files are checked to be there (seconds).
 const MISSING_EVERY: f64 = 1.0;
 
+/// What the check of the media files found (`refresh_missing`): the files
+/// that aren't there, and what the venue's and the model screens' models
+/// read beside them, as listed then.
+type MissingChecked = (HashSet<PathBuf>, relink::VenueSide, relink::ScreenSides);
+
 /// Keep `st.missing` up to date: take the answer of the check being made, and
 /// start another once it is time. The check runs on a thread of its own.
 fn refresh_missing(ctx: &egui::Context, show: &Show, st: &mut UiState) {
     let now = ctx.input(|i| i.time);
     if let Some(check) = &st.missing_check {
         match check.try_recv() {
-            Ok((missing, side)) => {
+            Ok((missing, side, sides)) => {
                 st.missing = missing;
                 st.venue_side = side;
+                st.screen_sides = sides;
                 st.missing_check = None;
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -3146,6 +3167,9 @@ fn refresh_missing(ctx: &egui::Context, show: &Show, st: &mut UiState) {
     // The venue model, and (listed there, from the model) what it reads.
     let model = relink::venue_model(show).map(Path::to_path_buf);
     let side = st.venue_side.clone();
+    // The model screens' models, and what each reads.
+    let screen_models = relink::screen_model_paths(show);
+    let sides = st.screen_sides.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("missing-check".into())
@@ -3159,8 +3183,11 @@ fn refresh_missing(ctx: &egui::Context, show: &Show, st: &mut UiState) {
                 }
                 None => side,
             };
+            let sides = relink::ScreenSides::for_models(sides, &screen_models);
+            files.extend(screen_models);
+            files.extend(sides.files());
             let gone = files.into_iter().filter(|f| !f.is_file()).collect();
-            let _ = tx.send((gone, side));
+            let _ = tx.send((gone, side, sides));
         });
     if spawned.is_ok() {
         st.missing_check = Some(rx);
@@ -3470,8 +3497,7 @@ fn poll_folder_search(ctx: &egui::Context, show: &mut Show, st: &mut UiState) {
     st.folder_search = None;
     // Its own step in the undo history, apart from any edit in progress.
     st.history.end_burst();
-    relink::apply(show, &result.found);
-    relink::apply_venue(show, &result.found);
+    relink::relink(show, &result.found);
     st.history.observe(
         &serde_json::to_string(show).unwrap_or_default(),
         ctx.input(|i| i.time),
@@ -3498,8 +3524,7 @@ fn poll_collect(ctx: &egui::Context, show: &mut Show, st: &mut UiState) {
             st.collect_job = None;
             // Its own step in the undo history, apart from any edit in progress.
             st.history.end_burst();
-            let n = relink::apply(show, &result.moved);
-            let venue = relink::apply_venue(show, &result.moved);
+            let linked = relink::relink(show, &result.moved);
             st.history.observe(
                 &serde_json::to_string(show).unwrap_or_default(),
                 ctx.input(|i| i.time),
@@ -3516,8 +3541,8 @@ fn poll_collect(ctx: &egui::Context, show: &mut Show, st: &mut UiState) {
             }
             note.push_str(&format!(
                 "; {} now {} the copies.",
-                relink::linked_words(n, venue),
-                if n == 1 && !venue { "uses" } else { "use" }
+                linked.words(),
+                if linked.one() { "uses" } else { "use" }
             ));
             if let Some((file, why)) = result.failed.first() {
                 note.push_str(&format!(
@@ -3607,18 +3632,28 @@ fn media_window(ctx: &egui::Context, show: &Show, st: &mut UiState, actions: &mu
             let venue_files = relink::venue_files(show, &st.venue_side);
             let venue_gone = relink::venue_missing_among(show, &st.venue_side, &st.missing);
             let model_gone = relink::venue_model(show).filter(|m| st.missing.contains(*m));
+            // The model files the screens are made of, and what they read.
+            let screen_models = relink::screen_models(show, &st.screen_sides);
+            let screen_files: usize = screen_models.iter().map(|m| m.files.len()).sum();
+            let screens_gone = relink::screen_missing_among(show, &st.screen_sides, &st.missing);
             // What the search of the computer has found so far, best match first.
             let found = st.search.as_ref().map(|s| s.state());
-            // What can be looked for: the cues' files and the venue model.
+            // What can be looked for: the cues' files and the models.
             let wanted: Vec<PathBuf> = {
                 let mut v: Vec<PathBuf> = missing.iter().map(|m| m.1.clone()).collect();
                 v.extend(model_gone.map(Path::to_path_buf));
+                v.extend(
+                    screen_models
+                        .iter()
+                        .map(|m| m.files[0].clone())
+                        .filter(|f| st.missing.contains(f)),
+                );
                 v.sort();
                 v.dedup();
                 v
             };
-            let all_files = files.len() + venue_files.len();
-            let all_missing = missing.len() + venue_gone.len();
+            let all_files = files.len() + venue_files.len() + screen_files;
+            let all_missing = missing.len() + venue_gone.len() + screens_gone.len();
             let suggested = found
                 .as_ref()
                 .map(|f| relink::suggestions(&f.hits, &wanted))
@@ -3840,6 +3875,9 @@ fn media_window(ctx: &egui::Context, show: &Show, st: &mut UiState, actions: &mu
                             ui.end_row();
                         }
                         venue_rows(ui, &venue_files, st, &suggested, actions);
+                        for m in &screen_models {
+                            screen_model_rows(ui, m, st, &suggested, actions);
+                        }
                     });
             });
         });
@@ -3925,6 +3963,99 @@ fn venue_rows(
                 }
                 if ui.button("Locate…").clicked() {
                     actions.push(Action::AskFile(DialogFor::LocateVenue));
+                }
+            }
+        });
+        ui.end_row();
+    }
+}
+
+/// The media window's rows for a model file the 3D stage's screens are made
+/// of: the model (found again like a cue's file), then the files it reads
+/// beside it, which can only be put back beside it.
+fn screen_model_rows(
+    ui: &mut Ui,
+    model: &relink::ScreenModel,
+    st: &UiState,
+    suggested: &HashMap<PathBuf, Vec<PathBuf>>,
+    actions: &mut Vec<Action>,
+) {
+    let Some(file) = model.files.first() else {
+        return;
+    };
+    let names = model
+        .screens
+        .iter()
+        .map(|n| format!("\u{201c}{n}\u{201d}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let whose = if model.screens.len() == 1 {
+        format!("3D stage: screen {names}'s model")
+    } else {
+        format!("3D stage: the model of screens {names}")
+    };
+    for (i, f) in model.files.iter().enumerate() {
+        let gone = st.missing.contains(f);
+        ui.label(if gone {
+            RichText::new("⚠").color(STOP_RED)
+        } else {
+            RichText::new("✔").color(GO_GREEN)
+        });
+        ui.vertical(|ui| {
+            ui.set_min_width(420.0);
+            if i == 0 {
+                ui.add(egui::Label::new(whose.as_str()).truncate());
+            } else {
+                ui.label("3D stage: a file a screen's model uses");
+            }
+            let color = if gone {
+                STOP_RED
+            } else {
+                ui.visuals().weak_text_color()
+            };
+            ui.add(
+                egui::Label::new(RichText::new(f.display().to_string()).small().color(color))
+                    .truncate(),
+            );
+            if gone && i == 0 {
+                if let Some(best) = suggested.get(f).and_then(|o| o.first()) {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("Suggested: {}", best.display()))
+                                .small()
+                                .color(GO_GREEN),
+                        )
+                        .truncate(),
+                    );
+                }
+            } else if gone {
+                let folder = file.parent().unwrap_or(file);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "The model looks for it here. Put it back in {} (or find the model \
+                             again, if it moved with its files).",
+                            folder.display()
+                        ))
+                        .small()
+                        .weak(),
+                    )
+                    .wrap(),
+                );
+            }
+        });
+        ui.horizontal(|ui| {
+            if gone && i == 0 {
+                if let Some(best) = suggested.get(f).and_then(|o| o.first())
+                    && ui
+                        .button("Use suggestion")
+                        .on_hover_text(best.display().to_string())
+                        .clicked()
+                {
+                    actions.push(Action::RelinkScreenModel(f.clone(), best.clone()));
+                }
+                if ui.button("Locate…").clicked() {
+                    actions.push(Action::AskFile(DialogFor::LocateScreenModel(f.clone())));
                 }
             }
         });
@@ -12561,18 +12692,24 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
         }
         Action::RelinkMany(pairs) => {
             let moved: HashMap<PathBuf, PathBuf> = pairs.into_iter().collect();
-            let n = relink::apply(show, &moved);
-            let venue = relink::apply_venue(show, &moved);
-            st.media_note = format!(
-                "Linked {} to the suggested files.",
-                relink::linked_words(n, venue)
-            );
+            let linked = relink::relink(show, &moved);
+            st.media_note = format!("Linked {} to the suggested files.", linked.words());
         }
         Action::RelinkVenue(new) => {
             if let Some(old) = relink::venue_model(show).map(Path::to_path_buf)
                 && relink::apply_venue(show, &HashMap::from([(old, new.clone())]))
             {
                 st.media_note = format!("Linked the venue model to {}.", new.display());
+            }
+        }
+        Action::RelinkScreenModel(old, new) => {
+            let n = relink::apply_screens(show, &HashMap::from([(old, new.clone())]));
+            if n > 0 {
+                st.media_note = format!(
+                    "Linked {} to {}.",
+                    relink::linked_words(0, false, n),
+                    new.display()
+                );
             }
         }
         Action::RelinkCue(id, new) => {
@@ -12601,21 +12738,27 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
                     .collect();
                 files.sort();
                 files.dedup();
-                // The venue model goes too, with what it reads beside it.
-                let venue = relink::venue_model(show).map(Path::to_path_buf);
-                let side: Vec<PathBuf> = relink::venue_files(show, &st.venue_side)
-                    .into_iter()
-                    .skip(1)
-                    .collect();
+                // The venue model and the model screens' models go too, each
+                // with what it reads beside it.
+                let mut models: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
+                if let Some(venue) = relink::venue_model(show).map(Path::to_path_buf) {
+                    let side = relink::venue_files(show, &st.venue_side)
+                        .into_iter()
+                        .skip(1)
+                        .collect();
+                    models.push((venue, side));
+                }
+                for m in relink::screen_models(show, &st.screen_sides) {
+                    models.push((m.files[0].clone(), m.files[1..].to_vec()));
+                }
                 let progress = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
                 let (tx, done) = std::sync::mpsc::channel();
-                let total = files.len() + venue.iter().count() + side.len();
+                let total = files.len() + models.iter().map(|(_, s)| 1 + s.len()).sum::<usize>();
                 let (p, d) = (progress.clone(), dest.clone());
                 let _ = std::thread::Builder::new()
                     .name("collect-media".into())
                     .spawn(move || {
-                        let venue = venue.as_deref().map(|m| (m, side.as_slice()));
-                        let _ = tx.send(relink::collect_with_venue(&d, &files, venue, &p));
+                        let _ = tx.send(relink::collect_with_models(&d, &files, &models, &p));
                     });
                 st.collect_job = Some(CollectJob {
                     done,
@@ -15605,6 +15748,150 @@ mod tests {
         assert!(st.media_note.contains("venue model"), "{}", st.media_note);
         // Not in show mode.
         assert!(Action::RelinkVenue(other).edits_the_show());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A show moved without the model file two screens are made of: the
+    /// media window opens by itself, lists it once (by its screens' names)
+    /// with what it reads beside it, and it is found again by a folder
+    /// search or by hand; copying the media together takes it along.
+    #[test]
+    fn a_missing_model_screens_file_is_in_the_media_window_and_found_again() {
+        use crate::stage3d::{LengthUnit, SurfaceShape, UpAxis};
+        let d = media_dir("screens");
+        let mut show = Show::default();
+        video_cue(&mut show, d.join("new/a.mp4"));
+        for name in ["Left", "Right"] {
+            let id = show.add_surface(Some(SurfaceShape::Model {
+                path: PathBuf::from("/old/place/set/panel.obj"),
+                object: None,
+                units: LengthUnit::Metres,
+                up: UpAxis::Y,
+                bounds: [[0.0; 3], [1.0, 1.0, 0.0]],
+                triangles: 1,
+            }));
+            show.stage3d.surface_mut(id).unwrap().name = name.into();
+        }
+        let panel = d.join("new/set/panel.obj");
+        std::fs::create_dir_all(panel.parent().unwrap()).unwrap();
+        std::fs::write(
+            &panel,
+            "mtllib panel.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+        )
+        .unwrap();
+        let mut e = Engine::for_tests();
+        let mut st = UiState::default();
+        st.check_media(&show);
+        assert!(st.show_media, "only the model is missing: the window opens");
+        let ctx = egui::Context::default();
+        let check = |show: &Show, st: &mut UiState| {
+            st.missing_asked = None;
+            refresh_missing(&ctx, show, st);
+            let t0 = std::time::Instant::now();
+            while st.missing_check.is_some() {
+                assert!(t0.elapsed().as_secs() < 10, "the check never finished");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                refresh_missing(&ctx, show, st);
+            }
+        };
+        check(&show, &mut st);
+        assert_eq!(st.missing_count(&show), 1, "once for both screens");
+        let mut words = String::new();
+        for _ in 0..3 {
+            words = media_frame(&show, &mut st, &ctx, None).0;
+        }
+        assert!(words.contains("1 of 2 files can't be found."), "{words}");
+        assert!(
+            words.contains(
+                "3D stage: the model of screens \u{201c}Left\u{201d}, \u{201c}Right\u{201d}"
+            ),
+            "{words}"
+        );
+        // By hand: Locate… asks where it is now.
+        let at = where_words(&show, &mut st, &ctx, "Locate…").expect("a Locate button");
+        let (_, actions) = media_frame(&show, &mut st, &ctx, Some(at));
+        let old = PathBuf::from("/old/place/set/panel.obj");
+        assert!(
+            actions.iter().any(
+                |a| matches!(a, Action::AskFile(DialogFor::LocateScreenModel(p)) if *p == old)
+            ),
+            "{}",
+            actions.len()
+        );
+        let answer = DialogFor::LocateScreenModel(old.clone()).answer(panel.clone(), false);
+        assert!(matches!(&answer, Action::RelinkScreenModel(o, p) if *o == old && *p == panel));
+        assert!(answer.edits_the_show(), "not in show mode");
+        // A folder search finds it too, for both screens.
+        apply(
+            Action::RelinkFolder(d.join("new")),
+            &mut show,
+            &mut e,
+            &mut st,
+        );
+        wait_for_folder_search(&mut show, &mut st);
+        let paths: Vec<PathBuf> = show.stage3d.model_paths_mut().map(|p| p.clone()).collect();
+        assert_eq!(paths, vec![panel.clone(), panel.clone()]);
+        assert!(
+            st.media_note.starts_with("Found 1 of 1"),
+            "{}",
+            st.media_note
+        );
+        // Here now, it reads a materials file that isn't: listed, with
+        // where to put it, and nothing to look for.
+        check(&show, &mut st);
+        assert_eq!(st.missing_count(&show), 1);
+        for _ in 0..2 {
+            words = media_frame(&show, &mut st, &ctx, None).0;
+        }
+        assert!(words.contains("1 of 3 files can't be found."), "{words}");
+        assert!(
+            words.contains("3D stage: a file a screen's model uses"),
+            "{words}"
+        );
+        assert!(relink::missing_files(&show).is_empty());
+        // And by hand, to another copy: both screens follow.
+        let other = d.join("new/elsewhere/panel.obj");
+        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+        std::fs::copy(&panel, &other).unwrap();
+        apply(
+            Action::RelinkScreenModel(panel.clone(), other.clone()),
+            &mut show,
+            &mut e,
+            &mut st,
+        );
+        let paths: Vec<PathBuf> = show.stage3d.model_paths_mut().map(|p| p.clone()).collect();
+        assert_eq!(paths, vec![other.clone(), other.clone()]);
+        assert!(
+            st.media_note.contains("2 screens' models"),
+            "{}",
+            st.media_note
+        );
+        // Copied together: the model goes along and the screens follow.
+        std::fs::write(d.join("new/elsewhere/panel.mtl"), "newmtl m\n").unwrap();
+        check(&show, &mut st);
+        assert_eq!(st.missing_count(&show), 0);
+        let dest = d.join("together");
+        apply(
+            Action::CollectMedia(dest.clone()),
+            &mut show,
+            &mut e,
+            &mut st,
+        );
+        let t0 = std::time::Instant::now();
+        while st.collect_job.is_some() {
+            assert!(t0.elapsed().as_secs() < 10, "the copy never finished");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            poll_collect(&ctx, &mut show, &mut st);
+        }
+        let paths: Vec<PathBuf> = show.stage3d.model_paths_mut().map(|p| p.clone()).collect();
+        assert_eq!(paths, vec![dest.join("panel.obj"), dest.join("panel.obj")]);
+        assert!(dest.join("panel.mtl").is_file(), "with what it reads");
+        assert!(
+            st.media_note
+                .contains("1 cue and 2 screens' models now use"),
+            "{}",
+            st.media_note
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 

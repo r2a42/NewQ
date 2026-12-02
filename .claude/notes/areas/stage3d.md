@@ -538,9 +538,10 @@ is a piece of a longer entry that covered several areas.
   most samples are on, apart by at most `max(0.05, 8 x the nearest two)`; every other screen
   resolves byte for byte as 0.28), `stage_live_model_tests.rs` (late, changed on disk, venue object out and back,
   a map baked again once when the model lands), `stage_edit_tests.rs` (by mouse, both interfaces;
-  `UiState::dialogs_asked` writes a file dialog down instead of showing it). Not done: the Media
-  manager (`relink`), the missing-files check and *Copy the media into…* know only the venue's
-  files, not a model screen's.
+  `UiState::dialogs_asked` writes a file dialog down instead of showing it). The Media manager
+  lists, relinks and copies a model screen's file (`relink.rs`, in `media-and-streams.md`); a
+  venue object's screen follows the venue. Imports in flight carry the `show_epoch` they were asked
+  in (`StageShared::imports`), and `take_imports` drops one for a show since closed.
 
 - Laid out from a seat (0.29, agent A; `.claude/notes/model-screens-plan.md` section 1; tried
   only in simulation). **The contract** (commit 60c0beb, shared with agent B's model screens):
