@@ -671,7 +671,15 @@ impl StageLive {
                     v.read = None;
                 }
                 Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => v.loading = None,
+                // Gone without an answer: a failure, said once, not read
+                // again every pass (until the media or the want change).
+                Err(TryRecvError::Disconnected) => {
+                    let why = "reading it stopped unexpectedly".to_string();
+                    say.push(Said::Problem(format!("The venue didn't load: {why}")));
+                    v.failed = Some((venue.clone(), media_generation()));
+                    v.loading = None;
+                    shared.venue = VenueStatus::Failed(why);
+                }
             }
         }
         let wanted = show
@@ -761,6 +769,18 @@ impl StageLive {
                         let count = self.count;
                         let spawned = std::thread::Builder::new().name("venue-load".into()).spawn(
                             move || {
+                                // A panic here is said as a failure (not a
+                                // load started again every pass).
+                                let said = tx.clone();
+                                let _said = crate::crash::OnPanic(move || {
+                                    let _ = said.send((
+                                        Arc::new(Vec::new()),
+                                        Stamp::new(),
+                                        Err(Unread::Failed(
+                                            "reading it stopped unexpectedly".into(),
+                                        )),
+                                    ));
+                                });
                                 // How its files stand just before they are
                                 // read: a change while reading is seen later.
                                 let files = if venue.sample.is_some() {

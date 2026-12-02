@@ -364,3 +364,43 @@ fn a_venue_whose_every_object_is_a_screen_is_read_empty_and_comes_back() {
     assert_eq!(screen_parts(&shared), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A venue load thread gone without an answer (it died) is a failure said
+/// once, not a load started again every pass.
+#[test]
+fn a_venue_load_that_dies_is_a_failure_not_tried_every_pass() {
+    let dir = temp_dir("venue-died");
+    let path = dir.join("room.obj");
+    std::fs::write(&path, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+    let mut show = Show::default();
+    show.stage3d.venue = Some(Venue::new(path.clone()));
+    let want = (
+        show.stage3d.venue.clone().unwrap(),
+        show.stage3d.venue_objects_taken(),
+    );
+    let mut live = StageLive::default();
+    let mut shared = StageShared::default();
+    let (tx, rx) = std::sync::mpsc::channel();
+    drop(tx);
+    live.venue.loading = Some((want, rx));
+    let mut said = Vec::new();
+    live.begin(&show, &mut shared, &mut said);
+    assert!(
+        matches!(shared.venue, VenueStatus::Failed(_)),
+        "{:?}",
+        shared.venue
+    );
+    assert!(live.venue.loading.is_none(), "not started again");
+    let problems = |said: &[Said]| {
+        said.iter()
+            .filter(|s| matches!(s, Said::Problem(m) if m.contains("didn't load")))
+            .count()
+    };
+    assert_eq!(problems(&said), 1);
+    let mut again = Vec::new();
+    live.begin(&show, &mut shared, &mut again);
+    assert!(live.venue.loading.is_none() && !live.venue_busy());
+    assert_eq!(problems(&again), 0, "said once");
+    assert!(matches!(shared.venue, VenueStatus::Failed(_)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
