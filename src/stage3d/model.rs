@@ -54,8 +54,9 @@ pub fn read_all(
 }
 
 /// A model screen's triangles past this many are left out (said on its
-/// row): every scene made again copies and keys its pieces on the main
-/// thread (`Stage3d::scene`).
+/// row): every view draws them and every map bakes them. (A scene made
+/// again shares its pieces and their keys, worked out as read: nothing of
+/// it is copied on the main thread.)
 pub const MAX_SCREEN_TRIANGLES: usize = 200_000;
 /// All model screens together past this many: said on the Screens tab (the
 /// 3D views and the maps may be slow).
@@ -262,9 +263,11 @@ pub fn loaded_model(
     let pieces: Vec<Piece> = load::split_mesh(mesh, load::MAX_PART_VERTICES)
         .into_iter()
         .map(|mesh| {
-            h.bytes(&mesh.content_key().to_le_bytes());
+            let key = mesh.content_key();
+            h.bytes(&key.to_le_bytes());
             Piece {
-                mesh,
+                mesh: std::sync::Arc::new(mesh),
+                key: Some(key),
                 transform,
                 region: WHOLE,
                 wrap: true,

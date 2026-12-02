@@ -504,7 +504,10 @@ is a piece of a longer entry that covered several areas.
   `file_to_screen` (up x units), `screen_bounds`, `rebound` (the row's units/up menus),
   `sane_bounds`/`stored_box` (finite, ordered, not the unwritten zeros, within 10 km: never
   clamped), `loaded_model` (pieces with `wrap: true`, cut at `MAX_SCREEN_TRIANGLES` = 200,000:
-  a scene rebuild copies and keys them on the main thread, about 10 ms at the cap; `LoadedModel::key`
+  `geometry::Piece::mesh` an `Arc<Mesh>` and `Piece::key` its content key worked out as read, so
+  `surface_mesh` and a scene rebuild share them, never copy or key them again; `geometry::
+  piece_count` counts without making them, for `pieces_past_the_limit` per projector row per
+  frame: `model_tests::a_model_screens_pieces_are_shared_not_copied`; `LoadedModel::key`
   from the pieces' content keys), `ModelChecks` (`UvLayout` None/Overlaps by `uv_overlaps`, a
   128x128 grid of cell centres, UVs wrapped, more than 1% of covered cells twice; `uv_check` stops once more than 1% of the whole grid is twice, and tries at most `UV_CHECK_CELLS` cells, `NotChecked` in words past it), `ModelStatus`
   (Loading/Arriving/Failed/Read, `words`), `corners_of`/`corners_kept` (deduplicated to a mm,

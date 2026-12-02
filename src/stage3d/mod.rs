@@ -924,12 +924,11 @@ impl Stage3d {
             };
             // An LED screen takes no projector's light (mapping plan 8).
             let led = show.kind_of(s) == ScreenKind::Led;
+            // (A model's pieces are shared, their keys worked out as read:
+            // nothing of a model is copied or keyed again here.)
             for piece in geometry::surface_mesh(&s.shape, models) {
-                let key = piece.mesh.content_key();
-                let mesh = meshes
-                    .entry(key)
-                    .or_insert_with(|| Arc::new(piece.mesh))
-                    .clone();
+                let key = piece.key.unwrap_or_else(|| piece.mesh.content_key());
+                let mesh = meshes.entry(key).or_insert(piece.mesh).clone();
                 let paint = match feed {
                     Some((output, _, Some(matrix))) => Paint::Output {
                         output,

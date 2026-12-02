@@ -252,14 +252,16 @@ fn a_model_screens_corners_are_its_mesh_corners_once_and_capped() {
     let model = LoadedModel {
         pieces: vec![
             geometry::Piece {
-                mesh: mesh.clone(),
+                mesh: std::sync::Arc::new(mesh.clone()),
+                key: None,
                 transform: crate::stage3d::scene::IDENTITY,
                 region: WHOLE,
                 wrap: true,
             },
             // The same corners again: each once.
             geometry::Piece {
-                mesh,
+                mesh: std::sync::Arc::new(mesh),
+                key: None,
                 transform: crate::stage3d::scene::IDENTITY,
                 region: WHOLE,
                 wrap: true,
@@ -277,7 +279,8 @@ fn a_model_screens_corners_are_its_mesh_corners_once_and_capped() {
     // A small one: every corner, once.
     let small = LoadedModel {
         pieces: vec![geometry::Piece {
-            mesh: geometry::quad(1.0, 1.0),
+            mesh: std::sync::Arc::new(geometry::quad(1.0, 1.0)),
+            key: None,
             transform: crate::stage3d::scene::IDENTITY,
             region: WHOLE,
             wrap: true,
@@ -373,7 +376,8 @@ fn kinds_and_mapped_feeds_are_the_same_read_or_not() {
         ModelKey::of(&s.shape).unwrap(),
         Arc::new(LoadedModel {
             pieces: vec![geometry::Piece {
-                mesh: far,
+                mesh: std::sync::Arc::new(far),
+                key: None,
                 transform: crate::stage3d::scene::IDENTITY,
                 region: WHOLE,
                 wrap: true,
@@ -549,4 +553,83 @@ fn the_picture_layout_check_stops_when_decided_and_never_runs_on() {
         warnings: Vec::new(),
     };
     assert_eq!(checks.words(), [NOT_CHECKED_WORDS]);
+}
+
+/// A model screen's pieces are shared, never copied: a scene made of it
+/// holds the very meshes read, with the keys worked out as read, and the
+/// pieces are counted without being made (`piece_count`, asked per
+/// projector row per frame).
+#[test]
+fn a_model_screens_pieces_are_shared_not_copied() {
+    let d = temp_dir("shared");
+    let path = d.join("panel.obj");
+    std::fs::write(&path, OBJ).unwrap();
+    let file = read_model_file(&path, &here).unwrap();
+    let k = key(&path, Some("Panel"));
+    let (model, _) = loaded_model(&file, &k, "panel.obj").unwrap();
+    assert!(
+        model
+            .pieces
+            .iter()
+            .all(|p| p.key == Some(p.mesh.content_key()))
+    );
+    let model = Arc::new(model);
+    let mut models = LoadedModels::default();
+    models.read.insert(k, model.clone());
+    let mut show = Show::default();
+    let shape = SurfaceShape::Model {
+        path: path.clone(),
+        object: Some("Panel".into()),
+        units: LengthUnit::Centimetres,
+        up: UpAxis::Z,
+        bounds: [[-1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+        triangles: 2,
+    };
+    show.add_surface(Some(shape.clone()));
+    let pieces = geometry::surface_mesh(&shape, &models);
+    assert!(Arc::ptr_eq(&pieces[0].mesh, &model.pieces[0].mesh));
+    let scene = show.stage3d.scene(&show, None, &models);
+    let part = scene
+        .parts
+        .iter()
+        .find(|p| p.surface.is_some())
+        .expect("the screen drawn");
+    assert!(
+        Arc::ptr_eq(&part.mesh, &model.pieces[0].mesh),
+        "the mesh read, not a copy"
+    );
+    assert_eq!(Some(part.mesh_key), model.pieces[0].key);
+    // Counted without being made, the same as made, for every shape.
+    let shapes = [
+        shape,
+        SurfaceShape::default(),
+        SurfaceShape::Curved {
+            width: 4.0,
+            radius: 3.0,
+            height: 2.0,
+            convex: false,
+        },
+        SurfaceShape::Faceted {
+            facets: vec![
+                crate::stage3d::Facet {
+                    width: 1.0,
+                    height: 1.0,
+                    placement: Placement::default(),
+                    uv: WHOLE,
+                };
+                3
+            ],
+        },
+        SurfaceShape::Unknown(serde_json::json!({ "Later": {} })),
+    ];
+    for s in &shapes {
+        for m in [&models, LoadedModels::none()] {
+            assert_eq!(
+                geometry::piece_count(s, m),
+                geometry::surface_mesh(s, m).len(),
+                "{s:?}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&d);
 }

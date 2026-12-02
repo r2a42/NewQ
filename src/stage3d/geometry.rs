@@ -11,6 +11,7 @@
 
 use super::scene::{IDENTITY, Mesh};
 use super::{Facet, LoadedModels, Placement, SurfaceShape};
+use std::sync::Arc;
 
 pub type Mat4 = [[f32; 4]; 4];
 
@@ -33,7 +34,12 @@ pub const MAX_SEGMENTS: usize = 180;
 /// (`[x, y, w, h]`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Piece {
-    pub mesh: Mesh,
+    /// Shared: a model's pieces are handed out by every `surface_mesh`
+    /// without copying them.
+    pub mesh: Arc<Mesh>,
+    /// Its mesh's `content_key` when worked out already (a model's, once as
+    /// it is read); None for a built-in shape's, worked out where needed.
+    pub key: Option<u64>,
     pub transform: Mat4,
     pub region: [f32; 4],
     /// Its UVs are a model's own texture layout: outside 0..1 they wrap, and
@@ -83,13 +89,25 @@ pub fn compose_region(outer: [f32; 4], inner: [f32; 4]) -> [f32; 4] {
     ]
 }
 
+/// How many pieces `surface_mesh` gives, without making them (asked per
+/// projector row per frame: `mapped::live::pieces_past_the_limit`).
+pub fn piece_count(shape: &SurfaceShape, models: &LoadedModels) -> usize {
+    match shape {
+        SurfaceShape::Flat { .. } | SurfaceShape::Curved { .. } => 1,
+        SurfaceShape::Faceted { facets } => facets.len().min(MAX_FACETS),
+        SurfaceShape::Model { .. } => models.get(shape).map_or(0, |m| m.pieces.len()),
+        SurfaceShape::Unknown(_) => 0,
+    }
+}
+
 /// The surface's pieces: one for a flat or curved surface, one per facet
 /// (at most `MAX_FACETS`) for a faceted one, a model's as `models` has read
 /// them (none until then). Never panics, whatever the numbers.
 pub fn surface_mesh(shape: &SurfaceShape, models: &LoadedModels) -> Vec<Piece> {
     match shape {
         SurfaceShape::Flat { width, height } => vec![Piece {
-            mesh: quad(size(*width), size(*height)),
+            mesh: Arc::new(quad(size(*width), size(*height))),
+            key: None,
             transform: IDENTITY,
             region: [0.0, 0.0, 1.0, 1.0],
             wrap: false,
@@ -100,7 +118,8 @@ pub fn surface_mesh(shape: &SurfaceShape, models: &LoadedModels) -> Vec<Piece> {
             height,
             convex,
         } => vec![Piece {
-            mesh: arc(size(*width), size(*radius), size(*height), *convex),
+            mesh: Arc::new(arc(size(*width), size(*radius), size(*height), *convex)),
+            key: None,
             transform: IDENTITY,
             region: [0.0, 0.0, 1.0, 1.0],
             wrap: false,
@@ -109,7 +128,8 @@ pub fn surface_mesh(shape: &SurfaceShape, models: &LoadedModels) -> Vec<Piece> {
             .iter()
             .take(MAX_FACETS)
             .map(|f| Piece {
-                mesh: quad(size(f.width), size(f.height)),
+                mesh: Arc::new(quad(size(f.width), size(f.height))),
+                key: None,
                 transform: f.placement.matrix(),
                 region: region(f.uv),
                 wrap: false,
@@ -634,7 +654,7 @@ mod tests {
         assert_eq!(pieces.len(), 2);
         assert_eq!(pieces[1].region, [0.5, 0.0, 0.5, 1.0]);
         assert_eq!(pieces[1].transform, facets[1].placement.matrix());
-        assert_eq!(pieces[1].mesh, quad(1.0, 1.0));
+        assert_eq!(*pieces[1].mesh, quad(1.0, 1.0));
     }
 
     #[test]
