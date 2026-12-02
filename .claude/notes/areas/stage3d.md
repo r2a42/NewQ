@@ -584,7 +584,7 @@ is a piece of a longer entry that covered several areas.
   `nothing()`, black and still in the way); `mapped_live.rs` (`LivePiece::mode`/`throw_m`, from
   where the piece is this frame; `fade` only for a one-piece screen in mode 0); `lensmap::
   place_on` (the reference, the hit point through the throw); `render3d::canvas_mode` packs it
-  for all three. Keys: `still_key` hashes the `CanvasFrom`; `StageLive::begin`'s scene key adds
+  for all three. Keys: `still_key` hashes the `CanvasFrom`; `StageLive::begin`'s scene key has each display's `within` (a sub display is no canvas; a show replaced whole can change it: `a_laid_out_canvas_made_a_sub_display_makes_the_scene_again`) and adds
   each laid-out output's layout, monitor and `canvas_size` (a change re-bakes once; a GO never).
   The pointer read-outs read no screen's picture (nothing to change). UI: `ui/canvas_layout.rs`
   `rows` under a canvas's `stage_role_lines` (*Laid out* menu, *Seat*/*Looking at*/*Field of
