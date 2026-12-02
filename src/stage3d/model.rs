@@ -13,6 +13,46 @@ use super::load::{self, Bounds, ModelFile};
 use super::scene::{Fnv, Mesh};
 use super::{LengthUnit, LoadedModel, ModelKey, SurfaceShape, UpAxis, WHOLE};
 
+/// Every model screen of `stage` read at once, each file once, through
+/// `locate`: for a worker that draws the stage by itself (Test Mode's
+/// stage trial; reads files, never on the main thread). What was read, and
+/// for each model that wasn't, why (a sentence naming its file).
+pub fn read_all(
+    stage: &super::Stage3d,
+    locate: &dyn Fn(&std::path::Path) -> load::Found,
+) -> (super::LoadedModels, Vec<String>) {
+    let mut by_file: std::collections::BTreeMap<std::path::PathBuf, Vec<ModelKey>> =
+        Default::default();
+    for k in stage.model_keys() {
+        by_file.entry(k.path.clone()).or_default().push(k);
+    }
+    let mut read = super::LoadedModels::default();
+    let mut unread = Vec::new();
+    for (path, keys) in by_file {
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        match load::read_model_file(&path, locate) {
+            Ok(file) => {
+                for k in keys {
+                    match loaded_model(&file, &k, &name) {
+                        Ok((m, _)) => {
+                            read.read.insert(k, std::sync::Arc::new(m));
+                        }
+                        Err(why) => unread.push(why),
+                    }
+                }
+            }
+            Err(load::Unread::Failed(why)) => {
+                unread.push(format!("{name} couldn't be read: {why}"))
+            }
+            Err(load::Unread::Arriving) => unread.push(format!("{name} is still arriving")),
+        }
+    }
+    (read, unread)
+}
+
 /// A model screen's triangles past this many are left out (said on its
 /// row): every scene made again copies and keys its pieces on the main
 /// thread (`Stage3d::scene`).

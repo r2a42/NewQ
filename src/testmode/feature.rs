@@ -44,6 +44,10 @@ pub struct Media {
     /// The sample venue made in code, written as a .glb file and read back
     /// (`venue_round_trip`): what was seen, or what went wrong.
     pub venue: Result<String, String>,
+    /// A screen's model written as a .glb file and read back
+    /// (`model_screen_round_trip`): where it is and what was seen, or what
+    /// went wrong.
+    pub model_screen: Result<(PathBuf, String), String>,
 }
 
 /// How long one file may take to make before FFmpeg is given up on.
@@ -227,6 +231,7 @@ pub fn make_media(
         None
     };
     let venue = venue_round_trip(dir);
+    let model_screen = model_screen_round_trip(dir);
     Ok(Media {
         clip,
         hap,
@@ -234,6 +239,7 @@ pub fn make_media(
         stills,
         notes,
         venue,
+        model_screen,
     })
 }
 
@@ -285,6 +291,95 @@ pub fn venue_round_trip(dir: &Path) -> Result<String, String> {
     ))
 }
 
+/// The file the check's screen made of a model is written as, in the media
+/// folder.
+pub const SCREEN_MODEL_FILE: &str = "screen.glb";
+
+/// The check's screen model: a 4 m by 2.25 m panel facing +Z, its picture
+/// layout upright (glTF's v down).
+fn screen_model_mesh() -> crate::stage3d::scene::Mesh {
+    crate::stage3d::scene::Mesh {
+        positions: vec![
+            [-2.0, -1.125, 0.0],
+            [2.0, -1.125, 0.0],
+            [2.0, 1.125, 0.0],
+            [-2.0, 1.125, 0.0],
+        ],
+        normals: vec![[0.0, 0.0, 1.0]; 4],
+        uvs: vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+        indices: vec![0, 1, 2, 0, 2, 3],
+    }
+}
+
+/// The shape of a screen made of the check's model at `path` (as reading it
+/// for a new screen writes it: `model_screen_round_trip` checks they agree).
+fn screen_model_shape(path: &Path) -> crate::stage3d::SurfaceShape {
+    crate::stage3d::SurfaceShape::Model {
+        path: path.to_path_buf(),
+        object: None,
+        units: crate::stage3d::LengthUnit::Metres,
+        up: crate::stage3d::UpAxis::Y,
+        bounds: [[-2.0, -1.125, 0.0], [2.0, 1.125, 0.0]],
+        triangles: 2,
+    }
+}
+
+/// A screen's model (a panel with a picture layout) written as
+/// `screen.glb` in `dir`, read back as a model file for a new screen is
+/// (`stage_edit::import_model_file`) and as the screen reads it
+/// (`model::loaded_model`): the same shape, two triangles, its picture
+/// layout whole. Where it is and what was seen, or what went wrong (a
+/// sentence).
+pub fn model_screen_round_trip(dir: &Path) -> Result<(PathBuf, String), String> {
+    use crate::stage3d::{ModelKey, glb, load, model};
+    let mesh = screen_model_mesh();
+    let bytes = glb::write(&[glb::GlbPart {
+        name: "Screen",
+        colour: [1.0; 4],
+        mesh: &mesh,
+    }]);
+    let path = dir.join(SCREEN_MODEL_FILE);
+    std::fs::write(&path, &bytes).map_err(|e| {
+        format!(
+            "a screen's model could not be written as {}: {e}",
+            path.display()
+        )
+    })?;
+    let back = |why: String| {
+        format!(
+            "a screen's model, written as media/{SCREEN_MODEL_FILE}, could not be read back: {why}"
+        )
+    };
+    let (shape, _) = crate::ui::stage_edit::import_model_file(&path).map_err(back)?;
+    if shape != screen_model_shape(&path) {
+        return Err(format!(
+            "a screen's model, written as media/{SCREEN_MODEL_FILE}, came back as another shape: {shape:?}"
+        ));
+    }
+    let key = ModelKey::of(&shape).ok_or_else(|| back("it is no model".into()))?;
+    let file =
+        load::read_model_file(&path, &|p| load::Found::Here(p.to_path_buf())).map_err(|e| {
+            back(match e {
+                load::Unread::Failed(why) => why,
+                load::Unread::Arriving => "it is still arriving".into(),
+            })
+        })?;
+    let (_, checks) = model::loaded_model(&file, &key, SCREEN_MODEL_FILE).map_err(back)?;
+    if checks.triangles != 2 || checks.uvs != model::UvLayout::Fine || checks.left_out > 0 {
+        return Err(format!(
+            "a screen's model, written as media/{SCREEN_MODEL_FILE}, came back as {} triangles, its picture layout {:?}; it was made as 2, whole",
+            checks.triangles, checks.uvs
+        ));
+    }
+    Ok((
+        path,
+        format!(
+            "a screen's model was written as media/{SCREEN_MODEL_FILE} ({} bytes) and read back as a screen: 2 triangles, its picture layout whole",
+            bytes.len()
+        ),
+    ))
+}
+
 /// The display the check's pictures play on: the first that has a picture
 /// of its own.
 fn first_picture(show: &Show) -> Option<OutputId> {
@@ -298,9 +393,10 @@ fn first_picture(show: &Show) -> Option<OutputId> {
 /// has screens (`use_displays_as` has pointed them at the test's displays),
 /// else the `STAGE_SAMPLE` venue with its screens and viewpoints. Either way
 /// a screen shows the first display and a projector is that display, so the
-/// screens have a picture and the light has one to throw. What was done, for
-/// the report.
-fn stage_for_check(show: &mut Show) -> Vec<String> {
+/// screens have a picture and the light has one to throw. With `model` (the
+/// check's screen model, written), a screen made of it shows that display
+/// too, to one side. What was done, for the report.
+fn stage_for_check(show: &mut Show, model: Option<&Path>) -> Vec<String> {
     use crate::stage3d::{Feed, SurfaceShape, Venue, WHOLE};
     let mut notes = Vec::new();
     let Some(first) = first_picture(show) else {
@@ -380,8 +476,26 @@ fn stage_for_check(show: &mut Show) -> Vec<String> {
             ));
         }
     }
+    if let Some(path) = model {
+        let id = show.add_surface(Some(screen_model_shape(path)));
+        if let Some(s) = show.stage3d.surface_mut(id) {
+            s.name = MODEL_SCREEN_NAME.into();
+            s.feed = feed;
+            s.placement = crate::stage3d::Placement {
+                position: [-6.0, 1.5, 1.0],
+                yaw: 25.0,
+                ..Default::default()
+            };
+        }
+        notes.push(format!(
+            "The 3D stage: a screen made of a model file (media/{SCREEN_MODEL_FILE}) shows {first_name} too."
+        ));
+    }
     notes
 }
+
+/// The name of the check's screen made of a model file.
+pub const MODEL_SCREEN_NAME: &str = "Test Mode: a screen made of a model";
 
 /// Whether the stage's screens show the displays' pictures: every visible
 /// screen given a display is painted with that display's picture in the
@@ -408,9 +522,18 @@ pub fn screens_fed(show: &Show) -> Verdict {
     if fed.is_empty() {
         return Verdict::Failed("no screen of the 3D stage shows a display".into());
     }
+    // A screen made of a model has no triangles until its file is read (on
+    // the stage trial's thread, `start_stage_trial`): judged there.
+    let models: Vec<&str> = show
+        .stage3d
+        .surfaces
+        .iter()
+        .filter(|s| matches!(s.shape, SurfaceShape::Model { .. }))
+        .map(|s| s.name.as_str())
+        .collect();
     let unpainted: Vec<&str> = fed
         .iter()
-        .filter(|(_, o)| !show.shows_stage(*o) && !painted.contains(o))
+        .filter(|(n, o)| !show.shows_stage(*o) && !painted.contains(o) && !models.contains(n))
         .map(|(n, _)| *n)
         .collect();
     if !unpainted.is_empty() {
@@ -589,6 +712,63 @@ fn trial_drawn(
     ))
 }
 
+/// The screens made of a model file that show a display in `scene` (made
+/// with the models read): Ok(None) with none, Ok with words when each is
+/// drawn with its display's picture, else why not (`unread`: the models
+/// that couldn't be read, and why).
+fn models_drawn(
+    show: &Show,
+    scene: &crate::render3d::Scene,
+    unread: &[String],
+) -> Result<Option<String>, String> {
+    use crate::stage3d::SurfaceShape;
+    use crate::stage3d::scene::Paint;
+    let screens: Vec<&crate::stage3d::Surface> = show
+        .stage3d
+        .surfaces
+        .iter()
+        .filter(|s| s.visible && matches!(s.shape, SurfaceShape::Model { .. }))
+        .filter(|s| {
+            s.feed
+                .output()
+                .is_some_and(|o| show.output(o).is_some() && !show.shows_stage(o))
+        })
+        .collect();
+    if screens.is_empty() {
+        return Ok(None);
+    }
+    let undrawn: Vec<String> = screens
+        .iter()
+        .filter(|s| {
+            !scene
+                .parts
+                .iter()
+                .any(|p| p.surface == Some(s.id) && matches!(p.paint, Paint::Output { .. }))
+        })
+        .map(|s| format!("\u{201c}{}\u{201d}", s.name))
+        .collect();
+    if !undrawn.is_empty() {
+        let why = if unread.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", unread.join("; "))
+        };
+        return Err(format!(
+            "{} of its screens made of a model file {} not drawn: {}{why}",
+            undrawn.len(),
+            if undrawn.len() == 1 { "was" } else { "were" },
+            undrawn.join(", ")
+        ));
+    }
+    let n = screens.len();
+    Ok(Some(format!(
+        "{n} screen{} made of a model file {} drawn with {} display's picture",
+        if n == 1 { "" } else { "s" },
+        if n == 1 { "was" } else { "were" },
+        if n == 1 { "its" } else { "their" }
+    )))
+}
+
 /// The verdict on a view with the projectors' light on: built and thrown,
 /// or refused by the card and drawn without it (a pass: the view is still
 /// drawn, as it should be).
@@ -638,6 +818,8 @@ pub fn stage_trial(
     gpu: &crate::gpu::Gpu,
     show: &Show,
     venue: Option<&crate::stage3d::load::LoadedVenue>,
+    models: &crate::stage3d::LoadedModels,
+    unread: &[String],
 ) -> StageTrial {
     use crate::gpu::{Geometry, LayerTexture};
     use crate::render::{OutputGroup, OutputLayer};
@@ -647,10 +829,9 @@ pub fn stage_trial(
     const FEED: (u32, u32) = (64, 36);
     const VIEW: (u32, u32) = (320, 180);
     let adapter = gpu.adapter.get_info().name;
-    let scene = show
-        .stage3d
-        .scene(show, venue, crate::stage3d::LoadedModels::none());
+    let scene = show.stage3d.scene(show, venue, models);
     let outputs = crate::stage3d::outputs_in(&scene);
+    let made_of_models = models_drawn(show, &scene, unread);
     // Every display's picture is four colours, as a display's would be.
     let picture = Arc::new(LayerTexture::new_rgba(gpu, 2, 2));
     let quarters: Vec<u8> = [
@@ -718,12 +899,19 @@ pub fn stage_trial(
         },
         &mut || {},
     );
-    let drawn = trial_drawn(
-        stats.first().map(|s| &s.1),
-        shown.is_filled(),
-        outputs.len(),
-        &adapter,
-    );
+    let drawn = match (
+        trial_drawn(
+            stats.first().map(|s| &s.1),
+            shown.is_filled(),
+            outputs.len(),
+            &adapter,
+        ),
+        made_of_models,
+    ) {
+        (Verdict::Ok(words), Err(why)) => Verdict::Failed(format!("{words}, but {why}")),
+        (Verdict::Ok(words), Ok(Some(more))) => Verdict::Ok(format!("{words}; {more}")),
+        (v, _) => v,
+    };
     // The light: each projector that is a display throws its picture.
     let throwing: Vec<&crate::stage3d::projector::Projector> = show
         .stage3d
@@ -813,7 +1001,19 @@ pub fn start_stage_trial(show: Show) -> std::sync::mpsc::Receiver<StageTrial> {
                     .venue
                     .as_ref()
                     .and_then(|v| crate::stage3d::load::load_venue(&v.path, v).ok());
-                stage_trial(&gpu, &show, venue.as_ref())
+                // The screens made of a model file, read here as the app
+                // reads them (through this computer's copies).
+                let (models, unread) =
+                    crate::stage3d::model::read_all(&show.stage3d, &|p| {
+                        use crate::net::media::Local;
+                        use crate::stage3d::load::Found;
+                        match crate::net::media::local_path(p) {
+                            Local::Here(x) => Found::Here(x),
+                            Local::Transferring(_) => Found::Arriving,
+                            Local::NotFound => Found::Missing,
+                        }
+                    });
+                stage_trial(&gpu, &show, venue.as_ref(), &models, &unread)
             })
             .unwrap_or_else(|| {
                 StageTrial::both(Verdict::Failed(
@@ -921,6 +1121,9 @@ pub enum Check {
     /// The sample venue was made, written as .glb and read back the same
     /// (`venue_round_trip`, done with the media: what it came to).
     VenueLoads { made: Result<String, String> },
+    /// A screen's model was written as .glb and read back as a screen
+    /// (`model_screen_round_trip`, done with the media).
+    ModelScreenLoads { made: Result<String, String> },
     /// The stage's screens show their displays' pictures and the projectors'
     /// pictures fill their screens (`screens_fed`, from the show).
     ScreensFed,
@@ -1063,7 +1266,14 @@ pub fn build(original: &Show, media_files: &Media, hosting: Result<(), String>) 
     if show.outputs.is_empty() {
         show.add_display();
     }
-    let notes = stage_for_check(&mut show);
+    let notes = stage_for_check(
+        &mut show,
+        media_files
+            .model_screen
+            .as_ref()
+            .ok()
+            .map(|(p, _)| p.as_path()),
+    );
     let audio = show.audio_outputs.first().map(|a| a.id);
     let mut b = Builder { show, audio };
     let mut parts: Vec<Part> = Vec::new();
@@ -2171,12 +2381,15 @@ pub fn build(original: &Show, media_files: &Media, hosting: Result<(), String>) 
     {
         let mut p = Part::new(
             "3D stage",
-            "makes a sample venue, writes it as .glb and reads it back; its screens show the displays' pictures",
+            "makes a sample venue and a screen's model, writes them as .glb and reads them back; its screens show the displays' pictures",
             1.0,
         );
         p.checks = vec![
             Check::VenueLoads {
                 made: m.venue.clone(),
+            },
+            Check::ModelScreenLoads {
+                made: m.model_screen.clone().map(|(_, words)| words),
             },
             Check::ScreensFed,
         ];
@@ -3154,7 +3367,7 @@ pub fn judge(check: &Check, obs: &[Obs], ctx: &Context, show: &Show) -> Verdict 
             .light
             .clone()
             .unwrap_or_else(|| NotChecked(NOT_LOOKED_AT.into())),
-        Check::VenueLoads { made } => match made {
+        Check::VenueLoads { made } | Check::ModelScreenLoads { made } => match made {
             Result::Ok(what) => Ok(what.clone()),
             Err(why) => Failed(why.clone()),
         },
@@ -4226,6 +4439,7 @@ mod tests {
             stills: vec!["a.png".into(), "b.png".into(), "c.png".into()],
             notes: Vec::new(),
             venue: Ok("made".into()),
+            model_screen: Err("not made here".into()),
         }
     }
 
@@ -4568,6 +4782,82 @@ mod tests {
         } else {
             assert!(matches!(none.light, Verdict::NotChecked(_)));
         }
+    }
+
+    /// A screen's model written and read back, put on the check's stage
+    /// showing the first display, and drawn there with its picture on a card
+    /// of its own (lavapipe here); a model that can't be read fails, said.
+    #[test]
+    fn a_screen_made_of_a_model_is_written_read_back_and_drawn() {
+        let made = |r: Result<&str, &str>| Check::ModelScreenLoads {
+            made: r.map(str::to_string).map_err(str::to_string),
+        };
+        let ctx = Context::default();
+        assert!(ok(&made(Ok("read back")), &[], &ctx));
+        assert!(failed(&made(Err("could not be read back")), &[], &ctx));
+        let dir = std::env::temp_dir().join(format!("newq_model_trip_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, said) = model_screen_round_trip(&dir).expect("the model comes back");
+        assert!(said.contains(SCREEN_MODEL_FILE), "{said}");
+        assert_eq!(path, dir.join(SCREEN_MODEL_FILE));
+        let why = model_screen_round_trip(&dir.join("not").join("there")).unwrap_err();
+        assert!(why.contains("could not be written"), "{why}");
+        // On the check's stage, showing the first display.
+        let mut media = media_for_plan();
+        media.model_screen = Ok((path.clone(), said));
+        let plan = build(&Show::default(), &media, Err("no".into()));
+        let first = plan.show.outputs[0].id;
+        let screen = plan
+            .show
+            .stage3d
+            .surfaces
+            .iter()
+            .find(|s| s.name == MODEL_SCREEN_NAME)
+            .expect("the model screen");
+        assert_eq!(screen.feed.output(), Some(first));
+        assert!(
+            plan.notes.iter().any(|n| n.contains(SCREEN_MODEL_FILE)),
+            "{:?}",
+            plan.notes
+        );
+        let checks: Vec<&Check> = plan.parts.iter().flat_map(|p| &p.checks).collect();
+        assert!(
+            checks
+                .iter()
+                .any(|c| matches!(c, Check::ModelScreenLoads { made: Ok(_) }))
+        );
+        // Unread here, it is judged by the trial, not failed as unpainted.
+        assert!(
+            matches!(screens_fed(&plan.show), Verdict::Ok(_)),
+            "{:?}",
+            screens_fed(&plan.show)
+        );
+        let trial = start_stage_trial(plan.show.clone())
+            .recv_timeout(STAGE_TRIAL_LIMIT)
+            .expect("it said");
+        if trial.adapter.is_empty() {
+            assert!(
+                std::env::var_os("NEWQ_REQUIRE_GPU").is_none(),
+                "no GPU: {trial:?}"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        assert!(
+            matches!(&trial.drawn, Verdict::Ok(w) if w.contains("1 screen made of a model file was drawn")),
+            "{trial:?}"
+        );
+        // Its file gone: not drawn, and why.
+        std::fs::remove_file(&path).unwrap();
+        let trial = start_stage_trial(plan.show)
+            .recv_timeout(STAGE_TRIAL_LIMIT)
+            .expect("it said");
+        assert!(
+            matches!(&trial.drawn, Verdict::Failed(w) if w.contains("not drawn") && w.contains(SCREEN_MODEL_FILE)),
+            "{trial:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The check's own stage drawn on a card of its own, as `--self-test`

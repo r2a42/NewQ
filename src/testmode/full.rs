@@ -1271,6 +1271,7 @@ mod tests {
             stills: vec!["a.png".into()],
             notes: Vec::new(),
             venue: Ok("made".into()),
+            model_screen: Err("not made here".into()),
         };
         // One display: one is added with no monitor, and goes again.
         let one = feature::build(&Show::default(), &media, Err("no".into())).show;

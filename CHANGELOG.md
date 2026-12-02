@@ -22,6 +22,10 @@ release page, and a release is refused if it has none.
   canvas each screen its part, and drops the layout if it saves the show.
 - A mapped projector's row says when the moving screens have more pieces than it can draw live
   (256), and how many are left out.
+- Test Mode's full check also makes a screen of a model file (written as .glb and read back) and
+  draws it with its display's picture; a show's own screens made of a model are judged when drawn,
+  not as missing their picture. Across a show network a test leaves screens made of a model file
+  out with the venue model, so the other computers don't fetch their files first.
 
 ## 0.28.0
 
