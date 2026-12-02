@@ -1585,3 +1585,183 @@ fn a_venue_model_and_its_files_reach_a_computer_and_load_from_its_store() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A follower of a show network whose model screen's file (and the files it
+/// reads beside it) has not come yet: the screen's kind and the canvases its
+/// mapped projector maps are the primary's already (from the stored
+/// bounds), nothing of it is drawn, and it says it is arriving; once the
+/// store has it (the puller started: until then the finder says everything
+/// is on its way, as a follower's does before it has heard of the primary's
+/// server) it is read from the store's checked copies, drawn, and the map
+/// baked again once with it. The map is baked on the card where there is
+/// one (lavapipe under `WGPU_BACKEND=vulkan`); without one the rest is
+/// still checked unless `NEWQ_REQUIRE_GPU` is set.
+#[test]
+fn a_model_screens_file_reaches_a_follower_late_and_is_drawn_once_it_has_come() {
+    use crate::gpu::Gpu;
+    use crate::mapped::MapUse;
+    use crate::net::media::{Finder, Local, StoreFinder};
+    use crate::stage_live::StageLive;
+    use crate::stage3d::load::Found;
+    use crate::stage3d::model::ModelStatus;
+    use crate::stage3d::{LengthUnit, ModelKey, SurfaceShape, UpAxis};
+    use crate::ui::stage_view::StageShared;
+    use std::collections::HashMap;
+    static FINDER: std::sync::LazyLock<StoreFinder> =
+        std::sync::LazyLock::new(StoreFinder::default);
+    // The follower's own store, as `local_path` answers through it there
+    // (not the process-wide finder: the other tests run alongside).
+    fn locate(p: &Path) -> Found {
+        match FINDER.local(p) {
+            Local::Here(x) => Found::Here(x),
+            Local::Transferring(_) => Found::Arriving,
+            Local::NotFound => Found::Missing,
+        }
+    }
+    let dir = scratch("model_screen");
+    let show_dir = dir.join("primary").join("Show");
+    let model = show_dir.join("models").join("wall.obj");
+    let mtl = show_dir.join("models").join("wall.mtl");
+    let tex = show_dir.join("models").join("maps").join("wall.png");
+    put(
+        &model,
+        b"mtllib wall.mtl\nv -2 -1.125 0\nv 2 -1.125 0\nv 2 1.125 0\nv -2 1.125 0\n\
+          vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nusemtl wall\no Wall\nf 1/1 2/2 3/3\nf 1/1 3/3 4/4\n",
+    );
+    put(&mtl, b"newmtl wall\nKd 1 1 1\nmap_Kd maps/wall.png\n");
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    put(&tex, png.get_ref());
+    // The primary's show: a flat screen made the model, a mapped projector.
+    let (mut show, a, s, p) = crate::stage3d::lensmap::tests::flat_show();
+    show.stage3d.surface_mut(s).unwrap().shape = SurfaceShape::Model {
+        path: model.clone(),
+        object: Some("Wall".into()),
+        units: LengthUnit::Metres,
+        up: UpAxis::Y,
+        bounds: [[-2.0, -1.125, 0.0], [2.0, 1.125, 0.0]],
+        triangles: 2,
+    };
+    show.projector_mut(p).unwrap().mapped = true;
+    let key = ModelKey::of(&show.stage3d.surface(s).unwrap().shape).unwrap();
+    // The model is one of the show's files, and what it reads beside it
+    // goes with it though the show names only the model.
+    assert_eq!(manifest::media_paths(&show), vec![model.clone()]);
+    let main = Main::new(&manifest::media_paths(&show), &[], Some(&show_dir));
+    for f in [&model, &mtl, &tex] {
+        let e = main.manifest.find(&text(f));
+        assert!(e.is_some_and(|e| !e.missing), "{}", f.display());
+    }
+    let primary_kind = show.screen_kind(s);
+    let primary_feeds = crate::stage3d::lensmap::feeds_for(&show, p);
+    assert_eq!(primary_feeds, vec![a]);
+    // The follower has the show as the primary sent it: the primary's paths.
+    let show: crate::show::Show =
+        serde_json::from_str(&serde_json::to_string(&show).unwrap()).unwrap();
+    assert_eq!(show.screen_kind(s), primary_kind, "its kind, before");
+    assert_eq!(crate::stage3d::lensmap::feeds_for(&show, p), primary_feeds);
+    let gpu = Gpu::headless();
+    if gpu.is_none() {
+        assert!(std::env::var_os("NEWQ_REQUIRE_GPU").is_none(), "no GPU");
+    }
+    let mut live = StageLive::default();
+    live.locate_with(locate);
+    let count = crate::stage_render::Counters::for_test();
+    live.count_into(count);
+    let mut shared = StageShared::default();
+    let pictures: HashMap<_, _> = show
+        .outputs
+        .iter()
+        .map(|o| {
+            (
+                o.id,
+                crate::stage_live::PictureLayers {
+                    layers: Vec::new(),
+                    canvas: (1920, 1080),
+                },
+            )
+        })
+        .collect();
+    let screen_parts = |shared: &StageShared| {
+        shared
+            .scene
+            .parts
+            .iter()
+            .filter(|part| part.surface == Some(s))
+            .count()
+    };
+    let pass = |live: &mut StageLive, shared: &mut StageShared| {
+        live.look_now();
+        live.begin(&show, shared, &mut Vec::new());
+        let gpu = gpu.as_ref()?;
+        let m = live.lens_map(p, (32, 18), MapUse::Window);
+        live.send(gpu, &show, shared, &[], &pictures, &[], &[], true);
+        m
+    };
+    // Before: on its way, said so, not drawn; the map names its canvas.
+    let mut first = None;
+    wait_for("the stage to settle with the model on its way", || {
+        first = pass(&mut live, &mut shared);
+        shared.model_status.get(&key) == Some(&ModelStatus::Arriving)
+            && (gpu.is_none() || first.is_some())
+            && !live.venue_busy()
+    });
+    assert_eq!(screen_parts(&shared), 0, "not drawn before it has come");
+    if let Some(m) = &first {
+        assert_eq!(m.feeds, primary_feeds, "the canvas mapped already");
+    }
+    // The primary's server heard of: the files come.
+    let follower = store(&dir, no_reserve());
+    let puller = Arc::new(Puller::start(
+        follower.clone(),
+        vec![main.addr()],
+        Follow::Current,
+        quick(),
+    ));
+    FINDER.set_puller(Some(puller.clone()));
+    let mut again = None;
+    wait_for("the model to be read from the store and baked", || {
+        again = pass(&mut live, &mut shared);
+        matches!(shared.model_status.get(&key), Some(ModelStatus::Read(_)))
+            && screen_parts(&shared) == 1
+            && !live.venue_busy()
+            && first
+                .as_ref()
+                .is_none_or(|f| again.as_ref().is_some_and(|m| m.key != f.key))
+    });
+    for f in [&model, &mtl, &tex] {
+        assert_eq!(
+            puller.availability(&text(f)),
+            Availability::Here,
+            "{}",
+            f.display()
+        );
+    }
+    // Read from the store's checked copies, never the primary's folder.
+    match locate(&model) {
+        Found::Here(x) => assert!(
+            x.starts_with(follower.root().join("objects")),
+            "{}",
+            x.display()
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(show.screen_kind(s), primary_kind, "its kind, after");
+    if let Some(m) = &again {
+        assert_eq!(m.feeds, primary_feeds, "the same canvas");
+        // And no more: baked once with it.
+        let baked = count.0.totals().maps_baked;
+        for _ in 0..20 {
+            let now = pass(&mut live, &mut shared);
+            assert!(now.is_some_and(|n| Arc::ptr_eq(&n, m)), "the same map");
+        }
+        assert_eq!(count.0.totals().maps_baked, baked, "baked once with it");
+    }
+    if let Some(h) = live.forget_device(&mut shared) {
+        h.join().unwrap();
+    }
+    FINDER.set_puller(None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
