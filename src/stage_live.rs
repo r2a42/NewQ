@@ -1750,3 +1750,7 @@ mod map_tests;
 #[cfg(test)]
 #[path = "stage_live_e2e_tests.rs"]
 mod e2e_tests;
+
+#[cfg(test)]
+#[path = "stage_live_model_e2e_tests.rs"]
+mod model_e2e_tests;
