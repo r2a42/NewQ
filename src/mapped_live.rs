@@ -49,7 +49,7 @@ pub fn pieces_past_the_limit(show: &Show, models: &crate::stage3d::LoadedModels)
         .surfaces
         .iter()
         .filter(|s| s.visible && movable.contains(&s.id))
-        .map(|s| crate::stage3d::geometry::surface_mesh(&s.shape, models).len())
+        .map(|s| crate::stage3d::geometry::piece_count(&s.shape, models))
         .sum();
     pieces.saturating_sub(MAX_PIECES)
 }

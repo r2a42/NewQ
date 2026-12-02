@@ -989,7 +989,8 @@ fn a_model_screens_outline_and_corners_are_its_mesh_once_read() {
         ModelKey::of(&shape).unwrap(),
         std::sync::Arc::new(LoadedModel {
             pieces: vec![geometry::Piece {
-                mesh: geometry::quad(4.0, 2.25),
+                mesh: std::sync::Arc::new(geometry::quad(4.0, 2.25)),
+                key: None,
                 transform: crate::stage3d::scene::IDENTITY,
                 region: crate::stage3d::WHOLE,
                 wrap: true,
