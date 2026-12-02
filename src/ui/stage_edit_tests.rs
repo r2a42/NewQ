@@ -1119,3 +1119,114 @@ fn a_movable_screen_says_where_it_is_now_and_is_put_at_its_places_by_mouse() {
         assert!(w.has(&place_words(&home)), "modern {modern}: {:?}", w.texts);
     }
 }
+
+/// A canvas's *Laid out* row on the Displays page, by mouse, in both
+/// interfaces at 1280×760: *Seen from a seat* with its words, *From
+/// viewpoint ▸* copying a viewpoint's eye, aim and field of view, the
+/// screen's own part said to be set aside, *Straight across*, and back to
+/// each screen its part.
+#[test]
+fn a_canvas_is_laid_out_from_a_seat_by_mouse_and_says_it_is_right_from_one_seat() {
+    use crate::stage3d::layout::CanvasLayout;
+    use crate::ui::canvas_layout::{
+        ACROSS, ACROSS_WORDS, EACH_ITS_PART, EACH_WORDS, FROM_SEAT, FROM_VIEWPOINT, LAID_OUT,
+        ONE_SEAT_WORDS,
+    };
+    for modern in [false, true] {
+        let mut show = Show::default();
+        let canvas = show.add_canvas();
+        let screen = add_surface(&mut show, Preset::Flat);
+        show.stage3d.surface_mut(screen).unwrap().feed = Feed::Display {
+            output: canvas,
+            region: [0.0, 0.0, 0.5, 1.0],
+        };
+        show.stage3d.viewpoints.push(crate::stage3d::Viewpoint {
+            name: "Row M".into(),
+            eye: [1.0, 1.2, 14.0],
+            target: [0.0, 2.0, 0.0],
+            fov_deg: 35.0,
+        });
+        assert!(show.is_canvas(canvas));
+        let (mut w, mut st) = Win::new(modern, SettingsPage::Displays, &mut show);
+        let menu = format!("Displays ▸ Canvas 1 ▸ {LAID_OUT}");
+        w.see(&mut show, &mut st, &menu);
+        assert!(w.has(EACH_ITS_PART), "modern {modern}: {:?}", w.texts);
+        w.see(&mut show, &mut st, &format!("{menu} ▸ words"));
+        assert!(w.has(EACH_WORDS), "modern {modern}");
+        // Seen from a seat.
+        w.press(&mut show, &mut st, &menu);
+        w.press(&mut show, &mut st, &format!("{menu} ▸ {FROM_SEAT}"));
+        assert!(
+            matches!(
+                show.output(canvas).unwrap().layout,
+                CanvasLayout::FromSeat { .. }
+            ),
+            "modern {modern}"
+        );
+        w.see(&mut show, &mut st, &format!("{menu} ▸ words"));
+        assert!(w.has(ONE_SEAT_WORDS), "modern {modern}: {:?}", w.texts);
+        // From viewpoint ▸ Row M: a copy of its numbers.
+        let from = format!("Displays ▸ Canvas 1 ▸ {FROM_VIEWPOINT}");
+        w.press(&mut show, &mut st, &from);
+        w.press(&mut show, &mut st, &format!("{from} ▸ Row M"));
+        assert_eq!(
+            show.output(canvas).unwrap().layout,
+            CanvasLayout::FromSeat {
+                eye: [1.0, 1.2, 14.0],
+                target: [0.0, 2.0, 0.0],
+                fov_deg: 35.0,
+            },
+            "modern {modern}"
+        );
+        assert!(show.canvas_throw(canvas).is_some());
+        // Deleting the viewpoint changes nothing.
+        show.stage3d.viewpoints.clear();
+        w.settle(&mut show, &mut st);
+        assert!(matches!(
+            show.output(canvas).unwrap().layout,
+            CanvasLayout::FromSeat { fov_deg: 35.0, .. }
+        ));
+        // The screen's row: its own part set aside, in words.
+        st.settings_page = SettingsPage::Stage3d;
+        st.stage.picked = Some(screen);
+        w.settle(&mut show, &mut st);
+        w.tab(&mut show, &mut st, "Screens");
+        let aside = super::part_set_aside_words("Canvas 1");
+        assert!(w.has(&aside), "modern {modern}: {:?}", w.texts);
+        assert!(!w.has("Only part of the picture"), "modern {modern}");
+        assert_eq!(
+            show.stage3d.surface(screen).unwrap().feed,
+            Feed::Display {
+                output: canvas,
+                region: [0.0, 0.0, 0.5, 1.0],
+            },
+            "kept for later"
+        );
+        // Straight across, then back.
+        st.settings_page = SettingsPage::Displays;
+        w.settle(&mut show, &mut st);
+        w.press(&mut show, &mut st, &menu);
+        w.press(&mut show, &mut st, &format!("{menu} ▸ {ACROSS}"));
+        assert!(
+            matches!(
+                show.output(canvas).unwrap().layout,
+                CanvasLayout::Across {
+                    eye: [1.0, 1.2, 14.0],
+                    ..
+                }
+            ),
+            "modern {modern}: {:?}",
+            show.output(canvas).unwrap().layout
+        );
+        w.see(&mut show, &mut st, &format!("{menu} ▸ words"));
+        assert!(w.has(ACROSS_WORDS), "modern {modern}");
+        w.press(&mut show, &mut st, &menu);
+        w.press(&mut show, &mut st, &format!("{menu} ▸ {EACH_ITS_PART}"));
+        assert_eq!(
+            show.output(canvas).unwrap().layout,
+            CanvasLayout::EachItsPart
+        );
+        assert!(show.canvas_throw(canvas).is_none());
+        assert!(kept_by_sanitize(&show), "modern {modern}");
+    }
+}

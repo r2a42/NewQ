@@ -1,5 +1,6 @@
 //! The control window UI: transport, cue list, inspector, active cues and outputs.
 
+mod canvas_layout;
 mod keys;
 mod leave;
 pub use leave::Question;
@@ -6162,6 +6163,9 @@ fn displays_panel(
                 None => label.weak(),
             });
             stage_role_lines(ui, d, role, &screens, &screen_choices, actions);
+            if matches!(role, Some(StageRole::Canvas(_))) {
+                canvas_layout::rows(ui, d, &show.stage3d.viewpoints);
+            }
             ui.horizontal(|ui| {
                 ui.checkbox(&mut d.enabled, "On");
                 pattern_picker(
