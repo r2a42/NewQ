@@ -60,6 +60,14 @@ impl History {
         }
     }
 
+    /// Take `json` as the show now without making it a step to undo: a
+    /// change made for the show's own sake (a model screen's size brought up
+    /// to date with its file), which an undo would only make again. An edit
+    /// under way goes on.
+    pub fn absorb(&mut self, json: String) {
+        self.current = Some(json);
+    }
+
     /// Close the edit under way, so what comes next is a step of its own.
     pub fn end_burst(&mut self) {
         if let Some((before, _)) = self.burst.take() {

@@ -514,7 +514,15 @@ is a piece of a longer entry that covered several areas.
   at most `MAX_CORNERS`, kept per model key on the thread), `venue_object_at` (a click's ray
   against every venue triangle: for a click only). `Surface::boxes` and `projector::surface_box`
   use the stored bounds for a model, so `kind_of`, `mapped_feeds` and resting places are the same
-  read or not (tested). `Stage3d::venue_objects_taken` (object screens of the venue's own file,
+  read or not (tested). They are kept up to date with the file: `ModelChecks::size` is what import
+  would write for the file as read, `size_changed` says when the stored box (to 1e-4 a metre) or
+  triangles differ, or the box is missing or unusable; `ui::draw` calls `bring_sizes_up_to_date`
+  where the show may be edited (`stage_edit::model_sizes_held` None: not Show mode, a follower or
+  Test Mode), an ordinary show change that travels, taken into the undo history by
+  `History::absorb` as no step (undoing past it would only write it again); where held, the row
+  says `size_changed_words`. Tests: `model_tests::a_model_files_changed_size_is_found_and_an_
+  unchanged_one_is_not`, `stage_edit_tests::a_model_screens_changed_size_is_written_in_edit_mode_
+  and_said_where_it_cant_be`. `Stage3d::venue_objects_taken` (object screens of the venue's own file,
   shown or not; none for a sample or a whole-file screen) and `model_keys`.
   `stage_live_models.rs` (`StageLive::models`): per file one `FileEntry` for all its screens' keys,
   read on a "model-load" thread through `locate` (`venue_file_list`, `stamp_of`), again when the

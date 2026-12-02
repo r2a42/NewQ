@@ -1383,3 +1383,91 @@ fn a_canvas_is_laid_out_from_a_seat_by_mouse_and_says_it_is_right_from_one_seat(
         assert!(kept_by_sanitize(&show), "modern {modern}");
     }
 }
+
+/// A model screen whose file is read at a new size (exported again larger):
+/// in edit mode the show is brought up to date at once (its stored box and
+/// triangles, which every computer works out kinds and maps from), as no
+/// step of the undo history; in Show mode and in Test Mode the show is
+/// left as it is and the screen's row says in words what has changed and
+/// what that affects. Both interfaces, 1280×760.
+#[test]
+fn a_model_screens_changed_size_is_written_in_edit_mode_and_said_where_it_cant_be() {
+    use crate::stage3d::ModelKey;
+    use crate::stage3d::model::{ModelChecks, ModelStatus, SizeHeld, UvLayout};
+    let old = [[-1.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
+    let now = [[-2.0, 0.0, 0.0], [2.0, 3.0, 0.0]];
+    for modern in [false, true] {
+        for held in [None, Some(SizeHeld::ShowMode), Some(SizeHeld::Test)] {
+            let mut show = Show::default();
+            let shape = SurfaceShape::Model {
+                path: "/models/panel.obj".into(),
+                object: Some("Panel".into()),
+                units: LengthUnit::Metres,
+                up: UpAxis::Y,
+                bounds: old,
+                triangles: 2,
+            };
+            let id = show.add_surface(Some(shape.clone()));
+            let name = show.stage3d.surface(id).unwrap().name.clone();
+            let (mut w, mut st) = Win::new(modern, SettingsPage::Stage3d, &mut show);
+            w.tab(&mut show, &mut st, "Screens");
+            st.stage.picked = Some(id);
+            w.settle(&mut show, &mut st);
+            // Its row in sight first (the page can't be scrolled once Show
+            // mode has it disabled): "Loading its model…" until read.
+            let row = format!("3D stage ▸ {name} ▸ model ▸ 0");
+            w.see(&mut show, &mut st, &row);
+            st.show_mode = held == Some(SizeHeld::ShowMode);
+            st.test_locked = held == Some(SizeHeld::Test);
+            let checks = ModelChecks {
+                triangles: 3,
+                left_out: 0,
+                uvs: UvLayout::Fine,
+                warnings: Vec::new(),
+                size: Some((now, 3)),
+            };
+            st.stage
+                .model_status
+                .insert(ModelKey::of(&shape).unwrap(), ModelStatus::Read(checks));
+            w.settle(&mut show, &mut st);
+            let stored = |show: &Show| match &show.stage3d.surface(id).unwrap().shape {
+                SurfaceShape::Model {
+                    bounds, triangles, ..
+                } => (*bounds, *triangles),
+                s => panic!("a model, {s:?}"),
+            };
+            let what = format!("modern {modern}, {held:?}");
+            match held {
+                None => {
+                    assert_eq!(stored(&show), (now, 3), "{what}: written");
+                    assert!(!st.history.can_undo(), "{what}: not a step to undo");
+                    w.settle(&mut show, &mut st);
+                    assert_eq!(stored(&show), (now, 3), "{what}");
+                    assert!(
+                        !w.texts.iter().any(|t| t.contains("has changed since")),
+                        "{what}: nothing to say"
+                    );
+                }
+                Some(_) => {
+                    assert_eq!(stored(&show), (old, 2), "{what}: the show as it was");
+                    // (Wrapped to the row's width.)
+                    let (r, _) = w.find(&row).expect("its row");
+                    assert!(r.width() <= 270.0, "{what}: {r:?}");
+                    let said = w
+                        .texts
+                        .iter()
+                        .find(|t| t.contains("has changed since"))
+                        .unwrap_or_else(|| panic!("{what}: said: {:?}", w.texts));
+                    assert!(said.contains("4.00 × 3.00 × 0.00 m"), "{said}");
+                    assert!(said.contains("projectors reach it"), "{said}");
+                    let how = if held == Some(SizeHeld::ShowMode) {
+                        "edit mode"
+                    } else {
+                        "test stops"
+                    };
+                    assert!(said.contains(how), "{said}");
+                }
+            }
+        }
+    }
+}
