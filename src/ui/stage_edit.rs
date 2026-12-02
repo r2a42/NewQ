@@ -1038,6 +1038,13 @@ fn surfaces_section(ui: &mut Ui, show: &mut Show, st: &mut UiState, actions: &mu
             .map(|s| (s.id, show.kind_of(s)))
             .collect();
         let whereabouts = Whereabouts::of(show, st);
+        // The canvases laid out from a seat (a screen's own part is set aside).
+        let laid_out: HashMap<OutputId, String> = show
+            .outputs
+            .iter()
+            .filter(|o| show.canvas_throw(o.id).is_some())
+            .map(|o| (o.id, o.name.clone()))
+            .collect();
         let mut remove = None;
         let mut copy = None;
         let mut new_canvas = None;
@@ -1074,7 +1081,8 @@ fn surfaces_section(ui: &mut Ui, show: &mut Show, st: &mut UiState, actions: &mu
                     .num_columns(2)
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
-                        if feed_rows(ui, id, &s.name, &mut s.feed, &choices) {
+                        let laid = s.feed.output().and_then(|o| laid_out.get(&o));
+                        if feed_rows(ui, id, &s.name, &mut s.feed, &choices, laid) {
                             new_canvas = Some(id);
                         }
                         kind_row(ui, s, kinds.get(&id).copied());
@@ -1118,6 +1126,7 @@ fn feed_rows(
     screen: &str,
     feed: &mut Feed,
     choices: &[(OutputId, String)],
+    laid_out: Option<&String>,
 ) -> bool {
     let mut wants_canvas = false;
     ui.label("Shows");
@@ -1159,7 +1168,12 @@ fn feed_rows(
         );
     note(ui, &menu, &r);
     ui.end_row();
-    if let Feed::Display { region, .. } = feed {
+    if let (Feed::Display { .. }, Some(canvas)) = (&feed, laid_out) {
+        // Its part is kept for when the canvas is each screen its part again.
+        ui.label("");
+        ui.label(RichText::new(part_set_aside_words(canvas)).weak());
+        ui.end_row();
+    } else if let Feed::Display { region, .. } = feed {
         ui.label("");
         ui.horizontal(|ui| {
             let mut part = *region != WHOLE;
@@ -1188,6 +1202,16 @@ fn feed_rows(
         ui.end_row();
     }
     wants_canvas
+}
+
+/// A screen's *Only part of the picture*, set aside while its canvas is laid
+/// out from a seat (`stage3d::layout`).
+pub fn part_set_aside_words(canvas: &str) -> String {
+    format!(
+        "{canvas} is laid out from a seat ({}), so this screen shows where the picture lands \
+         on it; its own part of the picture is set aside until that is switched back.",
+        crate::ui::settings::path(crate::ui::settings::SettingsPage::Displays, None)
+    )
 }
 
 /// The last entry of a screen's *Shows*: a new canvas for it.
