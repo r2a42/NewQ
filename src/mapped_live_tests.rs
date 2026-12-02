@@ -650,3 +650,35 @@ fn a_moved_screen_of_a_laid_out_canvas_still_lines_up_from_the_seat() {
         enough(&agreed, 400, what);
     }
 }
+
+/// Past `MAX_PIECES` pieces of moving screens, the ones the live pass
+/// leaves out are counted and said in words; none when within it.
+#[test]
+fn pieces_past_the_live_limit_are_said_in_words() {
+    use super::live::{MAX_PIECES, pieces_past_the_limit, pieces_past_words};
+    let models = crate::stage3d::LoadedModels::none();
+    let (mut show, _, s, _) = flat_show();
+    assert_eq!(pieces_past_the_limit(&show, models), 0, "not movable");
+    movable(&mut show, s);
+    assert_eq!(pieces_past_the_limit(&show, models), 0);
+    assert_eq!(pieces_past_words(0), None);
+    show.stage3d.surface_mut(s).unwrap().shape = SurfaceShape::Faceted {
+        facets: (0..300)
+            .map(|i| crate::stage3d::Facet {
+                width: 0.1,
+                height: 1.0,
+                placement: Placement {
+                    position: [i as f32 * 0.1, 0.0, 0.0],
+                    ..Placement::default()
+                },
+                uv: [0.0, 0.0, 1.0, 1.0],
+            })
+            .collect(),
+    };
+    assert_eq!(pieces_past_the_limit(&show, models), 300 - MAX_PIECES);
+    let words = pieces_past_words(44).unwrap();
+    assert!(
+        words.contains("300 pieces") && words.contains("The 44 farthest"),
+        "{words}"
+    );
+}

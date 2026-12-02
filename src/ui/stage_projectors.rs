@@ -1266,6 +1266,12 @@ fn mapped_rows(ui: &mut Ui, show: &Show, p: &mut Projector) -> Vec<SurfaceId> {
             ),
         );
     }
+    // (Model screens' pieces once read: the integrator passes the models.)
+    let past =
+        crate::mapped::live::pieces_past_the_limit(show, crate::stage3d::LoadedModels::none());
+    if let Some(words) = crate::mapped::live::pieces_past_words(past) {
+        warning(ui, &words);
+    }
     let one_flat = feeds.screens.len() == 1
         && show
             .stage3d

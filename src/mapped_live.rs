@@ -39,6 +39,31 @@ use std::sync::Arc;
 /// the farthest are left out (a faceted screen is many pieces).
 pub const MAX_PIECES: usize = 256;
 
+/// How many pieces of `show`'s movable screens the live pass would leave
+/// out (past `MAX_PIECES`, the farthest from the lens): said in words on a
+/// mapped projector's row, never dropped silently. `models` as the scene's.
+pub fn pieces_past_the_limit(show: &Show, models: &crate::stage3d::LoadedModels) -> usize {
+    let movable = show.movable_screens();
+    let pieces: usize = show
+        .stage3d
+        .surfaces
+        .iter()
+        .filter(|s| s.visible && movable.contains(&s.id))
+        .map(|s| crate::stage3d::geometry::surface_mesh(&s.shape, models).len())
+        .sum();
+    pieces.saturating_sub(MAX_PIECES)
+}
+
+/// The words for `pieces_past_the_limit` (None when none are).
+pub fn pieces_past_words(past: usize) -> Option<String> {
+    (past > 0).then(|| {
+        format!(
+            "The moving screens have {} pieces between them; a mapped projector draws at most              {MAX_PIECES} of them live, the nearest. The {past} farthest are left out (black              through it): use screens of fewer faces, or fewer moving screens.",
+            past + MAX_PIECES
+        )
+    })
+}
+
 /// The live pass's shader (after `mapped::WGSL_UNPACK`).
 pub const LIVE_SHADER: &str = r#"
 struct LiveFrame {
