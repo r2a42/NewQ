@@ -112,10 +112,13 @@ fn bake_at(i: VOut) -> Baked {
     }
     var o: Baked;
     o.place = pack_place(at);
-    // A model's own layout is marked (blue a half) for the resolve, which
-    // averages its samples' places only on one side of a seam.
-    let model = p.flags.z > 0.5 && p.flags.z < 1.5;
-    o.how = vec4<f32>(1.0, feed / 255.0, select(1.0, 0.5, model), 1.0);
+    // A model's own layout, and a thrown part, are marked (blue a half) for
+    // the resolve, which averages their samples' places only on one side of
+    // a jump: a seam of a model's layout, or where one screen of a laid-out
+    // canvas stands in front of another further back. A built-in screen's
+    // own part (0) is not, and resolves as 0.28's did.
+    let jumps = p.flags.z > 0.5;
+    o.how = vec4<f32>(1.0, feed / 255.0, select(1.0, 0.5, jumps), 1.0);
     return o;
 }
 
@@ -187,7 +190,8 @@ fn resolve_at(pos: vec4<f32>) -> Baked {
         let s = local * 2 + vec2<i32>(k & 1, k >> 1u);
         let h = textureLoad(big_how, s, 0);
         let fd = min(unpack_feed(h), 4u);
-        // (A model's layout, `bake_at`: it may jump between samples.)
+        // (A model's layout or a thrown part, `bake_at`: it may jump
+        // between samples.)
         seams = seams || (fd > 0u && h.b < 0.75);
         feeds[k] = fd;
         places[k] = unpack_place(textureLoad(big_place, s, 0));
@@ -202,9 +206,11 @@ fn resolve_at(pos: vec4<f32>) -> Baked {
     if best == 0u {
         return nothing();
     }
-    // Their places averaged, but on a model's own layout never across a
-    // jump (a UV seam, between its islands, or where its layout wraps):
-    // that would land the pixel mid-picture, a thin line of the wrong part.
+    // Their places averaged, but on a model's own layout or a thrown part
+    // never across a jump (a UV seam, between its islands, where its layout
+    // wraps, or two screens of one laid-out canvas at different depths
+    // meeting at an edge): that would land the pixel mid-picture, a thin
+    // line of the wrong part.
     // A jump is a place more than `within` from the others (eight times the
     // nearest two apart, at least 0.05 of the picture); the side most
     // samples are on is kept. Any other screen averages all four, as 0.28.
