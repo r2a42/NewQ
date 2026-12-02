@@ -214,3 +214,279 @@ fn a_model_screen_is_a_reference_written_both_ways_with_no_pieces_until_read() {
     assert!(geometry::surface_mesh(&shape, LoadedModels::none()).is_empty());
     assert_eq!(LoadedModels::none().key(), 0);
 }
+
+// ----- A canvas laid out from a seat across three screens -------------------
+
+/// The seat the canvas is laid out from: 10 m back, at eye height, looking
+/// straight up the stage, 30 degrees top to bottom.
+pub(crate) const SEAT_EYE: [f32; 3] = [0.0, 1.5, 10.0];
+pub(crate) const SEAT_TARGET: [f32; 3] = [0.0, 1.5, 0.0];
+pub(crate) const SEAT_FOV: f32 = 30.0;
+
+pub(crate) fn seat_layout() -> CanvasLayout {
+    CanvasLayout::FromSeat {
+        eye: SEAT_EYE,
+        target: SEAT_TARGET,
+        fov_deg: SEAT_FOV,
+    }
+}
+
+/// Set canvas `canvas`'s layout.
+pub(crate) fn lay_out(show: &mut crate::show::Show, canvas: OutputId, layout: CanvasLayout) {
+    show.outputs
+        .iter_mut()
+        .find(|o| o.id == canvas)
+        .unwrap()
+        .layout = layout;
+}
+
+/// A show with a canvas (1920 × 1080) on three screens at different depths,
+/// laid out from `SEAT_EYE`: a flat one in front, a flat one turned and
+/// further back whose left edge is behind the first's right, and a curved
+/// one low down whose top is behind the first's bottom (so, from the seat,
+/// the screens meet). Each screen's own part is a corner of the canvas (set
+/// aside while it is laid out). The canvas, the three screens, and a
+/// projector standing at the seat that sees exactly the seat's picture.
+pub(crate) fn seat_show() -> (
+    crate::show::Show,
+    OutputId,
+    [crate::stage3d::SurfaceId; 3],
+    crate::stage3d::ProjectorId,
+) {
+    use crate::stage3d::{Feed, Placement, SurfaceShape};
+    let mut show = crate::show::Show::default();
+    let canvas = show.add_canvas();
+    let front = show.add_surface(None);
+    let back = show.add_surface(Some(SurfaceShape::Flat {
+        width: 3.0,
+        height: 2.0,
+    }));
+    let low = show.add_surface(Some(SurfaceShape::Curved {
+        width: 5.0,
+        radius: 4.0,
+        height: 1.2,
+        convex: false,
+    }));
+    let places = [
+        (front, [-1.6, 1.5, 0.0], 0.0),
+        (back, [1.4, 1.8, -4.0], -25.0),
+        (low, [0.0, 0.0, -2.0], 0.0),
+    ];
+    for (s, at, yaw) in places {
+        let sf = show.stage3d.surface_mut(s).unwrap();
+        sf.placement = Placement {
+            position: at,
+            yaw,
+            ..Placement::default()
+        };
+        sf.feed = Feed::Display {
+            output: canvas,
+            region: [0.1, 0.2, 0.3, 0.3],
+        };
+    }
+    lay_out(&mut show, canvas, seat_layout());
+    let p = show.add_projector();
+    let pr = show.projector_mut(p).unwrap();
+    pr.placement.position = SEAT_EYE;
+    pr.lens.aspect = Some(16.0 / 9.0);
+    pr.lens.throw = 1.0 / (2.0 * (16.0 / 9.0) * (SEAT_FOV.to_radians() * 0.5).tan());
+    (show, canvas, [front, back, low], p)
+}
+
+/// Which screen each pixel's middle of `p`'s picture at `size` meets first.
+pub(crate) fn screens_seen(
+    scene: &crate::render3d::Scene,
+    p: &crate::stage3d::Projector,
+    size: (u32, u32),
+) -> Vec<Option<crate::stage3d::SurfaceId>> {
+    let mut out = Vec::new();
+    for y in 0..size.1 {
+        for x in 0..size.0 {
+            let ray = p.ray(
+                (x as f32 + 0.5) / size.0 as f32,
+                (y as f32 + 0.5) / size.1 as f32,
+                p.aspect(size),
+            );
+            out.push(
+                crate::render3d::pick(scene, &ray, &|_, _| true)
+                    .and_then(|h| scene.parts[h.part].surface),
+            );
+        }
+    }
+    out
+}
+
+/// How many pixel pairs, side by side or one above the other, see two
+/// different screens: where the screens meet in the picture.
+pub(crate) fn seams(seen: &[Option<crate::stage3d::SurfaceId>], size: (u32, u32)) -> usize {
+    let mut n = 0;
+    for y in 0..size.1 {
+        for x in 0..size.0 {
+            let i = (y * size.0 + x) as usize;
+            let Some(s) = seen[i] else { continue };
+            if x + 1 < size.0 && seen[i + 1].is_some_and(|t| t != s) {
+                n += 1;
+            }
+            if y + 1 < size.1 && seen[i + size.0 as usize].is_some_and(|t| t != s) {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+fn still_of(show: &crate::show::Show) -> crate::render3d::Scene {
+    crate::stage3d::lensmap::still_scene(
+        show,
+        &show
+            .stage3d
+            .scene(show, None, crate::stage3d::LoadedModels::none()),
+    )
+}
+
+#[test]
+fn from_its_seat_a_laid_out_canvas_is_one_unbroken_picture_across_three_screens() {
+    use crate::mapped::{unpack_how, unpack_place};
+    use crate::stage3d::lensmap::{feeds_for, reference};
+    let (mut show, canvas, screens, p) = seat_show();
+    let size = (96, 54);
+    let check = |show: &crate::show::Show, what: &str| {
+        let scene = still_of(show);
+        let pr = show.projector(p).unwrap();
+        assert_eq!(feeds_for(show, p), vec![canvas], "{what}");
+        let map = reference(&scene, pr, size, &[canvas]);
+        let seen = screens_seen(&scene, pr, size);
+        let mut on = [0usize; 3];
+        for y in 0..size.1 {
+            for x in 0..size.0 {
+                let i = (y * size.0 + x) as usize;
+                let Some(s) = seen[i] else {
+                    assert_eq!(unpack_how(map.how[i]).feed, None, "{what} ({x},{y})");
+                    continue;
+                };
+                let k = screens.iter().position(|t| *t == s).unwrap();
+                on[k] += 1;
+                assert_eq!(unpack_how(map.how[i]).feed, Some(0), "{what} ({x},{y})");
+                // The place is the seat's own pixel: no jump where screens meet.
+                let place = unpack_place(map.place[i]);
+                let want = [
+                    (x as f32 + 0.5) / size.0 as f32,
+                    (y as f32 + 0.5) / size.1 as f32,
+                ];
+                assert!(
+                    (place[0] - want[0]).abs() < 2e-4 && (place[1] - want[1]).abs() < 2e-4,
+                    "{what} ({x},{y}) on screen {k}: {place:?}, the seat sees {want:?}"
+                );
+            }
+        }
+        assert!(on.iter().all(|n| *n >= 40), "{what}: every screen seen: {on:?}");
+        let seams = seams(&seen, size);
+        assert!(seams >= 20, "{what}: where two screens meet sampled: {seams}");
+    };
+    check(&show, "at home");
+    // A screen moved (where a cue would leave it) still lines up.
+    let sf = show.stage3d.surface_mut(screens[1]).unwrap();
+    sf.placement.position = [2.0, 2.2, -6.0];
+    sf.placement.yaw = 10.0;
+    check(&show, "moved");
+}
+
+#[test]
+fn each_screen_its_part_is_the_scene_it_always_was() {
+    use crate::render3d::{CanvasFrom, Paint};
+    let (mut show, canvas, _, _) = seat_show();
+    let models = crate::stage3d::LoadedModels::none();
+    let thrown = show.stage3d.scene(&show, None, models);
+    let outputs = |s: &crate::render3d::Scene| {
+        s.parts
+            .iter()
+            .filter_map(|p| match p.paint {
+                Paint::Output { from, .. } => Some(from),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(outputs(&thrown).len(), 3);
+    assert!(
+        outputs(&thrown)
+            .iter()
+            .all(|f| matches!(f, CanvasFrom::Throw { .. }))
+    );
+    lay_out(&mut show, canvas, CanvasLayout::EachItsPart);
+    let each = show.stage3d.scene(&show, None, models);
+    assert_eq!(
+        outputs(&each),
+        vec![CanvasFrom::uv([0.1, 0.2, 0.3, 0.3]); 3]
+    );
+    // A later NewQ's layout: drawn as each its part.
+    let later: CanvasLayout = serde_json::from_str(r#""Somewhere""#).unwrap();
+    lay_out(&mut show, canvas, later);
+    assert_eq!(show.stage3d.scene(&show, None, models), each);
+    // A display with a monitor (an LED wall) is never laid out.
+    lay_out(&mut show, canvas, seat_layout());
+    show.outputs
+        .iter_mut()
+        .find(|o| o.id == canvas)
+        .unwrap()
+        .monitor = Some(crate::show::DisplayRef {
+        name: "LED".into(),
+        index: 0,
+        hardware: None,
+    });
+    assert!(!show.is_canvas(canvas));
+    assert_eq!(show.stage3d.scene(&show, None, models), each);
+}
+
+#[test]
+fn straight_across_lands_where_the_room_says() {
+    use crate::mapped::{unpack_how, unpack_place};
+    use crate::stage3d::lensmap::reference;
+    let (mut show, canvas, _, p) = seat_show();
+    let width = 9.0;
+    lay_out(
+        &mut show,
+        canvas,
+        CanvasLayout::Across {
+            eye: SEAT_EYE,
+            target: SEAT_TARGET,
+            width,
+        },
+    );
+    // Seen from somewhere other than where it is thrown from.
+    let pr = show.projector_mut(p).unwrap();
+    pr.placement.position = [3.0, 4.0, 9.0];
+    pr.placement.yaw = 15.0;
+    pr.placement.pitch = -12.0;
+    let scene = still_of(&show);
+    let pr = show.projector(p).unwrap();
+    let size = (64, 36);
+    let map = reference(&scene, pr, size, &[canvas]);
+    let height = width / (16.0 / 9.0);
+    let mut fed = 0;
+    for y in 0..size.1 {
+        for x in 0..size.0 {
+            let i = (y * size.0 + x) as usize;
+            if unpack_how(map.how[i]).feed.is_none() {
+                continue;
+            }
+            fed += 1;
+            let ray = pr.ray(
+                (x as f32 + 0.5) / size.0 as f32,
+                (y as f32 + 0.5) / size.1 as f32,
+                pr.aspect(size),
+            );
+            let hit = crate::render3d::pick(&scene, &ray, &|_, _| true).unwrap();
+            // Parallel from +Z: the room's x and y, whatever the depth.
+            let want = [
+                0.5 + hit.point[0] / width,
+                0.5 - (hit.point[1] - 1.5) / height,
+            ];
+            let place = unpack_place(map.place[i]);
+            assert!(
+                (place[0] - want[0]).abs() < 2e-4 && (place[1] - want[1]).abs() < 2e-4,
+                "({x},{y}): {place:?} {want:?}"
+            );
+        }
+    }
+    assert!(fed > 300, "{fed}");
+}

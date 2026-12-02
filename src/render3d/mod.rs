@@ -403,6 +403,12 @@ pub struct Renderer {
 
 impl Renderer {
     pub fn new(gpu: &Gpu) -> Renderer {
+        Self::with_view_shader(gpu, include_str!("shader.wgsl"))
+    }
+
+    /// A renderer whose views are drawn by `source` (the tests' 0.28 shader,
+    /// to show a canvas each screen its part draws as it did).
+    pub(crate) fn with_view_shader(gpu: &Gpu, source: &str) -> Renderer {
         let device = &gpu.device;
         let uniform = |binding, visibility, dynamic, size: usize| wgpu::BindGroupLayoutEntry {
             binding,
@@ -463,7 +469,7 @@ impl Renderer {
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("3d"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
         });
         let blit_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("3d scale up"),

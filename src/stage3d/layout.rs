@@ -207,4 +207,4 @@ impl crate::show::Show {
 
 #[cfg(test)]
 #[path = "layout_tests.rs"]
-mod tests;
+pub(crate) mod tests;
