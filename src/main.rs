@@ -31,6 +31,7 @@ mod gpu;
 mod history;
 mod live_text;
 mod logging;
+mod ltc;
 #[cfg(target_os = "macos")]
 mod macwin;
 mod mapped;

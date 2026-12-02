@@ -50,6 +50,61 @@ impl Timecode {
             + u64::from(self.frames)
     }
 
+    /// Frames since 00:00:00:00 as the clock counts them at `rate`: with
+    /// `drop` at 29.97 (drop frame), the numbers 00 and 01 are left out at
+    /// the start of each minute but every tenth, so 01:00:00;00 is frame
+    /// 107,892 rather than 108,000. Without it, `frame_number` at the
+    /// nominal rate.
+    pub fn count(self, rate: Rate, drop: bool) -> u64 {
+        let n = self.frame_number(rate.nominal());
+        if !rate.drops(drop) {
+            return n;
+        }
+        let minutes = u64::from(self.hours) * 60 + u64::from(self.minutes);
+        n.saturating_sub(2 * (minutes - minutes / 10))
+    }
+
+    /// The position `n` frames (as `count` counts them) after midnight,
+    /// within the day.
+    pub fn from_count(n: u64, rate: Rate, drop: bool) -> Timecode {
+        let fps = u64::from(rate.nominal());
+        let n = if rate.drops(drop) {
+            // 17,982 frames in ten minutes; 1,798 in each minute but the first.
+            let n = n % (24 * 6 * 17_982);
+            let (tens, rest) = (n / 17_982, n % 17_982);
+            let skipped = 18 * tens + if rest > 1 { 2 * ((rest - 2) / 1798) } else { 0 };
+            n + skipped
+        } else {
+            n % (24 * 3600 * fps)
+        };
+        Timecode {
+            hours: (n / (fps * 3600) % 24) as u8,
+            minutes: (n / (fps * 60) % 60) as u8,
+            seconds: (n / fps % 60) as u8,
+            frames: (n % fps) as u8,
+        }
+    }
+
+    /// The position `n` frames later, within the day, as the clock counts.
+    pub fn later(self, n: u64, rate: Rate, drop: bool) -> Timecode {
+        Timecode::from_count(self.count(rate, drop) + n, rate, drop)
+    }
+
+    /// Seconds of real time since 00:00:00:00 at `rate`, had the clock run
+    /// from there: frames counted (`count`) times the length of one. At 29.97
+    /// non-drop that is 0.1% more than the numbers say (01:00:00:00 is
+    /// 3603.6 s); drop frame keeps to the clock on the wall (3599.996 s).
+    pub fn seconds(self, rate: Rate, drop: bool) -> f64 {
+        self.count(rate, drop) as f64 * rate.frame_seconds()
+    }
+
+    /// Whether the clock can show this at `rate` (a drop-frame clock never
+    /// shows the two numbers it leaves out).
+    pub fn possible(self, rate: Rate, drop: bool) -> bool {
+        valid(self, rate)
+            && !(rate.drops(drop) && self.seconds == 0 && self.frames < 2 && self.minutes % 10 != 0)
+    }
+
     /// The position `n` frames later, at `fps`, within the day.
     fn plus_frames(self, n: u32, fps: u32) -> Timecode {
         let day = 24 * 3600 * u64::from(fps);
@@ -118,6 +173,21 @@ impl Rate {
     }
 
     pub const ALL: [Rate; 4] = [Rate::Fps24, Rate::Fps25, Rate::Fps2997, Rate::Fps30];
+
+    /// Whether frame numbers are dropped: `drop` is asked for, and only 29.97
+    /// can (at the other rates there is nothing to make up).
+    pub fn drops(self, drop: bool) -> bool {
+        drop && self == Rate::Fps2997
+    }
+
+    /// The rate's name with its counting: "29.97 fps drop" for drop frame.
+    pub fn label_drop(self, drop: bool) -> &'static str {
+        match self {
+            Rate::Fps2997 if drop => "29.97 fps drop",
+            Rate::Fps2997 => "29.97 fps non-drop",
+            r => r.label(),
+        }
+    }
 
     /// The two bits that say the rate in a quarter-frame or full-frame message.
     fn bits(self) -> u8 {
@@ -217,15 +287,23 @@ pub fn parse_full_frame(msg: &[u8]) -> Option<(Timecode, Rate)> {
 pub struct Generator {
     start: Timecode,
     rate: Rate,
+    /// Drop-frame counting (29.97 only, `Rate::drops`).
+    drop: bool,
     /// Quarter frames made so far.
     made: u64,
 }
 
 impl Generator {
     pub fn new(start: Timecode, rate: Rate) -> Generator {
+        Generator::with_drop(start, rate, false)
+    }
+
+    /// Counting frames as a drop-frame clock does when `drop` (at 29.97).
+    pub fn with_drop(start: Timecode, rate: Rate, drop: bool) -> Generator {
         Generator {
             start,
             rate,
+            drop,
             made: 0,
         }
     }
@@ -257,9 +335,12 @@ impl Generator {
     pub fn next_quarter(&mut self) -> [u8; 2] {
         let piece = (self.made % 8) as u8;
         let run = self.made / 8;
-        let t = self
-            .start
-            .plus_frames((run * 2) as u32, self.rate.nominal());
+        let t = if self.rate.drops(self.drop) {
+            self.start.later(run * 2, self.rate, true)
+        } else {
+            self.start
+                .plus_frames((run * 2) as u32, self.rate.nominal())
+        };
         self.made += 1;
         let data = match piece {
             0 => t.frames & 0xF,
@@ -686,6 +767,58 @@ mod tests {
             // It crossed a minute and an hour boundary without a wrong digit.
             assert!(seen.iter().any(|(t, _)| t.hours == 2));
         }
+    }
+
+    #[test]
+    fn drop_frame_leaves_out_two_numbers_a_minute_but_every_tenth() {
+        let df = |t: Timecode| t.count(Rate::Fps2997, true);
+        assert_eq!(df(tc(1, 0, 0, 0)), 107_892);
+        assert!((tc(1, 0, 0, 0).seconds(Rate::Fps2997, true) - 3599.996_4).abs() < 1e-3);
+        assert!((tc(1, 0, 0, 0).seconds(Rate::Fps2997, false) - 3603.6).abs() < 1e-9);
+        assert!((tc(1, 0, 0, 0).seconds(Rate::Fps25, true) - 3600.0).abs() < 1e-9);
+        // 00:00:59;29 is followed by 00:01:00;02, and 00:09:59;29 by 00:10:00;00.
+        assert_eq!(
+            tc(0, 0, 59, 29).later(1, Rate::Fps2997, true),
+            tc(0, 1, 0, 2)
+        );
+        assert_eq!(
+            tc(0, 9, 59, 29).later(1, Rate::Fps2997, true),
+            tc(0, 10, 0, 0)
+        );
+        assert_eq!(
+            tc(0, 0, 59, 29).later(1, Rate::Fps2997, false),
+            tc(0, 1, 0, 0)
+        );
+        assert!(!tc(0, 1, 0, 1).possible(Rate::Fps2997, true));
+        assert!(tc(0, 10, 0, 1).possible(Rate::Fps2997, true));
+        assert!(tc(0, 1, 0, 1).possible(Rate::Fps2997, false));
+        // Every frame of a day (a sample of them) counts back to itself.
+        for n in (0..24 * 6 * 17_982).step_by(997) {
+            let t = Timecode::from_count(n, Rate::Fps2997, true);
+            assert!(t.possible(Rate::Fps2997, true), "{t}");
+            assert_eq!(df(t), n, "{t}");
+        }
+        // The other rates don't drop, whatever is asked.
+        assert_eq!(tc(1, 0, 0, 0).count(Rate::Fps30, true), 108_000);
+        assert_eq!(Rate::Fps2997.label_drop(true), "29.97 fps drop");
+    }
+
+    #[test]
+    fn drop_frame_mtc_counts_as_the_clock_does_and_non_drop_is_unchanged() {
+        let start = tc(0, 0, 59, 26);
+        let runs = |mut g: Generator| -> Vec<Timecode> {
+            let mut q = QuarterFrames::default();
+            (0..8 * 4)
+                .filter_map(|_| q.push(g.next_quarter()[1]))
+                .map(|(t, _)| t)
+                .collect()
+        };
+        // Each run says where it began; the reader adds two frames (without
+        // dropping, as it always has), so 59;26, 59;28, then 00;02.
+        let df = runs(Generator::with_drop(start, Rate::Fps2997, true));
+        assert_eq!(df[..3], [tc(0, 0, 59, 28), tc(0, 1, 0, 0), tc(0, 1, 0, 4)]);
+        let ndf = runs(Generator::new(start, Rate::Fps2997));
+        assert_eq!(ndf[..3], [tc(0, 0, 59, 28), tc(0, 1, 0, 0), tc(0, 1, 0, 2)]);
     }
 
     #[test]
