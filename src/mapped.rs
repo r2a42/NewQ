@@ -421,8 +421,10 @@ pub struct MovingScreen {
     /// them (unfed, an LED screen, a canvas past the four): drawn black, still
     /// in the way of what is behind it.
     pub feed: Option<u8>,
-    /// The part of that feed's picture (`[x, y, w, h]`, `lensmap::part_region`).
-    pub region: [f32; 4],
+    /// Where its place in that feed's picture comes from
+    /// (`lensmap::part_canvas`): its UVs through a region, or the canvas's
+    /// throw from a seat, applied to where the piece is this frame.
+    pub from: crate::stage3d::scene::CanvasFrom,
     /// A front screen (`Catch::front_only`): met from behind, it shows
     /// nothing, as the bake has it.
     pub front_only: bool,
@@ -431,7 +433,14 @@ pub struct MovingScreen {
 /// A moving screen as plain values (no mesh kept, none compared vertex by
 /// vertex): what a new picture is told by (`render::Shot`, the app's
 /// redraw).
-pub type MovingShot = (SurfaceId, u64, [[f32; 4]; 4], Option<u8>, [f32; 4], bool);
+pub type MovingShot = (
+    SurfaceId,
+    u64,
+    [[f32; 4]; 4],
+    Option<u8>,
+    crate::stage3d::scene::CanvasFrom,
+    bool,
+);
 
 /// `moving` as plain values.
 pub fn moving_shots(moving: &[MovingScreen]) -> Vec<MovingShot> {
@@ -443,7 +452,7 @@ pub fn moving_shots(moving: &[MovingScreen]) -> Vec<MovingShot> {
                 m.mesh_key,
                 m.matrix,
                 m.feed,
-                m.region,
+                m.from,
                 m.front_only,
             )
         })

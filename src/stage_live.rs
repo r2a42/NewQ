@@ -537,9 +537,14 @@ impl StageLive {
         let new_scene = h.0 != self.scene_key || shared.scene_key != h.0;
         if new_scene {
             self.scene_key = h.0;
-            let scene = stage.scene(show, self.venue.loaded.as_deref());
+            let scene = stage.scene(
+                show,
+                self.venue.loaded.as_deref(),
+                crate::stage3d::LoadedModels::none(),
+            );
             self.bounds = stage_bounds(stage, &scene, self.venue.loaded.as_deref());
-            self.pieces = lensmap::screen_pieces(show, &scene);
+            self.pieces =
+                lensmap::screen_pieces(show, &scene, crate::stage3d::LoadedModels::none());
             self.scene = Arc::new(scene);
             shared.scene = self.scene.clone();
             shared.scene_key = h.0;
@@ -552,7 +557,11 @@ impl StageLive {
             let hidden_venue =
                 stage.venue.as_ref().is_some_and(|v| !v.visible) && self.venue.loaded.is_some();
             let still = if hidden_venue {
-                let lit = stage.light_scene(show, self.venue.loaded.as_deref());
+                let lit = stage.light_scene(
+                    show,
+                    self.venue.loaded.as_deref(),
+                    crate::stage3d::LoadedModels::none(),
+                );
                 lensmap::still_scene_of(show, &lit, &movable)
             } else {
                 lensmap::still_scene_of(show, &self.scene, &movable)

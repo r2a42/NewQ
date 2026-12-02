@@ -558,7 +558,7 @@ fn wrong_side(show: &Show, draft: &LineUpDraft, sol: &Solution) -> bool {
 /// facets share once.
 pub fn corners(shape: &SurfaceShape) -> Vec<[f32; 3]> {
     let mut out: Vec<[f32; 3]> = Vec::new();
-    for piece in geometry::surface_mesh(shape) {
+    for piece in geometry::surface_mesh(shape, crate::stage3d::LoadedModels::none()) {
         for v in &piece.mesh.positions {
             let c = geometry::point(&piece.transform, *v);
             let near = |o: &[f32; 3]| (0..3).all(|k| (o[k] - c[k]).abs() < 1e-3);
@@ -620,7 +620,7 @@ pub fn outline(
     let mut pieces: Vec<Vec<[f32; 2]>> = Vec::new();
     for s in stage.surfaces.iter().filter(|s| s.visible) {
         let to_room = s.placement.matrix();
-        for piece in geometry::surface_mesh(&s.shape) {
+        for piece in geometry::surface_mesh(&s.shape, crate::stage3d::LoadedModels::none()) {
             let m = geometry::mul(&to_room, &piece.transform);
             for run in boundary(&piece.mesh.indices) {
                 let mut now: Vec<[f32; 2]> = Vec::new();

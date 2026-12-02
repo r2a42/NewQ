@@ -33,7 +33,7 @@ mod tests;
 
 pub use camera::{Bounds, Orbit, Ray, scene_bounds};
 pub use pick::{Hit, pick};
-pub use scene::{Camera, Mesh, Paint, Part, Scene};
+pub use scene::{Camera, CanvasFrom, Mesh, Paint, Part, Scene};
 
 use crate::stage3d::light::MAX_THROWS;
 
@@ -714,7 +714,8 @@ impl Renderer {
                         ([0.5, 0.5, 0.5, 1.0], SHOWS_COLOUR, WHOLE, Picture::White)
                     }
                 }
-                Paint::Output { output, region } => {
+                Paint::Output { output, from } => {
+                    let region = from.region().unwrap_or(WHOLE);
                     let group = output_groups.entry(*output).or_insert_with(|| {
                         outputs(*output).map(|view| {
                             Self::picture_group(device, &self.tex_layout, view, &self.clamp)
@@ -724,7 +725,7 @@ impl Renderer {
                         (
                             [1.0; 4],
                             SHOWS_PICTURE,
-                            sane_region(*region),
+                            sane_region(region),
                             Picture::Output(*output),
                         )
                     } else {

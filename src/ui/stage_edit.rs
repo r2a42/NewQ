@@ -123,6 +123,10 @@ fn shape_height(shape: &SurfaceShape) -> f32 {
                 1.0
             }
         }
+        SurfaceShape::Model { bounds, .. } => {
+            let h = bounds[1][1] - bounds[0][1];
+            if h.is_finite() && h > 0.0 { h } else { 1.0 }
+        }
         SurfaceShape::Unknown(_) => 1.0,
     }
 }
@@ -1282,6 +1286,18 @@ fn shape_rows(ui: &mut Ui, id: SurfaceId, shape: &mut SurfaceShape, unit: Length
                 ui.label(format!("{} flat faces", facets.len()));
                 rebuild(ui, id, facets, unit);
             });
+            ui.end_row();
+        }
+        SurfaceShape::Model { path, object, .. } => {
+            ui.label("Model");
+            let file = path.file_name().map_or_else(
+                || path.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            ui.label(RichText::new(match object {
+                Some(o) => format!("{o} in {file}"),
+                None => file,
+            }));
             ui.end_row();
         }
         SurfaceShape::Unknown(_) => {

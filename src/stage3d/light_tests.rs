@@ -89,6 +89,7 @@ fn wall(z: f32, size: f32) -> Part {
     let mut t = crate::render3d::scene::IDENTITY;
     t[3] = [0.0, 0.0, z, 1.0];
     Part {
+        surface: None,
         mesh: Arc::new(geometry::quad(size, size)),
         mesh_key: (z * 1000.0) as u64,
         transform: t,
@@ -305,7 +306,7 @@ fn every_screens_normals_point_out_of_its_front() {
         },
     ];
     for shape in shapes {
-        for piece in surface_mesh(&shape) {
+        for piece in surface_mesh(&shape, crate::stage3d::LoadedModels::none()) {
             let m = &piece.mesh;
             for t in m.indices.chunks(3) {
                 let [a, b, c] = [t[0], t[1], t[2]].map(|i| m.positions[i as usize]);

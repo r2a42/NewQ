@@ -24,7 +24,10 @@ fn scratch(name: &str) -> PathBuf {
 
 /// The scene as the app would make it (`StageLive::begin` does in the app).
 fn refresh(show: &Show, st: &mut UiState) {
-    st.stage.scene = Arc::new(show.stage3d.scene(show, None));
+    st.stage.scene = Arc::new(
+        show.stage3d
+            .scene(show, None, crate::stage3d::LoadedModels::none()),
+    );
     st.stage.scene_key = show.stage3d.shape_key();
     st.stage.bounds = render3d::scene_bounds(&st.stage.scene);
 }

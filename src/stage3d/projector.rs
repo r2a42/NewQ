@@ -1280,7 +1280,7 @@ pub(crate) fn sane_aspect(a: f32) -> f32 {
 pub fn surface_box(shape: &SurfaceShape) -> Option<([f32; 3], [f32; 3])> {
     let mut lo = [f32::INFINITY; 3];
     let mut hi = [f32::NEG_INFINITY; 3];
-    for piece in geometry::surface_mesh(shape) {
+    for piece in geometry::surface_mesh(shape, super::LoadedModels::none()) {
         for p in &piece.mesh.positions {
             let q = geometry::point(&piece.transform, *p);
             for i in 0..3 {

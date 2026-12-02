@@ -670,6 +670,7 @@ mod tests {
 
     fn quad_at(transform: [[f32; 4]; 4]) -> Part {
         Part {
+            surface: None,
             mesh: Arc::new(Mesh {
                 positions: vec![
                     [-0.5, -0.5, 0.0],

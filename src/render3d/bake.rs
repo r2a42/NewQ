@@ -477,7 +477,9 @@ impl Renderer {
             uniforms.push(BakePart {
                 model: part.transform,
                 n: n.map(|c| [c[0], c[1], c[2], 0.0]),
-                region: lensmap::part_region(part),
+                region: lensmap::part_canvas(part)
+                    .region()
+                    .unwrap_or([0.0, 0.0, 1.0, 1.0]),
                 flags: [
                     feed,
                     if feed > 0.0 && part.catch.front_only {

@@ -28,7 +28,7 @@
 use super::{FORMAT, MovingScreen};
 use crate::gpu::Gpu;
 use crate::render3d::maths::{self, Mat4, Vec3};
-use crate::render3d::{Paint, Scene};
+use crate::render3d::{CanvasFrom, Paint, Scene};
 use crate::show::{OutputId, Show};
 use crate::stage3d::scene::Mesh;
 use crate::stage3d::{Placement, SurfaceId};
@@ -146,9 +146,9 @@ pub struct MovablePiece {
     /// The piece in its screen's own frame (a facet's place on its screen;
     /// none for a flat or curved screen).
     pub own: Mat4,
-    /// The canvas it shows and the part of it (`lensmap::part_region`);
-    /// None: unfed or LED (black, in the way).
-    pub shows: Option<(OutputId, [f32; 4])>,
+    /// The canvas it shows and where its place in it comes from
+    /// (`lensmap::part_canvas`); None: unfed or LED (black, in the way).
+    pub shows: Option<(OutputId, CanvasFrom)>,
     pub front_only: bool,
     /// The middle of the mesh's box, in the piece's own frame (for the
     /// far-to-near sort).
@@ -179,7 +179,7 @@ pub fn movable_pieces(
         let own = maths::mul(&rigid_inverse(&home), &part.transform);
         let shows = match part.paint {
             Paint::Output { output, .. } if !part.catch.led && !part.lit => {
-                Some((output, crate::stage3d::lensmap::part_region(part)))
+                Some((output, crate::stage3d::lensmap::part_canvas(part)))
             }
             _ => None,
         };
@@ -217,16 +217,16 @@ pub fn moving_for(
             .or_else(|| show.stage3d.surface(p.surface).map(|s| s.placement));
         let Some(at) = at else { continue };
         let matrix = maths::mul(&at.matrix(), &p.own);
-        let (feed, region) = match p.shows {
-            Some((output, region)) => (
+        let (feed, from) = match p.shows {
+            Some((output, from)) => (
                 feeds
                     .iter()
                     .take(super::MAX_FEEDS)
                     .position(|f| *f == output)
                     .map(|i| i as u8),
-                region,
+                from,
             ),
-            None => (None, [0.0, 0.0, 1.0, 1.0]),
+            None => (None, CanvasFrom::WHOLE),
         };
         let far = maths::length(maths::sub(maths::transform_point(&matrix, p.middle), eye));
         out.push((
@@ -237,7 +237,7 @@ pub fn moving_for(
                 mesh_key: p.mesh_key,
                 matrix,
                 feed,
-                region,
+                from,
                 front_only: p.front_only,
             },
         ));
@@ -623,7 +623,7 @@ pub(super) fn prepare(
         let p = PieceUniform {
             clip: maths::mul(&frame.lens, &m.matrix),
             model: m.matrix,
-            region: m.region,
+            region: m.from.region().unwrap_or([0.0, 0.0, 1.0, 1.0]),
             feed: m.feed.map_or(0, |f| u32::from(f) + 1),
             front_only: u32::from(m.front_only),
             fade: u32::from(pieces == 1),

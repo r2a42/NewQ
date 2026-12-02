@@ -548,28 +548,22 @@ pub fn view_lines(show: &Show, st: &mut UiState, through: Option<ProjectorId>) -
 
 /// What each of `scene`'s parts is for the light sums.
 fn part_kinds(stage: &Stage3d, scene: &Scene) -> Vec<PartKind> {
-    let venue = scene.parts.iter().take_while(|p| p.lit).count();
-    let mut out: Vec<PartKind> = scene.parts[..venue]
+    let bodies = stage.projectors_from(scene);
+    scene.parts[..bodies]
         .iter()
-        .map(|p| {
-            PartKind::Venue(match &p.paint {
-                // A display value to light, roughly: its reflectance.
-                Paint::Colour(c) => (c[0] + c[1] + c[2]) / 3.0,
-                _ => 0.5,
-            })
-        })
-        .collect();
-    for s in stage.surfaces.iter().filter(|s| s.visible) {
-        let n = crate::stage3d::geometry::surface_mesh(&s.shape).len();
-        for _ in 0..n {
-            out.push(PartKind::Screen {
+        .map(|p| match p.surface.and_then(|id| stage.surface(id)) {
+            Some(s) => PartKind::Screen {
                 name: s.name.clone(),
                 gain: s.gain,
                 facing: s.facing(),
-            });
-        }
-    }
-    out
+            },
+            None => PartKind::Venue(match &p.paint {
+                // A display value to light, roughly: its reflectance.
+                Paint::Colour(c) => (c[0] + c[1] + c[2]) / 3.0,
+                _ => 0.5,
+            }),
+        })
+        .collect()
 }
 
 /// Ask for the light at what `ray` meets (from view `view`'s pointer);

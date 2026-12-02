@@ -147,7 +147,11 @@ fn a_click_on_a_screen_picks_it_and_a_drag_turns_the_view() {
     let mut show = Show::default();
     let id = crate::ui::stage_edit::add_surface(&mut show, Preset::Flat);
     let mut st = UiState::default();
-    st.stage.scene = Arc::new(show.stage3d.scene(&show, None));
+    st.stage.scene = Arc::new(show.stage3d.scene(
+        &show,
+        None,
+        crate::stage3d::LoadedModels::none(),
+    ));
     st.stage.bounds = render3d::scene_bounds(&st.stage.scene);
     let mut view = StageViewState::default();
     let ctx = egui::Context::default();
@@ -320,7 +324,11 @@ fn the_light_is_switched_on_and_its_views_chosen_with_the_mouse() {
     assert!(!d.has("Light"));
 
     let show = with_projector();
-    st.stage.scene = Arc::new(show.stage3d.scene(&show, None));
+    st.stage.scene = Arc::new(show.stage3d.scene(
+        &show,
+        None,
+        crate::stage3d::LoadedModels::none(),
+    ));
     st.stage.bounds = render3d::scene_bounds(&st.stage.scene);
     d.frame(&show, &mut st, &mut view, Vec::new());
     assert!(d.has("Light"));
@@ -403,7 +411,11 @@ fn a_view_says_when_its_light_is_left_out_or_some_projectors_are_unlit() {
     );
     // Shown in the view itself.
     let mut st = UiState::default();
-    st.stage.scene = Arc::new(show.stage3d.scene(&show, None));
+    st.stage.scene = Arc::new(show.stage3d.scene(
+        &show,
+        None,
+        crate::stage3d::LoadedModels::none(),
+    ));
     st.stage.stats.insert(PreviewId::Stage(0), refused);
     let mut view = StageViewState {
         light: true,

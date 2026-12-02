@@ -10,7 +10,7 @@
 #![allow(dead_code)]
 
 use super::scene::{IDENTITY, Mesh};
-use super::{Facet, Placement, SurfaceShape};
+use super::{Facet, LoadedModels, Placement, SurfaceShape};
 
 pub type Mat4 = [[f32; 4]; 4];
 
@@ -36,6 +36,10 @@ pub struct Piece {
     pub mesh: Mesh,
     pub transform: Mat4,
     pub region: [f32; 4],
+    /// Its UVs are a model's own texture layout: outside 0..1 they wrap, and
+    /// its edge isn't faded (`scene::CanvasFrom::Uv::wrap`). False for the
+    /// built-in shapes.
+    pub wrap: bool,
 }
 
 /// A size from a file or a field: finite, at least `MIN_SIZE`, at most
@@ -80,14 +84,15 @@ pub fn compose_region(outer: [f32; 4], inner: [f32; 4]) -> [f32; 4] {
 }
 
 /// The surface's pieces: one for a flat or curved surface, one per facet
-/// (at most `MAX_FACETS`) for a faceted one. Never panics, whatever the
-/// numbers.
-pub fn surface_mesh(shape: &SurfaceShape) -> Vec<Piece> {
+/// (at most `MAX_FACETS`) for a faceted one, a model's as `models` has read
+/// them (none until then). Never panics, whatever the numbers.
+pub fn surface_mesh(shape: &SurfaceShape, models: &LoadedModels) -> Vec<Piece> {
     match shape {
         SurfaceShape::Flat { width, height } => vec![Piece {
             mesh: quad(size(*width), size(*height)),
             transform: IDENTITY,
             region: [0.0, 0.0, 1.0, 1.0],
+            wrap: false,
         }],
         SurfaceShape::Curved {
             width,
@@ -98,6 +103,7 @@ pub fn surface_mesh(shape: &SurfaceShape) -> Vec<Piece> {
             mesh: arc(size(*width), size(*radius), size(*height), *convex),
             transform: IDENTITY,
             region: [0.0, 0.0, 1.0, 1.0],
+            wrap: false,
         }],
         SurfaceShape::Faceted { facets } => facets
             .iter()
@@ -106,8 +112,14 @@ pub fn surface_mesh(shape: &SurfaceShape) -> Vec<Piece> {
                 mesh: quad(size(f.width), size(f.height)),
                 transform: f.placement.matrix(),
                 region: region(f.uv),
+                wrap: false,
             })
             .collect(),
+        // Read on the stage thread into `models`; nothing until it is.
+        SurfaceShape::Model { .. } => models
+            .get(shape)
+            .map(|m| m.pieces.clone())
+            .unwrap_or_default(),
         // A later NewQ's shape: nothing this one can draw.
         SurfaceShape::Unknown(_) => Vec::new(),
     }
@@ -426,6 +438,10 @@ pub fn dot(u: [f32; 3], v: [f32; 3]) -> f32 {
 mod tests {
     use super::*;
 
+    fn surface_mesh_of(shape: &SurfaceShape) -> Vec<Piece> {
+        surface_mesh(shape, LoadedModels::none())
+    }
+
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-4
     }
@@ -462,7 +478,7 @@ mod tests {
 
     #[test]
     fn a_flat_surface_is_one_quad_of_its_size_facing_the_audience() {
-        let pieces = surface_mesh(&SurfaceShape::Flat {
+        let pieces = surface_mesh_of(&SurfaceShape::Flat {
             width: 4.0,
             height: 2.25,
         });
@@ -612,7 +628,7 @@ mod tests {
     #[test]
     fn faceted_pieces_carry_their_placement_and_region() {
         let facets = angled_wall(2, 1, 1.0, 1.0, 0.0);
-        let pieces = surface_mesh(&SurfaceShape::Faceted {
+        let pieces = surface_mesh_of(&SurfaceShape::Faceted {
             facets: facets.clone(),
         });
         assert_eq!(pieces.len(), 2);
@@ -626,7 +642,7 @@ mod tests {
         let nan = f32::NAN;
         let inf = f32::INFINITY;
         for (w, h) in [(0.0, 0.0), (-3.0, 2.0), (nan, nan), (inf, -inf)] {
-            let p = surface_mesh(&SurfaceShape::Flat {
+            let p = surface_mesh_of(&SurfaceShape::Flat {
                 width: w,
                 height: h,
             });
@@ -640,7 +656,7 @@ mod tests {
             (inf, inf),
             (1e9, 1e-9),
         ] {
-            let p = surface_mesh(&SurfaceShape::Curved {
+            let p = surface_mesh_of(&SurfaceShape::Curved {
                 width: w,
                 radius: r,
                 height: 1.0,
@@ -677,7 +693,7 @@ mod tests {
             MAX_FACETS + 10
         ];
         facets[0].uv = [0.5, 0.5, 2.0, 2.0];
-        let p = surface_mesh(&SurfaceShape::Faceted { facets });
+        let p = surface_mesh_of(&SurfaceShape::Faceted { facets });
         assert_eq!(p.len(), MAX_FACETS);
         assert_eq!(p[0].region, [0.5, 0.5, 0.5, 0.5]);
         assert_eq!(p[1].region, [0.0, 0.0, 1.0, 1.0]);

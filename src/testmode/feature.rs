@@ -389,7 +389,9 @@ fn stage_for_check(show: &mut Show) -> Vec<String> {
 /// picture that fills the flat screen it reaches best.
 pub fn screens_fed(show: &Show) -> Verdict {
     use crate::stage3d::SurfaceShape;
-    let scene = show.stage3d.scene(show, None);
+    let scene = show
+        .stage3d
+        .scene(show, None, crate::stage3d::LoadedModels::none());
     let painted = crate::stage3d::outputs_in(&scene);
     let fed: Vec<(&str, OutputId)> = show
         .stage3d
@@ -645,7 +647,9 @@ pub fn stage_trial(
     const FEED: (u32, u32) = (64, 36);
     const VIEW: (u32, u32) = (320, 180);
     let adapter = gpu.adapter.get_info().name;
-    let scene = show.stage3d.scene(show, venue);
+    let scene = show
+        .stage3d
+        .scene(show, venue, crate::stage3d::LoadedModels::none());
     let outputs = crate::stage3d::outputs_in(&scene);
     // Every display's picture is four colours, as a display's would be.
     let picture = Arc::new(LayerTexture::new_rgba(gpu, 2, 2));

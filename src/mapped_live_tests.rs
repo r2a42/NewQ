@@ -32,7 +32,12 @@ fn movable(show: &mut Show, s: SurfaceId) {
 
 /// The still scene of `show`, with `extra` parts (a box) first.
 fn still(show: &Show, extra: &[Part]) -> Scene {
-    let mut scene = lensmap::still_scene(show, &show.stage3d.scene(show, None));
+    let mut scene = lensmap::still_scene(
+        show,
+        &show
+            .stage3d
+            .scene(show, None, crate::stage3d::LoadedModels::none()),
+    );
     for (i, p) in extra.iter().enumerate() {
         scene.parts.insert(i, p.clone());
     }
@@ -197,7 +202,9 @@ fn both_ways(
     map.depth_range = RANGE;
     let pieces = movable_pieces(
         show,
-        &show.stage3d.scene(show, None),
+        &show
+            .stage3d
+            .scene(show, None, crate::stage3d::LoadedModels::none()),
         &show.movable_screens(),
     );
     assert!(!pieces.is_empty(), "{what}: there are movable screens");
@@ -386,7 +393,9 @@ fn two_projectors_built_from_one_tick_put_the_screen_in_the_same_place() {
     let places = [(s, moved([0.3, 0.1, 0.5], 10.0, 2.0))];
     let pieces = movable_pieces(
         &show,
-        &show.stage3d.scene(&show, None),
+        &show
+            .stage3d
+            .scene(&show, None, crate::stage3d::LoadedModels::none()),
         &show.movable_screens(),
     );
     let lists: Vec<Vec<MovingScreen>> = [p, q]
@@ -435,7 +444,9 @@ fn sixteen_moving_screens_are_drawn_far_to_near() {
     places.push((big, moved([0.0, 0.0, -0.5], 0.0, 0.0)));
     let pieces = movable_pieces(
         &show,
-        &show.stage3d.scene(&show, None),
+        &show
+            .stage3d
+            .scene(&show, None, crate::stage3d::LoadedModels::none()),
         &show.movable_screens(),
     );
     assert_eq!(pieces.len(), 17);
@@ -478,7 +489,9 @@ fn with_no_moving_screens_the_picture_is_what_it_was_byte_for_byte() {
     // A moving screen wholly behind the lens draws nothing.
     let pieces = movable_pieces(
         &show,
-        &show.stage3d.scene(&show, None),
+        &show
+            .stage3d
+            .scene(&show, None, crate::stage3d::LoadedModels::none()),
         &show.movable_screens(),
     );
     let behind = [(small, moved([0.0, 0.0, 40.0], 0.0, 0.0))];
@@ -520,7 +533,9 @@ fn a_movable_screens_pieces_are_its_own_and_led_shows_nothing() {
     show.stage3d.surface_mut(s).unwrap().kind = Some(crate::stage3d::SurfaceKind::Projection);
     let other = show.add_surface(None);
     movable(&mut show, s);
-    let scene = show.stage3d.scene(&show, None);
+    let scene = show
+        .stage3d
+        .scene(&show, None, crate::stage3d::LoadedModels::none());
     let pieces = movable_pieces(&show, &scene, &show.movable_screens());
     assert_eq!(pieces.len(), 3, "one per facet, not the other screen");
     assert!(
@@ -546,7 +561,9 @@ fn a_movable_screens_pieces_are_its_own_and_led_shows_nothing() {
             .all(|m| m.feed.is_none())
     );
     show.stage3d.surface_mut(s).unwrap().kind = Some(crate::stage3d::SurfaceKind::Led);
-    let scene = show.stage3d.scene(&show, None);
+    let scene = show
+        .stage3d
+        .scene(&show, None, crate::stage3d::LoadedModels::none());
     let pieces = movable_pieces(&show, &scene, &show.movable_screens());
     assert!(
         moving_for(&show, &pieces, &[], &[a], [0.0; 3])

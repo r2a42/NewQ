@@ -2410,7 +2410,7 @@ mod pace_tests {
             mesh: Arc::new(mesh),
             matrix: crate::stage3d::scene::IDENTITY,
             feed: Some(0),
-            region: [0.0, 0.0, 1.0, 1.0],
+            from: crate::stage3d::scene::CanvasFrom::WHOLE,
             front_only: true,
         }];
         let still = frame(&moving);

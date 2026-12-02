@@ -37,7 +37,7 @@ fn scene_of(surfaces: Vec<Surface>) -> Scene {
         surfaces,
         ..Stage3d::default()
     };
-    stage.scene(&Show::default(), None)
+    stage.scene(&Show::default(), None, crate::stage3d::LoadedModels::none())
 }
 
 fn all(_: usize, _: &Part) -> bool {
@@ -569,7 +569,9 @@ fn projectors_bodies_come_after_the_screens_and_stay_behind_the_lens() {
     let a = show.add_projector();
     let b = show.add_projector();
     show.projector_mut(b).unwrap().placement.position = [4.0, 2.0, 10.0];
-    let scene = show.stage3d.scene(&show, None);
+    let scene = show
+        .stage3d
+        .scene(&show, None, crate::stage3d::LoadedModels::none());
     assert_eq!(scene.parts.len(), 3);
     assert_eq!(show.stage3d.projectors_from(&scene), 1);
     assert_eq!(show.stage3d.part_surface(&scene, 0), Some(s));
@@ -583,7 +585,9 @@ fn projectors_bodies_come_after_the_screens_and_stay_behind_the_lens() {
     assert!(body.positions.iter().all(|p| p[2] >= 0.03));
     // A hidden one isn't drawn.
     show.projector_mut(a).unwrap().visible = false;
-    let scene = show.stage3d.scene(&show, None);
+    let scene = show
+        .stage3d
+        .scene(&show, None, crate::stage3d::LoadedModels::none());
     assert_eq!(scene.parts.len(), 2);
     assert_eq!(show.stage3d.part_projector(&scene, 1), Some(b));
 }
