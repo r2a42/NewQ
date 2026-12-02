@@ -520,7 +520,8 @@ is a piece of a longer entry that covered several areas.
   where the show may be edited (`stage_edit::model_sizes_held` None: not Show mode, a follower or
   Test Mode), an ordinary show change that travels, taken into the undo history by
   `History::absorb` as no step (undoing past it would only write it again); where held, the row
-  says `size_changed_words`. Tests: `model_tests::a_model_files_changed_size_is_found_and_an_
+  says `size_changed_words`, and the log says it once per screen and size (`UiState::
+  model_sizes_said`, by `sizes_changed`): the Settings pane is inert in Show mode. Tests: `model_tests::a_model_files_changed_size_is_found_and_an_
   unchanged_one_is_not`, `stage_edit_tests::a_model_screens_changed_size_is_written_in_edit_mode_
   and_said_where_it_cant_be`. `Stage3d::venue_objects_taken` (object screens of the venue's own file,
   shown or not; none for a sample or a whole-file screen) and `model_keys`.

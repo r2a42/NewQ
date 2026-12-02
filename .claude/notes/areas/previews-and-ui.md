@@ -116,7 +116,7 @@ mixer's load, `media-and-streams.md`'s area).
 
 ## Part of the `src/remote.rs` entry (a run of other files' notes): undo
 
-  `src/history.rs`: undo (JSON snapshots of the show, bursts merged).
+  `src/history.rs`: undo (JSON snapshots of the show, bursts merged; `absorb` takes a change made for the show's own sake, a model screen's size brought up to date in `ui::draw`, as no step).
 
 ## Part of the `src/remote.rs` entry (a run of other files' notes): the cue sheet export
 
