@@ -176,8 +176,11 @@ in its "after the real tests" blocks. The cross-target clippy note ends the `src
   `stage_edit::import_model_file` and `model::loaded_model`, `Check::ModelScreenLoads`, `Media::model_screen`;
   `stage_for_check` adds it as `MODEL_SCREEN_NAME` showing the first display; `screens_fed` leaves
   model screens to the trial; `start_stage_trial` reads every model screen by `model::read_all` and
-  `stage_trial`'s drawn verdict fails one not drawn (`models_drawn`); test
-  `a_screen_made_of_a_model_is_written_read_back_and_drawn`): `venue_round_trip` (the Proscenium
+  `stage_trial` judges them (`models_drawn`) into `StageTrial::models`, answered as the light is
+  (`Check::ModelScreensDrawn` beside `LightBuilt`, `Runner::set_models` from `full.rs::watch_light`
+  and `selftest`); `plan::leave_venue_out` spares this screen (`MODEL_SCREEN_NAME` and
+  `SCREEN_MODEL_FILE`); tests `a_screen_made_of_a_model_is_written_read_back_and_drawn`,
+  `the_light_is_judged_when_its_thread_says_not_before`; `watch_light` itself is driven by no test): `venue_round_trip` (the Proscenium
   sample written as `media/stage.glb` and read back, done in `make_media`, `Check::VenueLoads`), `screens_fed`
   (`Check::ScreensFed`, pure), `Check::StageDrawn` and `Check::LightBuilt`, answered by the driver like the
   recording (`Context::waits_for`, `Runner::set_stage_drawn`/`set_light`). `build` gives the check's show a stage

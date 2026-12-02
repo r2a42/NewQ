@@ -447,26 +447,42 @@ fn unshow_stage(show: &mut Show) -> Carried {
 pub fn leave_venue_out(show: &mut Show) -> Option<String> {
     use crate::stage3d::SurfaceShape;
     let venue = crate::relink::venue_model(show).is_some();
-    let is_model = |s: &crate::stage3d::Surface| matches!(s.shape, SurfaceShape::Model { .. });
-    let screens = show.stage3d.surfaces.iter().filter(|s| is_model(s)).count();
-    show.stage3d.surfaces.retain(|s| !is_model(s));
+    // The full check's own screen made of a model (its file is the check's
+    // media, which travels anyway) stays.
+    let is_users_model = |s: &crate::stage3d::Surface| match &s.shape {
+        SurfaceShape::Model { path, .. } => {
+            !(s.name == super::feature::MODEL_SCREEN_NAME
+                && path.file_name() == Some(super::feature::SCREEN_MODEL_FILE.as_ref()))
+        }
+        _ => false,
+    };
+    let screens = show
+        .stage3d
+        .surfaces
+        .iter()
+        .filter(|s| is_users_model(s))
+        .count();
+    show.stage3d.surfaces.retain(|s| !is_users_model(s));
     if venue {
         show.stage3d.venue = None;
     }
-    let what = match (venue, screens) {
+    let (what, them) = match (venue, screens) {
         (false, 0) => return None,
-        (true, 0) => "Your 3D stage's venue model is",
-        (true, _) => "Your 3D stage's venue model and its screens made of a model file are",
-        (false, _) => "Your 3D stage's screens made of a model file are",
+        (true, 0) => ("Your 3D stage's venue model is", "it"),
+        (true, _) => (
+            "Your 3D stage's venue model and its screens made of a model file are",
+            "them",
+        ),
+        (false, _) => ("Your 3D stage's screens made of a model file are", "them"),
     };
     Some(format!(
         "{what} left out of a test across the show network, so the other computers don't have \
-         to fetch them first: the 3D views show {} (a test with the 3D stage part ticked takes \
-         them)",
-        if venue {
-            "the other screens without the room"
-        } else {
-            "the other screens"
+         to fetch {them} first: the 3D views show {} (a test with the 3D stage part ticked takes \
+         {them})",
+        match (venue, screens) {
+            (true, 0) => "the screens without the room",
+            (true, _) => "the other screens without the room",
+            _ => "the other screens",
         }
     ))
 }

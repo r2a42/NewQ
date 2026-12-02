@@ -643,6 +643,29 @@ fn a_test_across_the_network_leaves_the_model_screens_out() {
     );
     // The user's show keeps them.
     assert!(show.stage3d.surface(model).is_some());
+    // The full check's own screen made of a model is no screen of the
+    // user's: it stays, and nothing is said.
+    let media = crate::testmode::feature::Media {
+        clip: "clip.mp4".into(),
+        hap: None,
+        tone: "tone.wav".into(),
+        stills: vec!["a.png".into()],
+        notes: Vec::new(),
+        venue: Ok("made".into()),
+        model_screen: Ok((media_dir().join("screen.glb"), "made".into())),
+    };
+    let mut check =
+        crate::testmode::feature::build(&Show::default(), &media, Err("no".into())).show;
+    let theirs = |s: &Show| {
+        s.stage3d
+            .surfaces
+            .iter()
+            .filter(|s| s.name == crate::testmode::feature::MODEL_SCREEN_NAME)
+            .count()
+    };
+    assert_eq!(theirs(&check), 1);
+    assert_eq!(crate::testmode::plan::leave_venue_out(&mut check), None);
+    assert_eq!(theirs(&check), 1);
 }
 
 #[test]
