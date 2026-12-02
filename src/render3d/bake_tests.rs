@@ -127,6 +127,13 @@ fn both(
 /// from the edges of what the reference sees: (pixels compared, of them
 /// showing a feed). Fails at the first one off.
 fn agree(gpu_map: &CpuMap, cpu: &CpuMap) -> (usize, usize) {
+    agree_where(gpu_map, cpu, &|_, _| true)
+}
+
+/// `agree`, only at the pixels `apart` says yes to (and away from its
+/// noes): where one screen meets another a picture laid out from a seat
+/// jumps when seen from anywhere else, as it should.
+fn agree_where(gpu_map: &CpuMap, cpu: &CpuMap, apart: &dyn Fn(u32, u32) -> bool) -> (usize, usize) {
     assert_eq!(gpu_map.feeds, cpu.feeds, "the same canvases, in order");
     let (w, h) = cpu.size;
     let feed = |m: &CpuMap, x: u32, y: u32| unpack_how(m.how[(y * w + x) as usize]).feed;
@@ -144,7 +151,7 @@ fn agree(gpu_map: &CpuMap, cpu: &CpuMap) -> (usize, usize) {
                 || y + 1 == h
                 || (y - 1..y + 2)
                     .flat_map(|ny| (x - 1..x + 2).map(move |nx| (nx, ny)))
-                    .any(|(nx, ny)| feed(cpu, nx, ny) != want);
+                    .any(|(nx, ny)| feed(cpu, nx, ny) != want || !apart(nx, ny));
             if edge {
                 continue;
             }
@@ -537,4 +544,95 @@ fn a_maps_depth_bakes_as_the_reference_works_it_out() {
     assert_eq!(plain.place, g.place);
     assert_eq!(plain.how, g.how);
     let _ = m;
+}
+
+// ----- A canvas laid out from a seat (0.29) ---------------------------------------
+
+/// A canvas laid out from a seat across three screens at different depths:
+/// baked from the seat itself (each pixel's place is that pixel, across the
+/// screens' meeting edges too), from elsewhere, and thrown straight across,
+/// each as the reference works it out.
+#[test]
+fn a_canvas_laid_out_from_a_seat_bakes_as_the_reference_works_it_out() {
+    use crate::stage3d::layout::CanvasLayout;
+    use crate::stage3d::layout::tests::{
+        SEAT_EYE, SEAT_TARGET, lay_out, screens_seen, seat_show,
+    };
+    let Some(gpu) = test_gpu() else { return };
+    let mut r = Renderer::new(&gpu);
+    let (mut show, canvas, _, p) = seat_show();
+    let (g, c) = both(&gpu, &mut r, &show, &still_of(&show), p);
+    enough(agree(&g, &c), 400);
+    // From the seat, the card's places are the pixels' own middles.
+    let (w, h) = SIZE;
+    let mut worst = 0.0f32;
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) as usize;
+            let how = unpack_how(g.how[i]);
+            if how.feed.is_none() || how.coverage < 1.0 {
+                continue;
+            }
+            let at = unpack_place(g.place[i]);
+            let want = [(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32];
+            worst = worst.max((at[0] - want[0]).abs().max((at[1] - want[1]).abs()));
+        }
+    }
+    eprintln!("from the seat, worst place off the pixel's middle: {worst}");
+    assert!(worst < 2e-4, "{worst}");
+    // From somewhere else (away from where one screen meets another, where
+    // the picture jumps from anywhere but the seat).
+    let pr = show.projector_mut(p).unwrap();
+    pr.placement.position = [2.5, 3.0, 8.0];
+    pr.placement.yaw = 12.0;
+    pr.placement.pitch = -8.0;
+    let (g, c) = both(&gpu, &mut r, &show, &still_of(&show), p);
+    let seen = screens_seen(&still_of(&show), show.projector(p).unwrap(), SIZE);
+    let one_screen = |x: u32, y: u32| {
+        let here = seen[(y * SIZE.0 + x) as usize];
+        (y.saturating_sub(1)..(y + 2).min(SIZE.1)).all(|ny| {
+            (x.saturating_sub(1)..(x + 2).min(SIZE.0))
+                .all(|nx| seen[(ny * SIZE.0 + nx) as usize] == here)
+        })
+    };
+    enough(agree_where(&g, &c, &one_screen), 300);
+    // Straight across.
+    lay_out(
+        &mut show,
+        canvas,
+        CanvasLayout::Across {
+            eye: SEAT_EYE,
+            target: SEAT_TARGET,
+            width: 7.0,
+        },
+    );
+    let (g, c) = both(&gpu, &mut r, &show, &still_of(&show), p);
+    enough(agree_where(&g, &c, &one_screen), 300);
+}
+
+/// Each screen its part (the default) bakes byte for byte what 0.28's bake
+/// shader baked.
+#[test]
+fn each_screen_its_part_bakes_exactly_as_before() {
+    use crate::stage3d::layout::CanvasLayout;
+    use crate::stage3d::layout::tests::{lay_out, seat_show};
+    let Some(gpu) = test_gpu() else { return };
+    let (mut show, canvas, _, p) = seat_show();
+    lay_out(&mut show, canvas, CanvasLayout::EachItsPart);
+    let pr = show.projector_mut(p).unwrap();
+    pr.placement.position = [1.0, 2.0, 9.0];
+    pr.placement.yaw = 5.0;
+    let scene = still_of(&show);
+    let mut now = Renderer::new(&gpu);
+    let (g, _) = both(&gpu, &mut now, &show, &scene, p);
+    let mut before = Renderer::new(&gpu);
+    before.bake_source = format!(
+        "{}{}",
+        crate::mapped::WGSL_UNPACK,
+        include_str!("before_0_29/bake.wgsl")
+    );
+    let (b, _) = both(&gpu, &mut before, &show, &scene, p);
+    let shown = g.how.iter().filter(|h| unpack_how(**h).feed.is_some()).count();
+    assert!(shown > 300, "{shown}");
+    assert!(g.place == b.place && g.how == b.how, "the same bytes");
 }

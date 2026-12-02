@@ -1776,3 +1776,166 @@ fn an_led_screen_in_a_beam_keeps_its_own_picture() {
     let w = px(&picture(&mut r, &lit_wall), size.0, 40, 30);
     assert!(!near(w, [v[0], v[1], v[2]], 10), "{w:?} against {v:?}");
 }
+
+// ----- A canvas laid out from a seat (0.29) ---------------------------------------
+
+/// A picture 256 × 144 whose red is its column and green its row: where a
+/// colour came from in it can be read back.
+fn gradient(gpu: &Gpu) -> wgpu::TextureView {
+    use wgpu::util::DeviceExt;
+    let (w, h) = (256u32, 144u32);
+    let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            pixels.extend_from_slice(&[x as u8, y as u8, 128, 255]);
+        }
+    }
+    gpu.device
+        .create_texture_with_data(
+            &gpu.queue,
+            &wgpu::TextureDescriptor {
+                label: Some("gradient"),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: RGBA,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &pixels,
+        )
+        .create_view(&Default::default())
+}
+
+fn seat_camera(eye: [f32; 3], target: [f32; 3], fov_deg: f32) -> Camera {
+    crate::stage3d::Viewpoint {
+        name: "Seat".into(),
+        eye,
+        target,
+        fov_deg,
+    }
+    .camera()
+}
+
+/// The 3D view seen from the seat a canvas is laid out from shows the
+/// canvas itself, unbroken across three screens at different depths: each
+/// pixel on a screen is the canvas at that pixel (the screens' meeting edges
+/// included).
+#[test]
+fn seen_from_its_seat_a_laid_out_canvas_is_the_canvas_across_every_screen() {
+    use crate::stage3d::layout::tests::{
+        SEAT_EYE, SEAT_FOV, SEAT_TARGET, screens_seen, seams, seat_show,
+    };
+    let Some(gpu) = test_gpu() else { return };
+    let mut r = Renderer::new(&gpu);
+    let (mut show, canvas, _, p) = seat_show();
+    let seat = show.projector(p).unwrap().clone();
+    show.stage3d.projectors.clear();
+    let scene = show
+        .stage3d
+        .scene(&show, None, crate::stage3d::LoadedModels::none());
+    let picture = gradient(&gpu);
+    let lookup = |o: OutputId| (o == canvas).then_some(&picture);
+    let camera = seat_camera(SEAT_EYE, SEAT_TARGET, SEAT_FOV);
+    let size = (192, 108);
+    let (pixels, stats) = draw(&gpu, &mut r, &scene, &camera, &lookup, &plain(), size, RGBA);
+    assert_eq!(stats.missing_pictures, 0);
+    let seen = screens_seen(&scene, &seat, size);
+    let on = |x: i32, y: i32| {
+        x >= 0
+            && y >= 0
+            && x < size.0 as i32
+            && y < size.1 as i32
+            && seen[(y as u32 * size.0 + x as u32) as usize].is_some()
+    };
+    let (mut compared, mut worst) = (0, 0.0f32);
+    for y in 0..size.1 as i32 {
+        for x in 0..size.0 as i32 {
+            // Away from the screens' outer edges (their meeting edges are
+            // compared: the picture runs on across them).
+            if !(-1..=1).all(|dy| (-1..=1).all(|dx| on(x + dx, y + dy))) {
+                continue;
+            }
+            let got = px(&pixels, size.0, x as u32, y as u32);
+            let u = (x as f32 + 0.5) / size.0 as f32;
+            let v = (y as f32 + 0.5) / size.1 as f32;
+            let want = [u * 256.0 - 0.5, v * 144.0 - 0.5];
+            let off = (f32::from(got[0]) - want[0])
+                .abs()
+                .max((f32::from(got[1]) - want[1]).abs());
+            worst = worst.max(off);
+            assert!(off <= 2.0, "({x},{y}): {got:?}, the canvas there {want:?}");
+            assert_eq!(got[2], 128);
+            compared += 1;
+        }
+    }
+    eprintln!("compared {compared}, worst {worst} steps");
+    assert!(compared > 4000, "{compared}");
+    assert!(seams(&seen, size) >= 40);
+}
+
+/// Behind the seat a laid-out screen is black.
+#[test]
+fn a_laid_out_screen_behind_its_seat_is_black() {
+    use crate::stage3d::layout::CanvasLayout;
+    use crate::stage3d::layout::tests::{lay_out, seat_show};
+    let Some(gpu) = test_gpu() else { return };
+    let mut r = Renderer::new(&gpu);
+    let (mut show, canvas, _, _) = seat_show();
+    show.stage3d.projectors.clear();
+    // Thrown from in front of the screens, looking away from them.
+    lay_out(
+        &mut show,
+        canvas,
+        CanvasLayout::FromSeat {
+            eye: [0.0, 1.5, 5.0],
+            target: [0.0, 1.5, 10.0],
+            fov_deg: 40.0,
+        },
+    );
+    let scene = show
+        .stage3d
+        .scene(&show, None, crate::stage3d::LoadedModels::none());
+    let picture = gradient(&gpu);
+    let lookup = |o: OutputId| (o == canvas).then_some(&picture);
+    let camera = seat_camera([0.0, 1.5, 10.0], [0.0, 1.5, 0.0], 30.0);
+    let mut options = plain();
+    options.background = [0.0, 0.0, 1.0];
+    let (pixels, _) = draw(&gpu, &mut r, &scene, &camera, &lookup, &options, (96, 54), RGBA);
+    let black = pixels.chunks(4).filter(|p| p[..3] == [0, 0, 0]).count();
+    let pictured = pixels.chunks(4).filter(|p| p[2] == 128).count();
+    assert!(black > 500, "{black}");
+    assert_eq!(pictured, 0, "no picture behind the seat");
+}
+
+/// A canvas each screen its part (the default) is drawn byte for byte as
+/// 0.28's shader drew it.
+#[test]
+fn each_screen_its_part_draws_exactly_as_before() {
+    use crate::stage3d::layout::CanvasLayout;
+    use crate::stage3d::layout::tests::{lay_out, seat_show};
+    let Some(gpu) = test_gpu() else { return };
+    let (mut show, canvas, _, _) = seat_show();
+    lay_out(&mut show, canvas, CanvasLayout::EachItsPart);
+    let scene = show
+        .stage3d
+        .scene(&show, None, crate::stage3d::LoadedModels::none());
+    let picture = gradient(&gpu);
+    let lookup = |o: OutputId| (o == canvas).then_some(&picture);
+    let camera = seat_camera([3.0, 2.5, 9.0], [0.0, 1.2, 0.0], 40.0);
+    for options in [plain(), Options::default()] {
+        let mut now = Renderer::new(&gpu);
+        let (a, _) = draw(&gpu, &mut now, &scene, &camera, &lookup, &options, (160, 90), RGBA);
+        let mut before =
+            Renderer::with_view_shader(&gpu, include_str!("before_0_29/shader.wgsl"));
+        let (b, _) = draw(&gpu, &mut before, &scene, &camera, &lookup, &options, (160, 90), RGBA);
+        assert!(a.chunks(4).filter(|p| p[2] == 128).count() > 500);
+        assert!(a == b, "the same bytes");
+    }
+}
