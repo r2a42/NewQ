@@ -555,9 +555,7 @@ fn a_maps_depth_bakes_as_the_reference_works_it_out() {
 #[test]
 fn a_canvas_laid_out_from_a_seat_bakes_as_the_reference_works_it_out() {
     use crate::stage3d::layout::CanvasLayout;
-    use crate::stage3d::layout::tests::{
-        SEAT_EYE, SEAT_TARGET, lay_out, screens_seen, seat_show,
-    };
+    use crate::stage3d::layout::tests::{SEAT_EYE, SEAT_TARGET, lay_out, screens_seen, seat_show};
     let Some(gpu) = test_gpu() else { return };
     let mut r = Renderer::new(&gpu);
     let (mut show, canvas, _, p) = seat_show();
@@ -632,7 +630,11 @@ fn each_screen_its_part_bakes_exactly_as_before() {
         include_str!("before_0_29/bake.wgsl")
     );
     let (b, _) = both(&gpu, &mut before, &show, &scene, p);
-    let shown = g.how.iter().filter(|h| unpack_how(**h).feed.is_some()).count();
+    let shown = g
+        .how
+        .iter()
+        .filter(|h| unpack_how(**h).feed.is_some())
+        .count();
     assert!(shown > 300, "{shown}");
     assert!(g.place == b.place && g.how == b.how, "the same bytes");
 }

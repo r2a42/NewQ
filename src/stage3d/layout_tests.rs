@@ -379,9 +379,15 @@ fn from_its_seat_a_laid_out_canvas_is_one_unbroken_picture_across_three_screens(
                 );
             }
         }
-        assert!(on.iter().all(|n| *n >= 40), "{what}: every screen seen: {on:?}");
+        assert!(
+            on.iter().all(|n| *n >= 40),
+            "{what}: every screen seen: {on:?}"
+        );
         let seams = seams(&seen, size);
-        assert!(seams >= 20, "{what}: where two screens meet sampled: {seams}");
+        assert!(
+            seams >= 20,
+            "{what}: where two screens meet sampled: {seams}"
+        );
     };
     check(&show, "at home");
     // A screen moved (where a cue would leave it) still lines up.

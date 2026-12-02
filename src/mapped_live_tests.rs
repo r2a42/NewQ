@@ -601,3 +601,52 @@ fn the_live_pass_shader_is_written_for_direct3d_and_metal() {
     naga::back::msl::write_string(&module, &info, &Default::default(), &Default::default())
         .expect("MSL");
 }
+
+/// A screen of a canvas laid out from a seat, moved by a cue, is drawn live
+/// where the reference has it with the screen standing there: thrown from
+/// the seat by where it is now (from the seat itself, each pixel the
+/// canvas's own pixel there: it still lines up), with no edge fade.
+#[test]
+fn a_moved_screen_of_a_laid_out_canvas_still_lines_up_from_the_seat() {
+    use crate::mapped::unpack_place;
+    use crate::stage3d::layout::tests::seat_show;
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter here; skipping the live pass test");
+        return;
+    };
+    let (mut show, canvas, screens, p) = seat_show();
+    movable(&mut show, screens[1]);
+    let places = [(screens[1], moved([0.8, 2.0, -5.0], -10.0, 4.0))];
+    // From the seat (a projector standing there sees the seat's picture).
+    let (baked, agreed) = both_ways(&gpu, &show, p, &places, &[], &[canvas], "from the seat");
+    enough(&agreed, 600, "from the seat");
+    let mut fed = 0;
+    for y in 0..H {
+        for x in 0..W {
+            let i = (y * W + x) as usize;
+            if unpack_how(baked.how[i]).feed.is_none() {
+                continue;
+            }
+            fed += 1;
+            let at = unpack_place(baked.place[i]);
+            let want = [(x as f32 + 0.5) / W as f32, (y as f32 + 0.5) / H as f32];
+            assert!(
+                (at[0] - want[0]).abs() < 2e-4 && (at[1] - want[1]).abs() < 2e-4,
+                "({x},{y}): {at:?} {want:?}"
+            );
+        }
+    }
+    assert!(fed > 600, "{fed}");
+    // From a projector elsewhere, the moved screen at home and moved.
+    let pr = show.projector_mut(p).unwrap();
+    pr.placement.position = [2.0, 2.5, 9.0];
+    pr.placement.yaw = 8.0;
+    pr.placement.pitch = -5.0;
+    for (what, at) in [
+        ("elsewhere, moved", &places[..]),
+        ("elsewhere, at home", &[][..]),
+    ] {
+        let (_, agreed) = both_ways(&gpu, &show, p, at, &[], &[canvas], what);
+        enough(&agreed, 400, what);
+    }
+}

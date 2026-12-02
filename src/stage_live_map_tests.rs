@@ -598,3 +598,74 @@ fn a_go_of_a_screen_cue_bakes_nothing() {
     assert_eq!(count.0.totals().maps_baked, baked, "a GO bakes nothing");
     assert!(Arc::ptr_eq(&live.scene, &scene) && Arc::ptr_eq(&live.still, &still));
 }
+
+/// A canvas's layout changed (from a seat to straight across) bakes its
+/// projector's map once; passes after bake nothing, and a GO of a cue that
+/// moves one of its screens bakes nothing either.
+#[test]
+fn changing_a_canvas_layout_bakes_once_and_a_go_bakes_nothing() {
+    use crate::stage3d::layout::CanvasLayout;
+    use crate::stage3d::layout::tests::{SEAT_EYE, SEAT_TARGET, lay_out, seat_show};
+    let Some(gpu) = map_gpu() else { return };
+    let (mut show, canvas, screens, p) = seat_show();
+    let mut c = show.make_cue(crate::show::CueType::Screen, None, 0);
+    if let crate::show::CueKind::Screen(sc) = &mut c.kind {
+        sc.screen = Some(screens[1]);
+        sc.to.x = Some(1.0);
+        sc.to.z = Some(-6.0);
+        sc.duration = 2.0;
+    }
+    show.cues.push(c);
+    let mut live = StageLive::default();
+    let count = crate::stage_render::Counters::for_test();
+    live.count_into(count);
+    let mut shared = StageShared::default();
+    let asks = [(p, (64, 36), MapUse::Window)];
+    let maps = passes_until(&mut live, &gpu, &show, &mut shared, &asks, all_there);
+    let first = maps[0].clone().expect("baked");
+    assert_eq!(first.feeds, vec![canvas]);
+    passes_still(&mut live, &gpu, &show, &mut shared, &asks);
+    assert_eq!(count.0.totals().maps_baked, 1);
+    // The layout changed: baked once more.
+    lay_out(
+        &mut show,
+        canvas,
+        CanvasLayout::Across {
+            eye: SEAT_EYE,
+            target: SEAT_TARGET,
+            width: 8.0,
+        },
+    );
+    let maps = passes_until(&mut live, &gpu, &show, &mut shared, &asks, |m| {
+        m[0].as_ref().is_some_and(|m| !Arc::ptr_eq(m, &first))
+    });
+    let map = maps[0].clone().expect("baked again");
+    passes_still(&mut live, &gpu, &show, &mut shared, &asks);
+    let baked = count.0.totals().maps_baked;
+    assert_eq!(baked, 2, "once for the edit");
+    // GO: the screen moves on the engine's clock; nothing is baked.
+    let mut engine = crate::engine::Engine::for_tests();
+    engine.fire(&show, show.cues[0].id);
+    let mut moved_once = false;
+    for _ in 0..16 {
+        engine.tick(&show, 0.25);
+        let at = engine.moved_screens();
+        moved_once |= at.iter().any(|(s, _)| *s == screens[1]);
+        live.begin(&show, &mut shared, &mut Vec::new());
+        let now = live.lens_map(p, (64, 36), MapUse::Window);
+        assert!(now.as_ref().is_some_and(|n| Arc::ptr_eq(n, &map)));
+        live.send(
+            &gpu,
+            &show,
+            &mut shared,
+            &[],
+            &HashMap::new(),
+            &[],
+            &at,
+            true,
+        );
+    }
+    assert!(moved_once, "the engine moved the screen");
+    passes_still(&mut live, &gpu, &show, &mut shared, &asks);
+    assert_eq!(count.0.totals().maps_baked, baked, "a GO bakes nothing");
+}
