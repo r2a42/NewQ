@@ -280,6 +280,20 @@ struct PartUniform {
     colour: [f32; 4],
     region: [f32; 4],
     flags: [f32; 4],
+    /// x where its picture's place comes from (`canvas_mode`).
+    canvas: [f32; 4],
+    throw_m: [[f32; 4]; 4],
+}
+
+/// How the shaders are told where a part's place in its picture comes from
+/// (`CanvasFrom`): 0 its uv through the region, 1 wrapped, 2 thrown; and the
+/// throw's matrix (none for the first two).
+pub(crate) fn canvas_mode(from: CanvasFrom) -> (f32, [[f32; 4]; 4]) {
+    match from.sane() {
+        CanvasFrom::Uv { wrap: false, .. } => (0.0, [[0.0; 4]; 4]),
+        CanvasFrom::Uv { wrap: true, .. } => (1.0, [[0.0; 4]; 4]),
+        CanvasFrom::Throw { matrix } => (2.0, matrix),
+    }
 }
 
 const SHOWS_COLOUR: f32 = 0.0;
@@ -700,6 +714,8 @@ impl Renderer {
             if !self.ensure_mesh(device, part) {
                 continue;
             }
+            // (Only a display's picture has a place other than its uv.)
+            let mut canvas = (0.0, [[0.0; 4]; 4]);
             let (colour, shows, region, picture) = match &part.paint {
                 Paint::Colour(c) => (*c, SHOWS_COLOUR, WHOLE, Picture::White),
                 Paint::Image {
@@ -716,6 +732,7 @@ impl Renderer {
                 }
                 Paint::Output { output, from } => {
                     let region = from.region().unwrap_or(WHOLE);
+                    canvas = canvas_mode(*from);
                     let group = output_groups.entry(*output).or_insert_with(|| {
                         outputs(*output).map(|view| {
                             Self::picture_group(device, &self.tex_layout, view, &self.clamp)
@@ -756,6 +773,8 @@ impl Renderer {
                     num(part.catch.gain, 1.0).clamp(0.0, 10.0),
                     facing + if reached { 2.0 } else { 0.0 },
                 ],
+                canvas: [canvas.0, 0.0, 0.0, 0.0],
+                throw_m: canvas.1,
             });
             let blended = (part.lit && see_through) || colour[3] < 1.0;
             draws.push((uniforms.len() as u32 - 1, part.mesh_key, picture, blended));

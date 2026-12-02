@@ -24,8 +24,12 @@ struct Part {
     // (left, top, width, height) of the feed's picture uv 0..1 covers.
     region: vec4<f32>,
     // x which feed it shows (1 to 4; 0 none: only in the way), y 1 when
-    // only its front counts (a front screen).
+    // only its front counts (a front screen), z where its place comes from
+    // (scene::CanvasFrom: 0 its uv through `region`, 1 the uv wrapped, 2
+    // thrown from a seat by `throw_m`).
     flags: vec4<f32>,
+    // World to the canvas, with w (stage3d::layout): (u w, v w, depth, w).
+    throw_m: mat4x4<f32>,
 };
 @group(1) @binding(0) var<uniform> p: Part;
 
@@ -91,8 +95,23 @@ fn bake_at(i: VOut) -> Baked {
     if feed < 0.5 || !seen {
         return nothing();
     }
+    var at = p.region.xy + i.uv * p.region.zw;
+    if p.flags.z > 1.5 {
+        // Thrown: where the point lands; outside the throw, or behind the
+        // seat, black (and still in the way).
+        let c = p.throw_m * vec4<f32>(i.world, 1.0);
+        at = c.xy / max(c.w, 1e-6);
+        let inside = c.z > 0.0 && c.w > 1e-6 && all(at >= vec2<f32>(0.0)) && all(at <= vec2<f32>(1.0));
+        if !inside {
+            return nothing();
+        }
+    } else if p.flags.z > 0.5 {
+        // A model's uv, wrapped; not a number is 0.
+        let w = select(vec2<f32>(0.0), fract(i.uv), abs(i.uv) < vec2<f32>(1e30));
+        at = p.region.xy + w * p.region.zw;
+    }
     var o: Baked;
-    o.place = pack_place(p.region.xy + i.uv * p.region.zw);
+    o.place = pack_place(at);
     o.how = vec4<f32>(1.0, feed / 255.0, 1.0, 1.0);
     return o;
 }

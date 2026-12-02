@@ -30,6 +30,12 @@ struct Part {
     // x 1 when lit; y what it shows: 0 its colour, 1 its picture (times the
     // colour), 2 a missing picture.
     flags: vec4<f32>,
+    // Where its picture's place comes from (scene::CanvasFrom): x 0 its uv
+    // through `region`, 1 the same with the uv wrapped (a model's), 2 thrown
+    // from a seat by `throw_m`.
+    canvas: vec4<f32>,
+    // World to the canvas, with w (stage3d::layout): (u w, v w, depth, w).
+    throw_m: mat4x4<f32>,
 };
 @group(1) @binding(0) var<uniform> p: Part;
 
@@ -87,9 +93,31 @@ fn finish(c: vec3<f32>, a: f32, world: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(out, a);
 }
 
+// A model's uv wrapped into 0..1; not a number (or endless) is 0.
+fn wrapped(uv: vec2<f32>) -> vec2<f32> {
+    return select(vec2<f32>(0.0), fract(uv), abs(uv) < vec2<f32>(1e30));
+}
+
+// Where a point of the room lands in a throw: xy the place, z 1 inside the
+// throw and in front of the seat (else black).
+fn thrown(world: vec3<f32>) -> vec3<f32> {
+    let c = p.throw_m * vec4<f32>(world, 1.0);
+    let at = c.xy / max(c.w, 1e-6);
+    let inside = c.z > 0.0 && c.w > 1e-6 && all(at >= vec2<f32>(0.0)) && all(at <= vec2<f32>(1.0));
+    return vec3<f32>(at, select(0.0, 1.0, inside));
+}
+
 // What the part is painted with, before light.
 fn base(in: VOut) -> vec4<f32> {
-    let st = p.region.xy + in.uv * p.region.zw;
+    var st = p.region.xy + in.uv * p.region.zw;
+    var shown = 1.0;
+    if (p.canvas.x > 1.5) {
+        let t = thrown(in.world);
+        st = t.xy;
+        shown = t.z;
+    } else if (p.canvas.x > 0.5) {
+        st = p.region.xy + wrapped(in.uv) * p.region.zw;
+    }
     // Sampled in uniform control flow, whatever the part shows.
     let picture = textureSample(tex, samp, st);
     let fw = max(fwidth(in.uv), vec2<f32>(1e-6));
@@ -98,6 +126,10 @@ fn base(in: VOut) -> vec4<f32> {
         return p.colour;
     }
     if (kind < 1.5) {
+        // Outside a throw, or behind its seat: black.
+        if (shown < 0.5) {
+            return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        }
         return picture * p.colour;
     }
     // A missing picture: dark grey with a thin lighter edge.

@@ -421,7 +421,7 @@ fn the_bake_shader_is_written_for_directx_and_metal() {
 #[test]
 fn the_bakes_numbers_are_packed_as_its_shader_reads_them() {
     assert_eq!(size_of::<BakeFrame>(), 96);
-    assert_eq!(size_of::<BakePart>(), 144);
+    assert_eq!(size_of::<BakePart>(), 208);
     assert_eq!(size_of::<TileUniform>(), 16);
 }
 

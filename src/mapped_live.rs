@@ -57,7 +57,11 @@ struct LivePiece {
     feed: u32,
     front_only: u32,
     fade: u32,
-    _a: u32,
+    // Where its place comes from (scene::CanvasFrom): 0 its uv through
+    // `region`, 1 the uv wrapped (a model's), 2 thrown by `throw_m`.
+    mode: u32,
+    // World to the canvas, with w (stage3d::layout): (u w, v w, depth, w).
+    throw_m: mat4x4<f32>,
 };
 @group(0) @binding(0) var<uniform> f: LiveFrame;
 @group(0) @binding(1) var depth_t: texture_2d<f32>;
@@ -110,7 +114,20 @@ fn fs_live(v: LiveOut, @builtin(front_facing) front: bool) -> @location(0) vec4<
     if (piece.front_only != 0u && !front) {
         return vec4<f32>(0.0, 0.0, 0.0, fade);
     }
-    let uv = piece.region.xy + clamp(v.uv, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0)) * piece.region.zw;
+    var uv = piece.region.xy + clamp(v.uv, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0)) * piece.region.zw;
+    if (piece.mode == 2u) {
+        // Thrown from a seat, from where the piece is this frame; outside
+        // the throw or behind the seat, black and in the way.
+        let t = piece.throw_m * vec4<f32>(v.world, 1.0);
+        uv = t.xy / max(t.w, 1e-6);
+        let inside = t.z > 0.0 && t.w > 1e-6 && all(uv >= vec2<f32>(0.0, 0.0)) && all(uv <= vec2<f32>(1.0, 1.0));
+        if (!inside) {
+            return vec4<f32>(0.0, 0.0, 0.0, fade);
+        }
+    } else if (piece.mode == 1u) {
+        let w = select(vec2<f32>(0.0, 0.0), fract(v.uv), abs(v.uv) < vec2<f32>(1e30, 1e30));
+        uv = piece.region.xy + w * piece.region.zw;
+    }
     var c = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     switch piece.feed {
         case 1u: { c = textureSampleLevel(feed0, samp, uv, 0.0); }
@@ -337,7 +354,8 @@ struct PieceUniform {
     feed: u32,
     front_only: u32,
     fade: u32,
-    _a: u32,
+    mode: u32,
+    throw_m: [[f32; 4]; 4],
 }
 
 /// The live pass's pipeline, made at the first frame with a moving screen.
@@ -620,14 +638,18 @@ pub(super) fn prepare(
             .filter(|o| o.surface == m.surface)
             .take(2)
             .count();
+        let (mode, throw_m) = crate::render3d::canvas_mode(m.from);
         let p = PieceUniform {
             clip: maths::mul(&frame.lens, &m.matrix),
             model: m.matrix,
-            region: m.from.region().unwrap_or([0.0, 0.0, 1.0, 1.0]),
+            region: m.from.sane().region().unwrap_or([0.0, 0.0, 1.0, 1.0]),
             feed: m.feed.map_or(0, |f| u32::from(f) + 1),
             front_only: u32::from(m.front_only),
-            fade: u32::from(pieces == 1),
-            _a: 0,
+            // Only a one-piece screen's own uv rectangle fades: a model's uv
+            // islands and a throw's edges would show seams.
+            fade: u32::from(pieces == 1 && mode == 0.0),
+            mode: mode as u32,
+            throw_m,
         };
         live.staging[i * stride..i * stride + std::mem::size_of::<PieceUniform>()]
             .copy_from_slice(bytemuck::bytes_of(&p));
