@@ -147,3 +147,6 @@ restart and `adapters::look_every`.
   owner, naga HLSL/MSL; each against `lensmap::reference` with the screen standing there, through
   the map pass, within 3 steps away from edges, with made-up depth pictures (`pick`'s distance).
   Tried on lavapipe only.
+  0.29 (agent A): `MovingScreen::from` (`CanvasFrom`) replaced `region`; the live pass's piece
+  uniform carries `mode` and `throw_m`, so a screen of a canvas laid out from a seat is thrown
+  from where it is this frame (`stage3d.md`, "Laid out from a seat"); `MovingShot` keeps `from`.

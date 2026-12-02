@@ -1476,6 +1476,36 @@ says "Also on the stage: LED wall".
 - A canvas's delay (*Settings ▸ Sync*) is the one that counts for what is on
   it, for every projector that shows it.
 
+### Laying a canvas out from a seat
+
+*Tried only in simulation.* Normally each screen shows its own part of its
+canvas (the screen's *Only part of the picture*). A picture spread over
+screens at different depths and angles then breaks where they meet, seen from
+anywhere. A canvas's row on *Settings ▸ Displays* has **Laid out**:
+
+- **Each screen its part** (the usual): as before.
+- **Seen from a seat**: the canvas is thrown from one point (*Seat*, *Looking
+  at*, and the *Field of view* top to bottom; its shape is the canvas's own)
+  onto every screen that shows it. From that seat it is one unbroken picture
+  across them all, as if the screens were one window. *From viewpoint ▸* copies
+  a saved viewpoint's place, aim and field of view in (a copy: deleting the
+  viewpoint changes nothing). Look through that viewpoint in a 3D view to see
+  it as the seat does.
+- **Straight across**: the same, thrown in parallel from a direction, a width
+  in metres wide: a wash across a floor or a cyc that doesn't grow with
+  distance.
+
+It looks right **from that one seat only**: from anywhere else the picture
+breaks where screens at different depths meet, and the row says so. A screen
+outside the throw, or behind the seat, is black. While a canvas is laid out,
+each screen's own part of the picture is set aside (its row says so, and the
+part is kept for when you switch back). Moving screens follow: the picture is
+thrown onto them where they are now. The mapped projectors, the 3D views and
+the light all use the same throw. Only a canvas is laid out: an LED wall's
+display (one with a monitor) sends its picture as it is. NewQ 0.28 and older
+draw a laid-out canvas as each screen its part, and drop the layout when they
+save the show.
+
 ### Screens that move
 
 *Tried only in simulation: no real scenery, winch or projector yet.* A
