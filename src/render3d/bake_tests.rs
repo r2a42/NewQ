@@ -638,3 +638,48 @@ fn each_screen_its_part_bakes_exactly_as_before() {
     assert!(shown > 300, "{shown}");
     assert!(g.place == b.place && g.how == b.how, "the same bytes");
 }
+
+/// A model's picture layout (UVs past 0..1, `wrap`) bakes wrapped, as the
+/// reference works it out, away from where the wrap's seam crosses.
+#[test]
+fn a_models_uvs_past_the_picture_bake_wrapped() {
+    use crate::render3d::{CanvasFrom, Paint};
+    let Some(gpu) = test_gpu() else { return };
+    let mut r = Renderer::new(&gpu);
+    let (show, a, _, p) = flat_show();
+    let mut scene = still_of(&show);
+    let screen = scene
+        .parts
+        .iter_mut()
+        .find(|q| matches!(q.paint, Paint::Output { .. }))
+        .expect("the screen");
+    let mut mesh = (*screen.mesh).clone();
+    // u from -0.3 to 1.7 across, v from 0.2 to 1.4 down: the picture twice
+    // over across, a seam a third of the way and another near the right.
+    for uv in &mut mesh.uvs {
+        *uv = [uv[0] * 2.0 - 0.3, uv[1] * 1.2 + 0.2];
+    }
+    screen.mesh = std::sync::Arc::new(mesh);
+    screen.mesh_key ^= 0x5eed;
+    screen.paint = Paint::Output {
+        output: a,
+        from: CanvasFrom::Uv {
+            region: [0.0, 0.0, 1.0, 1.0],
+            wrap: true,
+        },
+    };
+    let (g, c) = both(&gpu, &mut r, &show, &scene, p);
+    let away_from_seams = |x: u32, y: u32| {
+        let at = unpack_place(c.place[(y * SIZE.0 + x) as usize]);
+        at.iter().all(|v| (0.04..=0.96).contains(v))
+    };
+    let got = agree_where(&g, &c, &away_from_seams);
+    enough(got, 800);
+    // Wrapped: the places past the picture's edge came back round.
+    let wrapped = (0..SIZE.1)
+        .flat_map(|y| (0..SIZE.0).map(move |x| (x, y)))
+        .filter(|&(x, _)| x < SIZE.0 / 8)
+        .filter(|&(x, y)| unpack_place(c.place[(y * SIZE.0 + x) as usize])[0] > 0.6)
+        .count();
+    assert!(wrapped > 50, "{wrapped}");
+}

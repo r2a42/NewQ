@@ -31,8 +31,12 @@ pub const ACROSS_WORDS: &str = "Thrown in parallel, the width given, onto every 
      thrown from, is black. Each screen's own part of the picture is set aside meanwhile.";
 
 /// Said under a canvas each screen its part.
-pub const EACH_WORDS: &str = "Each screen shows its own part of the picture (on its row on \
-     the 3D stage's Screens tab).";
+pub fn each_words() -> String {
+    format!(
+        "Each screen shows its own part of the picture (on its row, {}).",
+        crate::ui::settings::STAGE_SCREENS.path()
+    )
+}
 
 /// Said under a layout a later NewQ wrote.
 pub const LATER_WORDS: &str = "Laid out in a way a later NewQ knows: kept as it is, and drawn \
@@ -151,7 +155,7 @@ pub fn rows(ui: &mut Ui, d: &mut OutputConfig, viewpoints: &[Viewpoint]) {
             words(ui, &menu, ACROSS_WORDS);
         }
         CanvasLayout::EachItsPart => {
-            words(ui, &menu, EACH_WORDS);
+            words(ui, &menu, &each_words());
         }
         CanvasLayout::Other(_) => {
             words(ui, &menu, LATER_WORDS);
@@ -206,9 +210,12 @@ fn from_viewpoint(
         })
     });
     let r = r.inner.response.on_hover_text(if viewpoints.is_empty() {
-        "Save a viewpoint on the 3D stage first (its Viewpoints tab)"
+        format!(
+            "Save a viewpoint first ({})",
+            crate::ui::settings::STAGE_VIEWPOINTS.path()
+        )
     } else {
-        "Copy a saved viewpoint's place, aim and field of view here"
+        "Copy a saved viewpoint's place, aim and field of view here".to_string()
     });
     note(ui, &menu, &r);
     if let Some(v) = chosen.and_then(|i| viewpoints.get(i)) {

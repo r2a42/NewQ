@@ -682,3 +682,57 @@ fn pieces_past_the_live_limit_are_said_in_words() {
         "{words}"
     );
 }
+
+/// Moving screens showing their own part of a canvas (not laid out) are
+/// drawn byte for byte as 0.28's live pass drew them: a one-piece screen
+/// with its faded edge, and a faceted one.
+#[test]
+fn moving_screens_each_their_part_draw_exactly_as_before() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter here; skipping the live pass test");
+        return;
+    };
+    for faceted in [false, true] {
+        let (mut show, a, s, p) = flat_show();
+        if faceted {
+            show.stage3d.surface_mut(s).unwrap().shape = SurfaceShape::Faceted {
+                facets: crate::stage3d::geometry::angled_wall(3, 1, 1.5, 2.0, 25.0),
+            };
+        }
+        show.stage3d.surface_mut(s).unwrap().feed = Feed::Display {
+            output: a,
+            region: [0.1, 0.2, 0.6, 0.7],
+        };
+        movable(&mut show, s);
+        let pr = show.stage3d.projector(p).unwrap();
+        let lens = lensmap::lens_matrix(pr, pr.aspect((W, H)));
+        let room = still(&show, &[]);
+        let mut map = lensmap::reference(&room, pr, (W, H), &[a]);
+        map.depth = Some(depth_of(&room, pr));
+        map.depth_range = RANGE;
+        let pieces = movable_pieces(
+            &show,
+            &show
+                .stage3d
+                .scene(&show, None, crate::stage3d::LoadedModels::none()),
+            &show.movable_screens(),
+        );
+        let places = [(s, moved([0.4, -0.2, 0.5], 12.0, 4.0))];
+        let moving = moving_for(&show, &pieces, &places, &[a], pr.position());
+        let canvases = [canvas(&gpu, a, &picture(90))];
+        let frame = frame_of(&gpu, &map, &canvases, moving, lens);
+        let now = drawn(&gpu, &mut None, MapOwner::Window(0), &frame);
+        let mut old = Drawer::new(&gpu);
+        let source = format!(
+            "{}\nconst SLACK: f32 = {:?};\n{}",
+            super::WGSL_UNPACK,
+            lensmap::SCREEN_SLACK,
+            include_str!("render3d/before_0_29/live.wgsl")
+        );
+        old.live = Some(Some(super::live::LiveKit::with_source(&gpu, &source)));
+        let before = drawn(&gpu, &mut Some(old), MapOwner::Window(0), &frame);
+        let lit = now.chunks(4).filter(|p| p[2] == 90).count();
+        assert!(lit > 300, "faceted {faceted}: {lit}");
+        assert!(now == before, "faceted {faceted}: the same bytes");
+    }
+}
