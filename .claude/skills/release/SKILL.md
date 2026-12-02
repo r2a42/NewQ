@@ -62,6 +62,26 @@ verified, or you are blocked on something only they can do.** Never end a turn w
 Do not post `/release` as a comment: the comment tool mangles slash commands, and the
 workflow is meant to be started by `workflow_dispatch` (owner's token).
 
+## The calls, with `gh api` (REST)
+
+Where the GitHub MCP tools are gone (`gh` porcelain is refused: GraphQL), the same steps are REST
+calls; `O=r2a42/NewQ`:
+
+```
+gh api repos/$O/pulls -f title='…' -f head=<branch> -f base=main -F draft=true -F body=@body.md
+gh api -X POST repos/$O/pulls/<n>/ccr/ready_for_review          # mark ready (draft: …/ccr/convert_to_draft)
+gh api -X PUT repos/$O/pulls/<n>/merge -f merge_method=rebase -f sha=<full head sha>
+gh api repos/$O/commits/<sha>/check-runs --jq '.check_runs[]|[.name,.conclusion]|@tsv'
+gh api repos/$O/actions/jobs/<job_id>/logs | tail -80           # a job's log
+gh api -X POST repos/$O/actions/runs/<run_id>/rerun-failed-jobs
+gh api -X POST repos/$O/actions/workflows/cut-release.yml/dispatches \
+  -f ref=main -f 'inputs[tag]=vX.Y.Z' -f 'inputs[dry_run]=true'   # then dry_run=false
+gh api repos/$O/releases/tags/vX.Y.Z --jq '.assets[].name'
+```
+
+`scripts/gh_wait.sh` already uses REST and needs no change. Where the MCP tools are there, the names
+below still apply.
+
 ## Tool pitfalls (all hit before)
 
 - `actions_list list_workflow_runs` ignores `per_page` and returns ~100 runs, a huge
