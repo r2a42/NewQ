@@ -300,6 +300,16 @@ fn start_load(e: &mut FileEntry, path: &Path, locate: fn(&Path) -> Found) {
     let spawned = std::thread::Builder::new()
         .name("model-load".into())
         .spawn(move || {
+            // A panic here is said as a failure (not a read started again
+            // every pass).
+            let said = tx.clone();
+            let _said = crate::crash::OnPanic(move || {
+                let _ = said.send((
+                    Arc::new(Vec::new()),
+                    Stamp::new(),
+                    Err(Unread::Failed("reading it stopped unexpectedly".into())),
+                ));
+            });
             // How its files stand just before they are read: a change while
             // reading is seen later.
             let files = venue_file_list(&path, &locate);

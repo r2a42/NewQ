@@ -432,6 +432,10 @@ pub fn apply(e: StageEdit, show: &mut Show, engine: &mut crate::engine::Engine, 
             let spawned = std::thread::Builder::new()
                 .name("model-import".into())
                 .spawn(move || {
+                    let said = tx.clone();
+                    let _said = crate::crash::OnPanic(move || {
+                        let _ = said.send(Err("reading it stopped unexpectedly".into()));
+                    });
                     let _ = tx.send(import_model_file(&path));
                 });
             match spawned {
