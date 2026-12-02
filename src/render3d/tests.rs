@@ -1907,7 +1907,16 @@ fn a_laid_out_screen_behind_its_seat_is_black() {
     let camera = seat_camera([0.0, 1.5, 10.0], [0.0, 1.5, 0.0], 30.0);
     let mut options = plain();
     options.background = [0.0, 0.0, 1.0];
-    let (pixels, _) = draw(&gpu, &mut r, &scene, &camera, &lookup, &options, (96, 54), RGBA);
+    let (pixels, _) = draw(
+        &gpu,
+        &mut r,
+        &scene,
+        &camera,
+        &lookup,
+        &options,
+        (96, 54),
+        RGBA,
+    );
     let black = pixels.chunks(4).filter(|p| p[..3] == [0, 0, 0]).count();
     let pictured = pixels.chunks(4).filter(|p| p[2] == 128).count();
     assert!(black > 500, "{black}");
@@ -1931,10 +1940,27 @@ fn each_screen_its_part_draws_exactly_as_before() {
     let camera = seat_camera([3.0, 2.5, 9.0], [0.0, 1.2, 0.0], 40.0);
     for options in [plain(), Options::default()] {
         let mut now = Renderer::new(&gpu);
-        let (a, _) = draw(&gpu, &mut now, &scene, &camera, &lookup, &options, (160, 90), RGBA);
-        let mut before =
-            Renderer::with_view_shader(&gpu, include_str!("before_0_29/shader.wgsl"));
-        let (b, _) = draw(&gpu, &mut before, &scene, &camera, &lookup, &options, (160, 90), RGBA);
+        let (a, _) = draw(
+            &gpu,
+            &mut now,
+            &scene,
+            &camera,
+            &lookup,
+            &options,
+            (160, 90),
+            RGBA,
+        );
+        let mut before = Renderer::with_view_shader(&gpu, include_str!("before_0_29/shader.wgsl"));
+        let (b, _) = draw(
+            &gpu,
+            &mut before,
+            &scene,
+            &camera,
+            &lookup,
+            &options,
+            (160, 90),
+            RGBA,
+        );
         assert!(a.chunks(4).filter(|p| p[2] == 128).count() > 500);
         assert!(a == b, "the same bytes");
     }
