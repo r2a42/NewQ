@@ -14,7 +14,7 @@
 use super::Venue;
 use super::geometry::{self, Mat4};
 use super::scene::{Fnv, Mesh, Paint};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -62,6 +62,34 @@ pub struct VenuePart {
     pub mesh: Arc<Mesh>,
     pub mesh_key: u64,
     pub paint: Paint,
+    /// Whose its triangles are: from each `(first triangle, object)` on, to
+    /// the next, the object at that index of `LoadedVenue::objects` (what a
+    /// click in a 3D view picks, `object_of`).
+    pub objects: Vec<(u32, u32)>,
+}
+
+impl VenuePart {
+    /// The object (an index of `LoadedVenue::objects`) triangle `t` is of.
+    pub fn object_of(&self, t: u32) -> Option<u32> {
+        let i = self.objects.partition_point(|(first, _)| *first <= t);
+        i.checked_sub(1).map(|i| self.objects[i].1)
+    }
+}
+
+/// A named object of a model file, as a screen is made of one
+/// (`SurfaceShape::Model::object`). Its name is the glTF node's (else its
+/// mesh's, else "Node N", N its number in the file), or the OBJ's last `o`
+/// or `g` line's (`unnamed_object` before any); objects of the same name
+/// are one object.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelObject {
+    pub name: String,
+    pub triangles: usize,
+    /// Around its corners, in the file's coordinates (node transforms
+    /// applied); None with no triangles.
+    pub bounds: Option<Bounds>,
+    /// Every triangle of it had a picture layout (UVs).
+    pub uvs: bool,
 }
 
 /// A venue model, read.
@@ -77,6 +105,12 @@ pub struct LoadedVenue {
     pub warnings: Vec<String>,
     /// The venue as it was when this was read (`Venue::needs_reload`).
     pub loaded_for: Venue,
+    /// The model's named objects, in the order met (each once), hidden or
+    /// not: what *From the venue model…* offers.
+    pub objects: Vec<ModelObject>,
+    /// The objects left out (each a screen of its own): read again when
+    /// that changes.
+    pub hidden: BTreeSet<String>,
 }
 
 /// Read the venue's model from `path` (the venue's own, resolved). An error
@@ -126,19 +160,125 @@ pub fn load_venue_with(
     venue: &Venue,
     locate: &dyn Fn(&Path) -> Found,
 ) -> Result<LoadedVenue, Unread> {
+    load_venue_hiding(path, venue, &BTreeSet::new(), locate)
+}
+
+/// `load_venue_with`, the objects named in `hidden` left out (each made a
+/// screen of its own: `Stage3d::venue_objects_taken`). Still listed in
+/// `objects`. A sample hides nothing.
+pub fn load_venue_hiding(
+    path: &Path,
+    venue: &Venue,
+    hidden: &BTreeSet<String>,
+    locate: &dyn Fn(&Path) -> Found,
+) -> Result<LoadedVenue, Unread> {
     if let Some(kind) = venue.sample {
         return super::samples::sample_venue(kind, venue).map_err(Unread::Failed);
     }
-    // The readers are trusted not to panic, but a damaged file must never
-    // take the program down.
-    let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        read_model(path, venue, locate)
-    }));
-    read.unwrap_or_else(|_| {
+    let mut b = Builder::new(venue.brightness());
+    b.hide = hidden.clone();
+    let name = file_name(path);
+    guarded(path, || {
+        read_into(path, &mut b, locate)?;
+        b.finish(&name, venue).map_err(Unread::Failed)
+    })
+}
+
+/// `read`, a panic in it a failure in words: the readers are trusted not to
+/// panic, but a damaged file must never take the program down.
+fn guarded<T>(path: &Path, read: impl FnOnce() -> Result<T, Unread>) -> Result<T, Unread> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or_else(|_| {
         Err(Unread::Failed(format!(
             "{} looks damaged: it couldn't be read.",
             file_name(path)
         )))
+    })
+}
+
+/// A model file read for its screens (`read_model_file`): each object's
+/// triangles in the file's coordinates, its look left out.
+#[derive(Clone, Debug, Default)]
+pub struct ModelFile {
+    /// Its objects, in the order met.
+    pub objects: Vec<ModelObject>,
+    /// Each object's triangles, by name (one mesh each, not cut).
+    pub meshes: HashMap<String, Mesh>,
+    /// What the user should know (a model past `MAX_TRIANGLES`, parts it
+    /// can't read).
+    pub warnings: Vec<String>,
+}
+
+impl ModelFile {
+    /// The triangles of `object`, or of the whole file (None), as one mesh
+    /// (objects in the order met). None for an object not in it.
+    pub fn mesh_of(&self, object: Option<&str>) -> Option<Mesh> {
+        match object {
+            Some(o) => self.meshes.get(o).cloned(),
+            None => {
+                let mut all = Mesh::default();
+                for o in &self.objects {
+                    let Some(m) = self.meshes.get(&o.name) else {
+                        continue;
+                    };
+                    let base = all.positions.len() as u32;
+                    all.positions.extend_from_slice(&m.positions);
+                    all.normals.extend_from_slice(&m.normals);
+                    all.uvs.extend_from_slice(&m.uvs);
+                    all.indices.extend(m.indices.iter().map(|i| i + base));
+                }
+                (!all.indices.is_empty()).then_some(all)
+            }
+        }
+    }
+
+    /// What `object` (None: the whole file) is: its triangles, bounds and
+    /// whether all had UVs. None for an object not in it.
+    pub fn object(&self, object: Option<&str>) -> Option<ModelObject> {
+        match object {
+            Some(o) => self.objects.iter().find(|x| x.name == o).cloned(),
+            None => {
+                let mut all = ModelObject {
+                    name: String::new(),
+                    triangles: 0,
+                    bounds: None,
+                    uvs: true,
+                };
+                for o in &self.objects {
+                    all.triangles += o.triangles;
+                    all.uvs &= o.uvs;
+                    all.bounds = match (all.bounds, o.bounds) {
+                        (Some(a), Some(b)) => Some(a.with(b.min).with(b.max)),
+                        (a, b) => a.or(b),
+                    };
+                }
+                (all.triangles > 0).then_some(all)
+            }
+        }
+    }
+}
+
+/// Read the model file at `path` (glTF or OBJ, as a venue is, every file
+/// through `locate`) for screens made of it: its objects' triangles. Never
+/// panics on a bad file.
+pub fn read_model_file(path: &Path, locate: &dyn Fn(&Path) -> Found) -> Result<ModelFile, Unread> {
+    let mut b = Builder::new(1.0);
+    b.by_object = true;
+    let name = file_name(path);
+    guarded(path, || {
+        read_into(path, &mut b, locate)?;
+        if b.triangles == 0 {
+            return Err(Unread::Failed(format!("{name} has no triangles to show.")));
+        }
+        b.warn_left_out();
+        let mut meshes = HashMap::new();
+        for (key, i) in &b.by_key {
+            meshes.insert(key.clone(), std::mem::take(&mut b.parts[*i].1));
+        }
+        Ok(ModelFile {
+            objects: b.objects,
+            meshes,
+            warnings: b.warnings,
+        })
     })
 }
 
@@ -250,11 +390,9 @@ fn format_of(path: &Path, head: &[u8]) -> Option<Format> {
     }
 }
 
-fn read_model(
-    path: &Path,
-    venue: &Venue,
-    locate: &dyn Fn(&Path) -> Found,
-) -> Result<LoadedVenue, Unread> {
+/// Read the model at `path` into `b`: a file it needs still on its way is
+/// `Unread::Arriving`.
+fn read_into(path: &Path, b: &mut Builder, locate: &dyn Fn(&Path) -> Found) -> Result<(), Unread> {
     let name = file_name(path);
     let failed = Unread::Failed;
     let local = match locate(path) {
@@ -265,21 +403,19 @@ fn read_model(
     let opened = |e: String| failed(format!("{name} can't be opened: {e}"));
     // A regular file only (a pipe or a device would be read for ever).
     let head = read_capped(&local, 32, false).map_err(opened)?;
-    let mut b = Builder::new(venue.brightness());
     let read = match format_of(path, &head) {
         Some(Format::Gltf) => {
             let bytes = read_capped(&local, u64::MAX, false).map_err(opened)?;
-            read_gltf(path, &bytes, &mut b, locate)
+            read_gltf(path, &bytes, b, locate)
         }
-        Some(Format::Obj) => read_obj(path, &local, &mut b, locate),
+        Some(Format::Obj) => read_obj(path, &local, b, locate),
         Some(Format::Fbx) => return Err(failed(FBX_WORDS.into())),
         None => return Err(failed(format!("{name}: {FORMAT_WORDS}"))),
     };
     if b.arriving {
         return Err(Unread::Arriving);
     }
-    read.map_err(failed)?;
-    b.finish(&name, venue).map_err(failed)
+    read.map_err(failed)
 }
 
 // ----- Building the parts ------------------------------------------------------
@@ -293,9 +429,18 @@ pub(super) struct Look {
 
 pub(super) struct Builder {
     brightness: f32,
-    /// Per material key, its look and its triangles so far.
+    /// Per material key, its look and its triangles so far (and whose they
+    /// are: `VenuePart::objects`).
     parts: Vec<(Look, Mesh)>,
+    ranges: Vec<Vec<(u32, u32)>>,
     by_key: HashMap<String, usize>,
+    /// The objects met (`ModelObject`), and where each is in it.
+    objects: Vec<ModelObject>,
+    object_at: HashMap<String, usize>,
+    /// Objects left out (still listed).
+    hide: BTreeSet<String>,
+    /// Parts by object, not by material (`read_model_file`).
+    by_object: bool,
     triangles: usize,
     left_out: usize,
     warnings: Vec<String>,
@@ -314,7 +459,12 @@ impl Builder {
         Builder {
             brightness,
             parts: Vec::new(),
+            ranges: Vec::new(),
             by_key: HashMap::new(),
+            objects: Vec::new(),
+            object_at: HashMap::new(),
+            hide: BTreeSet::new(),
+            by_object: false,
             triangles: 0,
             left_out: 0,
             warnings: Vec::new(),
@@ -334,10 +484,16 @@ impl Builder {
 
     /// Add triangles of one material: positions placed by `m`, normals
     /// carried with them (or worked out when there are none), the winding
-    /// turned round when `m` mirrors.
-    pub(super) fn add(
+    /// turned round when `m` mirrors. Its object is named as its material.
+    pub(super) fn add(&mut self, key: &str, look: impl FnOnce() -> Look, piece: Mesh, m: &Mat4) {
+        self.add_object(key, key, look, piece, m);
+    }
+
+    /// `add`, the triangles of object `object` (`ModelObject`).
+    pub(super) fn add_object(
         &mut self,
         key: &str,
+        object: &str,
         look: impl FnOnce() -> Look,
         mut piece: Mesh,
         m: &Mat4,
@@ -352,6 +508,36 @@ impl Builder {
         }
         let mut tris = piece.indices.len() / 3;
         if tris == 0 {
+            return;
+        }
+        let obj = match self.object_at.get(object) {
+            Some(i) => *i,
+            None => {
+                self.objects.push(ModelObject {
+                    name: object.to_string(),
+                    triangles: 0,
+                    bounds: None,
+                    uvs: true,
+                });
+                self.object_at
+                    .insert(object.to_string(), self.objects.len() - 1);
+                self.objects.len() - 1
+            }
+        };
+        // Listed whole, left out or not.
+        {
+            let o = &mut self.objects[obj];
+            o.triangles += tris;
+            o.uvs &= piece.uvs.len() == n;
+            for p in &piece.positions {
+                let q = geometry::point(m, *p);
+                o.bounds = Some(match o.bounds {
+                    None => Bounds { min: q, max: q },
+                    Some(b) => b.with(q),
+                });
+            }
+        }
+        if self.hide.contains(object) {
             return;
         }
         // Past the limit, as much of it as fits.
@@ -388,15 +574,22 @@ impl Builder {
         if piece.uvs.len() != n {
             piece.uvs = vec![[0.0, 0.0]; n];
         }
+        let key = if self.by_object { object } else { key };
         let at = match self.by_key.get(key) {
             Some(i) => *i,
             None => {
                 self.parts.push((look(), Mesh::default()));
+                self.ranges.push(Vec::new());
                 self.by_key.insert(key.to_string(), self.parts.len() - 1);
                 self.parts.len() - 1
             }
         };
         let mesh = &mut self.parts[at].1;
+        let first = (mesh.indices.len() / 3) as u32;
+        let ranges = &mut self.ranges[at];
+        if ranges.last().is_none_or(|(_, o)| *o != obj as u32) {
+            ranges.push((first, obj as u32));
+        }
         let base = mesh.positions.len() as u32;
         mesh.positions.extend(piece.positions);
         mesh.normals.extend(piece.normals);
@@ -404,10 +597,9 @@ impl Builder {
         mesh.indices.extend(piece.indices.iter().map(|i| i + base));
     }
 
-    pub(super) fn finish(mut self, name: &str, venue: &Venue) -> Result<LoadedVenue, String> {
-        if self.triangles == 0 {
-            return Err(format!("{name} has no triangles to show."));
-        }
+    /// Says so when triangles were left out past the limit, or there are
+    /// many.
+    fn warn_left_out(&mut self) {
         if self.left_out > 0 {
             self.warn(format!(
                 "The model has {} triangles; only the first {} are shown. Simplify it in \
@@ -423,17 +615,29 @@ impl Builder {
                 group_digits(self.warn_at)
             ));
         }
+    }
+
+    pub(super) fn finish(mut self, name: &str, venue: &Venue) -> Result<LoadedVenue, String> {
+        if self.triangles == 0 {
+            return Err(format!("{name} has no triangles to show."));
+        }
+        self.warn_left_out();
         let brightness = self.brightness;
         let mut pictures: HashMap<usize, (Arc<Vec<u8>>, u64)> = HashMap::new();
         let mut parts = Vec::new();
-        for (look, mesh) in self.parts {
+        let ranges = std::mem::take(&mut self.ranges);
+        for ((look, mesh), ranges) in std::mem::take(&mut self.parts).into_iter().zip(ranges) {
             if mesh.indices.is_empty() {
                 continue;
             }
             let paint = paint_of(&look, brightness, &mut pictures);
             // In pieces the graphics card takes, with only the corners the
             // triangles kept use.
+            let mut first = 0u32;
             for mesh in split_mesh(mesh, self.part_vertices) {
+                let count = (mesh.indices.len() / 3) as u32;
+                let objects = ranges_within(&ranges, first, first + count);
+                first += count;
                 for p in &mesh.positions {
                     self.bounds = Some(match self.bounds {
                         None => Bounds { min: *p, max: *p },
@@ -445,6 +649,7 @@ impl Builder {
                     mesh: Arc::new(mesh),
                     mesh_key,
                     paint: paint.clone(),
+                    objects,
                 });
             }
         }
@@ -454,15 +659,31 @@ impl Builder {
             triangles: self.triangles,
             warnings: self.warnings,
             loaded_for: venue.clone(),
+            objects: self.objects,
+            hidden: self.hide,
         })
     }
+}
+
+/// Of `ranges` (`VenuePart::objects`), those over triangles `from..to`,
+/// counted from `from`.
+fn ranges_within(ranges: &[(u32, u32)], from: u32, to: u32) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    for (i, (first, obj)) in ranges.iter().enumerate() {
+        let end = ranges.get(i + 1).map_or(u32::MAX, |r| r.0);
+        if end <= from || *first >= to {
+            continue;
+        }
+        out.push(((*first).max(from) - from, *obj));
+    }
+    out
 }
 
 /// `mesh` in pieces of at most `most` corners each, every piece holding only
 /// the corners its triangles use (a model cut at `MAX_TRIANGLES` keeps no
 /// corners of the triangles left out). The mesh itself when it fits and
 /// every corner is used.
-fn split_mesh(mesh: Mesh, most: usize) -> Vec<Mesh> {
+pub(super) fn split_mesh(mesh: Mesh, most: usize) -> Vec<Mesh> {
     let most = most.max(3);
     let n = mesh.positions.len();
     let mut used = vec![false; n];
@@ -724,8 +945,10 @@ fn read_gltf(
                 .collect()
         }
     };
+    // (Last first on the stack: the file's nodes are met in its order.)
     let mut stack: Vec<(gltf::Node, Mat4, usize)> = roots
         .into_iter()
+        .rev()
         .map(|n| (n, super::scene::IDENTITY, 0))
         .collect();
     let mut skipped_modes = false;
@@ -737,6 +960,7 @@ fn read_gltf(
         }
         let m = geometry::mul(&parent, &node.transform().matrix());
         if let Some(mesh) = node.mesh() {
+            let object = gltf_object_name(&node, &mesh);
             for prim in mesh.primitives() {
                 let reader = prim.reader(|buf| buffers.get(buf.index()).map(Vec::as_slice));
                 // The reader takes positions and normals as floats, and the
@@ -803,7 +1027,10 @@ fn read_gltf(
                     .map(|t| t.into_f32().collect())
                     .unwrap_or_default();
                 let key = format!("gltf:{:?}", material.index());
-                let image = texture.map(|t| t.texture().source());
+                // (A screen made of it shows a display: its pictures aren't read.)
+                let image = texture
+                    .map(|t| t.texture().source())
+                    .filter(|_| !b.by_object);
                 let picture = image.and_then(|img| {
                     pictures
                         .entry(img.index())
@@ -811,8 +1038,9 @@ fn read_gltf(
                         .clone()
                 });
                 let colour = pbr.base_color_factor();
-                b.add(
+                b.add_object(
                     &key,
+                    &object,
                     || Look {
                         colour,
                         texture: picture,
@@ -827,7 +1055,8 @@ fn read_gltf(
                 );
             }
         }
-        for child in node.children() {
+        let children: Vec<gltf::Node> = node.children().collect();
+        for child in children.into_iter().rev() {
             stack.push((child, m, depth + 1));
         }
     }
@@ -835,6 +1064,15 @@ fn read_gltf(
         b.warn("Points and lines in the model are left out: only its surfaces are drawn.".into());
     }
     Ok(())
+}
+
+/// A glTF object's name (`ModelObject`): its node's, else its mesh's, else
+/// "Node N" (N its node's number in the file, from 1).
+fn gltf_object_name(node: &gltf::Node, mesh: &gltf::Mesh) -> String {
+    let named = |n: Option<&str>| n.map(str::trim).filter(|n| !n.is_empty()).map(String::from);
+    named(node.name())
+        .or_else(|| named(mesh.name()))
+        .unwrap_or_else(|| format!("Node {}", node.index() + 1))
 }
 
 fn gltf_picture(
@@ -983,9 +1221,12 @@ fn read_obj(
     })
     .map_err(|e| format!("{name} can't be read as OBJ: {e}."))?;
     let (arriving, why) = side.into_inner();
-    b.arriving |= arriving;
+    // (A screen made of it needs no materials: none waited for, none said.)
+    let by_object = b.by_object;
+    b.arriving |= arriving && !by_object;
     let materials = match materials {
         Ok(m) => m,
+        Err(_) if by_object => Vec::new(),
         Err(e) => {
             let e = if why.is_empty() {
                 e.to_string()
@@ -1021,32 +1262,36 @@ fn read_obj(
             Some(mat) => {
                 let [r, g, bl] = mat.diffuse.unwrap_or([0.7, 0.7, 0.7]);
                 let alpha = mat.dissolve.unwrap_or(1.0);
-                let texture = mat.diffuse_texture.as_deref().and_then(|t| {
-                    let file = match texture_file(path, t, locate) {
-                        Found::Here(f) => f,
-                        Found::Arriving => {
-                            b.arriving = true;
-                            return None;
-                        }
-                        Found::Missing => {
-                            b.warn(format!(
-                                "The picture {t} isn't beside the model; its part is drawn in \
-                                 colour."
-                            ));
-                            return None;
-                        }
-                    };
-                    pictures
-                        .entry(file.clone())
-                        .or_insert_with(|| match read_capped(&file, MAX_PICTURE_FILE, true) {
-                            Ok(bytes) => decode_picture(&bytes, t, b),
-                            Err(e) => {
-                                b.warn(format!("The picture {t} can't be read ({e})."));
-                                None
+                let texture = mat
+                    .diffuse_texture
+                    .as_deref()
+                    .filter(|_| !by_object)
+                    .and_then(|t| {
+                        let file = match texture_file(path, t, locate) {
+                            Found::Here(f) => f,
+                            Found::Arriving => {
+                                b.arriving = true;
+                                return None;
                             }
-                        })
-                        .clone()
-                });
+                            Found::Missing => {
+                                b.warn(format!(
+                                    "The picture {t} isn't beside the model; its part is drawn in \
+                                 colour."
+                                ));
+                                return None;
+                            }
+                        };
+                        pictures
+                            .entry(file.clone())
+                            .or_insert_with(|| match read_capped(&file, MAX_PICTURE_FILE, true) {
+                                Ok(bytes) => decode_picture(&bytes, t, b),
+                                Err(e) => {
+                                    b.warn(format!("The picture {t} can't be read ({e})."));
+                                    None
+                                }
+                            })
+                            .clone()
+                    });
                 Look {
                     colour: [r, g, bl, alpha],
                     // A texture is shown as it is, as most programs show an
@@ -1063,8 +1308,9 @@ fn read_obj(
         } else {
             look
         };
-        b.add(
+        b.add_object(
             &key,
+            &model.name,
             || look,
             Mesh {
                 positions,

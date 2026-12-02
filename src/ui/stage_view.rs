@@ -83,6 +83,19 @@ pub struct StageShared {
     /// The projectors: the one picked, their outlines, the light under the
     /// pointer (`stage_projectors`).
     pub projectors: super::stage_projectors::ProjectorsUi,
+    /// The model screens' meshes as read (`stage_live_models`): what the
+    /// line-up's corners and outlines are made from.
+    pub models: Arc<crate::stage3d::LoadedModels>,
+    /// How each model screen's file stands, for its row.
+    pub model_status:
+        std::collections::BTreeMap<crate::stage3d::ModelKey, crate::stage3d::model::ModelStatus>,
+    /// The venue as read: its objects, for *From the venue model…*.
+    pub venue_model: Option<Arc<crate::stage3d::load::LoadedVenue>>,
+    /// The next click in a 3D view on the venue makes the object under it
+    /// a screen (*From the venue model ▸ Pick it in the view*).
+    pub choosing_object: bool,
+    /// Model files being read for a new screen (*From a model file…*).
+    pub imports: Vec<std::sync::mpsc::Receiver<super::stage_edit::Imported>>,
 }
 
 /// How the venue's model stands.
@@ -386,15 +399,27 @@ pub fn draw(ui: &mut Ui, show: &Show, st: &mut UiState, view: &mut StageViewStat
     {
         let ray = ray_at(at);
         let scene = st.stage.scene.clone();
-        // The screens and the projectors' bodies (not the venue).
-        let from = show.stage3d.projectors_from(&scene);
-        let hit = render3d::pick(&scene, &ray, &|i, p| !p.lit || i >= from);
-        let projector = hit.and_then(|h| show.stage3d.part_projector(&scene, h.part));
-        st.stage.projectors.picked = projector;
-        st.stage.picked = match projector {
-            Some(_) => None,
-            None => hit.and_then(|h| show.stage3d.part_surface(&scene, h.part)),
-        };
+        // Choosing a venue object to make a screen of: the object clicked.
+        if st.stage.choosing_object {
+            if let Some(name) = st.stage.venue_model.clone().and_then(|l| {
+                crate::stage3d::model::venue_object_at(&scene, &l, ray.origin, ray.dir)
+            }) {
+                st.stage
+                    .actions
+                    .push(Action::Stage(StageEdit::VenueObject(name)));
+            }
+            st.stage.choosing_object = false;
+        } else {
+            // The screens and the projectors' bodies (not the venue).
+            let from = show.stage3d.projectors_from(&scene);
+            let hit = render3d::pick(&scene, &ray, &|i, p| !p.lit || i >= from);
+            let projector = hit.and_then(|h| show.stage3d.part_projector(&scene, h.part));
+            st.stage.projectors.picked = projector;
+            st.stage.picked = match projector {
+                Some(_) => None,
+                None => hit.and_then(|h| show.stage3d.part_surface(&scene, h.part)),
+            };
+        }
     }
     // The light under the pointer, worked out off this thread.
     if !show.stage3d.projectors.is_empty()

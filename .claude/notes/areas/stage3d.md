@@ -491,6 +491,53 @@ is a piece of a longer entry that covered several areas.
   off; Cancel and Back exact; Show mode refuses and puts away; the draft survives a restart; pure:
   arrows, corners, outline, mirrored, first pixel), `lineup_overlay` tests. Not yet: `tend` called
   each pass by the app (only the page calls it), a point on a screen that isn't at home (round 3).
+- Screens made of a model (0.29, agent B; plan `.claude/notes/model-screens-plan.md` section 2;
+  tried only in simulation). `SurfaceShape::Model { path, object, units, up, bounds, triangles }`:
+  a reference, never the mesh; `path` kept relative on save and made absolute on load like the
+  venue's (`Stage3d::model_paths_mut`, `Show::load`/`save`); `bounds` (its own frame, metres) and
+  `triangles` written at import. `load.rs`: objects by name (`ModelObject`: glTF node name, else
+  mesh name, else "Node N"; OBJ last `o`/`g`, `unnamed_object` before any; the same name is one
+  object; glTF nodes met in file order), `Builder::add_object`, each `VenuePart::objects` ranges
+  (`object_of(triangle)`, kept through `split_mesh` by `ranges_within`), `LoadedVenue::objects` and
+  `hidden`, `load_venue_hiding` (objects left out, still listed), `read_model_file` -> `ModelFile`
+  (per object one mesh, `mesh_of`, `object`; None is the whole file). `stage3d/model.rs` (pure):
+  `file_to_screen` (up x units), `screen_bounds`, `rebound` (the row's units/up menus),
+  `sane_bounds`/`stored_box` (finite, ordered, not the unwritten zeros, within 10 km: never
+  clamped), `loaded_model` (pieces with `wrap: true`, cut at `MAX_SCREEN_TRIANGLES` = 200,000:
+  a scene rebuild copies and keys them on the main thread, about 10 ms at the cap; `LoadedModel::key`
+  from the pieces' content keys), `ModelChecks` (`UvLayout` None/Overlaps by `uv_overlaps`, a
+  128x128 grid of cell centres, UVs wrapped, more than 1% of covered cells twice), `ModelStatus`
+  (Loading/Arriving/Failed/Read, `words`), `corners_of`/`corners_kept` (deduplicated to a mm,
+  at most `MAX_CORNERS`, kept per model key on the thread), `venue_object_at` (a click's ray
+  against every venue triangle: for a click only). `Surface::boxes` and `projector::surface_box`
+  use the stored bounds for a model, so `kind_of`, `mapped_feeds` and resting places are the same
+  read or not (tested). `Stage3d::venue_objects_taken` (object screens of the venue's own file,
+  shown or not; none for a sample or a whole-file screen) and `model_keys`.
+  `stage_live_models.rs` (`StageLive::models`): per file one `FileEntry` for all its screens' keys,
+  read on a "model-load" thread through `locate` (`venue_file_list`, `stamp_of`), again when the
+  keys change (no file kept between reads), when its files change on disk (a "model-watch" thread
+  every `WATCH_EVERY`, two looks agreeing), or after a failure when `media_generation` moves;
+  `Unread::Arriving` looks again at `ARRIVING_LOOK`; `busy` and `wake_at` fold into `venue_busy`
+  and `wake_at`. `LoadedModels::key()` is in `begin`'s scene key. The venue's `reload_key` holds the
+  hidden set (`VenueWant`): an object made a screen or given back reads the venue again at once
+  (no `RELOAD_SETTLE`), the old venue drawn meanwhile. `StageShared` gains `models`,
+  `model_status`, `venue_model`, `choosing_object`, `imports`. UI (`stage_edit.rs`): *+ Add a
+  screen ▸ From the venue model…* (`venue_object_menu`: the objects not taken, *Pick it in the 3D
+  view* sets `choosing_object` and `stage_view`'s next click picks by `venue_object_at`) ->
+  `StageEdit::VenueObject` (`venue_object_screen`: the venue's placement, units and up);
+  *From a model file…* -> `DialogFor::ScreenModel` -> `StageEdit::ModelFile` (read on a
+  "model-import" thread, `import_model_file`; `take_imports` in `ui::draw` turns it into
+  `ModelScreen` or `ModelRefused`); `add_model_screen`; the row's *Its file* (units, up, triangles)
+  and *Its model* words; the tab warns past `WARN_ALL_TRIANGLES` together. `stage_lineup`:
+  `corners(shape, models)` and `outline(stage, models, ..)` (the boundary joined through a map, not
+  a search). `glb::write` writes UVs when a part has any. Tests: `load_tests.rs` (objects in a glb,
+  names by rule, OBJ), `model_tests.rs`, `model_bake_tests.rs` (lavapipe: a mapped projector's
+  bake on a model screen against `lensmap::reference_with`; the wrapped-UV case is ignored until
+  `bake.wgsl` wraps), `stage_live_model_tests.rs` (late, changed on disk, venue object out and back,
+  a map baked again once when the model lands), `stage_edit_tests.rs` (by mouse, both interfaces;
+  `UiState::dialogs_asked` writes a file dialog down instead of showing it). Not done: the Media
+  manager (`relink`), the missing-files check and *Copy the media into…* know only the venue's
+  files, not a model screen's.
 
 - Laid out from a seat (0.29, agent A; `.claude/notes/model-screens-plan.md` section 1; tried
   only in simulation). **The contract** (commit 60c0beb, shared with agent B's model screens):

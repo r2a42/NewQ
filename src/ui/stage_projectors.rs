@@ -1046,7 +1046,7 @@ fn row(ui: &mut Ui, show: &mut Show, st: &mut UiState, id: ProjectorId) -> bool 
         });
     // What it gives.
     readouts(ui, show, st, &p, pixels, aspect);
-    let canvases_for = mapped_rows(ui, show, &mut p);
+    let canvases_for = mapped_rows(ui, show, &st.stage.models, &mut p);
     ui.horizontal_wrapped(|ui| {
         ui.menu_button("Fit to a screen ⏷", |ui| {
             if screens.is_empty() {
@@ -1196,7 +1196,12 @@ fn and_list(names: &[&str]) -> String {
 /// A projector's *Mapped* tick and its lines. The screens that are to get a
 /// canvas of their own before it is mapped (the caller makes them: the show
 /// is read here while `p` is a copy being edited).
-fn mapped_rows(ui: &mut Ui, show: &Show, p: &mut Projector) -> Vec<SurfaceId> {
+fn mapped_rows(
+    ui: &mut Ui,
+    show: &Show,
+    models: &crate::stage3d::LoadedModels,
+    p: &mut Projector,
+) -> Vec<SurfaceId> {
     let mut canvases_for = Vec::new();
     let refused = show.mapped_refused(p.id);
     ui.horizontal_wrapped(|ui| {
@@ -1266,9 +1271,8 @@ fn mapped_rows(ui: &mut Ui, show: &Show, p: &mut Projector) -> Vec<SurfaceId> {
             ),
         );
     }
-    // (Model screens' pieces once read: the integrator passes the models.)
-    let past =
-        crate::mapped::live::pieces_past_the_limit(show, crate::stage3d::LoadedModels::none());
+    // (Model screens' pieces as read.)
+    let past = crate::mapped::live::pieces_past_the_limit(show, models);
     if let Some(words) = crate::mapped::live::pieces_past_words(past) {
         warning(ui, &words);
     }

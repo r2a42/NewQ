@@ -260,11 +260,14 @@ fn a_hidden_venue_isnt_drawn_and_a_viewpoint_gives_a_sensible_camera() {
             mesh: Arc::new(geometry::quad(1.0, 1.0)),
             mesh_key: 7,
             paint: Paint::Colour([1.0; 4]),
+            objects: Vec::new(),
         }],
         bounds: None,
         triangles: 2,
         warnings: Vec::new(),
         loaded_for: Venue::new("x.glb".into()),
+        objects: Vec::new(),
+        hidden: Default::default(),
     };
     let show = Show::default();
     assert_eq!(

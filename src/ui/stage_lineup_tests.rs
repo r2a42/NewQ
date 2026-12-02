@@ -270,7 +270,7 @@ fn truly(show: &Show, id: ProjectorId, truth: &Placement, room: [f32; 3]) -> [f3
 fn room_corners(show: &Show, s: SurfaceId) -> Vec<[f32; 3]> {
     let screen = show.stage3d.surface(s).unwrap();
     let m = screen.placement.matrix();
-    corners(&screen.shape)
+    corners(&screen.shape, crate::stage3d::LoadedModels::none())
         .into_iter()
         .map(|c| geometry::point(&m, c))
         .collect()
@@ -382,7 +382,7 @@ fn four_points_on_a_flat_screen_line_a_projector_up_by_mouse_and_arrow_keys() {
         assert_eq!(d.points.len(), 4, "{:?}", w.words());
         // Each snapped to its corner exactly, kept in the screen's own frame.
         let screen = show.stage3d.surface(s).unwrap().clone();
-        let own = super::corners(&screen.shape);
+        let own = super::corners(&screen.shape, crate::stage3d::LoadedModels::none());
         for (pt, c) in d.points.iter().zip(&own) {
             assert_eq!(pt.surface, Some(s));
             assert_eq!(pt.at, *c, "snapped to the corner");
@@ -774,20 +774,40 @@ fn the_arrow_keys_step_one_ten_and_a_tenth_and_leave_other_keys() {
 
 #[test]
 fn corners_are_each_screens_own_once() {
-    assert_eq!(corners(&SurfaceShape::default()).len(), 4);
+    assert_eq!(
+        corners(
+            &SurfaceShape::default(),
+            crate::stage3d::LoadedModels::none()
+        )
+        .len(),
+        4
+    );
     // A curved wall's edge, top and bottom.
     let curved = Preset::Curved.shape();
-    let n = corners(&curved).len();
+    let n = corners(&curved, crate::stage3d::LoadedModels::none()).len();
     assert!(n > 8 && n.is_multiple_of(2), "{n}");
     // Facets that touch share their corners: a 6 x 3 wall has 7 x 4.
-    assert_eq!(corners(&Preset::AngledWall.shape()).len(), 28);
+    assert_eq!(
+        corners(
+            &Preset::AngledWall.shape(),
+            crate::stage3d::LoadedModels::none()
+        )
+        .len(),
+        28
+    );
 }
 
 #[test]
 fn the_outline_is_each_screens_edge_where_the_lens_throws_it() {
     let (show, id, s, _) = rig(Preset::Flat);
     let p = show.projector(id).unwrap();
-    let o = outline(&show.stage3d, &p.placement, &p.lens, HD);
+    let o = outline(
+        &show.stage3d,
+        crate::stage3d::LoadedModels::none(),
+        &p.placement,
+        &p.lens,
+        HD,
+    );
     assert_eq!(o.len(), 1, "one run round the screen");
     assert_eq!(o[0].len(), 5, "four corners and back");
     let want: Vec<[f32; 2]> = room_corners(&show, s)
@@ -804,7 +824,16 @@ fn the_outline_is_each_screens_edge_where_the_lens_throws_it() {
     // Behind the lens: nothing.
     let mut away = p.placement;
     away.yaw += 180.0;
-    assert!(outline(&show.stage3d, &away, &p.lens, HD).is_empty());
+    assert!(
+        outline(
+            &show.stage3d,
+            crate::stage3d::LoadedModels::none(),
+            &away,
+            &p.lens,
+            HD
+        )
+        .is_empty()
+    );
 }
 
 #[test]
@@ -814,7 +843,7 @@ fn a_picture_flipped_on_one_flat_screen_is_refused_as_mirrored() {
     let screen = show.stage3d.surface(s).unwrap().clone();
     let m = screen.placement.matrix();
     let points = |flip: bool| -> Vec<LinePoint> {
-        corners(&screen.shape)
+        corners(&screen.shape, crate::stage3d::LoadedModels::none())
             .into_iter()
             .map(|c| {
                 let [x, y] = truly(&show, id, &truth, geometry::point(&m, c));
@@ -901,7 +930,10 @@ fn write_a_line_up_show() {
     let screen = show.stage3d.surface(s).unwrap().clone();
     let m = screen.placement.matrix();
     let p = show.projector(id).unwrap().clone();
-    for (i, c) in corners(&screen.shape).into_iter().enumerate() {
+    for (i, c) in corners(&screen.shape, crate::stage3d::LoadedModels::none())
+        .into_iter()
+        .enumerate()
+    {
         let room = geometry::point(&m, c);
         // The first three where they truly are; the last still where the
         // projector as entered throws it.
@@ -924,4 +956,49 @@ fn write_a_line_up_show() {
     };
     panes.show = Some((Some(path), show.name.clone()));
     panes.write(&draft);
+}
+
+#[test]
+fn a_model_screens_outline_and_corners_are_its_mesh_once_read() {
+    use crate::stage3d::{LengthUnit, LoadedModel, LoadedModels, ModelKey, UpAxis};
+    let (mut show, id, s, _) = rig(Preset::Flat);
+    let shape = SurfaceShape::Model {
+        path: "/m/panel.obj".into(),
+        object: None,
+        units: LengthUnit::Metres,
+        up: UpAxis::Y,
+        bounds: [[-2.0, -1.125, 0.0], [2.0, 1.125, 0.0]],
+        triangles: 2,
+    };
+    show.stage3d.surface_mut(s).unwrap().shape = shape.clone();
+    let p = show.projector(id).unwrap().clone();
+    // Not read: nothing to snap to, no outline.
+    assert!(corners(&shape, LoadedModels::none()).is_empty());
+    assert!(
+        outline(
+            &show.stage3d,
+            LoadedModels::none(),
+            &p.placement,
+            &p.lens,
+            HD
+        )
+        .is_empty()
+    );
+    let mut models = LoadedModels::default();
+    models.read.insert(
+        ModelKey::of(&shape).unwrap(),
+        std::sync::Arc::new(LoadedModel {
+            pieces: vec![geometry::Piece {
+                mesh: geometry::quad(4.0, 2.25),
+                transform: crate::stage3d::scene::IDENTITY,
+                region: crate::stage3d::WHOLE,
+                wrap: true,
+            }],
+            key: 5,
+        }),
+    );
+    assert_eq!(corners(&shape, &models).len(), 4, "its mesh's corners");
+    let o = outline(&show.stage3d, &models, &p.placement, &p.lens, HD);
+    assert_eq!(o.len(), 1, "one run round it");
+    assert_eq!(o[0].len(), 5);
 }

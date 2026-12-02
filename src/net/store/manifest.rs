@@ -347,7 +347,8 @@ pub fn media_in_folder(folder: &Path) -> Vec<PathBuf> {
 }
 
 /// Every media file a show names, each once, in the show's order, and
-/// then the 3D stage's venue model (a sample venue has no file). The files
+/// then the 3D stage's venue model (a sample venue has no file) and its
+/// model screens' files (`SurfaceShape::Model`). The files
 /// the model reads beside it are added on the hashing thread (`build`,
 /// `stage3d::load::venue_files`): finding them reads the model.
 pub fn media_paths(show: &Show) -> Vec<PathBuf> {
@@ -358,11 +359,14 @@ pub fn media_paths(show: &Show) -> Vec<PathBuf> {
         .as_ref()
         .filter(|v| v.sample.is_none())
         .map(|v| v.path.clone());
+    // Model screens' files travel as the venue's does (their side files too).
+    let models = show.stage3d.model_keys().into_iter().map(|k| k.path);
     show.cues
         .iter()
         .filter_map(|c| c.kind.file_media())
         .map(|m| m.file.clone())
         .chain(venue)
+        .chain(models)
         .filter(|f| !f.as_os_str().is_empty())
         .filter(|f| seen.insert(f.clone()))
         .collect()

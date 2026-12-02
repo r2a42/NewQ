@@ -1278,6 +1278,10 @@ pub(crate) fn sane_aspect(a: f32) -> f32 {
 /// The box round a shape in its own frame (min, max), None for an unknown
 /// one.
 pub fn surface_box(shape: &SurfaceShape) -> Option<([f32; 3], [f32; 3])> {
+    // A model's: its stored bounds (the same on every computer, read or not).
+    if let SurfaceShape::Model { .. } = shape {
+        return super::model::stored_box(shape);
+    }
     let mut lo = [f32::INFINITY; 3];
     let mut hi = [f32::NEG_INFINITY; 3];
     for piece in geometry::surface_mesh(shape, super::LoadedModels::none()) {

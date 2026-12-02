@@ -1120,6 +1120,157 @@ fn a_movable_screen_says_where_it_is_now_and_is_put_at_its_places_by_mouse() {
     }
 }
 
+// ----- Screens made of a model ------------------------------------------------
+
+fn model_dir(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!(
+        "newq-stage-edit-{name}-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// A venue with two objects, a wall with a picture layout and a floor.
+const ROOM: &str = "v -2 0 -3\nv 2 0 -3\nv 2 3 -3\nv -2 3 -3\nv -5 0 -5\nv 5 0 -5\nv 5 0 5\n\
+                    vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n\
+                    o Wall\nf 1/1 2/2 3/3\nf 1/1 3/3 4/4\no Floor\nf 5 6 7\n";
+
+#[test]
+fn a_screen_is_made_of_a_venue_object_from_its_list_by_mouse() {
+    for modern in [false, true] {
+        let dir = model_dir(&format!("venue-{modern}"));
+        let path = dir.join("room.obj");
+        std::fs::write(&path, ROOM).unwrap();
+        let mut show = Show::default();
+        let mut venue = Venue::new(path.clone());
+        venue.placement.position = [0.0, 0.0, -2.0];
+        let loaded = crate::stage3d::load::load_venue(&path, &venue).unwrap();
+        show.stage3d.venue = Some(venue);
+        let (mut w, mut st) = Win::new(modern, SettingsPage::Stage3d, &mut show);
+        st.stage.venue_model = Some(std::sync::Arc::new(loaded));
+        w.tab(&mut show, &mut st, "Screens");
+        w.press(&mut show, &mut st, "3D stage ▸ + Add a screen");
+        w.press(
+            &mut show,
+            &mut st,
+            "3D stage ▸ + Add a screen ▸ From the venue model…",
+        );
+        w.press(
+            &mut show,
+            &mut st,
+            "3D stage ▸ + Add a screen ▸ From the venue model… ▸ Wall",
+        );
+        let s = show
+            .stage3d
+            .surfaces
+            .last()
+            .unwrap_or_else(|| panic!("modern {modern}: a screen"));
+        assert_eq!(s.name, "Wall", "modern {modern}");
+        assert_eq!(s.placement.position, [0.0, 0.0, -2.0], "where the venue is");
+        let SurfaceShape::Model {
+            path: p,
+            object,
+            bounds,
+            triangles,
+            ..
+        } = &s.shape
+        else {
+            panic!("modern {modern}: a model screen, {:?}", s.shape);
+        };
+        assert_eq!(p, &path);
+        assert_eq!(object.as_deref(), Some("Wall"));
+        assert_eq!(*triangles, 2);
+        assert_eq!(
+            *bounds,
+            [[-2.0, 0.0, -3.0], [2.0, 3.0, -3.0]],
+            "modern {modern}"
+        );
+        assert_eq!(st.stage.picked, Some(s.id), "picked, to be seen");
+        // Taken: no longer offered, and the venue is read without it.
+        assert!(show.stage3d.venue_objects_taken().contains("Wall"));
+        w.press(&mut show, &mut st, "3D stage ▸ + Add a screen");
+        w.press(
+            &mut show,
+            &mut st,
+            "3D stage ▸ + Add a screen ▸ From the venue model…",
+        );
+        assert!(
+            w.find("3D stage ▸ + Add a screen ▸ From the venue model… ▸ Wall")
+                .is_none(),
+            "modern {modern}: the wall isn't offered twice"
+        );
+        assert!(
+            w.find("3D stage ▸ + Add a screen ▸ From the venue model… ▸ Floor")
+                .is_some()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_screen_is_made_of_a_model_file_by_mouse() {
+    for modern in [false, true] {
+        let dir = model_dir(&format!("file-{modern}"));
+        let path = dir.join("panel.obj");
+        std::fs::write(&path, ROOM).unwrap();
+        let mut show = Show::default();
+        let (mut w, mut st) = Win::new(modern, SettingsPage::Stage3d, &mut show);
+        st.dialogs_asked = Some(Vec::new());
+        w.tab(&mut show, &mut st, "Screens");
+        w.press(&mut show, &mut st, "3D stage ▸ + Add a screen");
+        w.press(
+            &mut show,
+            &mut st,
+            "3D stage ▸ + Add a screen ▸ From a model file…",
+        );
+        assert_eq!(
+            st.dialogs_asked.as_deref(),
+            Some(&[crate::ui::DialogFor::ScreenModel][..]),
+            "modern {modern}: the file dialog is asked for"
+        );
+        // The dialog's answer, as it comes back: read on a thread, then
+        // added.
+        let answer = crate::ui::DialogFor::ScreenModel.answer(path.clone(), false);
+        crate::ui::apply(answer, &mut show, &mut w.e, &mut st);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while show.stage3d.surfaces.is_empty() && std::time::Instant::now() < end {
+            w.frame(&mut show, &mut st, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let s = show
+            .stage3d
+            .surfaces
+            .last()
+            .unwrap_or_else(|| panic!("modern {modern}: a screen"));
+        assert_eq!(s.name, "panel");
+        assert_eq!(s.placement, Placement::default());
+        let SurfaceShape::Model {
+            object,
+            bounds,
+            triangles,
+            ..
+        } = &s.shape
+        else {
+            panic!("a model screen");
+        };
+        assert_eq!(*object, None, "all of the file");
+        assert_eq!(*triangles, 3);
+        assert_eq!(*bounds, [[-5.0, 0.0, -5.0], [5.0, 3.0, 5.0]]);
+        w.settle(&mut show, &mut st);
+        // Its row says how its model stands (nothing has read it here).
+        w.see(&mut show, &mut st, "3D stage ▸ panel ▸ model ▸ 0");
+        assert!(
+            w.texts.iter().any(|t| t.contains("Loading its model")),
+            "modern {modern}: {:?}",
+            w.texts
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// A canvas's *Laid out* row on the Displays page, by mouse, in both
 /// interfaces at 1280×760: *Seen from a seat* with its words, *From
 /// viewpoint ▸* copying a viewpoint's eye, aim and field of view, the
