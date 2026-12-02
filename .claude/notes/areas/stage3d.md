@@ -506,7 +506,7 @@ is a piece of a longer entry that covered several areas.
   clamped), `loaded_model` (pieces with `wrap: true`, cut at `MAX_SCREEN_TRIANGLES` = 200,000:
   a scene rebuild copies and keys them on the main thread, about 10 ms at the cap; `LoadedModel::key`
   from the pieces' content keys), `ModelChecks` (`UvLayout` None/Overlaps by `uv_overlaps`, a
-  128x128 grid of cell centres, UVs wrapped, more than 1% of covered cells twice), `ModelStatus`
+  128x128 grid of cell centres, UVs wrapped, more than 1% of covered cells twice; `uv_check` stops once more than 1% of the whole grid is twice, and tries at most `UV_CHECK_CELLS` cells, `NotChecked` in words past it), `ModelStatus`
   (Loading/Arriving/Failed/Read, `words`), `corners_of`/`corners_kept` (deduplicated to a mm,
   at most `MAX_CORNERS`, kept per model key on the thread), `venue_object_at` (a click's ray
   against every venue triangle: for a click only). `Surface::boxes` and `projector::surface_box`
