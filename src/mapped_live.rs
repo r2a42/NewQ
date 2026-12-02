@@ -58,7 +58,10 @@ pub fn pieces_past_the_limit(show: &Show, models: &crate::stage3d::LoadedModels)
 pub fn pieces_past_words(past: usize) -> Option<String> {
     (past > 0).then(|| {
         format!(
-            "The moving screens have {} pieces between them; a mapped projector draws at most              {MAX_PIECES} of them live, the nearest. The {past} farthest are left out (black              through it): use screens of fewer faces, or fewer moving screens.",
+            "The moving screens have {} pieces between them; a mapped projector draws at most \
+             {MAX_PIECES} of them live, the nearest. The {past} farthest are left out: where \
+             they are, it shows what stands behind them instead. Use screens of fewer faces, or \
+             fewer moving screens.",
             past + MAX_PIECES
         )
     })
@@ -416,10 +419,15 @@ pub(super) struct FrameLive {
 
 impl LiveKit {
     pub(super) fn new(gpu: &Gpu) -> LiveKit {
+        Self::with_source(gpu, &live_shader_source())
+    }
+
+    /// A live pass drawn by `source` (the tests' 0.28 shader).
+    pub(super) fn with_source(gpu: &Gpu, source: &str) -> LiveKit {
         let device = &gpu.device;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("live pass"),
-            source: wgpu::ShaderSource::Wgsl(live_shader_source().into()),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
         });
         let texture = |binding: u32, filterable: bool| wgpu::BindGroupLayoutEntry {
             binding,

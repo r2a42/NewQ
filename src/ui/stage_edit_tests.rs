@@ -1129,8 +1129,7 @@ fn a_movable_screen_says_where_it_is_now_and_is_put_at_its_places_by_mouse() {
 fn a_canvas_is_laid_out_from_a_seat_by_mouse_and_says_it_is_right_from_one_seat() {
     use crate::stage3d::layout::CanvasLayout;
     use crate::ui::canvas_layout::{
-        ACROSS, ACROSS_WORDS, EACH_ITS_PART, EACH_WORDS, FROM_SEAT, FROM_VIEWPOINT, LAID_OUT,
-        ONE_SEAT_WORDS,
+        ACROSS, ACROSS_WORDS, EACH_ITS_PART, FROM_SEAT, FROM_VIEWPOINT, LAID_OUT, ONE_SEAT_WORDS,
     };
     for modern in [false, true] {
         let mut show = Show::default();
@@ -1152,7 +1151,10 @@ fn a_canvas_is_laid_out_from_a_seat_by_mouse_and_says_it_is_right_from_one_seat(
         w.see(&mut show, &mut st, &menu);
         assert!(w.has(EACH_ITS_PART), "modern {modern}: {:?}", w.texts);
         w.see(&mut show, &mut st, &format!("{menu} ▸ words"));
-        assert!(w.has(EACH_WORDS), "modern {modern}");
+        assert!(
+            w.has(&crate::ui::canvas_layout::each_words()),
+            "modern {modern}"
+        );
         // Seen from a seat.
         w.press(&mut show, &mut st, &menu);
         w.press(&mut show, &mut st, &format!("{menu} ▸ {FROM_SEAT}"));

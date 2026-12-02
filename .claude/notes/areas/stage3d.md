@@ -542,4 +542,10 @@ is a piece of a longer entry that covered several areas.
   against the reference, within 3 steps, from the seat and elsewhere; the piece limit's words),
   `stage_live_map_tests::changing_a_canvas_layout_bakes_once_and_a_go_bakes_nothing`,
   `ui/stage_edit_tests::a_canvas_is_laid_out_from_a_seat_by_mouse_…` (both interfaces,
-  1280×760). Lavapipe only; never a real projector, seat or room.
+  1280×760); `bake_tests::a_models_uvs_past_the_picture_bake_wrapped` (a made-up fed part,
+  `wrap`, against the reference away from the seams); `mapped_live_tests::moving_screens_each_
+  their_part_draw_exactly_as_before` (0.28's live shader, `LiveKit::with_source`). The wrapped
+  mode is not drawn in a test in the 3D view or the live pass, nor the lit view with a thrown
+  screen. The bake's resolve averages the four samples' places, so across a wrapped UV seam (or
+  between a model's UV islands) a pixel lands mid-picture. Lavapipe only; never a real
+  projector, seat or room.
