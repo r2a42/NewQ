@@ -83,6 +83,7 @@ pub fn play(ff: &Ffmpeg, original: &Show, media: &Media, limit: Option<Duration>
     let mut runner = Runner::new(plan.parts, plan.osc, false);
     runner.set_stage_drawn(trial.drawn, &show);
     runner.set_light(trial.light, &show);
+    runner.set_models(trial.models, &show);
     let began = Instant::now();
     let mut last = began;
     let mut was_active = false;

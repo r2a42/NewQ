@@ -638,23 +638,30 @@ impl FullRun {
         let Some((rx, since)) = &self.light else {
             return;
         };
-        let verdict = match rx.try_recv() {
-            Ok(trial) => trial.light,
+        let (verdict, models) = match rx.try_recv() {
+            Ok(trial) => (trial.light, trial.models),
             Err(std::sync::mpsc::TryRecvError::Empty)
                 if now.duration_since(*since) < feature::STAGE_TRIAL_LIMIT =>
             {
                 return;
             }
-            Err(std::sync::mpsc::TryRecvError::Empty) => feature::Verdict::NotChecked(format!(
-                "the graphics card had not drawn the projectors' light after {} s",
-                feature::STAGE_TRIAL_LIMIT.as_secs()
-            )),
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => feature::Verdict::NotChecked(
-                "the projectors' light could not be drawn: its thread could not be started".into(),
-            ),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                let v = feature::Verdict::NotChecked(format!(
+                    "the graphics card had not drawn the 3D stage after {} s",
+                    feature::STAGE_TRIAL_LIMIT.as_secs()
+                ));
+                (v.clone(), v)
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                let v = feature::Verdict::NotChecked(
+                    "the 3D stage could not be drawn: its thread could not be started".into(),
+                );
+                (v.clone(), v)
+            }
         };
         self.light = None;
         self.runner.set_light(verdict, show);
+        self.runner.set_models(models, show);
     }
 
     /// Follow the recording to its end and the server while it runs.

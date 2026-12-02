@@ -507,7 +507,8 @@ pub fn screens_fed(show: &Show) -> Verdict {
         .stage3d
         .scene(show, None, crate::stage3d::LoadedModels::none());
     let painted = crate::stage3d::outputs_in(&scene);
-    let fed: Vec<(&str, OutputId)> = show
+    // (Name, display, made of a model.)
+    let fed: Vec<(&str, OutputId, bool)> = show
         .stage3d
         .surfaces
         .iter()
@@ -516,7 +517,10 @@ pub fn screens_fed(show: &Show) -> Verdict {
             s.feed
                 .output()
                 .filter(|o| show.output(*o).is_some())
-                .map(|o| (s.name.as_str(), o))
+                .map(|o| {
+                    let model = matches!(s.shape, SurfaceShape::Model { .. });
+                    (s.name.as_str(), o, model)
+                })
         })
         .collect();
     if fed.is_empty() {
@@ -524,17 +528,10 @@ pub fn screens_fed(show: &Show) -> Verdict {
     }
     // A screen made of a model has no triangles until its file is read (on
     // the stage trial's thread, `start_stage_trial`): judged there.
-    let models: Vec<&str> = show
-        .stage3d
-        .surfaces
-        .iter()
-        .filter(|s| matches!(s.shape, SurfaceShape::Model { .. }))
-        .map(|s| s.name.as_str())
-        .collect();
     let unpainted: Vec<&str> = fed
         .iter()
-        .filter(|(n, o)| !show.shows_stage(*o) && !painted.contains(o) && !models.contains(n))
-        .map(|(n, _)| *n)
+        .filter(|(_, o, model)| !show.shows_stage(*o) && !painted.contains(o) && !model)
+        .map(|(n, ..)| *n)
         .collect();
     if !unpainted.is_empty() {
         return Verdict::Failed(format!(
@@ -652,6 +649,9 @@ pub struct StageTrial {
     pub drawn: Verdict,
     /// A view with the projectors' light on.
     pub light: Verdict,
+    /// The screens made of a model file, read and drawn with their
+    /// pictures (`models_drawn`).
+    pub models: Verdict,
     /// The graphics card it drew on (empty with none).
     pub adapter: String,
 }
@@ -672,7 +672,8 @@ impl StageTrial {
     pub fn both(v: Verdict) -> StageTrial {
         StageTrial {
             drawn: v.clone(),
-            light: v,
+            light: v.clone(),
+            models: v,
             adapter: String::new(),
         }
     }
@@ -754,7 +755,7 @@ fn models_drawn(
             format!(" ({})", unread.join("; "))
         };
         return Err(format!(
-            "{} of its screens made of a model file {} not drawn: {}{why}",
+            "{} of the 3D stage's screens made of a model file {} not drawn: {}{why}",
             undrawn.len(),
             if undrawn.len() == 1 { "was" } else { "were" },
             undrawn.join(", ")
@@ -899,18 +900,19 @@ pub fn stage_trial(
         },
         &mut || {},
     );
-    let drawn = match (
-        trial_drawn(
-            stats.first().map(|s| &s.1),
-            shown.is_filled(),
-            outputs.len(),
-            &adapter,
-        ),
-        made_of_models,
-    ) {
-        (Verdict::Ok(words), Err(why)) => Verdict::Failed(format!("{words}, but {why}")),
-        (Verdict::Ok(words), Ok(Some(more))) => Verdict::Ok(format!("{words}; {more}")),
-        (v, _) => v,
+    let drawn = trial_drawn(
+        stats.first().map(|s| &s.1),
+        shown.is_filled(),
+        outputs.len(),
+        &adapter,
+    );
+    let models = match (&drawn, made_of_models) {
+        (_, Ok(None)) => {
+            Verdict::NotChecked("the 3D stage has no screen made of a model file".into())
+        }
+        (Verdict::Ok(_), Ok(Some(words))) => Verdict::Ok(format!("{words}, on {adapter}")),
+        (_, Err(why)) => Verdict::Failed(why),
+        (other, Ok(Some(_))) => other.clone(),
     };
     // The light: each projector that is a display throws its picture.
     let throwing: Vec<&crate::stage3d::projector::Projector> = show
@@ -980,6 +982,7 @@ pub fn stage_trial(
     StageTrial {
         drawn,
         light,
+        models,
         adapter,
     }
 }
@@ -1133,6 +1136,9 @@ pub enum Check {
     /// The projectors' light was built, or refused cleanly
     /// (`Runner::set_light`).
     LightBuilt,
+    /// The screens made of a model file were read and drawn with their
+    /// displays' pictures (`StageTrial::models`, `Runner::set_models`).
+    ModelScreensDrawn,
 }
 
 /// One part of the check: what it tries, what it does and what must be so.
@@ -2428,7 +2434,7 @@ pub fn build(original: &Show, media_files: &Media, hosting: Result<(), String>) 
             1.0,
         );
         p.acts = vec![(0.0, Act::LightTrial)];
-        p.checks = vec![Check::LightBuilt];
+        p.checks = vec![Check::LightBuilt, Check::ModelScreensDrawn];
         parts.push(p);
     }
 
@@ -2973,6 +2979,8 @@ pub struct Context {
     pub stage_drawn: Option<Verdict>,
     /// What the projectors' light came to.
     pub light: Option<Verdict>,
+    /// What the stage trial said of the screens made of a model file.
+    pub models: Option<Verdict>,
 }
 
 impl Context {
@@ -2983,6 +2991,7 @@ impl Context {
             Check::Served => self.served.is_none(),
             Check::StageDrawn => self.stage_drawn.is_none(),
             Check::LightBuilt => self.light.is_none(),
+            Check::ModelScreensDrawn => self.models.is_none(),
             _ => false,
         }
     }
@@ -3367,6 +3376,10 @@ pub fn judge(check: &Check, obs: &[Obs], ctx: &Context, show: &Show) -> Verdict 
             .light
             .clone()
             .unwrap_or_else(|| NotChecked(NOT_LOOKED_AT.into())),
+        Check::ModelScreensDrawn => ctx
+            .models
+            .clone()
+            .unwrap_or_else(|| NotChecked(NOT_LOOKED_AT.into())),
         Check::VenueLoads { made } | Check::ModelScreenLoads { made } => match made {
             Result::Ok(what) => Ok(what.clone()),
             Err(why) => Failed(why.clone()),
@@ -3623,6 +3636,12 @@ impl Runner {
     /// What the projectors' light came to.
     pub fn set_light(&mut self, result: Verdict, show: &Show) {
         self.ctx.light = Some(result);
+        self.rejudge(show);
+    }
+
+    /// What the stage trial said of the screens made of a model file.
+    pub fn set_models(&mut self, result: Verdict, show: &Show) {
+        self.ctx.models = Some(result);
         self.rejudge(show);
     }
 
@@ -4845,18 +4864,26 @@ mod tests {
             return;
         }
         assert!(
-            matches!(&trial.drawn, Verdict::Ok(w) if w.contains("1 screen made of a model file was drawn")),
+            matches!(&trial.models, Verdict::Ok(w) if w.contains("1 screen made of a model file was drawn")),
             "{trial:?}"
         );
+        assert!(matches!(&trial.drawn, Verdict::Ok(_)), "{trial:?}");
         // Its file gone: not drawn, and why.
         std::fs::remove_file(&path).unwrap();
-        let trial = start_stage_trial(plan.show)
+        let trial = start_stage_trial(plan.show.clone())
             .recv_timeout(STAGE_TRIAL_LIMIT)
             .expect("it said");
         assert!(
-            matches!(&trial.drawn, Verdict::Failed(w) if w.contains("not drawn") && w.contains(SCREEN_MODEL_FILE)),
+            matches!(&trial.models, Verdict::Failed(w) if w.contains("not drawn") && w.contains(SCREEN_MODEL_FILE)),
             "{trial:?}"
         );
+        // Judged in the part that asks for the trial, as the light is.
+        let part = plan
+            .parts
+            .iter()
+            .find(|p| p.acts.iter().any(|a| a.1 == Act::LightTrial))
+            .unwrap();
+        assert!(part.checks.contains(&Check::ModelScreensDrawn));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4884,29 +4911,45 @@ mod tests {
     /// judged again when the answer comes.
     #[test]
     fn the_light_is_judged_when_its_thread_says_not_before() {
-        let mut p = Part::new("3D stage", "builds the light", 1.0);
-        p.acts = vec![(0.0, Act::LightTrial)];
-        p.checks = vec![Check::LightBuilt];
         let show = Show::default();
-        let mut engine = Engine::for_tests();
-        let mut runner = Runner::new(vec![p], None, true);
-        let began = Instant::now();
-        let mut asked = Vec::new();
-        while !runner.tick(&show, &mut engine, Instant::now(), Vec::new()) {
-            asked.append(&mut runner.asks);
-            assert!(began.elapsed() < Duration::from_secs(10), "never ended");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(asked, vec![Ask::LightTrial]);
+        // The part played through, its checks waiting for the trial.
+        let played = || {
+            let mut p = Part::new("3D stage", "builds the light", 1.0);
+            p.acts = vec![(0.0, Act::LightTrial)];
+            p.checks = vec![Check::LightBuilt, Check::ModelScreensDrawn];
+            let mut engine = Engine::for_tests();
+            let mut runner = Runner::new(vec![p], None, true);
+            let began = Instant::now();
+            let mut asked = Vec::new();
+            while !runner.tick(&show, &mut engine, Instant::now(), Vec::new()) {
+                asked.append(&mut runner.asks);
+                assert!(began.elapsed() < Duration::from_secs(10), "never ended");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(asked, vec![Ask::LightTrial]);
+            runner
+        };
+        let mut runner = played();
         assert!(runner.awaits(&Check::LightBuilt));
+        assert!(runner.awaits(&Check::ModelScreensDrawn));
         assert!(matches!(
             runner.results[0].checks[0],
             Verdict::NotChecked(_)
         ));
         runner.set_light(Verdict::Ok("built".into()), &show);
+        runner.set_models(Verdict::Ok("drawn".into()), &show);
         assert!(!runner.awaits(&Check::LightBuilt));
-        assert_eq!(runner.results[0].checks, vec![Verdict::Ok("built".into())]);
+        assert!(!runner.awaits(&Check::ModelScreensDrawn));
+        assert_eq!(
+            runner.results[0].checks,
+            vec![Verdict::Ok("built".into()), Verdict::Ok("drawn".into())]
+        );
         assert_eq!(runner.results[0].outcome, Outcome::Passed);
+        // A screen made of a model the trial could not draw fails the part.
+        let mut runner = played();
+        runner.set_light(Verdict::Ok("built".into()), &show);
+        runner.set_models(Verdict::Failed("not drawn".into()), &show);
+        assert_eq!(runner.results[0].outcome, Outcome::Failed);
     }
 
     #[test]
