@@ -221,12 +221,37 @@ fn the_code_at_the_start_reads_and_prints_as_a_clock() {
     assert_eq!(clock_text(3600.0), "01:00:00");
     assert_eq!(clock_text(3725.5), "01:02:05.50");
     assert_eq!(clock_text(f64::NAN), "00:00:00");
-    assert_eq!(parse_clock("01:00:00"), Some(3600.0));
-    assert_eq!(parse_clock(" 1:02:05.5 "), Some(3725.5));
-    assert_eq!(parse_clock("59:30"), Some(3570.0));
-    assert_eq!(parse_clock("90"), Some(90.0));
-    for bad in ["", "a:b", "1:2:3:4", "-5", "25:00:00", "inf"] {
-        assert_eq!(parse_clock(bad), None, "{bad}");
+    assert_eq!(parse_clock("01:00:00", 25), Some(3600.0));
+    assert_eq!(parse_clock(" 1:02:05.5 ", 25), Some(3725.5));
+    assert_eq!(parse_clock("59:30", 25), Some(3570.0));
+    assert_eq!(parse_clock("90", 25), Some(90.0));
+    // With frames, at the rate coming in.
+    let near = |t: &str, fps: u32, want: f64| {
+        let got = parse_clock(t, fps).unwrap();
+        assert!((got - want).abs() < 1e-9, "{t}: {got}");
+    };
+    near("01:00:00:12", 25, 3600.48);
+    near("01:00:00:15", 30, 3600.5);
+    assert_eq!(parse_clock("10:00:00:00", 24), Some(36_000.0));
+    // That is the timeline's 0 exactly at that code.
+    let f = crate::timeline::FollowTimecode {
+        offset: -parse_clock("01:00:00:12", 25).unwrap(),
+        ..Default::default()
+    };
+    let at = crate::timecode::Timecode::new(1, 0, 0, 12);
+    assert!(f.clock_at(at, crate::timecode::Rate::Fps25, false).abs() < 1e-6);
+    for bad in [
+        "",
+        "a:b",
+        "-5",
+        "25:00:00",
+        "inf",
+        "1:2:3:25",
+        "1:2:3:x",
+        "1:2:3:4:5",
+        "1.5:0:0:0",
+    ] {
+        assert_eq!(parse_clock(bad, 25), None, "{bad}");
     }
 }
 
