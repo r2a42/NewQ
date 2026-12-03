@@ -245,12 +245,78 @@ fn a_cues_place_is_dragged_and_a_fade_cue_moves_it_by_mouse() {
             "modern {modern}: {:?} from {p:?}",
             f.place
         );
-        assert_eq!(f.place.spread, Some(p.spread), "the rest as it was");
+        assert_eq!(
+            (f.place.y, f.place.spread),
+            (None, None),
+            "only what the plan moves (x and z) is set"
+        );
+        // Only x: z unticked.
+        w.press(&mut show, &mut st, "Fade ▸ Place ▸ z moves");
+        let CueKind::Fade(f) = &show.cue(fid).unwrap().kind else {
+            panic!("a fade cue")
+        };
+        assert_eq!(
+            f.place.parts().map(|v| v.is_some()),
+            [true, false, false, false],
+            "modern {modern}: {:?}",
+            f.place
+        );
+        // Its spread ticked: from the target's own, then changed.
+        w.press(&mut show, &mut st, "Fade ▸ Place ▸ Spread moves");
+        w.drag(&mut show, &mut st, "Fade ▸ Place ▸ Spread", 40.0);
+        let CueKind::Fade(f) = &show.cue(fid).unwrap().kind else {
+            panic!("a fade cue")
+        };
+        assert!(
+            f.place.spread.is_some_and(|s| s > p.spread),
+            "{:?}",
+            f.place
+        );
         // And off again.
         w.press(&mut show, &mut st, "Fade ▸ Move in the room");
         let CueKind::Fade(f) = &show.cue(fid).unwrap().kind else {
             panic!("a fade cue")
         };
         assert!(f.place.is_empty(), "modern {modern}");
+    }
+}
+
+/// Looking at a fade cue that moves only x writes nothing: the show is the
+/// same, byte for byte (its other parts aren't filled in).
+#[test]
+fn viewing_a_fade_cue_that_moves_only_x_leaves_the_show_as_it_was() {
+    for modern in [false, true] {
+        let mut show = Show::default();
+        show.add_audio_output();
+        show.audio_outputs[0].speakers = vec![speaker(0, -3.0), speaker(1, 3.0)];
+        let b = show.add_bus();
+        show.bus_mut(b).unwrap().placed = Some(crate::show::Placed::default());
+        let mut sound = show.make_cue(CueType::Audio, None, 0);
+        let sid = sound.id;
+        sound.kind.media_mut().unwrap().audio_bus = Some(b);
+        show.cues.push(sound);
+        let mut fade = show.make_cue(CueType::Fade, None, 1);
+        let fid = fade.id;
+        if let CueKind::Fade(f) = &mut fade.kind {
+            f.target = Some(sid);
+            f.place.x = Some(2.0);
+        }
+        show.cues.push(fade);
+        let before = serde_json::to_string(&show).unwrap();
+        let mut st = UiState::default();
+        st.prefs.new_layout = modern;
+        st.selected = Some(fid);
+        let mut w = Win::new();
+        w.settle(&mut show, &mut st);
+        w.settle(&mut show, &mut st);
+        assert!(
+            control(&w.ctx, "Fade ▸ Place ▸ x").is_some(),
+            "modern {modern}: the fade's place is shown"
+        );
+        assert_eq!(
+            serde_json::to_string(&show).unwrap(),
+            before,
+            "modern {modern}"
+        );
     }
 }
