@@ -412,6 +412,15 @@ impl Gpu {
             caps.alpha_modes,
             caps.present_modes
         );
+        // Which colour spaces (HDR's PQ and HLG among them) the monitor's
+        // system offers, for the day NewQ sends HDR (gaps plan: parked, as
+        // nothing here can show it).
+        let spaces: Vec<String> = caps
+            .format_capabilities
+            .iter()
+            .map(|f| format!("{:?}: {:?}", f.format, f.color_spaces))
+            .collect();
+        log::info!("surface colour spaces: {}", spaces.join("; "));
         let format = caps
             .formats
             .iter()

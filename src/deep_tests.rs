@@ -961,3 +961,92 @@ fn a_10_bit_film_with_transparency_is_decoded_as_16_bit_rgba() {
     assert!((deep[0] - 0.5).abs() < 0.02, "red over black: {}", deep[0]);
     assert!(deep[1].abs() < 0.02 && deep[2].abs() < 0.02);
 }
+
+/// A 16-bit display's stream stays 8-bit: the stream's thread composites
+/// the display's layers itself into its `Rgba8Unorm` picture (as
+/// `render::capture_loop` does, no blend), and the 16-bit layers a 16-bit
+/// display has (10-bit video's `R16Unorm` planes, a 16-bit target) come out
+/// as the 8-bit levels they stand for.
+#[test]
+fn a_16_bit_displays_layers_stream_at_8_bits() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter here; skipping the 16-bit stream test");
+        return;
+    };
+    const S: u32 = 64;
+    // 10-bit video: luma code 502 (mid grey, (502 - 64) / 876 = 0.5),
+    // neutral chroma, little-endian in 16 bits.
+    let mut yuv = Vec::new();
+    for (n, code) in [((S * S) as usize, 502u16), ((S * S / 2) as usize, 512)] {
+        for _ in 0..n {
+            yuv.extend_from_slice(&code.to_le_bytes());
+        }
+    }
+    let video = LayerTexture::new_yuv_deep(&gpu, S, S, crate::media::ffmpeg::ColorMatrix::Bt709);
+    video.upload_yuv(&gpu.queue, &yuv);
+    assert!(video.is_filled());
+    // A 16-bit target (a mapped or MPCDI picture, a 3D view) holding a dark
+    // grey of 20.5 levels, drawn by a 16-bit window's compositor.
+    let grey = LayerTexture::new_rgba(&gpu, S, S);
+    grey.upload_rgba(&gpu.queue, &[41, 41, 41, 255].repeat((S * S) as usize));
+    let target = LayerTexture::new_target_deep(&gpu, S, S);
+    let identity = corner_pin(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+    let plain = Geometry {
+        canvas: (S, S),
+        warp: identity,
+        pin: identity,
+        mesh: None,
+        slice: Geometry::WHOLE,
+    };
+    let half = DrawGroup {
+        layers: vec![layer(&grey, 0.5)],
+        geometry: plain.clone(),
+    };
+    let deep_pipeline = gpu.compositor.pipeline(&gpu.device, DEEP);
+    let fill = gpu.composite(
+        &deep_pipeline,
+        Slot::Window(1),
+        &target.render_view().expect("a target"),
+        &[half],
+        None,
+    );
+    target.mark_drawn();
+    // The stream: its own 8-bit composite of each.
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let pipeline = gpu.compositor.pipeline(&gpu.device, format);
+    let stream = |texture: &LayerTexture, first: Vec<wgpu::CommandBuffer>| -> Vec<u8> {
+        let t = target_of(&gpu, format, (S, S));
+        let group = DrawGroup {
+            layers: vec![layer(texture, 1.0)],
+            geometry: plain.clone(),
+        };
+        let mut cmds = first;
+        cmds.push(gpu.composite(
+            &pipeline,
+            Slot::Capture(0),
+            &t.create_view(&Default::default()),
+            &[group],
+            None,
+        ));
+        read(&gpu, &t, cmds)
+    };
+    let px = stream(&video, Vec::new());
+    for p in px.chunks(4) {
+        for c in &p[..3] {
+            assert!(
+                (i32::from(*c) - 128).abs() <= 1,
+                "10-bit mid grey streamed as {p:?}"
+            );
+        }
+        assert_eq!(p[3], 255);
+    }
+    let px = stream(&target, vec![fill]);
+    for p in px.chunks(4) {
+        for c in &p[..3] {
+            assert!(
+                (i32::from(*c) - 20).abs() <= 1,
+                "a 16-bit 20.5 streamed as {p:?}"
+            );
+        }
+    }
+}
