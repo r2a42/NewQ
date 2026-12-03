@@ -451,11 +451,6 @@ struct LayerUniform {
     /// The mesh warp: cells drawn per side of the layer (1 without a mesh),
     /// whether a mesh is on, and its columns and rows.
     grid: [u32; 4],
-    /// Where the mesh's columns and rows lie across the picture.
-    mx: [[f32; 4]; 3],
-    my: [[f32; 4]; 3],
-    /// The mesh's points, two to a row of four numbers.
-    mesh: [[f32; 4]; MESH_VECS],
     /// Where the mesh sees the picture, for a display showing part of a
     /// bigger one: (left, top, 1 / width, 1 / height) of the part.
     slice: [f32; 4],
@@ -464,13 +459,48 @@ struct LayerUniform {
     /// (see [`VideoFx`]).
     fx0: [f32; 4],
     fx1: [f32; 4],
+    /// The mesh, last, so a layer with none (or a small one) writes only
+    /// what it uses (`LayerUniform::used`): where the mesh's columns and
+    /// rows lie across the picture,
+    mx: [[f32; 4]; LINE_VECS],
+    my: [[f32; 4]; LINE_VECS],
+    /// and its points, two to a row of four numbers.
+    mesh: [[f32; 4]; MESH_VECS],
 }
 
+impl LayerUniform {
+    /// The bytes the shader reads for this layer: all but the mesh without
+    /// one, else up to its last point.
+    fn used(&self) -> &[u8] {
+        let all = bytemuck::bytes_of(self);
+        if self.grid[1] == 0 {
+            return &all[..std::mem::offset_of!(LayerUniform, mx)];
+        }
+        let points = (self.grid[2] * self.grid[3]) as usize;
+        let vecs = points.div_ceil(2).min(MESH_VECS);
+        &all[..std::mem::offset_of!(LayerUniform, mesh) + vecs * 16]
+    }
+}
+
+/// Room in the shader for where `MAX_LINES` lines lie, four to a vector.
+const LINE_VECS: usize = mesh::MAX_LINES.div_ceil(4);
 /// Room in the shader for a mesh of `MAX_LINES` by `MAX_LINES` points, two
 /// to a vector.
-const MESH_VECS: usize = mesh::MAX_LINES * mesh::MAX_LINES / 2 + 1;
-/// How finely a layer is cut up to follow a mesh, per side.
+const MESH_VECS: usize = (mesh::MAX_LINES * mesh::MAX_LINES).div_ceil(2);
+/// How finely a layer is cut up to follow a mesh, per side, for a mesh of
+/// up to 9 lines either way (0.29's largest).
 pub const MESH_CELLS: u32 = 48;
+
+/// How finely a layer is cut up to follow a mesh of `lines` lines (its
+/// most either way): `MESH_CELLS` up to 9 (as before), then four cells
+/// between lines, so a 33 × 33 mesh's curves are followed as closely.
+pub fn mesh_cells(lines: usize) -> u32 {
+    if lines <= 9 {
+        MESH_CELLS
+    } else {
+        (4 * (lines.saturating_sub(1)) as u32).max(MESH_CELLS)
+    }
+}
 
 const SHADER: &str = r#"
 struct Params {
@@ -505,15 +535,16 @@ struct Params {
     // Mesh warp: (cells per side, mesh on, columns, rows), where its columns
     // and rows lie, and its points two to a vector.
     grid: vec4<u32>,
-    mx: array<vec4<f32>, 3>,
-    my: array<vec4<f32>, 3>,
-    mesh: array<vec4<f32>, 41>,
     // Where the mesh sees the picture: (left, top, 1 / width, 1 / height).
     slice: vec4<f32>,
     // Picture effects: (blur radius, sharpen, block size, negative), and
     // (vignette, softness, texel width, texel height).
     fx0: vec4<f32>,
     fx1: vec4<f32>,
+    // The mesh, last (only what is used is written).
+    mx: array<vec4<f32>, 9>,
+    my: array<vec4<f32>, 9>,
+    mesh: array<vec4<f32>, 545>,
 };
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var t0: texture_2d<f32>;
@@ -786,12 +817,12 @@ fn mesh_uniforms(
     mesh: Option<&Mesh>,
 ) -> (
     [u32; 4],
-    [[f32; 4]; 3],
-    [[f32; 4]; 3],
+    [[f32; 4]; LINE_VECS],
+    [[f32; 4]; LINE_VECS],
     [[f32; 4]; MESH_VECS],
 ) {
-    let mut mx = [[0.0; 4]; 3];
-    let mut my = [[0.0; 4]; 3];
+    let mut mx = [[0.0; 4]; LINE_VECS];
+    let mut my = [[0.0; 4]; LINE_VECS];
     let mut points = [[0.0; 4]; MESH_VECS];
     let Some(m) = mesh.filter(|m| m.is_valid()) else {
         return ([1, 0, 0, 0], mx, my, points);
@@ -806,7 +837,12 @@ fn mesh_uniforms(
         points[k / 2][k % 2 * 2..k % 2 * 2 + 2].copy_from_slice(p);
     }
     (
-        [MESH_CELLS, 1, m.cols() as u32, m.rows() as u32],
+        [
+            mesh_cells(m.cols().max(m.rows())),
+            1,
+            m.cols() as u32,
+            m.rows() as u32,
+        ],
         mx,
         my,
         points,
@@ -1756,9 +1792,6 @@ impl LayerTexture {
             kc,
             ks,
             grid,
-            mx,
-            my,
-            mesh: points,
             slice: geometry.slice,
             fx0: [fx.blur, fx.sharpen, fx.pixel, fx.negative],
             fx1: [
@@ -1767,10 +1800,13 @@ impl LayerTexture {
                 1.0 / self.width.max(1) as f32,
                 1.0 / self.height.max(1) as f32,
             ],
+            mx,
+            my,
+            mesh: points,
         };
         self.with_slot(slot, |buffer, _, cells| {
             cells.store(grid[0], Ordering::Relaxed);
-            queue.write_buffer(buffer, 0, bytemuck::bytes_of(&u));
+            queue.write_buffer(buffer, 0, u.used());
         });
     }
 
@@ -2596,6 +2632,97 @@ mod tests {
         assert_eq!(checked, 8);
         // Outside the mesh's shape, where its corner is pulled in, it is black.
         assert_eq!(at(0, 0)[..3], [0, 0, 0]);
+    }
+
+    #[test]
+    fn a_33_by_33_mesh_is_drawn_where_the_mesh_maths_says() {
+        let Some(gpu) = test_gpu() else {
+            eprintln!("no GPU adapter here; skipping the fine mesh shader test");
+            return;
+        };
+        const SIZE: u32 = 128;
+        let pixels = gradient(SIZE);
+        let identity = corner_pin(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+        // A fine ripple only a fine mesh can make: every point moved, by a
+        // wave of 4 periods across, shrunk a little so the edges are inside.
+        let mut mesh = Mesh::grid(mesh::MAX_LINES, mesh::MAX_LINES);
+        for k in 0..mesh.points.len() {
+            let [x, y] = mesh.points[k];
+            let wave = 0.02 * (x * std::f32::consts::TAU * 4.0).sin();
+            mesh.points[k] = [0.05 + 0.9 * x, 0.05 + 0.9 * y + wave];
+        }
+        assert!(mesh.is_valid() && mesh.cols() == 33);
+        let out = render_picture(
+            &gpu,
+            &pixels,
+            SIZE,
+            Geometry {
+                canvas: (SIZE, SIZE),
+                warp: identity,
+                pin: identity,
+                mesh: Some(Arc::new(mesh.clone())),
+                slice: Geometry::WHOLE,
+            },
+        );
+        let at = |x: u32, y: u32| {
+            let i = ((y * SIZE + x) * 4) as usize;
+            [out[i], out[i + 1], out[i + 2], out[i + 3]]
+        };
+        let mut checked = 0;
+        for i in 1..12 {
+            for j in 1..12 {
+                let (u, v) = (i as f32 / 12.0, j as f32 / 12.0);
+                let d = mesh.eval(u, v);
+                let (x, y) = (
+                    (d[0] * SIZE as f32).floor() as u32,
+                    (d[1] * SIZE as f32).floor() as u32,
+                );
+                let px = at(x, y);
+                let want = [u * 255.0, v * 255.0];
+                // Within 3 pixels of 128 (6 steps of 255 a pixel: 2 each way
+                // at most, plus rounding), as the 9-line test's 12 steps at 64.
+                assert!(
+                    (f32::from(px[0]) - want[0]).abs() < 12.0
+                        && (f32::from(px[1]) - want[1]).abs() < 12.0
+                        && px[3] == 255,
+                    "picture ({u}, {v}) should be at {d:?} (pixel {x},{y}) as {want:?}, found {px:?}"
+                );
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 121);
+        // Outside the shrunk shape: black.
+        assert_eq!(at(1, 1)[..3], [0, 0, 0]);
+    }
+
+    #[test]
+    fn the_shaders_room_for_a_mesh_is_what_the_uniform_holds() {
+        assert!(SHADER.contains(&format!("mx: array<vec4<f32>, {LINE_VECS}>")));
+        assert!(SHADER.contains(&format!("my: array<vec4<f32>, {LINE_VECS}>")));
+        assert!(SHADER.contains(&format!("mesh: array<vec4<f32>, {MESH_VECS}>")));
+        // Small enough for the least a graphics card must offer a uniform.
+        assert!(
+            std::mem::size_of::<LayerUniform>()
+                <= wgpu::Limits::downlevel_defaults().max_uniform_buffer_binding_size as usize
+        );
+        assert_eq!(std::mem::size_of::<LayerUniform>() % 16, 0);
+        // Up to 9 lines, cut as finely as before; finer meshes more finely.
+        assert_eq!(mesh_cells(9), MESH_CELLS);
+        assert_eq!(mesh_cells(2), MESH_CELLS);
+        assert_eq!(mesh_cells(33), 128);
+        // A layer with no mesh writes none of it; one with a mesh writes its
+        // points and no more.
+        let (grid, mx, my, mesh) = mesh_uniforms(None);
+        let mut u: LayerUniform = bytemuck::Zeroable::zeroed();
+        (u.grid, u.mx, u.my, u.mesh) = (grid, mx, my, mesh);
+        assert_eq!(u.used().len(), std::mem::offset_of!(LayerUniform, mx));
+        let m = Mesh::grid(3, 3);
+        let (grid, mx, my, mesh) = mesh_uniforms(Some(&m));
+        (u.grid, u.mx, u.my, u.mesh) = (grid, mx, my, mesh);
+        assert_eq!(
+            u.used().len(),
+            std::mem::offset_of!(LayerUniform, mesh) + 5 * 16
+        );
     }
 
     /// A `SIZE`-square picture whose red is how far across and green how far down.

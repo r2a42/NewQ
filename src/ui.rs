@@ -5448,12 +5448,49 @@ fn mesh_handles(
     };
     let range = quad.range();
     let (lo, hi) = (*range.start(), *range.end());
-    // Ctrl-click (Cmd on a Mac) on the picture puts a point exactly there. The
-    // handles are made after this, so they take the click when it is on one.
-    let background = ui.interact(screen, ui.id().with((quad, "add")), Sense::click());
-    if background.clicked()
+    // One place takes the mouse for every point (a 33 × 33 grid has 1089:
+    // handles of their own would overlap, and the last made would win): a
+    // press picks the nearest point within reach, which a drag then moves.
+    // Ctrl-click (Cmd on a Mac) away from a point puts one exactly there.
+    let reach = handle_reach(mesh, screen);
+    let nearest = |mesh: &Mesh, pos: egui::Pos2| -> Option<usize> {
+        mesh.points
+            .iter()
+            .enumerate()
+            .map(|(k, p)| (k, to_screen(*p).distance(pos)))
+            .filter(|(_, d)| *d <= reach)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(k, _)| k)
+    };
+    stage_edit::note_rect(ui, &format!("Mesh of display {}", id.0), screen);
+    let area = ui.interact(
+        screen.expand(reach),
+        ui.id().with((quad, "points")),
+        Sense::click_and_drag(),
+    );
+    let held_key = ui.id().with((quad, "held"));
+    let pressed = ui.input(|i| i.pointer.primary_pressed());
+    if pressed && area.hovered() {
+        let k = ui
+            .input(|i| i.pointer.press_origin())
+            .and_then(|p| nearest(mesh, p));
+        ui.data_mut(|d| d.insert_temp(held_key, k));
+        match k {
+            Some(k) => sel.set(Some(HandleSel {
+                quad,
+                corner: Some(k),
+            })),
+            None if sel.get().is_some_and(|s| s.quad == quad) => sel.set(None),
+            None => {}
+        }
+    } else if pressed && sel.get().is_some_and(|s| s.quad == quad) {
+        sel.set(None);
+    }
+    let held: Option<usize> = ui.data(|d| d.get_temp(held_key)).flatten();
+    if area.clicked()
+        && held.is_none()
         && ui.input(|i| i.modifiers.command || i.modifiers.ctrl)
-        && let Some(pos) = background.interact_pointer_pos()
+        && let Some(pos) = area.interact_pointer_pos()
     {
         let p = [
             (pos.x - screen.min.x) / screen.width(),
@@ -5467,44 +5504,38 @@ fn mesh_handles(
             return;
         }
     }
-    let cols = mesh.cols();
-    let mut pressed_on = None;
-    let mut hits = vec![false; mesh.points.len()];
-    for (k, hit) in hits.iter_mut().enumerate() {
-        let pos = to_screen(mesh.points[k]);
-        let rect = egui::Rect::from_center_size(pos, Vec2::splat(20.0));
-        let resp = ui
-            .interact(rect, ui.id().with((quad, k)), Sense::click_and_drag())
-            .on_hover_text(format!(
-                "Column {}, row {}: drag to move (Shift = fine). Click, then the arrow keys \
-                 move it 1 px (Shift = 5 px).",
-                k % cols + 1,
-                k / cols + 1
-            ));
-        if resp.is_pointer_button_down_on() {
-            pressed_on = Some(k);
-        }
-        if resp.dragged() || resp.drag_stopped() {
-            let d = drag_moved(ui, &resp) * scale;
-            let c = &mut mesh.points[k];
-            c[0] = (c[0] + d.x / screen.width()).clamp(lo, hi);
-            c[1] = (c[1] + d.y / screen.height()).clamp(lo, hi);
-        }
-        *hit = resp.hovered() || resp.dragged();
-    }
-    if let Some(k) = pressed_on {
-        sel.set(Some(HandleSel {
-            quad,
-            corner: Some(k),
-        }));
-    } else if ui.input(|i| i.pointer.primary_pressed()) && sel.get().is_some_and(|s| s.quad == quad)
+    if let Some(k) = held.filter(|k| *k < mesh.points.len())
+        && (area.dragged() || area.drag_stopped())
     {
-        sel.set(None);
+        let d = drag_moved(ui, &area) * scale;
+        let c = &mut mesh.points[k];
+        c[0] = within(c[0] + d.x / screen.width(), lo, hi);
+        c[1] = within(c[1] + d.y / screen.height(), lo, hi);
     }
+    if area.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
+        ui.data_mut(|d| d.remove::<Option<usize>>(held_key));
+    }
+    let hover = area.hover_pos().and_then(|p| nearest(mesh, p));
+    let cols = mesh.cols();
+    if let Some(k) = hover.or(held) {
+        area.on_hover_text(format!(
+            "Column {}, row {}: drag to move (Shift = fine). Click, then the arrow keys \
+             move it 1 px (Shift = 5 px).",
+            k % cols + 1,
+            k / cols + 1
+        ));
+    }
+    let hits: Vec<bool> = (0..mesh.points.len())
+        .map(|k| hover == Some(k) || held == Some(k))
+        .collect();
     let selected = sel.get().filter(|s| s.quad == quad).and_then(|s| s.corner);
     // The lines of the grid as the picture is bent along them.
+    // Enough steps that a line passes near every point it goes through.
+    let steps = (2 * mesh.cols().max(mesh.rows())).max(32);
     let line = |at: &dyn Fn(f32) -> [f32; 2]| -> Vec<egui::Pos2> {
-        (0..=32).map(|i| to_screen(at(i as f32 / 32.0))).collect()
+        (0..=steps)
+            .map(|i| to_screen(at(i as f32 / steps as f32)))
+            .collect()
     };
     let stroke = Stroke::new(1.0, PLAYHEAD.gamma_multiply(0.8));
     for &y in &mesh.ys {
@@ -5513,14 +5544,16 @@ fn mesh_handles(
     for &x in &mesh.xs {
         painter.add(egui::Shape::line(line(&|v| mesh.eval(x, v)), stroke));
     }
+    // Points drawn smaller where they crowd (a fine grid on a small preview).
+    let dot = (reach * 0.5).clamp(1.5, 5.0);
     for (k, hit) in hits.iter().enumerate() {
         let pos = to_screen(mesh.points[k]);
         if selected == Some(k) {
-            painter.circle(pos, 8.0, PLAYHEAD, Stroke::new(2.0, Color32::WHITE));
+            painter.circle(pos, dot + 3.0, PLAYHEAD, Stroke::new(2.0, Color32::WHITE));
         } else {
             painter.circle(
                 pos,
-                if *hit { 7.0 } else { 5.0 },
+                if *hit { dot + 2.0 } else { dot },
                 if *hit {
                     PLAYHEAD
                 } else {
@@ -5529,6 +5562,33 @@ fn mesh_handles(
                 Stroke::new(2.0, PLAYHEAD),
             );
         }
+    }
+}
+
+/// How near (in points) a press must be to a mesh point to take it: 10, or
+/// less where the points crowd (half the least gap between neighbours on
+/// `screen`), never under 3.
+fn handle_reach(mesh: &Mesh, screen: egui::Rect) -> f32 {
+    let (cols, rows) = (mesh.cols(), mesh.rows());
+    let at = |c: usize, r: usize| {
+        let p = mesh.point(c, r);
+        egui::pos2(p[0] * screen.width(), p[1] * screen.height())
+    };
+    let mut least = f32::MAX;
+    for r in 0..rows {
+        for c in 0..cols {
+            if c + 1 < cols {
+                least = least.min(at(c, r).distance(at(c + 1, r)));
+            }
+            if r + 1 < rows {
+                least = least.min(at(c, r).distance(at(c, r + 1)));
+            }
+        }
+    }
+    if least.is_finite() {
+        (least * 0.5).clamp(3.0, 10.0)
+    } else {
+        10.0
     }
 }
 

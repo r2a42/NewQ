@@ -11,8 +11,9 @@
 
 use serde::{Deserialize, Serialize};
 
-/// The most lines either way, which is what the shader has room for.
-pub const MAX_LINES: usize = 9;
+/// The most lines either way, which is what the shader has room for (9
+/// until 0.30: a 0.29 NewQ draws a bigger mesh as none, `is_valid`).
+pub const MAX_LINES: usize = 33;
 /// The fewest: the edges.
 pub const MIN_LINES: usize = 2;
 /// How far past the edge of a cell's neighbour a lookup is extended, as a
@@ -526,6 +527,54 @@ mod tests {
     }
 
     #[test]
+    fn a_grid_goes_up_to_33_by_33_and_resizing_keeps_the_shape() {
+        assert_eq!(MAX_LINES, 33);
+        let mut m = Mesh::grid(9, 9);
+        *m.point_mut(4, 4) = [0.56, 0.43];
+        *m.point_mut(2, 6) = [0.2, 0.8];
+        let fine = m.resampled(33, 33);
+        assert!(fine.is_valid() && (fine.cols(), fine.rows()) == (33, 33));
+        // Every old point is a point of the fine grid (9 lines land on 33's),
+        // and the picture between is where it was within a hair.
+        for j in 0..9 {
+            for i in 0..9 {
+                near(fine.point(i * 4, j * 4), m.point(i, j));
+            }
+        }
+        for (u, v) in [(0.13, 0.27), (0.5, 0.5), (0.61, 0.77), (0.95, 0.05)] {
+            let (a, b) = (m.eval(u, v), fine.eval(u, v));
+            assert!(
+                (a[0] - b[0]).abs() < 0.003 && (a[1] - b[1]).abs() < 0.003,
+                "{a:?} {b:?}"
+            );
+        }
+        // And back down.
+        let back = fine.resampled(9, 9);
+        for (a, b) in back.points.iter().zip(&m.points) {
+            near(*a, *b);
+        }
+        // Past 33 it stops: asked for more, a grid is 33; a full one takes no
+        // new line; a file's 34 isn't trusted.
+        assert_eq!(Mesh::grid(40, 2).cols(), 33);
+        let mut full = Mesh::grid(33, 33);
+        assert_eq!(full.insert_column(0.51), None);
+        let mut big = Mesh::grid(33, 2);
+        big.xs.push(1.5);
+        big.points.extend([[1.5, 0.0], [1.5, 1.0]]);
+        assert!(!big.is_valid());
+    }
+
+    #[test]
+    fn a_shows_mesh_from_before_reads_and_writes_as_it_was() {
+        // A 0.29 show's 3 × 3 mesh, as it wrote it: nothing new is read into
+        // it or written out of it.
+        let old = r#"{"xs":[0.0,0.5,1.0],"ys":[0.0,0.5,1.0],"points":[[0.0,0.0],[0.5,0.0],[1.0,0.0],[0.0,0.5],[0.6,0.4],[1.0,0.5],[0.0,1.0],[0.5,1.0],[1.0,1.0]]}"#;
+        let m: Mesh = serde_json::from_str(old).unwrap();
+        assert!(m.is_valid());
+        assert_eq!(serde_json::to_string(&m).unwrap(), old);
+    }
+
+    #[test]
     fn a_bad_mesh_is_not_valid() {
         let mut m = Mesh::grid(3, 3);
         assert!(m.is_valid());
@@ -595,9 +644,21 @@ mod tests {
         let k = m.insert_point_at([0.5, 0.5]).unwrap();
         assert_eq!(m, before);
         assert_eq!(m.points[k], [0.5, 0.5]);
+        // A full grid whose lines are all in the left and top halves: a
+        // point at the bottom right needs a line there, and there is no room.
         let mut full = Mesh::from_pin(MAX_LINES, MAX_LINES, |u, v| [u, v]);
+        let squeeze = |l: &mut Vec<f32>| {
+            let n = l.len();
+            for (i, x) in l.iter_mut().enumerate().take(n - 1) {
+                *x = 0.5 * i as f32 / (n - 2) as f32;
+            }
+        };
+        squeeze(&mut full.xs);
+        squeeze(&mut full.ys);
+        full.flatten();
+        assert!(full.is_valid());
         let same = full.clone();
-        assert_eq!(full.insert_point_at([0.33, 0.33]), None);
+        assert_eq!(full.insert_point_at([0.8, 0.8]), None);
         assert_eq!(full, same);
     }
 }

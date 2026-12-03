@@ -53,6 +53,17 @@ restart and `adapters::look_every`.
   `src/mesh.rs`: the mesh warp (a Hermite spline through a grid of points);
   the vertex shader in `gpu.rs` does the same sums, cutting each layer into
   a 48x48 grid of cells, and a test renders it and compares.
+  0.30: up to 33 × 33 (`mesh::MAX_LINES`; 0.29's `is_valid` refuses more, so an older NewQ
+  draws such a mesh as none). `LayerUniform` keeps `mx`/`my`/`mesh` last (`LINE_VECS` 9,
+  `MESH_VECS` 545, about 9.4 KB, under the 16 KB downlevel limit) and `LayerUniform::used`
+  writes only the head without a mesh, or up to its last point with one. `mesh_cells`: 48
+  cells per side up to 9 lines (as before), then 4 per interval (128 at 33). UI: `mesh_handles`
+  takes the mouse in one `interact` and picks the nearest point within `handle_reach` (half
+  the least neighbour gap, 3-10 points), dots drawn smaller where they crowd. Tests:
+  gpu.rs `a_33_by_33_mesh_…`, `the_shaders_room_for_a_mesh_…`, mesh.rs 33 resampling and the
+  0.29 mesh JSON byte for byte, `ui/projection_tests.rs` (click, arrow key, drag on a 33 × 33
+  grid, both interfaces; in the new interface the edit ends when the settings close, so the
+  test sets it again on the Operator view).
   `src/blend.rs`: the edge blend maths (test-only reference for the blend
   shader in `gpu.rs`). The black-level lift (0.30, gaps plan "Projection
   rules"): `EdgeBlend::black` (the projector's black as a share of its white;
