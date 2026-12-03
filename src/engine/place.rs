@@ -18,7 +18,7 @@
 use super::{ActiveCue, Engine, Param};
 use crate::media::audio::PAN_CHANNELS;
 use crate::media::audio::pan::{Method, Panner};
-use crate::show::{BusId, CueId, Curve, FadeCue, Panning, Place, Placed, Show};
+use crate::show::{BusId, CueId, FadeCue, Panning, PartMove, Place, Placed, Show};
 use std::collections::HashMap;
 
 /// A cue's place once a fade cue has moved it.
@@ -60,27 +60,31 @@ impl LivePlace {
         }
     }
 
-    /// Where it goes, how long it has left and how (for the heartbeat).
-    fn heading(&self) -> Option<([f32; 4], f64, Curve)> {
-        let mut to = [0.0; 4];
-        let mut moving = None;
-        for (k, p) in self.parts.iter().enumerate() {
-            to[k] = p.value;
-            if let Some(r) = p.ramp_parts() {
-                to[k] = r.1;
-                moving = Some((p.left(), r.3));
-            }
-        }
-        moving.map(|(left, curve)| (to, left, curve))
+    /// Each part's move, each with its own time and curve (for the heartbeat).
+    fn moves(&self) -> [PartMove; 4] {
+        self.parts.each_ref().map(|p| match p.ramp_parts() {
+            Some((from, to, dur, curve)) => PartMove {
+                from,
+                to,
+                dur,
+                t: (dur - p.left()).max(0.0),
+                curve,
+            },
+            None => PartMove::still(p.value),
+        })
     }
 
-    /// From `now` to `to` (each part given) over `left` seconds (a seek's, a
-    /// heartbeat's).
-    pub(super) fn going(now: [f32; 4], to: [Option<f32>; 4], left: f64, curve: Curve) -> Self {
-        let mut lp = LivePlace::from(Place::from_parts(now));
-        for (p, to) in lp.parts.iter_mut().zip(to) {
-            if let Some(to) = to.filter(|v| v.is_finite()) {
-                p.ramp_to(to, left, curve);
+    /// Each part on its way as `moves` say (a seek's chase, a heartbeat's).
+    pub(super) fn moving(moves: [PartMove; 4]) -> Self {
+        let mut lp = LivePlace::from(Place::from_parts(moves.map(|m| m.now())));
+        for (p, m) in lp.parts.iter_mut().zip(moves) {
+            let ok = [m.from, m.to].iter().all(|v| v.is_finite())
+                && m.dur.is_finite()
+                && m.t.is_finite();
+            if ok && m.moving() {
+                *p = Param::new(m.from);
+                p.ramp_to(m.to, m.dur, m.curve);
+                p.ramp_at(m.t.max(0.0));
             }
         }
         lp
@@ -338,13 +342,11 @@ impl Engine {
             .filter(|a| a.run.is_none() && a.outgoing_of.is_none())
             .filter_map(|a| {
                 let lp = a.live_place.as_ref()?;
-                let heading = lp.heading();
+                let moves = lp.moves();
                 Some(crate::net::play::PlaceNow {
                     cue: a.cue_id,
                     at: lp.now().parts(),
-                    to: heading.map(|h| h.0),
-                    left: heading.map_or(0.0, |h| h.1),
-                    curve: heading.map_or(Curve::Linear, |h| h.2),
+                    moves: moves.iter().any(PartMove::moving).then_some(moves),
                 })
             })
             .collect();
@@ -367,7 +369,16 @@ impl Engine {
             if !p.at.iter().all(|v| v.is_finite()) {
                 continue;
             }
-            let left = (p.left - (now - s.time).max(0.0)).max(0.0);
+            let since = (now - s.time).max(0.0);
+            let moves = p.moves.map_or_else(
+                || p.at.map(PartMove::still),
+                |m| {
+                    m.map(|m| PartMove {
+                        t: m.t + since,
+                        ..m
+                    })
+                },
+            );
             for a in &mut self.active {
                 if a.cue_id != p.cue || a.stopping || a.run.is_some() {
                     continue;
@@ -378,13 +389,12 @@ impl Engine {
                 let close = a.live_place.as_ref().is_some_and(|lp| {
                     let here = lp.now().parts();
                     here.iter().zip(p.at).all(|(h, t)| (h - t).abs() < 0.05)
-                        && lp.heading().map(|h| h.0) == p.to
+                        && lp.moves().map(|m| m.to) == moves.map(|m| m.to)
                 });
                 if close {
                     continue;
                 }
-                let to = p.to.map_or([None; 4], |t| t.map(Some));
-                a.live_place = Some(LivePlace::going(p.at, to, left, p.curve));
+                a.live_place = Some(LivePlace::moving(moves));
                 let name = show
                     .cue(p.cue)
                     .map_or_else(|| "?".to_string(), |c| c.number.clone());

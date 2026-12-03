@@ -60,14 +60,11 @@ pub struct GeometryRamp {
     pub curve: Curve,
 }
 
-/// A sound's place in the room (x, y, z, spread) at the chased time, and
-/// where a move under way takes it, with the time it has left.
+/// A sound's place in the room at the chased time: each part (x, y, z,
+/// spread) with its own move, time and curve.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlaceRamp {
-    pub now: [f32; 4],
-    pub to: [f32; 4],
-    pub left: f64,
-    pub curve: Curve,
+    pub parts: [crate::show::PartMove; 4],
 }
 
 /// A clip alive at the chased time, and how to start it.
@@ -791,19 +788,18 @@ pub fn chase(show: &Show, key: TimelineKey, pos: f64, dur: Dur) -> Chase {
                 curve: last.map_or(Curve::Linear, |g| g.curve),
             }
         });
-        let place = c.place.iter().all(Option::is_some).then(|| {
-            let last = c
-                .place
-                .iter()
-                .flatten()
-                .max_by(|a, b| (a.t0 + a.dur).total_cmp(&(b.t0 + b.dur)))
-                .copied();
-            PlaceRamp {
-                now: c.place.map(|p| p.map_or(0.0, |p| p.at(pos))),
-                to: c.place.map(|p| p.map_or(0.0, |p| p.to)),
-                left: last.map_or(0.0, |g| g.left(pos)),
-                curve: last.map_or(Curve::Linear, |g| g.curve),
-            }
+        let place = c.place.iter().all(Option::is_some).then(|| PlaceRamp {
+            parts: c.place.map(|p| {
+                p.map_or(crate::show::PartMove::still(0.0), |p| {
+                    crate::show::PartMove {
+                        from: p.from,
+                        to: p.to,
+                        dur: p.dur,
+                        t: (pos - p.t0).max(0.0).min(p.dur),
+                        curve: p.curve,
+                    }
+                })
+            }),
         });
         out.alive.push(Alive {
             id: c.cue.id,

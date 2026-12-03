@@ -283,18 +283,14 @@ pub struct PlayState {
 }
 
 /// A moved sound, as the heartbeat has it: where it is at the heartbeat's
-/// time (x, y, z, spread) and, while a move is under way, where it goes and
-/// how long it has left.
+/// time (x, y, z, spread) and, while a move is under way, each part's move
+/// (its own time left and curve).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlaceNow {
     pub cue: CueId,
     pub at: [f32; 4],
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub to: Option<[f32; 4]>,
-    #[serde(default)]
-    pub left: f64,
-    #[serde(default, deserialize_with = "crate::show::compat::lenient")]
-    pub curve: Curve,
+    pub moves: Option<[crate::show::PartMove; 4]>,
 }
 
 /// A faded bus, as the heartbeat has it: its level at the heartbeat's time

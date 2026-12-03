@@ -126,6 +126,49 @@ impl Place {
     }
 }
 
+/// One part of a sound's place (x, y, z or spread) on its way: from `from`
+/// to `to` over `dur` seconds along `curve`, `t` seconds in (a still part:
+/// `dur` 0, `from` = `to`). What a seek's chase and the heartbeat carry, so
+/// each part arrives on its own time and along its own curve.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PartMove {
+    pub from: f32,
+    pub to: f32,
+    #[serde(default)]
+    pub dur: f64,
+    #[serde(default)]
+    pub t: f64,
+    #[serde(default, deserialize_with = "super::compat::lenient")]
+    pub curve: super::Curve,
+}
+
+impl PartMove {
+    pub fn still(v: f32) -> PartMove {
+        PartMove {
+            from: v,
+            to: v,
+            dur: 0.0,
+            t: 0.0,
+            curve: super::Curve::Linear,
+        }
+    }
+
+    /// Where it is now.
+    pub fn now(&self) -> f32 {
+        if self.dur.is_nan() || self.dur <= 0.0 || self.t >= self.dur {
+            self.to
+        } else {
+            self.curve
+                .value(self.from, self.to, (self.t / self.dur).max(0.0), false)
+        }
+    }
+
+    /// Whether it still moves.
+    pub fn moving(&self) -> bool {
+        self.dur > 0.0 && self.t < self.dur
+    }
+}
+
 /// Where a fade cue moves a placed cue's sound: what is not given is left.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PlaceTarget {

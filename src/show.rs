@@ -21,7 +21,7 @@ pub mod shader;
 pub use shader::{ParamValue, ShaderCue};
 pub mod buses;
 pub mod room;
-pub use room::{Panning, Place, PlaceTarget, Placed, Speaker};
+pub use room::{Panning, PartMove, Place, PlaceTarget, Placed, Speaker};
 #[cfg(test)]
 mod pictures_tests;
 pub use buses::{AudioBus, BusId, Duck, EqBand, EqKind, Limiter, Processing};
