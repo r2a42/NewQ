@@ -73,7 +73,9 @@ stays on the computer until you send it yourself.
   ship it) installed, *NDI sources on the network appear in a camera cue's list*
   as *NDI · name* and play like a camera, scaled to the mode set on the cue. A
   display's *Send out* section has *NDI source*: give it a name and other
-  computers see it as an NDI source of that picture. Picture only, no sound.
+  computers see it as an NDI source of that picture. A camera cue on an NDI
+  source can play its sound too (*Play its sound*, below); what NewQ sends out
+  is picture only.
   NewQ talks to NDI in a separate helper process, so a fault in NDI's library
   can't stop the show. SMPTE ST 2110 isn't supported: it needs PTP timing and
   packet pacing that a program can't do through a normal network card; use a
@@ -956,8 +958,39 @@ stays on the computer until you send it yourself.
   in *Run for*; a Fade or Stop cue can target it. The camera is opened as soon
   as the cue is next in line, so GO is instant, and only the newest picture is
   kept, so it stays live rather than lagging. One cue at a time can use a given
-  camera. There's no camera sound: add an audio cue for that. *NewQ test
-  pattern* in the list is a moving picture for trying the cue without a camera.
+  camera. *NewQ test
+  pattern* in the list is a moving picture (with a 440 Hz tone for its sound)
+  for trying the cue without a camera.
+  **Sound from a camera or an NDI source:** tick *Play its sound* (off unless
+  ticked, so older shows play as before) and the cue gets a *Volume*, *Audio
+  output* and *Channels* like a video, faded, paused and stopped with the
+  picture, with its sound effects. An NDI source's sound and a Blackmagic
+  card's embedded sound come with the picture, from the same process; any
+  other camera's comes from a sound input of this computer chosen under *Sound
+  from* (a USB capture device's own sound card, a webcam's microphone, or the
+  system default), with its first channel. Lip sync: the sound is played as it
+  comes in and never waits more than about a tenth of a second (more is
+  dropped, back down to 40 ms), and the picture shows the newest frame; a
+  source whose clock runs a little fast loses a moment of sound now and then,
+  one that runs slow leaves short gaps, and neither drifts away from its
+  picture. What the capture card or the network delays either by is not
+  corrected. A screen being captured has no sound here (use a *Live audio*
+  cue). On a show network each computer opens the camera itself and plays the
+  sound only where the cue's audio output plays. Tried only with the test
+  pattern and a stand-in for NDI: no real camera, card or NDI source.
+  **Deinterlace** (video cues and camera cues: *Automatic*, *Off*, *On*): an
+  interlaced picture (1080i or 576i from a broadcast camera or a tape) shows
+  combed edges on anything that moves. *Automatic* makes it whole when the
+  source says it is interlaced: a file whose stream has a field order, a
+  Blackmagic card asked for an interlaced mode (*Hi50*, *pal* …), an NDI frame
+  sent as fields; a progressive picture is decoded exactly as before. *On*
+  always does (a source that is interlaced and doesn't say so), *Off* never.
+  Files and cameras use FFmpeg's `bwdif` (or `yadif` where it is missing), one
+  picture a frame at the frame rate; an NDI source uses NewQ's own line
+  doubling (less sharp than `bwdif`). A camera left on Automatic that isn't a
+  Blackmagic card with an interlaced mode chosen isn't known to be interlaced
+  before it opens: set it to *On*. Hap files go to the graphics card as they
+  are and aren't deinterlaced.
   Cameras are reached through FFmpeg (Video4Linux2 on Linux, DirectShow on
   Windows, AVFoundation on macOS, where the first use asks for camera
   permission). Cameras can't be tested in NewQ's automated tests, only the
@@ -983,10 +1016,47 @@ stays on the computer until you send it yourself.
   set `NEWQ_FFMPEG_DIR` to it before starting NewQ. A DeckLink card is asked
   for its mode by name (*Modes…* lists them, and the size and rate follow the
   one you pick) or left to detect what it is sent; the format setting doesn't
-  apply. The picture isn't deinterlaced, so an interlaced signal will show
-  combing, and there's no sound from a camera cue (add an audio cue). All of
+  apply. An interlaced mode is deinterlaced (*Deinterlace*, above), and *Play
+  its sound* plays the card's embedded sound. All of
   this is written from FFmpeg's documented output and has not been tried with a
   card.
+- **Shader cues** (*Cue ▸ Add ▸ Shader*): a picture made by a WGSL shader
+  (WebGPU's shading language; GLSL and ISF shaders aren't read), shown as a
+  layer like a video, with display, layer, fit, opacity, fades, geometry,
+  colour, effects and *Hold for* as for any picture. The shader is a `.wgsl`
+  file chosen with *Browse…*, kept beside the show: it goes to the other
+  computers of a show network, and the Media manager finds it missing, relinks
+  it and copies it with the show's media. It is read again each time the cue
+  starts, so it can be edited in any editor between runs. The file must have
+  `fn shade(uv: vec2<f32>) -> vec4<f32>`, which gives the colour (red, green,
+  blue, alpha, 0 to 1, not premultiplied) at `uv` (0 to 1 across and down from
+  the top left). NewQ gives it `newq.time` (the cue's time in seconds, at the
+  cue's *Speed*), `newq.speed` and `newq.resolution` (the picture's size in
+  pixels, its display's). A comment line `// @param glow float 0.5 0 1` (a
+  number: its default, lowest and highest) or `// @param tint color 1 0.5 0 1`
+  makes a parameter, read in the shader as `param_glow()` or `param_tint()`,
+  set on the cue's page with a slider or a colour (↺ gives back the file's
+  own) and moved by a fade cue that targets the cue (its *Shader parameters*
+  ticks), at most eight. An example:
+
+  ```wgsl
+  // @param glow float 0.5 0 1
+  // @param tint color 0.2 0.6 1 1
+  fn shade(uv: vec2<f32>) -> vec4<f32> {
+      let wave = 0.5 + 0.5 * sin(uv.x * 6.0 + newq.time) * cos(uv.y * 4.0 - newq.time * 0.7);
+      return vec4<f32>(param_tint().rgb * (wave * param_glow() + 0.2), 1.0);
+  }
+  ```
+
+  A shader with a mistake says so on its page in words, with its line (*⚠ It
+  doesn't compile: line 7: …*), and in the status bar when it plays; it draws
+  nothing and never stops the outputs: it is checked and compiled, and its
+  pictures drawn, on a thread of its own, and its previews give way to the
+  displays as every preview does. A shader that loops for ever still holds up
+  the graphics card itself (the system resets the card after a couple of
+  seconds), as it would in any program. On a show network each computer draws
+  it from its own copy of the file at the cue's own time. Tried on a software
+  graphics card only.
 - **Web remote:** tick *Serve the web remote* on the *Web remote* page of the settings and a phone or
   tablet on the same network can open the address shown (`http://<this
   computer>:8080`) to run the show from a browser: a big GO, Stop All, Pause,

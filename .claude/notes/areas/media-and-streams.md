@@ -140,3 +140,38 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   queue made beforehand, at least a second of the device's sound so no buffer outruns it; one
   channel routed to one device channel). Tested with the ring fed by
   hand and the fake device; no real input or interface tried.
+## Live and generated pictures (gaps plan): a camera's sound, deinterlacing
+
+  `src/media/live_sound.rs`: *Play its sound* (`CameraCue::sound`, `sound_input`, `sound_channel`,
+  all unwritten at default). `SoundFrom::of(device)`: NDI, `decklink:` and the test pattern send
+  their sound from the process that sends the picture (FFmpeg's second output
+  `sound_output_args` = `-map N:a:0 … -f f32le tcp://127.0.0.1:port`, the test pattern's tone a
+  second lavfi input `extra_input`; the NDI helper's `sound=port@rate` argument, `ndi.rs`
+  `sound_out`/`audio_to_stereo`, NDIlib_audio_frame_v3, FLTp only, resampled linearly by
+  `Resampler`); `listen` + `spawn_reader` (accept waits at most `CONNECT_WAIT` or until the voice is
+  gone, then reads to EOF even after the voice has gone, so FFmpeg is never blocked by its sound
+  output). Other cameras: `Voice::take_input` (a cpal input, `build_live_input`). Both feed
+  `audio::LiveIn` (`AudioOut::spawn_live_voice`, additive in `audio.rs`): never blocks; drops
+  everything while the voice is paused (a camera opened ahead of GO: GO plays from then on), and
+  over `LIVE_HIGH` (120 ms waiting) drops until `LIVE_LOW` (40 ms). That is the lip-sync rule: no
+  drift, latency bounded; underruns are silence. The voice is the player's
+  (`VideoPlayer::with_sound`/`sound`, boxed), never the picture's clock; `engine/live.rs`
+  `Engine::live_sound` builds it (nothing at all without the tick: arguments as before), and
+  `ActiveCue::voice` returns it for level, fades, pause, effects and device loss. The camera's
+  `CameraSig` has the sound settings. Tests: `audio.rs`
+  `a_live_sound_is_kept_to_a_short_wait_…`, `live_sound.rs`, `ndi.rs` (the fake runtime sends
+  audio frames), `engine/pictures_tests.rs` (test pattern, `ManualMix` paced by the clock: the
+  440 Hz tone at -6 dB on both channels, and no voice without the tick). No real camera, card or
+  NDI source has been tried.
+  Deinterlacing: `MediaCue::deinterlace` (`show::Deinterlace` Off/Auto/On/`Other(Kept)`, default
+  Auto, unwritten at Auto, in `decodes_like`). Files: `VideoInfo::interlaced` (ffprobe
+  `field_order` tt/bb/tb/bt) and `VideoPlayer::spawn_decoding(…, deinterlace)`;
+  `spawn_at_rate` is it with false. `file_filters`/`live_output_args` put
+  `Ffmpeg::deinterlacer()` (bwdif, else yadif, `send_frame`, asked once per FFmpeg on the reader
+  thread through `output_until`) first in `-vf`; without it the chain is byte for byte as before
+  (tested). Cameras: Auto only when `camera::says_interlaced` (a `decklink:` with mode code
+  ntsc/pal/Hi*). NDI: the helper's `deint=off|on` argument (none = Auto: the frame's
+  `frame_format_type` interleaved), `line_double` (not bwdif). Hap (`-c copy`) isn't deinterlaced.
+  Tests: `video.rs` (`media::interlaced_clip`, MPEG-2 made in the test; `media::combing`), engine
+  (`an_interlaced_file_is_deinterlaced_by_default…`, a progressive file's pictures the same Auto or
+  Off). No incoming "stream" source exists in NewQ (streams are outgoing only).
