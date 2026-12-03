@@ -222,6 +222,7 @@ impl Engine {
                 media: m.clone(),
                 size: self.output_size(m.output),
                 camera: None,
+                deep: false,
             },
             kind: PreparedKind::Shader(rx),
             duration: m.end.filter(|d| *d > 0.0),

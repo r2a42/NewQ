@@ -229,7 +229,7 @@ impl Gpu {
                 label: Some("newq"),
                 // Hap's textures are block compressed, which most cards (and
                 // Metal on a Mac) can read; the rest decode Hap as other video.
-                required_features: adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC,
+                required_features: features_for(&adapter),
                 required_limits:
                     wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
                 ..Default::default()
@@ -248,6 +248,11 @@ impl Gpu {
             device
                 .features()
                 .contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
+        );
+        crate::media::video::set_deep_supported(
+            device
+                .features()
+                .contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM),
         );
         let lost = DeviceLost::watch(&device);
         let compositor = Arc::new(Compositor::new(&device));
@@ -338,7 +343,7 @@ impl Gpu {
             .ok()?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("headless"),
-            required_features: adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC,
+            required_features: features_for(&adapter),
             required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
             ..Default::default()
         }))
@@ -353,6 +358,15 @@ impl Gpu {
             compositor,
             gate: Arc::default(),
         })
+    }
+
+    /// Whether the device reads 16-bit textures (`R16Unorm`, `Rgba16Unorm`):
+    /// films of more than 8 bits are decoded at 10 for a 16-bit display.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn reads_deep(&self) -> bool {
+        self.device
+            .features()
+            .contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM)
     }
 
     /// Whether the device reads block-compressed textures (Hap).
@@ -899,13 +913,39 @@ pub fn project(h: &Homography, u: f32, v: f32) -> [f32; 2] {
     ]
 }
 
-/// Limited-range YUV → full-range RGB coefficients.
-fn yuv_rows(matrix: ColorMatrix) -> [[f32; 4]; 3] {
-    let (rv, gu, gv, bu) = match matrix {
+/// What a device is asked for: block-compressed textures (Hap) and 16-bit
+/// normalised ones (10-bit video for a 16-bit display, `deep.rs`), where the
+/// card has them; neither changes how anything else is drawn.
+fn features_for(adapter: &wgpu::Adapter) -> wgpu::Features {
+    adapter.features()
+        & (wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::TEXTURE_FORMAT_16BIT_NORM)
+}
+
+/// Limited-range 10-bit YUV (each sample's 10 bits in the low bits of 16,
+/// `yuv420p10le`, read as `R16Unorm`: a sample `s` is its code / 65535) →
+/// full-range RGB coefficients: Y' = (code - 64) / 876, C = (code - 512) / 896.
+fn yuv_rows_10(matrix: ColorMatrix) -> [[f32; 4]; 3] {
+    let (rv, gu, gv, bu) = matrix_coefficients(matrix);
+    let ys = 65535.0 / 876.0;
+    let cs = 65535.0 / 896.0;
+    let y0 = 64.0 / 876.0;
+    let c0 = 512.0 / 896.0;
+    let row = |ku: f32, kv: f32| [ys, ku * cs, kv * cs, -y0 - ku * c0 - kv * c0];
+    [row(0.0, rv), row(gu, gv), row(bu, 0.0)]
+}
+
+/// The matrix's (R from V, G from U, G from V, B from U).
+fn matrix_coefficients(matrix: ColorMatrix) -> (f32, f32, f32, f32) {
+    match matrix {
         ColorMatrix::Bt601 => (1.402, -0.344_136, -0.714_136, 1.772),
         ColorMatrix::Bt709 => (1.5748, -0.187_324, -0.468_124, 1.8556),
         ColorMatrix::Bt2020 => (1.4746, -0.164_553, -0.571_353, 1.8814),
-    };
+    }
+}
+
+/// Limited-range YUV → full-range RGB coefficients.
+fn yuv_rows(matrix: ColorMatrix) -> [[f32; 4]; 3] {
+    let (rv, gu, gv, bu) = matrix_coefficients(matrix);
     let ys = 255.0 / 219.0;
     let cs = 255.0 / 224.0;
     let y0 = 16.0 / 255.0;
@@ -1545,6 +1585,9 @@ pub struct LayerTexture {
     /// A picture has been written into it (see `upload::Uploader`): until
     /// then it holds nothing worth showing (a YUV texture of zeros is green).
     filled: std::sync::atomic::AtomicBool,
+    /// Its samples are 16 bits (`new_yuv_deep`, `new_rgba_deep`): 10-bit
+    /// video for a 16-bit display (`deep.rs`).
+    deep: bool,
     /// When a picture was last written into it, by `WRITES` (0: never). An
     /// output window compares what it draws with what it drew last by these
     /// (`render::Shot`): a stamp from one counter for every texture, so a
@@ -1621,6 +1664,57 @@ impl LayerTexture {
             h,
             matrix,
         )
+    }
+
+    /// For 10-bit video (`yuv420p10le`, two bytes a sample) at a 16-bit
+    /// display (`deep.rs`). Needs a device that reads 16-bit textures
+    /// (`Gpu::reads_deep`).
+    pub fn new_yuv_deep(gpu: &Gpu, w: u32, h: u32, matrix: ColorMatrix) -> LayerTexture {
+        let d = &gpu.device;
+        let planes = [
+            plane(d, w, h, wgpu::TextureFormat::R16Unorm),
+            plane(d, w / 2, h / 2, wgpu::TextureFormat::R16Unorm),
+            plane(d, w / 2, h / 2, wgpu::TextureFormat::R16Unorm),
+        ];
+        let views: Vec<_> = planes
+            .iter()
+            .map(|t| t.create_view(&Default::default()))
+            .collect();
+        LayerTexture {
+            deep: true,
+            ..Self::finish(
+                gpu,
+                Planes::Yuv(planes),
+                [&views[0], &views[1], &views[2]],
+                w,
+                h,
+                matrix,
+            )
+        }
+    }
+
+    /// For a picture with transparency of more than 8 bits (`rgba64le`, two
+    /// bytes a channel) at a 16-bit display. Needs `Gpu::reads_deep`.
+    pub fn new_rgba_deep(gpu: &Gpu, w: u32, h: u32) -> LayerTexture {
+        let tex = plane(&gpu.device, w, h, wgpu::TextureFormat::Rgba16Unorm);
+        let view = tex.create_view(&Default::default());
+        let dummy = &gpu.compositor.dummy;
+        LayerTexture {
+            deep: true,
+            ..Self::finish(
+                gpu,
+                Planes::Rgba(tex),
+                [&view, dummy, dummy],
+                w,
+                h,
+                ColorMatrix::Bt709,
+            )
+        }
+    }
+
+    /// Its samples are 16 bits (`new_yuv_deep`, `new_rgba_deep`).
+    pub fn is_deep(&self) -> bool {
+        self.deep
     }
 
     pub fn new_rgba(gpu: &Gpu, w: u32, h: u32) -> LayerTexture {
@@ -1769,6 +1863,7 @@ impl LayerTexture {
             maker,
             filled: std::sync::atomic::AtomicBool::new(false),
             stamp: std::sync::atomic::AtomicU64::new(0),
+            deep: false,
         }
     }
 
@@ -1826,18 +1921,25 @@ impl LayerTexture {
         self.stamp.load(Ordering::Acquire)
     }
 
-    /// Upload a yuv420p frame (Y plane followed by U and V).
+    /// Upload a yuv420p frame (Y plane followed by U and V), or for a deep
+    /// texture a yuv420p10le one (two bytes a sample).
     pub fn upload_yuv(&self, queue: &wgpu::Queue, data: &[u8]) {
         let Planes::Yuv(p) = &self.planes else { return };
-        let ylen = (self.width * self.height) as usize;
-        let clen = ((self.width / 2) * (self.height / 2)) as usize;
+        let s = self.sample_bytes();
+        let ylen = (self.width * self.height) as usize * s as usize;
+        let clen = ((self.width / 2) * (self.height / 2)) as usize * s as usize;
         if data.len() < ylen + 2 * clen {
             return;
         }
-        write_plane(queue, &p[0], &data[..ylen], 1);
-        write_plane(queue, &p[1], &data[ylen..ylen + clen], 1);
-        write_plane(queue, &p[2], &data[ylen + clen..ylen + 2 * clen], 1);
+        write_plane(queue, &p[0], &data[..ylen], s);
+        write_plane(queue, &p[1], &data[ylen..ylen + clen], s);
+        write_plane(queue, &p[2], &data[ylen + clen..ylen + 2 * clen], s);
         self.mark_filled();
+    }
+
+    /// Bytes a sample: 2 for a deep texture, else 1.
+    fn sample_bytes(&self) -> u32 {
+        if self.deep { 2 } else { 1 }
     }
 
     /// Set where (on an output placed by `geometry`) and how opaquely this
@@ -1856,7 +1958,11 @@ impl LayerTexture {
             color,
             fx,
         } = look;
-        let rows = yuv_rows(self.matrix);
+        let rows = if self.deep {
+            yuv_rows_10(self.matrix)
+        } else {
+            yuv_rows(self.matrix)
+        };
         let (kc, ks) = color
             .key
             .as_ref()
@@ -1919,8 +2025,9 @@ impl LayerTexture {
         let Planes::Rgba(t) = &self.planes else {
             return;
         };
-        if data.len() >= (self.width * self.height * 4) as usize {
-            write_plane(queue, t, data, 4);
+        let px = 4 * self.sample_bytes();
+        if data.len() >= (self.width * self.height * px) as usize {
+            write_plane(queue, t, data, px);
             self.mark_filled();
         }
     }
@@ -2334,7 +2441,7 @@ mod tests {
             let (device, queue) =
                 pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                     label: Some("test"),
-                    required_features: adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC,
+                    required_features: features_for(&adapter),
                     required_limits:
                         wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
                     ..Default::default()

@@ -4333,7 +4333,6 @@ impl Show {
     /// its own (a canvas a projector shows, a preview), any 16-bit display
     /// of the show (where a canvas lands is the 3D stage's business, and
     /// asking for too much costs only memory).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn decodes_deep(&self, id: OutputId) -> bool {
         let Some(o) = self.output(id) else {
             return false;
