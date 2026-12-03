@@ -29,8 +29,12 @@ pub struct ShaderPlay {
     pub uniforms: [u8; UNIFORM_BYTES],
     /// Counts changes to `uniforms` and `size`: the app draws again when it moves.
     pub frame: u64,
-    /// Parameters a fade cue has taken over, by name (each of four numbers).
-    live: BTreeMap<String, [Param; 4]>,
+    /// Parameters a fade cue has taken over, by name (each of four numbers),
+    /// with the cue's own value when it did: once the fade is done and the
+    /// cue's own value is changed (on its page), the cue's is used again.
+    live: BTreeMap<String, ([Param; 4], [f32; 4])>,
+    /// Fades fired before the file was read, applied once it is (`poll`).
+    pending: Vec<PendingFade>,
     /// Its compile error has been told.
     pub(super) told: bool,
 }
@@ -44,6 +48,7 @@ impl ShaderPlay {
             uniforms: [0u8; UNIFORM_BYTES],
             frame: 0,
             live: BTreeMap::new(),
+            pending: Vec::new(),
             told: false,
         }
     }
@@ -74,6 +79,10 @@ impl ShaderPlay {
         {
             self.loader = None;
             self.source = Some(Arc::new(result?));
+            // A fade fired meanwhile goes from here.
+            for f in std::mem::take(&mut self.pending) {
+                self.fade(&f.to, &f.values, f.duration, f.curve, f.clock);
+            }
         }
         Ok(())
     }
@@ -96,11 +105,21 @@ impl ShaderPlay {
             ((f64::from(size.0) * scale) as u32).max(2),
             ((f64::from(size.1) * scale) as u32).max(2),
         );
+        // A fade that is over lets go of its parameter once the cue's own
+        // value is changed (edited on the cue's page while it plays).
+        self.live.retain(|name, (p, base)| {
+            let own = src
+                .decls
+                .iter()
+                .find(|d| &d.name == name)
+                .map(|d| d.value_in(values).as_vec4());
+            p.iter().any(Param::ramping) || own.is_none_or(|own| own == *base)
+        });
         let params: Vec<[f32; 4]> = src
             .decls
             .iter()
             .map(|d| match self.live.get(&d.name) {
-                Some(p) => [p[0].value, p[1].value, p[2].value, p[3].value],
+                Some((p, _)) => [p[0].value, p[1].value, p[2].value, p[3].value],
                 None => d.value_in(values).as_vec4(),
             })
             .collect();
@@ -123,18 +142,27 @@ impl ShaderPlay {
         clock: Option<(u64, f64)>,
     ) -> bool {
         let Some(src) = &self.source else {
-            return false;
+            // Not read yet: kept, and started once it is (`poll`).
+            self.pending.push(PendingFade {
+                to: to.clone(),
+                values: values.clone(),
+                duration,
+                curve,
+                clock,
+            });
+            return true;
         };
         let mut any = false;
         for d in &src.decls {
             let Some(target) = to.get(&d.name).filter(|v| v.same_kind(d.default_value())) else {
                 continue;
             };
-            let now = d.value_in(values).as_vec4();
-            let p = self
+            let own = d.value_in(values).as_vec4();
+            let (p, base) = self
                 .live
                 .entry(d.name.clone())
-                .or_insert_with(|| now.map(Param::new));
+                .or_insert_with(|| (own.map(Param::new), own));
+            *base = own;
             for (k, v) in target.as_vec4().iter().enumerate() {
                 if v.is_finite() {
                     p[k].ramp_to(*v, duration, curve);
@@ -148,12 +176,21 @@ impl ShaderPlay {
 
     /// Move the fades on by `dt` (or their timeline's clocks).
     pub(super) fn step(&mut self, dt: f64, clocks: &super::ClockSteps) {
-        for p in self.live.values_mut() {
+        for (p, _) in self.live.values_mut() {
             for v in p.iter_mut() {
                 v.step(dt, clocks);
             }
         }
     }
+}
+
+/// A fade cue fired at a shader cue whose file hasn't been read yet.
+struct PendingFade {
+    to: BTreeMap<String, ParamValue>,
+    values: BTreeMap<String, ParamValue>,
+    duration: f64,
+    curve: Curve,
+    clock: Option<(u64, f64)>,
 }
 
 impl Engine {
