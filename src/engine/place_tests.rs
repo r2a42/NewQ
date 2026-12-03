@@ -311,6 +311,16 @@ fn a_computer_that_joins_late_has_the_sound_where_the_primary_moved_it() {
         late.tick(&show, 0.01);
     }
     assert_eq!(x(&late, &show, sound), 3.0, "and on to its end");
+    // The primary has it at its own place again (no entry for it): so here.
+    let mut back_home = back.clone();
+    back_home.places.clear();
+    late.net_correct(&show, &back_home, 12.0, &mut doubts);
+    assert_eq!(x(&late, &show, sound), -3.0, "back at its own place");
+    // A fade moving it here is left alone (the primary's will say so).
+    late.fire(&show, fade);
+    late.tick(&show, 0.5);
+    late.net_correct(&show, &back_home, 12.5, &mut doubts);
+    assert!(x(&late, &show, sound) > -3.0, "a fade here keeps it");
 }
 
 /// A second fade cue moving another part (z) while the first still moves x:
