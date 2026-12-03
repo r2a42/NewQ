@@ -380,6 +380,10 @@ pub struct UiState {
     pub stats_to_file: bool,
     /// How fast each output's display window is drawing (set each frame by the app).
     pub output_fps: HashMap<OutputId, f32>,
+    /// What each display's window on this computer shows of the HDR asked
+    /// for, where it isn't plain SDR (set each frame by the app,
+    /// `render::output_hdr`).
+    pub output_hdr: HashMap<OutputId, crate::deep::HdrShown>,
     /// This computer's output windows that are drawing continuously, a
     /// monitor each: how fast, and their late frames (`App::update_outputs`).
     pub drawing: Vec<crate::net::measure::MonitorRate>,
@@ -6860,6 +6864,7 @@ fn displays_panel(
             edge_blend_editor(ui, d, state_size.unwrap_or((1920, 1080)));
             if !d.is_sub_display() {
                 precision_row(ui, d);
+                range_row(ui, d, st.output_hdr.get(&d.id).copied());
             }
             stream_editor(ui, d, engine, st, &audio_names, actions);
         });
@@ -8090,6 +8095,110 @@ fn precision_row(ui: &mut Ui, d: &mut OutputConfig) {
         }
     });
 }
+
+/// A display's *Dynamic range* (`deep.rs`): SDR (as always), HDR (PQ) or
+/// HDR (HLG), offered at 16 bits only (greyed out with a hint otherwise),
+/// with its SDR white in nits; and what its window shows of it (`shown`,
+/// `render::output_hdr`), where it isn't plain SDR.
+fn range_row(ui: &mut Ui, d: &mut OutputConfig, shown: Option<crate::deep::HdrShown>) {
+    use crate::show::DynamicRange;
+    let deep = d.precision.is_deep();
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Dynamic range");
+        for r in DynamicRange::ALL {
+            let hint = match r {
+                DynamicRange::HdrPq => {
+                    "Send this display in HDR, BT.2100 PQ (HDR10): for an HDR monitor or \
+                     projector, with the computer's HDR switched on. The picture's white is \
+                     sent at the SDR white below; brighter is not made up. Where the computer \
+                     offers no PQ output for the window, SDR is sent and this page says so."
+                }
+                DynamicRange::HdrHlg => {
+                    "Send this display in HDR, BT.2100 HLG: for a monitor or projector that \
+                     takes HLG (broadcast HDR). The picture's white is placed as an HLG \
+                     monitor of 1000 nits shows the SDR white below (203 nits: 75% of the \
+                     signal). Where the computer offers no HLG output, SDR is sent and this \
+                     page says so."
+                }
+                _ => "Send this display in standard dynamic range, as always.",
+            };
+            let r_ = ui.add_enabled(deep, egui::Button::selectable(d.range == r, r.label()));
+            let r_ = if deep {
+                r_.on_hover_text(hint)
+            } else {
+                r_.on_disabled_hover_text(HDR_NEEDS_16_BITS)
+            };
+            stage_edit::note(
+                ui,
+                &format!("Displays ▸ {} ▸ Dynamic range ▸ {}", d.name, r.label()),
+                &r_,
+            );
+            if r_.clicked() {
+                d.range = r;
+            }
+        }
+        if let crate::show::DynamicRange::Other(_) = d.range {
+            ui.label(RichText::new(d.range.label()).weak().small());
+        }
+    });
+    if !deep {
+        ui.label(RichText::new(HDR_NEEDS_16_BITS).weak().small());
+        return;
+    }
+    if d.range.is_hdr() {
+        ui.horizontal(|ui| {
+            ui.label("SDR white");
+            let (lo, hi) = crate::show::SDR_WHITE_RANGE;
+            // Kept in range for the control whatever the file says
+            // (`within`, never a clamp of the file's).
+            let mut nits = crate::show::sdr_white_nits(within(d.sdr_white, lo, hi));
+            let r = ui
+                .add(
+                    egui::DragValue::new(&mut nits)
+                        .range(lo..=hi)
+                        .speed(1.0)
+                        .suffix(" nits"),
+                )
+                .on_hover_text(
+                    "How bright the picture's white is on the HDR monitor. 203 nits is \
+                     ITU-R BT.2408's reference for SDR pictures in HDR.",
+                );
+            stage_edit::note(ui, &format!("Displays ▸ {} ▸ SDR white", d.name), &r);
+            if r.changed() {
+                d.sdr_white = nits;
+            }
+            let reset = ui.add_enabled(
+                d.sdr_white != crate::show::SDR_WHITE,
+                egui::Button::new("203"),
+            );
+            stage_edit::note(
+                ui,
+                &format!("Displays ▸ {} ▸ SDR white ▸ 203", d.name),
+                &reset,
+            );
+            if reset.on_hover_text("Back to BT.2408's 203 nits.").clicked() {
+                d.sdr_white = crate::show::SDR_WHITE;
+            }
+        });
+    }
+    if let Some(note) = shown.and_then(|s| s.note()) {
+        let warn = matches!(
+            shown,
+            Some(crate::deep::HdrShown::NotOffered | crate::deep::HdrShown::Refused)
+        );
+        let text = RichText::new(note).small();
+        let r = ui.label(if warn {
+            text.color(ui.visuals().warn_fg_color)
+        } else {
+            text.weak()
+        });
+        stage_edit::note(ui, &format!("Displays ▸ {} ▸ {note}", d.name), &r);
+    }
+}
+
+/// Why *Dynamic range* is greyed out.
+const HDR_NEEDS_16_BITS: &str =
+    "HDR needs the picture at 16 bits: set Picture precision to 16-bit first.";
 
 /// The black-level lift's row of the edge blend (`blend.rs`): how bright
 /// the projector's black is, which raises the floor outside the fades to

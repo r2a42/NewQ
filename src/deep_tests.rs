@@ -1456,7 +1456,10 @@ fn a_10_bit_colour_comes_out_as_its_codes_say() {
 /// each a new picture, with an edge blend and a black-level lift, and its thread lives on. Needs an X
 /// display (`xvfb-run -a cargo test ... -- --ignored`); Xvfb's surface
 /// offers no 10-bit format, so every 16-bit frame is dithered to 8 (the
-/// switch to a 10-bit surface never runs here).
+/// switch to a 10-bit surface never runs here). Then HDR (PQ, HLG) is asked
+/// for at 16 bits: Xvfb offers neither, so the window says so
+/// (`render::output_hdr`: not offered), sends SDR, and lives on; asked for
+/// SDR again, it says nothing.
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "needs a display: xvfb-run -a cargo test deep:: -- --ignored"]
@@ -1524,7 +1527,14 @@ fn an_output_window_presents_at_8_and_16_bits() {
     .enumerate()
     {
         let before = pictures();
-        thread.submit_mapped((320, 180), groups.clone(), blend, precision, Vec::new());
+        thread.submit_mapped(
+            (320, 180),
+            groups.clone(),
+            blend,
+            precision,
+            Hdr::default(),
+            Vec::new(),
+        );
         // (A condition: a thread that ended fails at once; a window that
         // never presents fails after a generous limit, not hanging.)
         let asked = std::time::Instant::now();
@@ -1536,6 +1546,33 @@ fn an_output_window_presents_at_8_and_16_bits() {
             assert!(
                 asked.elapsed() < std::time::Duration::from_secs(60),
                 "frame {n} ({precision:?}): not presented in a minute"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    let hdr = || crate::render::output_hdr(usize::from(SLOT));
+    let white = crate::show::SDR_WHITE;
+    for (range, want) in [
+        (DynamicRange::HdrPq, HdrShown::NotOffered),
+        (DynamicRange::Sdr, HdrShown::Sdr),
+        (DynamicRange::HdrHlg, HdrShown::NotOffered),
+        (DynamicRange::Sdr, HdrShown::Sdr),
+    ] {
+        thread.submit_mapped(
+            (320, 180),
+            groups.clone(),
+            blend,
+            Precision::Sixteen,
+            Hdr { range, white },
+            Vec::new(),
+        );
+        let asked = std::time::Instant::now();
+        while hdr() != want {
+            assert!(!thread.is_finished(), "{range:?}: the thread ended");
+            assert!(
+                asked.elapsed() < std::time::Duration::from_secs(60),
+                "{range:?}: told {:?}, not {want:?}, after a minute",
+                hdr()
             );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }

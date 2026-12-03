@@ -185,6 +185,81 @@ fn picture_precision_is_set_to_16_bit_and_back_by_mouse() {
     }
 }
 
+#[test]
+fn dynamic_range_is_offered_at_16_bits_and_set_by_mouse() {
+    use crate::show::DynamicRange;
+    let pq = "Displays ▸ Left ▸ Dynamic range ▸ HDR (PQ)";
+    let not_offered = format!(
+        "Displays ▸ Left ▸ {}",
+        crate::deep::HdrShown::NotOffered.note().unwrap()
+    );
+    for modern in [false, true] {
+        let (mut show, mut st, display) = displays_page(modern);
+        let mut w = Win::new();
+        w.settle(&mut show, &mut st);
+        // At 8 bits: drawn, greyed out; a click does nothing.
+        w.press(&mut show, &mut st, pq);
+        assert_eq!(
+            show.output(display).unwrap().range,
+            DynamicRange::Sdr,
+            "modern {modern}: greyed out at 8 bits"
+        );
+        assert!(!w.names().iter().any(|n| n.ends_with("SDR white")));
+        // At 16 bits: HDR (PQ) is set, written, and its white level offered.
+        w.press(
+            &mut show,
+            &mut st,
+            "Displays ▸ Left ▸ Picture precision ▸ 16-bit",
+        );
+        w.press(&mut show, &mut st, pq);
+        assert_eq!(
+            show.output(display).unwrap().range,
+            DynamicRange::HdrPq,
+            "modern {modern}"
+        );
+        assert!(
+            serde_json::to_string(&show)
+                .unwrap()
+                .contains("\"range\":\"HdrPq\"")
+        );
+        assert!(
+            w.names().iter().any(|n| n == "Displays ▸ Left ▸ SDR white"),
+            "modern {modern}: {:?}",
+            w.names()
+        );
+        // The window says it was offered none: the page says so.
+        assert!(!w.names().contains(&not_offered));
+        st.output_hdr
+            .insert(display, crate::deep::HdrShown::NotOffered);
+        w.settle(&mut show, &mut st);
+        assert!(
+            w.names().contains(&not_offered),
+            "modern {modern}: {:?}",
+            w.names()
+        );
+        st.output_hdr.clear();
+        w.press(
+            &mut show,
+            &mut st,
+            "Displays ▸ Left ▸ Dynamic range ▸ HDR (HLG)",
+        );
+        assert_eq!(
+            show.output(display).unwrap().range,
+            DynamicRange::HdrHlg,
+            "modern {modern}"
+        );
+        w.press(&mut show, &mut st, "Displays ▸ Left ▸ Dynamic range ▸ SDR");
+        assert_eq!(
+            show.output(display).unwrap().range,
+            DynamicRange::Sdr,
+            "modern {modern}"
+        );
+        // SDR is nothing in the file.
+        let text = serde_json::to_string(&show).unwrap();
+        assert!(!text.contains("\"range\"") && !text.contains("sdr_white"));
+    }
+}
+
 impl Win {
     /// The controls noted in the last frame, by name.
     fn names(&self) -> Vec<String> {
