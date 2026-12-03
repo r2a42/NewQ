@@ -219,11 +219,19 @@ fn live_output_args(w: u32, h: u32, deinterlace: Option<&str>) -> Vec<String> {
 /// The deinterlacer asked for (on a reader thread: it runs FFmpeg once);
 /// with none in this FFmpeg the picture plays as it is, and the log says so.
 fn wanted_deinterlacer(ff: &Ffmpeg) -> Option<&'static str> {
-    let d = ff.deinterlacer();
-    if d.is_none() {
-        log::warn!("this FFmpeg has neither bwdif nor yadif: an interlaced picture plays as it is");
+    match ff.deinterlacer() {
+        Ok(Some(d)) => Some(d),
+        Ok(None) => {
+            log::warn!(
+                "this FFmpeg has neither bwdif nor yadif: an interlaced picture plays as it is"
+            );
+            None
+        }
+        Err(e) => {
+            log::warn!("{e}: this picture plays as it is, interlaced");
+            None
+        }
     }
-    d
 }
 
 fn file_filters(deinterlace: Option<&str>, setpts: &str, w: u32, h: u32, tail: &str) -> String {
@@ -1045,7 +1053,7 @@ mod tests {
         let pv = ff.probe(&progressive).expect("probe");
         assert!(!pv.video.as_ref().expect("video").interlaced);
         assert!(
-            ff.deinterlacer().is_some(),
+            matches!(ff.deinterlacer(), Ok(Some(_))),
             "this FFmpeg has bwdif or yadif"
         );
         let decode = |deinterlace: bool| {
