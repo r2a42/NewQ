@@ -1281,3 +1281,63 @@ fn a_sequences_frames_on_their_way_are_one_lack_and_overlapping_firsts_get_facts
     // Past the sequences' frames: none of theirs.
     assert!(!seqs.contains(Path::new("/m/s_3001.png")));
 }
+
+#[test]
+fn the_order_sends_a_sequence_as_its_range_and_an_older_newq_still_reads_it() {
+    let mut show = Show::default();
+    show.cues.clear();
+    let a = file_cue(&mut show, 0, "a.mp4");
+    let at = show.list_end(0);
+    let mut c = show.make_cue(CueType::Video, Some(PathBuf::from("/media/s_%05d.png")), at);
+    c.kind.media_mut().unwrap().sequence = Some(crate::show::ImageSequence {
+        start: 1,
+        count: 50_000,
+        fps: 25.0,
+    });
+    show.cues.insert(at, c);
+    file_cue(&mut show, 0, "b.wav");
+    let at = Positions {
+        playhead: Some(a),
+        ..Positions::default()
+    };
+    // Sent: three paths and the range, not 50,000 frames.
+    let sent = super::order::order_sent(&show, &at, &mut no_len);
+    assert_eq!(names(&sent.paths), ["a.mp4", "s_00001.png", "b.wav"]);
+    assert_eq!(sent.sequences.len(), 1);
+    assert_eq!(
+        (
+            sent.sequences[0].at,
+            sent.sequences[0].start,
+            sent.sequences[0].count
+        ),
+        (1, 1, 50_000)
+    );
+    // Put in its place on the computer: every frame, in order.
+    let full = sent.expand();
+    assert_eq!(full.len(), 50_002);
+    assert_eq!(words::file_name(&full[1]), "s_00001.png");
+    assert_eq!(words::file_name(&full[50_000]), "s_50000.png");
+    assert_eq!(words::file_name(&full[50_001]), "b.wav");
+    // On the wire; an older NewQ reads the paths alone (the other frames it
+    // fetches after the files named), and a newer reads an older's message.
+    let msg = crate::net::proto::Msg::MediaOrder {
+        paths: sent.paths.clone(),
+        sequences: sent.sequences.clone(),
+    };
+    let json = serde_json::to_string(&msg).unwrap();
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "t", rename_all = "snake_case")]
+    enum Older {
+        MediaOrder { paths: Vec<String> },
+    }
+    let Older::MediaOrder { paths } = serde_json::from_str(&json).unwrap();
+    assert_eq!(paths, sent.paths);
+    let old = r#"{"t":"media_order","paths":["/media/a.mp4"]}"#;
+    assert_eq!(
+        serde_json::from_str::<crate::net::proto::Msg>(old).unwrap(),
+        crate::net::proto::Msg::MediaOrder {
+            paths: vec!["/media/a.mp4".into()],
+            sequences: Vec::new()
+        }
+    );
+}

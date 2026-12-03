@@ -124,6 +124,22 @@ fn is_zero_u64(v: &u64) -> bool {
     *v == 0
 }
 
+/// Hand `order` to the puller: at once when it names no sequence, else
+/// its frames put in their places on a thread (thousands of paths).
+fn give_order(p: &Arc<Puller>, order: &super::Order) {
+    if order.sequences.is_empty() {
+        p.set_order(Some(order.paths.clone()));
+        return;
+    }
+    let (p, order) = (p.clone(), order.clone());
+    let spawned = std::thread::Builder::new()
+        .name("media-order".into())
+        .spawn(move || p.set_order(Some(order.expand())));
+    if spawned.is_err() {
+        log::warn!("media: the order couldn't be worked out");
+    }
+}
+
 /// At most this many lacking files are reported (the rest still count in the
 /// percentages).
 const MAX_LACKS: usize = 2000;
@@ -352,7 +368,7 @@ pub struct Manager {
     side: SideState,
     view: Arc<MediaView>,
     /// The order last received (a follower; kept for the puller to come).
-    order: Option<Vec<String>>,
+    order: Option<super::Order>,
     /// The `NetView` the cue marks were last worked out from.
     seen_net: Option<Arc<NetView>>,
     /// This network has had a backup take control (its term is past the
@@ -496,14 +512,18 @@ impl Manager {
                 }
                 true
             }
-            Msg::MediaOrder { paths } => {
+            Msg::MediaOrder { paths, sequences } => {
                 if net.following.as_ref().map(|f| f.id) == Some(from) {
-                    self.order = Some(paths.clone());
+                    let order = super::Order {
+                        paths: paths.clone(),
+                        sequences: sequences.clone(),
+                    };
+                    self.order = Some(order.clone());
                     if let SideState::Follower(f) = &mut self.side {
                         if let Some(p) = &f.puller {
-                            p.set_order(Some(paths.clone()));
+                            give_order(p, &order);
                         }
-                        f.order = Some(paths.clone());
+                        f.order = Some(order);
                     }
                 }
                 true
@@ -778,7 +798,7 @@ struct PrimarySide {
     last_look: Option<Instant>,
     /// The order: its signature, the order, when it was last sent.
     order_sig: Option<(Vec<u64>, Option<String>)>,
-    order: Option<Vec<String>>,
+    order: Option<super::Order>,
     order_due: bool,
     order_sent: Option<Instant>,
     sig_look: Option<Instant>,
@@ -1082,7 +1102,7 @@ impl PrimarySide {
         let id = self.primary.current_id();
         let key = (sig, id);
         if self.order_sig.as_ref() != Some(&key) || self.order_due {
-            let order = super::order(show, at, dur);
+            let order = super::order::order_sent(show, at, dur);
             self.order_sig = Some(key);
             self.order_due = false;
             if self.order.as_ref() != Some(&order) {
@@ -1140,7 +1160,13 @@ impl PrimarySide {
             // The order ahead of the port: a follower starts fetching when it
             // hears of the port, and may read the two in separate passes.
             if order && let Some(o) = &self.order {
-                out.push(Outgoing::To(p.id, Msg::MediaOrder { paths: o.clone() }));
+                out.push(Outgoing::To(
+                    p.id,
+                    Msg::MediaOrder {
+                        paths: o.paths.clone(),
+                        sequences: o.sequences.clone(),
+                    },
+                ));
                 self.told.insert(p.id);
                 self.order_sent = Some(now);
             }
@@ -1241,7 +1267,7 @@ struct FollowerSide {
     /// The primary's server and the other computers that have the files.
     sources: Option<Vec<String>>,
     sources_given: Option<Vec<String>>,
-    order: Option<Vec<String>>,
+    order: Option<super::Order>,
     policy: PolicySetting,
     verifying: Option<Verifying>,
     verified: Option<String>,
@@ -1254,7 +1280,7 @@ struct FollowerSide {
 }
 
 impl FollowerSide {
-    fn new(cfg: &Config, order: Option<Vec<String>>) -> FollowerSide {
+    fn new(cfg: &Config, order: Option<super::Order>) -> FollowerSide {
         let policy = PolicySetting::load(&cfg.dir);
         let root = policy
             .folder
@@ -1370,13 +1396,20 @@ impl FollowerSide {
                     // The order known so far goes in with it: set after the
                     // thread starts, the first file could be the version's
                     // first rather than the playhead's (a busy machine).
+                    // (The files named at once; a sequence's other frames
+                    // when they have been put in their places, on a thread.)
                     let p = Arc::new(Puller::start_ordered(
                         store.clone(),
                         src.clone(),
                         Follow::Current,
-                        self.order.clone(),
+                        self.order.as_ref().map(|o| o.paths.clone()),
                         cfg.pull.clone(),
                     ));
+                    if let Some(o) = &self.order
+                        && !o.sequences.is_empty()
+                    {
+                        give_order(&p, o);
+                    }
                     self.finder.set_puller(Some(p.clone()));
                     self.puller = Some(p);
                 }

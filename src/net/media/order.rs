@@ -12,6 +12,7 @@
 //! A file used several times ranks by its nearest use. The library comes
 //! after all of these on its own (the puller does that).
 
+use crate::net::proto::OrderedSequence;
 use crate::net::store::paths;
 use crate::show::{CueId, Show};
 use crate::timeline::TimelineKey;
@@ -29,10 +30,61 @@ pub struct Positions {
     pub timelines: Vec<(TimelineKey, f64)>,
 }
 
+/// The order as sent: the paths, an image sequence by its first frame, and
+/// the sequences to put in their places (`expand`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Order {
+    pub paths: Vec<String>,
+    pub sequences: Vec<OrderedSequence>,
+}
+
+impl Order {
+    /// Every path, each sequence's frames in its place (on a thread: a
+    /// sequence can be thousands of frames).
+    pub fn expand(&self) -> Vec<String> {
+        if self.sequences.is_empty() {
+            return self.paths.clone();
+        }
+        let mut seen = HashSet::new();
+        let mut out = Vec::with_capacity(self.paths.len());
+        for (i, p) in self.paths.iter().enumerate() {
+            let here: Vec<&OrderedSequence> = self
+                .sequences
+                .iter()
+                .filter(|s| s.at as usize == i)
+                .collect();
+            if here.is_empty() {
+                if seen.insert(paths::path_key(p)) {
+                    out.push(p.clone());
+                }
+                continue;
+            }
+            for s in here {
+                let seq = crate::show::ImageSequence {
+                    start: s.start,
+                    count: s.count,
+                    fps: crate::media::sequence::DEFAULT_FPS,
+                };
+                for f in crate::media::sequence::frame_paths(std::path::Path::new(&s.file), &seq) {
+                    let t = paths::path_text(&f);
+                    if seen.insert(paths::path_key(&t)) {
+                        out.push(t);
+                    }
+                }
+            }
+            if seen.insert(paths::path_key(p)) {
+                out.push(p.clone());
+            }
+        }
+        out
+    }
+}
+
 /// Collects paths once each, in the order first met.
 struct Ranked {
     seen: HashSet<String>,
     out: Vec<String>,
+    sequences: Vec<OrderedSequence>,
 }
 
 impl Ranked {
@@ -43,12 +95,28 @@ impl Ranked {
         let Some(m) = c.kind.linked_media() else {
             return;
         };
-        // An image sequence is each of its frames, in order.
-        for f in m.files_used() {
-            let text = paths::path_text(&f);
-            if self.seen.insert(paths::path_key(&text)) {
-                self.out.push(text);
+        // An image sequence is its first frame here, its frames put in its
+        // place by the computer (`Order::expand`), never listed here.
+        if let Some(seq) = m.sequence_here() {
+            let s = seq.safe();
+            let first = paths::path_text(&m.probe_file());
+            if self.seen.insert(paths::path_key(&first)) {
+                self.sequences.push(OrderedSequence {
+                    at: self.out.len() as u32,
+                    file: paths::path_text(&m.file),
+                    start: s.start,
+                    count: s.count,
+                });
+                self.out.push(first);
             }
+            return;
+        }
+        if m.file.as_os_str().is_empty() {
+            return;
+        }
+        let text = paths::path_text(&m.file);
+        if self.seen.insert(paths::path_key(&text)) {
+            self.out.push(text);
         }
     }
 }
@@ -100,9 +168,21 @@ pub fn order(
     at: &Positions,
     dur: &mut dyn FnMut(&crate::show::Cue) -> Option<f64>,
 ) -> Vec<String> {
+    order_sent(show, at, dur).expand()
+}
+
+/// `order` as it is sent: a sequence by its first frame and its range, not
+/// its thousands of frames (worked out on the main loop each time the
+/// playheads move).
+pub fn order_sent(
+    show: &Show,
+    at: &Positions,
+    dur: &mut dyn FnMut(&crate::show::Cue) -> Option<f64>,
+) -> Order {
     let mut r = Ranked {
         seen: HashSet::new(),
         out: Vec::new(),
+        sequences: Vec::new(),
     };
     let (active_ahead, active_behind) = split(show, at.active_list, at.playhead);
     let timelines: Vec<(Vec<CueId>, Vec<CueId>)> = at
@@ -158,7 +238,10 @@ pub fn order(
     for c in &show.cues {
         r.push_cue(show, c.id);
     }
-    r.out
+    Order {
+        paths: r.out,
+        sequences: r.sequences,
+    }
 }
 
 /// What the order depends on, coarsely: the playheads and, per running

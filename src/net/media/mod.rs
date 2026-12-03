@@ -30,7 +30,7 @@ pub mod words;
 mod tests;
 
 pub use manager::{Manager, MediaReport, MediaView};
-pub use order::{Positions, order};
+pub use order::{Order, Positions, order};
 
 use super::store::{Availability, Puller, Store, paths};
 use parking_lot::RwLock;
