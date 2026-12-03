@@ -4390,7 +4390,7 @@ impl Engine {
                         {
                             sh.told = true;
                             messages.push(format!(
-                                "Cue {}: its shader doesn't compile: {e}",
+                                "Cue {}: its shader can't be drawn: {e}",
                                 cue.map(|c| c.number.as_str()).unwrap_or("?")
                             ));
                         }
