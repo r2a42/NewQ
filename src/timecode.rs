@@ -294,6 +294,7 @@ pub struct Generator {
 }
 
 impl Generator {
+    #[cfg(test)]
     pub fn new(start: Timecode, rate: Rate) -> Generator {
         Generator::with_drop(start, rate, false)
     }

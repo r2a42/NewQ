@@ -367,6 +367,7 @@ impl RemoteSettings {
 
     /// Timecode is followed from somewhere: MTC (on a MIDI input that is
     /// listened to) or LTC.
+    #[cfg(test)]
     pub fn follows_timecode(&self) -> bool {
         (self.midi && self.mtc) || self.ltc
     }
@@ -2911,8 +2912,9 @@ impl ControlCue {
     }
 }
 
-/// Sends MIDI Time Code from `start` on a MIDI output until it has run for
-/// `duration` seconds (0 = until it is stopped).
+/// Sends timecode from `start` until it has run for `duration` seconds (0 =
+/// until it is stopped): MIDI Time Code on a MIDI output, LTC on a channel of
+/// an audio output, or both, with the same start, rate and counting.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct TimecodeCue {
     pub port: Option<String>,
@@ -2922,6 +2924,98 @@ pub struct TimecodeCue {
     pub start: Timecode,
     #[serde(default)]
     pub duration: f64,
+    /// At 29.97, count drop frame (two numbers left out a minute, so the
+    /// clock keeps to the wall). Off: 29.97 counts without dropping, as cues
+    /// made before this setting did.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub drop_frame: bool,
+    /// What it sends.
+    #[serde(default, skip_serializing_if = "TimecodeSends::is_mtc")]
+    pub sends: TimecodeSends,
+    /// The audio output LTC plays on (None: the first, as for any cue) and
+    /// its channel there, from 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ltc_output: Option<AudioOutputId>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ltc_channel: u16,
+    /// LTC's level at its peak, in dB below full scale.
+    #[serde(default = "default_ltc_db", skip_serializing_if = "is_default_ltc_db")]
+    pub ltc_db: f32,
+}
+
+impl Default for TimecodeCue {
+    fn default() -> TimecodeCue {
+        TimecodeCue {
+            port: None,
+            rate: Default::default(),
+            start: Timecode::default(),
+            duration: 0.0,
+            drop_frame: false,
+            sends: TimecodeSends::Mtc,
+            ltc_output: None,
+            ltc_channel: 0,
+            ltc_db: default_ltc_db(),
+        }
+    }
+}
+
+/// LTC's level unless set: -12 dBFS, a common line level for it.
+pub const LTC_DB: f32 = -12.0;
+
+fn default_ltc_db() -> f32 {
+    LTC_DB
+}
+
+fn is_default_ltc_db(v: &f32) -> bool {
+    *v == LTC_DB
+}
+
+/// What a timecode cue sends. A kind a later NewQ writes reads as `Mtc`, what
+/// every timecode cue sent before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum TimecodeSends {
+    /// MIDI Time Code on a MIDI output.
+    #[default]
+    Mtc,
+    /// LTC on an audio output's channel.
+    Ltc,
+    /// Both at once.
+    Both,
+}
+
+impl<'de> Deserialize<'de> for TimecodeSends {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(d)?.as_str() {
+            "Ltc" => TimecodeSends::Ltc,
+            "Both" => TimecodeSends::Both,
+            _ => TimecodeSends::Mtc,
+        })
+    }
+}
+
+impl TimecodeSends {
+    pub const ALL: [TimecodeSends; 3] =
+        [TimecodeSends::Mtc, TimecodeSends::Ltc, TimecodeSends::Both];
+
+    pub fn is_mtc(&self) -> bool {
+        *self == TimecodeSends::Mtc
+    }
+
+    pub fn mtc(self) -> bool {
+        self != TimecodeSends::Ltc
+    }
+
+    pub fn ltc(self) -> bool {
+        self != TimecodeSends::Mtc
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TimecodeSends::Mtc => "MIDI Time Code",
+            TimecodeSends::Ltc => "LTC (sound)",
+            TimecodeSends::Both => "Both",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -4148,15 +4242,7 @@ impl Show {
                 "Clock".into(),
                 CueKind::Text(TextCue::clock(default_output)),
             ),
-            CueType::Timecode => (
-                "Timecode".into(),
-                CueKind::Timecode(TimecodeCue {
-                    port: None,
-                    rate: Default::default(),
-                    start: Timecode::default(),
-                    duration: 0.0,
-                }),
-            ),
+            CueType::Timecode => ("Timecode".into(), CueKind::Timecode(TimecodeCue::default())),
             CueType::Screen => (
                 "Move a screen".into(),
                 CueKind::Screen(ScreenCue {
@@ -7048,6 +7134,36 @@ mod tests {
             panic!("not a send cue")
         };
         assert!(matches!(s.target, SendTarget::Script(ref x) if x.args == "--scene 4"));
+    }
+
+    #[test]
+    fn a_timecode_cues_ltc_and_drop_frame_stay_out_of_files_unless_set() {
+        // A 0.29 timecode cue: MTC only, 29.97 counted without dropping.
+        let old = r#"{"port":"Desk","rate":"Fps2997","start":"01:00:00:00","duration":0.0}"#;
+        let t: TimecodeCue = serde_json::from_str(old).unwrap();
+        assert_eq!(t.sends, TimecodeSends::Mtc);
+        assert!(!t.drop_frame && t.ltc_output.is_none());
+        assert_eq!((t.ltc_channel, t.ltc_db), (0, LTC_DB));
+        // Written back, it is what it was.
+        assert_eq!(
+            serde_json::to_value(&t).unwrap(),
+            serde_json::from_str::<serde_json::Value>(old).unwrap()
+        );
+        // LTC on channel 3 of an output, drop frame: written and read back.
+        let set = TimecodeCue {
+            sends: TimecodeSends::Both,
+            drop_frame: true,
+            ltc_output: Some(AudioOutputId(7)),
+            ltc_channel: 2,
+            ltc_db: -18.0,
+            ..t
+        };
+        let json = serde_json::to_string(&set).unwrap();
+        assert_eq!(serde_json::from_str::<TimecodeCue>(&json).unwrap(), set);
+        // What a later NewQ sends that this one doesn't know is MTC, as before.
+        let later = r#"{"port":null,"sends":"Smpte2110"}"#;
+        let t: TimecodeCue = serde_json::from_str(later).unwrap();
+        assert_eq!(t.sends, TimecodeSends::Mtc);
     }
 
     #[test]

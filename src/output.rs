@@ -572,15 +572,16 @@ impl Outbox {
         port: Option<String>,
         start: crate::timecode::Timecode,
         rate: crate::timecode::Rate,
+        drop: bool,
     ) -> Option<MtcRunner> {
         if let Some(r) = &self.recorded {
             r.lock().push(Outgoing::Midi {
                 port,
-                bytes: crate::timecode::Generator::new(start, rate).full_frame(),
+                bytes: crate::timecode::Generator::with_drop(start, rate, drop).full_frame(),
             });
             return None;
         }
-        Some(MtcRunner::start(port, start, rate))
+        Some(MtcRunner::start(port, start, rate, drop))
     }
 
     pub fn send(&self, message: Outgoing) {
@@ -749,6 +750,7 @@ impl MtcRunner {
         port: Option<String>,
         start: crate::timecode::Timecode,
         rate: crate::timecode::Rate,
+        drop: bool,
     ) -> MtcRunner {
         let stop = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
@@ -775,7 +777,7 @@ impl MtcRunner {
                         return;
                     }
                 };
-                let generator = crate::timecode::Generator::new(start, rate);
+                let generator = crate::timecode::Generator::with_drop(start, rate, drop);
                 run_mtc(generator, |bytes| conn.send(bytes).is_ok(), &s, &p);
             })
             .ok();

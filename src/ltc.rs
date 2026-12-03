@@ -136,6 +136,7 @@ impl Encoder {
     }
 
     /// Run `speed` times as fast (a test's varispeed), from here on.
+    #[cfg(test)]
     pub fn set_speed(&mut self, speed: f64) {
         let (num, _) = fraction(self.rate);
         let speed = if speed.is_finite() {
@@ -157,6 +158,7 @@ impl Encoder {
 
     /// Go on from `tc` at once: the frame being sent is cut short (a jump, as
     /// an edit in a recording makes).
+    #[cfg(test)]
     pub fn locate(&mut self, tc: Timecode) {
         self.count = tc.count(self.rate, self.drop);
         self.pos = 0;
@@ -164,11 +166,13 @@ impl Encoder {
     }
 
     /// The frame being sent.
+    #[cfg(test)]
     pub fn position(&self) -> Timecode {
         Timecode::from_count(self.count, self.rate, self.drop)
     }
 
     /// Frames sent whole since it began.
+    #[cfg(test)]
     pub fn frames_sent(&self) -> u64 {
         self.sent
     }
@@ -215,6 +219,7 @@ impl Encoder {
     }
 
     /// Fill `out` with the next samples.
+    #[cfg(test)]
     pub fn fill(&mut self, out: &mut [f32]) {
         for s in out {
             *s = self.next_sample();

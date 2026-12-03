@@ -9303,7 +9303,9 @@ fn inspector_one(
                 );
             }
             CueKind::Send(s) => send_inspector(ui, s, &st.midi_out_ports),
-            CueKind::Timecode(t) => timecode_out_inspector(ui, t, &st.midi_out_ports),
+            CueKind::Timecode(t) => {
+                timecode_out_inspector(ui, t, &st.midi_out_ports, &audio_outputs)
+            }
             CueKind::Camera(c) => {
                 camera_inspector(ui, c, engine);
                 ui.separator();
@@ -10332,22 +10334,77 @@ fn keyframe_lane(
     selected
 }
 
-/// The MIDI Time Code a timecode cue makes: where, from when, how fast, how long.
-fn timecode_out_inspector(ui: &mut Ui, t: &mut TimecodeCue, midi_outputs: &[String]) {
+/// The timecode a timecode cue makes: what (MTC, LTC or both), where, from
+/// when, how fast, how long.
+fn timecode_out_inspector(
+    ui: &mut Ui,
+    t: &mut TimecodeCue,
+    midi_outputs: &[String],
+    audio_outputs: &[(AudioOutputId, String)],
+) {
+    use crate::show::TimecodeSends;
     egui::Grid::new("timecode_out")
         .num_columns(2)
         .spacing([12.0, 6.0])
         .show(ui, |ui| {
-            ui.label("MIDI output");
-            egui::ComboBox::from_id_salt("tc_out")
-                .selected_text(t.port.clone().unwrap_or_else(|| "Choose…".into()))
-                .width(220.0)
+            ui.label("Sends");
+            egui::ComboBox::from_id_salt("tc_sends")
+                .selected_text(t.sends.label())
                 .show_ui(ui, |ui| {
-                    for p in midi_outputs {
-                        ui.selectable_value(&mut t.port, Some(p.clone()), p);
+                    for k in TimecodeSends::ALL {
+                        ui.selectable_value(&mut t.sends, k, k.label());
                     }
                 });
             ui.end_row();
+            if t.sends.mtc() {
+                ui.label("MIDI output");
+                egui::ComboBox::from_id_salt("tc_out")
+                    .selected_text(t.port.clone().unwrap_or_else(|| "Choose…".into()))
+                    .width(220.0)
+                    .show_ui(ui, |ui| {
+                        for p in midi_outputs {
+                            ui.selectable_value(&mut t.port, Some(p.clone()), p);
+                        }
+                    });
+                ui.end_row();
+            }
+            if t.sends.ltc() {
+                ui.label("LTC audio output");
+                let name = |id: Option<AudioOutputId>| match id {
+                    None => "The first".to_string(),
+                    Some(id) => audio_outputs
+                        .iter()
+                        .find(|o| o.0 == id)
+                        .map_or("(removed)".to_string(), |o| o.1.clone()),
+                };
+                egui::ComboBox::from_id_salt("tc_ltc_out")
+                    .selected_text(name(t.ltc_output))
+                    .width(220.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut t.ltc_output, None, name(None));
+                        for (id, n) in audio_outputs {
+                            ui.selectable_value(&mut t.ltc_output, Some(*id), n);
+                        }
+                    });
+                ui.end_row();
+                ui.label("LTC channel");
+                let mut ch = t.ltc_channel.saturating_add(1);
+                if ui
+                    .add(egui::DragValue::new(&mut ch).range(1..=64).speed(0.1))
+                    .changed()
+                {
+                    t.ltc_channel = ch.saturating_sub(1);
+                }
+                ui.end_row();
+                ui.label("LTC level");
+                ui.add(
+                    egui::DragValue::new(&mut t.ltc_db)
+                        .range(-40.0..=0.0)
+                        .speed(0.2)
+                        .suffix(" dB"),
+                );
+                ui.end_row();
+            }
             ui.label("Rate");
             egui::ComboBox::from_id_salt("tc_rate")
                 .selected_text(t.rate.label())
@@ -10357,6 +10414,14 @@ fn timecode_out_inspector(ui: &mut Ui, t: &mut TimecodeCue, midi_outputs: &[Stri
                     }
                 });
             ui.end_row();
+            if t.rate == crate::timecode::Rate::Fps2997 {
+                ui.label("");
+                ui.checkbox(&mut t.drop_frame, "Drop frame").on_hover_text(
+                    "Leaves out two frame numbers each minute (but every tenth) so the \
+                         clock keeps to the wall. Most 29.97 work counts drop frame.",
+                );
+                ui.end_row();
+            }
             ui.label("Start at");
             ui.horizontal(|ui| {
                 let fps = t.rate.nominal() as u8;
@@ -10378,11 +10443,12 @@ fn timecode_out_inspector(ui: &mut Ui, t: &mut TimecodeCue, midi_outputs: &[Stri
     t.start.frames = t.start.frames.min(t.rate.nominal() as u8 - 1);
     ui.label(
         RichText::new(
-            "Makes MIDI Time Code on that output while the cue runs (0 seconds = until it is \
-             stopped): for a lighting desk, a sound desk or a recorder to follow. Stopping the \
-             cue stops the clock; pausing the show holds it. 29.97 fps counts frames without \
-             dropping numbers. Timing is as steady as the operating system lets a program \
-             be, which is within a millisecond or two.",
+            "Makes timecode while the cue runs (0 seconds = until it is stopped): MIDI Time \
+             Code on a MIDI output, LTC as sound on one channel of an audio output, or both, \
+             for a lighting desk, a sound desk or a recorder to follow. Stopping the cue stops \
+             the clock; pausing the show holds it. LTC is made sample by sample, so it keeps \
+             to the sound device's clock exactly; MIDI Time Code is as steady as the \
+             operating system lets a program be, within a millisecond or two.",
         )
         .weak(),
     );
