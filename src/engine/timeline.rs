@@ -1806,7 +1806,7 @@ impl Engine {
     /// network only the primary follows timecode; a follower's clocks are the
     /// primary's.
     fn timeline_follow(&mut self, show: &Show, dt: f64) -> HashMap<TimelineKey, f64> {
-        use crate::timeline::follow::Steer;
+        use crate::timeline::follow::{Clock, Steer};
         let mut rates = HashMap::new();
         if self.net_follows() {
             self.runs.chases.clear();
@@ -1828,15 +1828,17 @@ impl Engine {
         }
         let code = self.incoming.last().map(|(c, age)| (c.secs, age));
         for (key, f) in following {
-            let state = self.runs.map.get(&key).map(|r| (r.state, r.pos));
+            let state = self.runs.map.get(&key).map(|r| (r.state, r.pos, r.placed));
             let chase = self.runs.chases.entry(key).or_default();
             chase.hear(dt, code);
             // Getting its clips ready after a start or a jump: the code runs
-            // on meanwhile, and the slew makes it up.
-            if matches!(state, Some((RunState::Cueing, _))) {
+            // on meanwhile, and the first tick it runs catches up.
+            if matches!(state, Some((RunState::Cueing, ..))) {
                 continue;
             }
-            let clock = state.filter(|s| s.0 == RunState::Running).map(|s| s.1);
+            let clock = state
+                .filter(|s| s.0 == RunState::Running)
+                .map(|s| Clock { pos: s.1, mark: s.2 });
             match chase.steer(clock, &f, dt) {
                 Steer::Idle => {}
                 Steer::Rate(r) => {
@@ -1844,6 +1846,10 @@ impl Engine {
                 }
                 Steer::Start(at) | Steer::Jump(at) => {
                     self.timeline_run_from(show, key, at.max(FIRST_FRAME));
+                }
+                Steer::Before => {
+                    // Parked at exactly 0: nothing up, as before it ran.
+                    self.timeline_seek(show, key, 0.0, true);
                 }
                 Steer::Lost => {
                     if f.then.is_stop() && clock.is_some() {
