@@ -299,13 +299,20 @@ mod tests {
     #[test]
     fn a_busy_thread_has_processor_time_and_a_minute_has_sixty_seconds() {
         let Some(before) = thread_cpu() else { return };
+        // Work until the thread has been charged for it: a loaded machine
+        // gives a busy thread only part of the wall clock, so the condition
+        // is the processor time itself, with a long limit for a clock that
+        // never moves.
         let t = Instant::now();
         let mut x = 0u64;
-        while t.elapsed() < Duration::from_millis(60) {
-            x = x.wrapping_add(std::hint::black_box(1));
+        let mut used = Duration::ZERO;
+        while used < Duration::from_millis(15) && t.elapsed() < Duration::from_secs(20) {
+            for _ in 0..10_000 {
+                x = x.wrapping_add(std::hint::black_box(1));
+            }
+            used = thread_cpu().unwrap() - before;
         }
         assert!(x > 0);
-        let used = thread_cpu().unwrap() - before;
         assert!(used >= Duration::from_millis(15), "{used:?}");
         // Asleep is not working.
         let before = thread_cpu().unwrap();
