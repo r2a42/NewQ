@@ -311,10 +311,13 @@ restart and `adapters::look_every`.
   10-bit step of `blend::drawn` with > 900 levels over 1024 px, 8-bit ≤ 256 and off by > 0.3
   level; the dither: Bayer a permutation, black/white/8-bit levels kept, a tile's mean within
   `DEAD`, the present pass pixel for pixel `dithered`, an 8 × 8 patch's mean moving within 4 px
-  along a dark ramp where 8 bits holds 12+, the mean within half a level; a 10-bit FFV1 ramp made
-  by FFmpeg: > 600 levels across, each within 1.5 10-bit steps of its code, 8-bit decode ≤ 256; a
-  dark 10-bit ramp dithered on an 8-bit window; ProRes 4444 as rgba64le; naga HLSL/MSL of the
-  present shader), `mapped_tests.rs::a_16_bit_displays_mapped_picture_is_drawn_at_16_bits`,
+  along a dark ramp where 8 bits holds 12+, the mean within half a level; 10-bit FFV1 films
+  written as raw yuv420p10le by the test: a ramp > 600 levels across, each within 1.5 10-bit
+  steps of its code, 8-bit decode ≤ 256; a dark ramp dithered on an 8-bit window; a saturated
+  colour within 1.5 10-bit steps of its codes and 1.5 levels of the 8-bit decode (the chroma
+  rows); ProRes 4444 as rgba64le; a 10-bit stream; naga HLSL/MSL of the present shader; and,
+  `#[ignore]` (Xvfb: `xvfb-run -a cargo test deep:: -- --ignored`), a real `OutputThread`
+  window presenting at 8, 16 and 8 bits, each a new picture), `mapped_tests.rs::a_16_bit_displays_mapped_picture_is_drawn_at_16_bits`,
   `stage_live_tests.rs::a_16_bit_display_that_shows_the_stage_is_drawn_at_16_bits`,
   `ui/projection_tests.rs::picture_precision_is_set_to_16_bit_and_back_by_mouse`. Lavapipe offers
   Rgba16Float/R16Unorm/Rgba16Unorm/Rgb10a2Unorm as render targets, blendable and filterable, but

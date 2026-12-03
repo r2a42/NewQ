@@ -597,3 +597,81 @@ fn a_sequence_whose_file_is_no_pattern_is_never_played() {
     assert!(e.layers(out).is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A 16-bit PNG sequence sent to a display a 16-bit display shows is
+/// decoded at 10 bits (`Engine::deep_outputs`, `deep.rs`): its frames are
+/// yuv420p10le, two bytes a sample, its luma a 10-bit code. The same
+/// sequence for an 8-bit display, and an 8-bit sequence for a 16-bit one,
+/// are decoded at 8 as always.
+#[test]
+fn a_16_bit_sequence_is_decoded_at_10_bits_for_a_16_bit_display() {
+    let Some(ff) = ffmpeg() else { return };
+    // (Only the decoder is asked here: no texture is made.)
+    crate::media::video::set_deep_supported(true);
+    let (w, h) = (64, 36);
+    let deep_dir = folder("deep16");
+    for i in 0..3u32 {
+        image::ImageBuffer::<image::Rgb<u16>, Vec<u16>>::from_pixel(
+            w,
+            h,
+            image::Rgb([0x6123, 0x6123 + 64 * i as u16, 0x6123]),
+        )
+        .save(deep_dir.join(format!("shot_{:04}.png", 1 + i)))
+        .unwrap();
+    }
+    let deep_file = deep_dir.join("shot_%04d.png");
+    let eight_file = make_frames(&folder("deep8"), 1, 3, false, w, h);
+    let decoded = |file: &Path, deep: bool| -> (bool, usize, u16) {
+        let mut show = Show::default();
+        let id = sequence_cue(
+            &mut show,
+            file,
+            ImageSequence {
+                start: 1,
+                count: 3,
+                fps: 25.0,
+            },
+        );
+        let (mut e, out) = engine_on(ff.clone(), &show, (w, h));
+        if deep {
+            e.deep_outputs.insert(out);
+        }
+        e.tick_shared(&show, 5.0);
+        e.playhead = Some(id);
+        e.go(&show);
+        let t0 = Instant::now();
+        loop {
+            e.tick_shared(&show, 5.01);
+            if let Some(LayerSource::Video(p)) = e.layers(out).first().map(|l| &l.source)
+                && let Some(f) = p.current()
+            {
+                let y = if p.deep {
+                    u16::from_le_bytes([f.data[0], f.data[1]])
+                } else {
+                    u16::from(f.data[0])
+                };
+                return (p.deep, f.data.len(), y);
+            }
+            assert!(
+                t0.elapsed() < Duration::from_secs(30),
+                "no picture: {}",
+                why(&e)
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let samples = (w * h + 2 * (w / 2) * (h / 2)) as usize;
+    let (deep, len, y) = decoded(&deep_file, true);
+    assert!(
+        deep,
+        "a 16-bit sequence for a 16-bit display is decoded deep"
+    );
+    assert_eq!(len, samples * 2);
+    // 0x6123 of 0xffff grey is about 0.38: limited-range luma about 64 +
+    // 0.38 * 876, a 10-bit code (well past any 8-bit one).
+    assert!((380..=420).contains(&y), "luma code {y}");
+    let (deep, len, _) = decoded(&deep_file, false);
+    assert!(!deep && len == samples, "for an 8-bit display: 8 bits");
+    let (deep, len, _) = decoded(&eight_file, true);
+    assert!(!deep && len == samples, "an 8-bit sequence: 8 bits");
+}

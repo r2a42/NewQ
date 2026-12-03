@@ -199,11 +199,10 @@ fn fnv(bytes: &[u8]) -> u64 {
     })
 }
 
-/// The scene's bytes at 6ad6a4c (before picture precision) on the lavapipe
-/// this was written on; another driver rasterises differently, so it is
-/// only compared there.
-const BEFORE: (&str, u64) = ("llvmpipe (LLVM 20.1.2, 256 bits)", 0x864c_ea53_d9ac_48c4);
-
+/// (The scene's bytes are printed as a hash: drawn by 6ad6a4c, before
+/// picture precision, on the lavapipe this was written on, they hashed to
+/// 864cea53d9ac48c4, and so they do now. Not asserted: another driver, or
+/// another Mesa, rasterises differently.)
 #[test]
 fn at_8_bits_a_window_draws_exactly_what_it_drew_before() {
     let Some(gpu) = gpu() else {
@@ -250,9 +249,11 @@ fn at_8_bits_a_window_draws_exactly_what_it_drew_before() {
         );
         assert!(read(&gpu, &t, cmds) == before);
         assert!(!kit.made_deep(), "an 8-bit window makes nothing of 16 bits");
-        if format == wgpu::TextureFormat::Rgba8Unorm && gpu.adapter.get_info().name == BEFORE.0 {
-            assert_eq!(fnv(&before), BEFORE.1, "the scene as 6ad6a4c drew it");
-        }
+        eprintln!(
+            "{format:?} on {}: the scene's bytes hash to {:016x}",
+            gpu.adapter.get_info().name,
+            fnv(&before)
+        );
     }
 }
 
@@ -554,12 +555,20 @@ fn a_dark_ramp_presented_from_16_bits_is_dithered_not_banded() {
     // moves every few pixels.
     assert!(flat8 >= 12, "8 bits bands: {flat8} pixels unchanged");
     assert!(flat16 <= 4, "16 bits dithered: {flat16} pixels unchanged");
-    // The present pass is `dithered`, pixel for pixel, of the 16-bit picture.
+    // The present pass is `dithered`, pixel for pixel, of the 16-bit
+    // picture (either neighbour where the sum is within a rounding of a
+    // whole level: a card may fuse the multiply and add).
     for y in 0..ROWS {
         for x in 0..N {
             let v = deep[((y * N + x) * 4) as usize];
             let want = (dithered(v, x, y, 255.0) * 255.0).round() as u8;
-            assert_eq!(red(&sixteen, x, y), want, "({x}, {y}) from {v}");
+            let got = red(&sixteen, x, y);
+            let sum = v.clamp(0.0, 1.0) * 255.0 + threshold(x, y);
+            let edge = (sum - sum.round()).abs() < 1e-3;
+            assert!(
+                got == want || (edge && got.abs_diff(want) == 1),
+                "({x}, {y}) from {v}: {got}, not {want}"
+            );
         }
     }
     // The mean of the ramp: within half a level of the picture's.
@@ -606,42 +615,85 @@ fn the_present_shader_is_written_for_direct3d_and_metal() {
         .expect("MSL");
 }
 
-/// A 10-bit film made for a test from `lum` (an expression of X for FFmpeg's
-/// `geq`): its luma codes, neutral chroma, lossless (FFV1, in FFmpeg 6.1
-/// and later), in a folder of the test's own.
+/// A 10-bit film made for a test: its luma code at each column (`luma`),
+/// one chroma (`u`, `v` codes), written here as raw `yuv420p10le` and made
+/// lossless (FFV1, in every FFmpeg build) by FFmpeg, in a folder of the
+/// test's own. None (the test skips) if FFmpeg can't, unless
+/// `NEWQ_REQUIRE_MEDIA` is set.
 fn ten_bit_film(
     ff: &crate::media::ffmpeg::Ffmpeg,
     (w, h): (u32, u32),
-    lum: &str,
+    luma: impl Fn(u32) -> u16,
+    (u, v): (u16, u16),
     what: &str,
-) -> std::path::PathBuf {
+) -> Option<std::path::PathBuf> {
     let dir = std::env::temp_dir().join(format!("newq_test_tenbit_{}_{what}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let clip = dir.join("ramp.mkv");
+    let mut frame = Vec::new();
+    for _ in 0..h {
+        for x in 0..w {
+            frame.extend_from_slice(&luma(x).to_le_bytes());
+        }
+    }
+    for code in [u, v] {
+        for _ in 0..(w / 2) * (h / 2) {
+            frame.extend_from_slice(&code.to_le_bytes());
+        }
+    }
+    let raw = dir.join("frames.yuv");
+    std::fs::write(&raw, frame.repeat(3)).unwrap();
+    let clip = dir.join("film.mkv");
     let out = ff
         .command()
-        .args([
-            "-y",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-        ])
-        .arg(format!(
-            "nullsrc=s={w}x{h}:d=0.2:r=25,format=yuv420p10le,geq=lum='{lum}':cb=512:cr=512"
-        ))
+        .args(["-y", "-hide_banner", "-loglevel", "error"])
+        .args(["-f", "rawvideo", "-pix_fmt", "yuv420p10le", "-r", "25"])
+        .arg("-s")
+        .arg(format!("{w}x{h}"))
+        .arg("-i")
+        .arg(&raw)
         .args(["-c:v", "ffv1", "-pix_fmt", "yuv420p10le"])
         .arg(&clip)
         .output()
         .expect("ffmpeg runs");
-    assert!(
-        out.status.success(),
-        "ffmpeg could not make the 10-bit film: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    clip
+    if !out.status.success() {
+        assert!(
+            std::env::var_os("NEWQ_REQUIRE_MEDIA").is_none(),
+            "ffmpeg could not make the 10-bit film: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return None;
+    }
+    Some(clip)
+}
+
+/// Whether the card reads 16-bit textures, which 10-bit video needs (the
+/// app decodes at 8 without; the test skips, or fails under
+/// `NEWQ_REQUIRE_GPU`, where lavapipe has them). Tells the decoder so.
+fn reads_deep(gpu: &Gpu) -> bool {
+    let yes = gpu.reads_deep();
+    crate::media::video::set_deep_supported(yes);
+    if !yes {
+        assert!(
+            std::env::var_os("NEWQ_REQUIRE_GPU").is_none(),
+            "this card reads no 16-bit textures"
+        );
+        eprintln!("this card reads no 16-bit textures; skipping");
+    }
+    yes
+}
+
+/// Wait for `p`'s first frame (a condition: the reader ending with none,
+/// or an error, fails at once).
+fn first_frame(p: &mut crate::media::video::VideoPlayer) {
+    let done = p.reader_done();
+    while !p.ready() {
+        assert!(p.error().is_none(), "{:?}", p.error());
+        if done.load(std::sync::atomic::Ordering::Acquire) {
+            assert!(p.ready(), "FFmpeg ended with no frame: {:?}", p.error());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    p.update(0.0);
 }
 
 /// The first frame of `clip` decoded for a display that is (`deep`) or
@@ -671,12 +723,7 @@ fn film_drawn(
         deep,
     )
     .expect("spawn");
-    // (A condition, not a time: the reader ends on an error.)
-    while !p.ready() {
-        assert!(p.error().is_none(), "{:?}", p.error());
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    p.update(0.0);
+    first_frame(&mut p);
     assert_eq!(p.deep, deep, "decoded deep only when asked");
     let f = p.current().expect("a frame");
     let (w, h) = size;
@@ -732,14 +779,15 @@ fn a_10_bit_film_keeps_more_than_256_levels_at_16_bits() {
     let Some((ff, _)) = crate::media::test_media("testsrc_10s.mp4") else {
         return;
     };
-    assert!(
-        gpu.reads_deep(),
-        "lavapipe and every desktop card read R16Unorm"
-    );
-    crate::media::video::set_deep_supported(true);
+    if !reads_deep(&gpu) {
+        return;
+    }
     const N: u32 = 1024;
     const H: u32 = 8;
-    let clip = ten_bit_film(&ff, (N, H), &format!("64+X*876/{}", N - 1), "levels");
+    let code = |x: u32| (64 + x * 876 / (N - 1)) as u16;
+    let Some(clip) = ten_bit_film(&ff, (N, H), code, (512, 512), "levels") else {
+        return;
+    };
     let info = ff.probe(&clip).expect("probe");
     assert_eq!(info.video.as_ref().unwrap().bits, 10);
     let row = |px: &[f32]| -> Vec<f32> {
@@ -765,7 +813,7 @@ fn a_10_bit_film_keeps_more_than_256_levels_at_16_bits() {
     );
     for (x, v) in deep.iter().enumerate() {
         // The film's code here, as full-range RGB (neutral chroma: R = Y').
-        let code = (64.0 + x as f32 * 876.0 / (N - 1) as f32).floor();
+        let code = f32::from(code(x as u32));
         let want = (code - 64.0) / 876.0;
         assert!(
             (v - want).abs() <= 1.5 * TEN_BIT_STEP,
@@ -801,10 +849,20 @@ fn a_dark_10_bit_film_is_dithered_on_an_8_bit_monitor() {
     let Some((ff, _)) = crate::media::test_media("testsrc_10s.mp4") else {
         return;
     };
-    crate::media::video::set_deep_supported(true);
+    if !reads_deep(&gpu) {
+        return;
+    }
     const N: u32 = 1024;
     const H: u32 = 8;
-    let clip = ten_bit_film(&ff, (N, H), &format!("64+X*64/{N}"), "dark");
+    let Some(clip) = ten_bit_film(
+        &ff,
+        (N, H),
+        |x| (64 + x * 64 / N) as u16,
+        (512, 512),
+        "dark",
+    ) else {
+        return;
+    };
     let red = |px: &[u8], x: u32, y: u32| u32::from(px[((y * N + x) * 4) as usize]);
     let seen = |px: &[u8], x: u32| -> u32 {
         (0..H)
@@ -864,7 +922,9 @@ fn a_10_bit_film_with_transparency_is_decoded_as_16_bit_rgba() {
     let Some((ff, _)) = crate::media::test_media("testsrc_10s.mp4") else {
         return;
     };
-    crate::media::video::set_deep_supported(true);
+    if !reads_deep(&gpu) {
+        return;
+    }
     let dir = std::env::temp_dir().join(format!("newq_test_tenbit_{}_alpha", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let clip = dir.join("alpha.mov");
@@ -916,11 +976,7 @@ fn a_10_bit_film_with_transparency_is_decoded_as_16_bit_rgba() {
         true,
     )
     .expect("spawn");
-    while !p.ready() {
-        assert!(p.error().is_none(), "{:?}", p.error());
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    p.update(0.0);
+    first_frame(&mut p);
     assert!(p.rgba && p.deep);
     let f = p.current().expect("a frame");
     assert_eq!(f.data.len(), 64 * 64 * 8);
@@ -973,6 +1029,9 @@ fn a_16_bit_displays_layers_stream_at_8_bits() {
         eprintln!("no GPU adapter here; skipping the 16-bit stream test");
         return;
     };
+    if !reads_deep(&gpu) {
+        return;
+    }
     const S: u32 = 64;
     // 10-bit video: luma code 502 (mid grey, (502 - 64) / 876 = 0.5),
     // neutral chroma, little-endian in 16 bits.
@@ -1049,4 +1108,153 @@ fn a_16_bit_displays_layers_stream_at_8_bits() {
             );
         }
     }
+}
+
+/// A saturated 10-bit colour (not grey: the chroma rows count) decoded at
+/// 10 and composited at 16 is the colour the film's codes say (BT.601 or
+/// 709, limited range, as its matrix is) within 1.5 10-bit steps, and the
+/// same colour decoded at 8 comes out within a level and a half of it.
+#[test]
+fn a_10_bit_colour_comes_out_as_its_codes_say() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter here; skipping the 10-bit colour test");
+        return;
+    };
+    let Some((ff, _)) = crate::media::test_media("testsrc_10s.mp4") else {
+        return;
+    };
+    if !reads_deep(&gpu) {
+        return;
+    }
+    const N: u32 = 64;
+    let (y, u, v) = (400u16, 300u16, 750u16);
+    let Some(clip) = ten_bit_film(&ff, (N, N), |_| y, (u, v), "colour") else {
+        return;
+    };
+    let matrix = {
+        let info = ff.probe(&clip).expect("probe");
+        info.video.as_ref().unwrap().matrix
+    };
+    let (kr, kb) = match matrix {
+        crate::media::ffmpeg::ColorMatrix::Bt709 => (0.2126, 0.0722),
+        crate::media::ffmpeg::ColorMatrix::Bt2020 => (0.2627, 0.0593),
+        crate::media::ffmpeg::ColorMatrix::Bt601 => (0.299, 0.114),
+    };
+    let kg = 1.0 - kr - kb;
+    let yy = (f64::from(y) - 64.0) / 876.0;
+    let cb = (f64::from(u) - 512.0) / 896.0;
+    let cr = (f64::from(v) - 512.0) / 896.0;
+    let r = yy + 2.0 * (1.0 - kr) * cr;
+    let b = yy + 2.0 * (1.0 - kb) * cb;
+    let g = (yy - kr * r - kb * b) / kg;
+    let want = [r, g, b].map(|c| c.clamp(0.0, 1.0));
+    assert!(
+        want[2] < 0.2 && want[0] > 0.6,
+        "a saturated colour: {want:?}"
+    );
+    let mean = |px: &[f32], c: usize| -> f64 {
+        px.chunks(4).map(|p| f64::from(p[c])).sum::<f64>() / f64::from(N * N)
+    };
+    let (_, deep) = film_drawn(&gpu, &ff, &clip, (N, N), true, Precision::Sixteen);
+    let deep = deep.expect("a 16-bit picture");
+    let (_, eight) = film_drawn(&gpu, &ff, &clip, (N, N), false, Precision::Sixteen);
+    let eight = eight.expect("a 16-bit picture");
+    for c in 0..3 {
+        for p in deep.chunks(4) {
+            assert!(
+                (f64::from(p[c]) - want[c]).abs() <= 1.5 * f64::from(TEN_BIT_STEP),
+                "channel {c}: {} against {}",
+                p[c],
+                want[c]
+            );
+        }
+        assert!(
+            (mean(&deep, c) - mean(&eight, c)).abs() * 255.0 <= 1.5,
+            "channel {c}: {} at 10 bits, {} at 8",
+            mean(&deep, c),
+            mean(&eight, c)
+        );
+    }
+}
+
+/// A real output window (`render::OutputThread`, as `app.rs` opens one)
+/// presents at 8 bits, at 16 and at 8 again, each a new picture, with an
+/// edge blend and a black-level lift, and its thread lives on. Needs an X
+/// display (`xvfb-run -a cargo test ... -- --ignored`); Xvfb's surface
+/// offers no 10-bit format, so the 16-bit frames are dithered to 8.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs a display: xvfb-run -a cargo test deep:: -- --ignored"]
+fn an_output_window_presents_at_8_and_16_bits() {
+    use winit::platform::x11::EventLoopBuilderExtX11;
+    let event_loop = winit::event_loop::EventLoop::builder()
+        .with_any_thread(true)
+        .build()
+        .expect("an X display");
+    #[allow(deprecated)]
+    let window = Arc::new(
+        event_loop
+            .create_window(
+                winit::window::Window::default_attributes()
+                    .with_inner_size(winit::dpi::PhysicalSize::new(320u32, 180u32)),
+            )
+            .expect("a window"),
+    );
+    let instance = crate::gpu::instance_for(Some(event_loop.owned_display_handle()));
+    let (gpu, surface) = Gpu::new(instance, window.clone(), true).expect("a GPU");
+    let config = gpu.surface_config(&surface, (320, 180)).expect("a surface");
+    gpu.configure(&surface, &config);
+    const SLOT: u8 = 7;
+    let thread = crate::render::OutputThread::spawn(
+        gpu.clone(),
+        window.clone(),
+        surface,
+        config,
+        Slot::Window(SLOT),
+    )
+    .expect("a thread");
+    let grey = Arc::new(LayerTexture::new_rgba(&gpu, 4, 4));
+    grey.upload_rgba(&gpu.queue, &[30, 30, 30, 255].repeat(16));
+    let groups = vec![crate::render::OutputGroup {
+        layers: vec![crate::render::OutputLayer {
+            texture: grey,
+            opacity: 0.7,
+            fit: Fit::Stretch,
+            transform: LayerTransform::default(),
+            color: ColorAdjust::default(),
+            fx: VideoFx::default(),
+        }],
+        geometry: Geometry {
+            canvas: (320, 180),
+            warp: crate::gpu::IDENTITY,
+            pin: crate::gpu::IDENTITY,
+            mesh: None,
+            slice: Geometry::WHOLE,
+        },
+    }];
+    let blend = EdgeBlend {
+        right: 0.2,
+        gamma: 2.2,
+        black: 0.02,
+        ..EdgeBlend::default()
+    };
+    let pictures = || crate::render::shown_totals()[usize::from(SLOT)].pictures;
+    for (n, precision) in [Precision::Eight, Precision::Sixteen, Precision::Eight]
+        .into_iter()
+        .enumerate()
+    {
+        let before = pictures();
+        thread.submit_mapped((320, 180), groups.clone(), blend, precision, Vec::new());
+        // (A condition, not a time: a thread that ended fails at once.)
+        while pictures() == before {
+            assert!(
+                !thread.is_finished(),
+                "frame {n} ({precision:?}): the thread ended"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    assert_eq!(thread.presented_size(), Some((320, 180)));
+    assert!(!thread.is_finished());
+    let _ = thread.quit().join();
 }
