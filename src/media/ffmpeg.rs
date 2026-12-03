@@ -315,6 +315,9 @@ pub struct VideoInfo {
     pub matrix: ColorMatrix,
     /// The picture has transparency (ProRes 4444, HAP Alpha, a PNG sequence).
     pub has_alpha: bool,
+    /// Bits a channel of its pixel format holds (`pix_fmt_bits`): more than 8
+    /// is decoded at 10 for a 16-bit display (`deep.rs`).
+    pub bits: u8,
     /// The video codec's name as FFmpeg says it (`h264`, `hap`, ...).
     pub codec: String,
     /// The picture's size as it is coded, before any sample aspect ratio or rotation.
@@ -507,6 +510,7 @@ fn parse_probe(json: &[u8]) -> Result<MediaInfo> {
                     fps,
                     matrix,
                     has_alpha: s.pix_fmt.as_deref().is_some_and(pix_fmt_has_alpha),
+                    bits: s.pix_fmt.as_deref().map_or(8, pix_fmt_bits),
                     codec: s.codec_name.clone().unwrap_or_default(),
                     coded: (w, h),
                     interlaced: is_interlaced(s.field_order.as_deref()),
@@ -539,9 +543,85 @@ pub fn pix_fmt_has_alpha(pix_fmt: &str) -> bool {
             .any(|n| pix_fmt.starts_with(n))
 }
 
+/// How many bits a channel of a pixel format (as ffprobe names it) holds:
+/// `yuv420p10le` 10, `p010le` 10, `yuva444p12le` 12, `rgb48be` 16,
+/// `gbrpf32le` (a float) 16; 8 for an 8-bit one and for any it can't tell.
+pub fn pix_fmt_bits(pix_fmt: &str) -> u8 {
+    let f = pix_fmt.trim();
+    let f = f
+        .strip_suffix("le")
+        .or_else(|| f.strip_suffix("be"))
+        .unwrap_or(f);
+    // Floats, and the packed and two-plane forms whose names don't end in
+    // their depth.
+    if f.contains("f16") || f.contains("f32") {
+        return 16;
+    }
+    match f {
+        "p010" | "p210" | "p410" | "y210" | "v210" | "xv30" | "x2rgb10" | "x2bgr10" | "v30x" => {
+            return 10;
+        }
+        "p012" | "p212" | "p412" | "y212" | "xv36" | "xyz12" => return 12,
+        "p016" | "p216" | "p416" | "y216" | "rgb48" | "bgr48" | "rgba64" | "bgra64" | "ayuv64" => {
+            return 16;
+        }
+        _ => {}
+    }
+    // yuv420p10, gbrap12, yuva444p9, gray10, ya16: the depth after the
+    // planar `p` (or after `gray`/`ya`).
+    let digits = f.len() - f.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    let (head, depth) = f.split_at(f.len() - digits);
+    let depth: u8 = depth.parse().unwrap_or(8);
+    let planar = head.ends_with('p') || head == "gray" || head == "ya";
+    if planar && (9..=16).contains(&depth) {
+        depth
+    } else {
+        8
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pixel_formats_depth_is_read_from_its_name() {
+        for (f, bits) in [
+            ("yuv420p", 8),
+            ("yuvj420p", 8),
+            ("yuv422p10le", 10),
+            ("yuv420p10be", 10),
+            ("yuv444p12le", 12),
+            ("yuva444p10le", 10),
+            ("yuva444p12le", 12),
+            ("yuv420p9le", 9),
+            ("p010le", 10),
+            ("p016le", 16),
+            ("y210le", 10),
+            ("gbrp10le", 10),
+            ("gbrap16le", 16),
+            ("gray", 8),
+            ("gray10le", 10),
+            ("gray16be", 16),
+            ("ya8", 8),
+            ("ya16le", 16),
+            ("rgb24", 8),
+            ("rgba", 8),
+            ("bgr0", 8),
+            ("rgb565le", 8),
+            ("rgb48be", 16),
+            ("rgba64le", 16),
+            ("gbrpf32le", 16),
+            ("rgbaf16le", 16),
+            ("pal8", 8),
+            ("monob", 8),
+            ("nv12", 8),
+            ("", 8),
+            ("something new", 8),
+        ] {
+            assert_eq!(pix_fmt_bits(f), bits, "{f}");
+        }
+    }
 
     #[test]
     fn a_process_that_does_not_end_is_killed_at_its_deadline() {

@@ -24,6 +24,23 @@ pub fn set_bc_supported(on: bool) {
     BC_SUPPORTED.store(on, Ordering::Relaxed);
 }
 
+/// Whether the graphics device reads 16-bit textures (see `Gpu::new`), which
+/// a film of more than 8 bits decoded at 10 for a 16-bit display needs
+/// (`deep.rs`); without, it is decoded at 8 as always.
+static DEEP_SUPPORTED: AtomicBool = AtomicBool::new(false);
+
+pub fn set_deep_supported(on: bool) {
+    DEEP_SUPPORTED.store(on, Ordering::Relaxed);
+}
+
+/// Whether a film is decoded at 10 bits (`yuv420p10le`, or `rgba64le` with
+/// transparency): asked for (`deep`, a 16-bit display shows it), its pixel
+/// format has more than 8 bits, and the card reads 16-bit textures. Hap is
+/// 8-bit and never comes here.
+pub fn decodes_deep(info: &VideoInfo, deep: bool) -> bool {
+    deep && info.bits > 8 && DEEP_SUPPORTED.load(Ordering::Relaxed)
+}
+
 /// Whether a file can be played as Hap frames sent to the card as they are:
 /// it is Hap, its picture is a whole number of blocks and has no rotation or
 /// odd pixel shape, and the card can read them.
@@ -51,7 +68,9 @@ pub struct VideoFrame {
     pub pts: f64,
     /// A Hap frame: `data` is its texture, of this format, not a picture in the usual sense.
     pub hap: Option<HapFormat>,
-    /// Planar Y, U, V (yuv420p), or for a picture with transparency RGBA.
+    /// Planar Y, U, V (yuv420p), or for a picture with transparency RGBA;
+    /// from a deep player (`VideoPlayer::deep`) two bytes a sample
+    /// (yuv420p10le, rgba64le).
     pub data: Vec<u8>,
 }
 
@@ -72,6 +91,9 @@ pub struct VideoPlayer {
     pub height: u32,
     /// Frames are RGBA (the picture has transparency), not yuv420p.
     pub rgba: bool,
+    /// Frames are 10 bits a sample in 16 (yuv420p10le, rgba64le): a film of
+    /// more than 8 bits for a 16-bit display (`decodes_deep`).
+    pub deep: bool,
     pub matrix: ColorMatrix,
     rx: Receiver<VideoFrame>,
     recycle: Sender<Vec<u8>>,
@@ -272,7 +294,9 @@ impl VideoPlayer {
         rate: f64,
         speed: Option<SpeedPlan>,
     ) -> Result<VideoPlayer> {
-        Self::spawn_decoding(ff, path, info, start, playback, size, rate, speed, false)
+        Self::spawn_decoding(
+            ff, path, info, start, playback, size, rate, speed, false, false,
+        )
     }
 
     /// `spawn_at_rate`, deinterlaced if `deinterlace` (FFmpeg's `bwdif`, or
@@ -289,9 +313,18 @@ impl VideoPlayer {
         rate: f64,
         speed: Option<SpeedPlan>,
         deinterlace: bool,
+        deep: bool,
     ) -> Result<VideoPlayer> {
         let (w, h) = size;
         let fps = info.fps;
+        // A film of more than 8 bits for a 16-bit display: 10 bits a sample
+        // (the compositor turns YUV to RGB on the card as for 8).
+        let deep = decodes_deep(info, deep);
+        let (yuv, rgba) = if deep {
+            ("yuv420p10le", "rgba64le")
+        } else {
+            ("yuv420p", "rgba")
+        };
         // A picture with transparency is decoded to RGBA, with the matrix and
         // range its file says, since the compositor's yuv path has no alpha.
         let alpha = info.has_alpha;
@@ -306,16 +339,16 @@ impl VideoPlayer {
         let sequence = info.sequence;
         let (scale_tail, pix_fmt) = if alpha {
             (
-                format!("in_color_matrix={matrix_name}:out_range=pc,format=rgba"),
-                "rgba",
+                format!("in_color_matrix={matrix_name}:out_range=pc,format={rgba}"),
+                rgba,
             )
         } else if sequence.is_some() {
             (
-                format!("out_color_matrix={matrix_name}:out_range=tv,format=yuv420p"),
-                "yuv420p",
+                format!("out_color_matrix={matrix_name}:out_range=tv,format={yuv}"),
+                yuv,
             )
         } else {
-            ("out_range=tv,format=yuv420p".to_string(), "yuv420p")
+            (format!("out_range=tv,format={yuv}"), yuv)
         };
         let setpts = if (rate - 1.0).abs() < 1e-9 {
             String::new()
@@ -394,6 +427,7 @@ impl VideoPlayer {
             size,
             false,
             alpha,
+            deep,
             speed,
         )
     }
@@ -534,6 +568,7 @@ impl VideoPlayer {
             width: w,
             height: h,
             rgba: false,
+            deep: false,
             matrix: info.matrix,
             rx,
             recycle,
@@ -594,6 +629,7 @@ impl VideoPlayer {
             size,
             true,
             false,
+            false,
             None,
         )
     }
@@ -637,6 +673,7 @@ impl VideoPlayer {
             size,
             true,
             false,
+            false,
             None,
         )
     }
@@ -652,6 +689,7 @@ impl VideoPlayer {
         size: (u32, u32),
         live: bool,
         rgba: bool,
+        deep: bool,
         speed: Option<SpeedPlan>,
     ) -> Result<VideoPlayer> {
         let (w, h) = size;
@@ -662,11 +700,13 @@ impl VideoPlayer {
         // that is a freeze of every output.
         let (children2, error2) = (children.clone(), error.clone());
 
-        let frame_len = if rgba {
-            (w * h * 4) as usize
-        } else {
-            (w * h + 2 * (w / 2) * (h / 2)) as usize
-        };
+        let sample = if deep { 2 } else { 1 };
+        let frame_len = sample
+            * if rgba {
+                (w * h * 4) as usize
+            } else {
+                (w * h + 2 * (w / 2) * (h / 2)) as usize
+            };
         let (tx, rx) = bounded::<VideoFrame>(QUEUE_FRAMES);
         let (recycle, recycle_rx) = unbounded::<Vec<u8>>();
         let eof = Arc::new(AtomicBool::new(false));
@@ -769,6 +809,7 @@ impl VideoPlayer {
             width: w,
             height: h,
             rgba,
+            deep,
             matrix,
             rx,
             recycle,
@@ -871,6 +912,7 @@ impl VideoPlayer {
             width,
             height,
             rgba: false,
+            deep: false,
             matrix: ColorMatrix::Bt709,
             rx,
             recycle,
@@ -1087,6 +1129,7 @@ mod tests {
                 1.0,
                 None,
                 deinterlace,
+                false,
             )
             .expect("spawn");
             every_frame(p)

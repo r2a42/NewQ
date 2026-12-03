@@ -2089,6 +2089,13 @@ impl App {
             sizes.entry(*id).or_insert(*size);
         }
         self.engine.output_sizes = sizes;
+        self.engine.deep_outputs = self
+            .show
+            .outputs
+            .iter()
+            .filter(|o| self.show.decodes_deep(o.id))
+            .map(|o| o.id)
+            .collect();
         // Release windows once their render thread has dropped the surface.
         self.closing.retain(|(_, h)| !h.is_finished());
     }
@@ -4821,13 +4828,14 @@ fn picture_layers(
                     None if p.rgba => upload::Kind::Rgba,
                     None => upload::Kind::Yuv,
                 };
+                // (10-bit frames, `p.deep`, go to a texture of 16-bit samples.)
                 // A seek can bring a player of another size (the output was
                 // resized since the cue started), or of another kind of frame:
                 // they need a texture of their own, or would not be shown.
                 let fits = |t: &LayerTexture| {
                     let right_kind = match frame.hap {
                         Some(f) => t.is_bc(f),
-                        None => !t.is_bc_any() && (p.rgba == t.is_rgba()),
+                        None => !t.is_bc_any() && p.rgba == t.is_rgba() && p.deep == t.is_deep(),
                     };
                     (t.width, t.height) == (p.width, p.height) && right_kind
                 };
@@ -4841,8 +4849,7 @@ fn picture_layers(
                     _ => {
                         let tex = Arc::new(match frame.hap {
                             Some(f) => LayerTexture::new_bc(gpu, p.width, p.height, f),
-                            None if p.rgba => LayerTexture::new_rgba(gpu, p.width, p.height),
-                            None => LayerTexture::new_yuv(gpu, p.width, p.height, p.matrix),
+                            None => video_texture(gpu, p),
                         });
                         upload::first(up, gpu, &tex, kind, &frame.data);
                         textures.insert(l.instance, (tex, p.serial));
@@ -5219,6 +5226,16 @@ fn screen_blend(
         .filter(|o| !mpcdi_content.contains_key(&o.id))
         .map(|o| o.blend.clamped())
         .unwrap_or_default()
+}
+
+/// A texture for a player's frames: RGBA or YUV, of 8 or 16-bit samples.
+fn video_texture(gpu: &Gpu, p: &crate::media::video::VideoPlayer) -> LayerTexture {
+    match (p.rgba, p.deep) {
+        (true, false) => LayerTexture::new_rgba(gpu, p.width, p.height),
+        (true, true) => LayerTexture::new_rgba_deep(gpu, p.width, p.height),
+        (false, false) => LayerTexture::new_yuv(gpu, p.width, p.height, p.matrix),
+        (false, true) => LayerTexture::new_yuv_deep(gpu, p.width, p.height, p.matrix),
+    }
 }
 
 /// The precision a monitor's window draws at (`deep.rs`): its display's own,

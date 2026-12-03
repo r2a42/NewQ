@@ -1144,11 +1144,15 @@ struct PrepSig {
     size: (u32, u32),
     /// A camera's device and mode, which a file cue doesn't have.
     camera: Option<CameraSig>,
+    /// A 16-bit display shows it (`Engine::deep_outputs`): a film of more
+    /// than 8 bits is decoded at 10.
+    deep: bool,
 }
 
 impl PartialEq for PrepSig {
     fn eq(&self, other: &PrepSig) -> bool {
         self.size == other.size
+            && self.deep == other.deep
             && self.camera == other.camera
             && self.media.decodes_like(&other.media)
     }
@@ -1278,6 +1282,10 @@ pub struct Engine {
     logged: HashMap<u64, (String, bool, bool)>,
     /// Current size of each open output window, used to pick decode resolution.
     pub output_sizes: HashMap<OutputId, (u32, u32)>,
+    /// The displays whose cues a 16-bit display shows (`Show::decodes_deep`,
+    /// set by the app with the sizes): a film of more than 8 bits sent to
+    /// one is decoded at 10.
+    pub deep_outputs: std::collections::HashSet<OutputId>,
     pub probe: ProbeCache,
     /// Where the last tick's time went (the main loop names it when it stalls).
     pub crumbs: crate::crumbs::Crumbs,
@@ -1388,6 +1396,7 @@ impl Engine {
             problem_tap: Vec::new(),
             logged: HashMap::new(),
             output_sizes: HashMap::new(),
+            deep_outputs: Default::default(),
             probe: ProbeCache::default(),
             crumbs: crate::crumbs::Crumbs::new(),
             slowest_cue: None,
@@ -1448,6 +1457,7 @@ impl Engine {
             problem_tap: Vec::new(),
             logged: HashMap::new(),
             output_sizes: HashMap::new(),
+            deep_outputs: Default::default(),
             probe: ProbeCache::default(),
             crumbs: crate::crumbs::Crumbs::new(),
             slowest_cue: None,
@@ -2611,6 +2621,15 @@ impl Engine {
             .unwrap_or(DEFAULT_OUTPUT_SIZE)
     }
 
+    /// Whether a picture sent to `m`'s displays is seen on a 16-bit one
+    /// (`deep_outputs`).
+    fn shown_deep(&self, m: &MediaCue) -> bool {
+        m.output
+            .iter()
+            .chain(&m.also_on)
+            .any(|o| self.deep_outputs.contains(o))
+    }
+
     /// The size a picture is decoded at: its home display's, or the largest
     /// open window of its further displays (`also_on`) if that is larger, so it
     /// is sharp on the biggest. (A text or shape is drawn at its home display's
@@ -2658,6 +2677,7 @@ impl Engine {
                     c.mode_code.clone(),
                     (c.sound, c.sound_input.clone(), c.sound_channel),
                 )),
+                deep: false,
             });
         }
         let m = cue.kind.file_media()?;
@@ -2669,6 +2689,7 @@ impl Engine {
                 self.picture_size(m)
             },
             camera: None,
+            deep: matches!(cue.kind, CueKind::Video(_)) && self.shown_deep(m),
         })
     }
 
@@ -2797,6 +2818,7 @@ impl Engine {
                     media: m.clone(),
                     size: (1, 1),
                     camera: None,
+                    deep: false,
                 },
                 kind: PreparedKind::Elsewhere,
                 duration: m.end.filter(|d| *d > 0.0),
@@ -2826,6 +2848,7 @@ impl Engine {
                 media: m.clone(),
                 size: (1, 1),
                 camera: None,
+                deep: false,
             },
             kind: PreparedKind::Audio(voice),
             duration: m.end.filter(|d| *d > 0.0),
@@ -3039,6 +3062,7 @@ impl Engine {
                         rate,
                         speed.clone(),
                         m.deinterlace.wanted(vi.interlaced),
+                        sig.deep,
                     )
                 }
                 .map_err(|e| format!("{e:#}"))?;
@@ -3135,6 +3159,7 @@ impl Engine {
                 media: t.media.clone(),
                 size,
                 camera: None,
+                deep: false,
             },
             kind: PreparedKind::Text(draw_text_on_thread(
                 crate::live_text::resolve(t, 0.0, crate::live_text::now_hms())
@@ -3161,6 +3186,7 @@ impl Engine {
                 media: s.media.clone(),
                 size,
                 camera: None,
+                deep: false,
             },
             kind: PreparedKind::Text(draw_shape_on_thread(s.clone(), size)),
             duration: s.media.end.filter(|d| *d > 0.0),
