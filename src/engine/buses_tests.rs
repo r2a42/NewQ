@@ -376,3 +376,59 @@ fn a_seek_past_a_bus_fade_leaves_the_bus_faded_and_into_one_goes_on_from_there()
     assert_eq!(e.bus_level(bus), Some(0.0));
     assert!(!e.bus_faded(bus));
 }
+
+#[test]
+fn a_computer_that_joins_after_a_bus_fade_has_the_bus_faded_and_one_under_way_going() {
+    let mut show = Show::default();
+    let done = show.add_bus();
+    let going = show.add_bus();
+    let a = bus_fade(&mut show, done, -20.0, 1.0, Curve::Linear);
+    let b = bus_fade(&mut show, going, -40.0, 10.0, Curve::Linear);
+    let mut primary = Engine::for_tests();
+    primary.fire(&show, a);
+    primary.fire(&show, b);
+    for _ in 0..200 {
+        primary.tick(&show, 0.01);
+    }
+    let beat = primary.net_state(2.0);
+    // Written only when a bus is faded, and read back the same.
+    let text = serde_json::to_string(&beat).unwrap();
+    assert!(text.contains("\"buses\""), "{text}");
+    let back: crate::net::play::PlayState = serde_json::from_str(&text).unwrap();
+    assert_eq!(back.buses, beat.buses);
+    assert!(
+        !serde_json::to_string(&Engine::for_tests().net_state(0.0))
+            .unwrap()
+            .contains("buses")
+    );
+    // The late joiner.
+    let mut late = Engine::for_tests();
+    let mut doubts = net::NetCorrection::default();
+    late.tick(&show, 0.0);
+    late.net_correct(&show, &beat, 2.0, &mut doubts);
+    assert_eq!(late.bus_level(done), Some(-20.0));
+    let at = late.bus_level(going).unwrap();
+    assert!((at + 8.0).abs() < 0.2, "2 s of 10: {at}");
+    for _ in 0..800 {
+        late.tick(&show, 0.01);
+    }
+    assert_eq!(late.bus_level(going), Some(-40.0), "and on to its end");
+}
+
+#[test]
+fn a_fade_of_a_bus_the_show_lacks_says_so_by_its_bus() {
+    let mut show = Show::default();
+    let fade = bus_fade(&mut show, BusId(999), -20.0, 0.5, Curve::Linear);
+    let mut e = Engine::for_tests();
+    e.fire(&show, fade);
+    e.tick(&show, 0.01);
+    let said: Vec<&String> = e.messages.iter().map(|m| &m.1).collect();
+    assert!(
+        said.iter().any(|m| m.contains("its bus isn't in the show")),
+        "{said:?}"
+    );
+    assert!(
+        !said.iter().any(|m| m.contains("is not playing")),
+        "{said:?}"
+    );
+}

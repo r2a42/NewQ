@@ -186,13 +186,18 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
 - Mixer: `src/media/audio/mixer.rs`. Every device's callback (and `AudioOut::silent`'s thread and the
   tests' `ManualMix`) runs one `Mixer`. With no `Strip`s the voices are mixed exactly as before
   (`mix_each` + `mix_voice` into the device buffer; `mixing_without_buses_is_the_same_sample_for_sample_as_before`
-  pins a hash taken from 0.30's mixer, with no `powf`/`sin` in it so it is the same on every system;
-  `an_unused_bus_changes_no_sample_of_the_other_cues`). With strips, a buffer is mixed in blocks of
-  `BLOCK` (1024) frames: each voice into its bus's strip, else its output's (`Dest`; LTC is `direct`),
-  else the device; then `run_strips`: every bus's EQ and level (and its loudness into
-  `StripShared::level`), then each bus's ducking, delay, limiter, meters and matrix into its output's
-  strip or the device; then each output strip's processing, added into the device buffer. A silent
-  sample is never added (`-0.0 + 0.0` changes bits).
+  pins a hash taken from 0.30's mixer, with no `powf`/`sin` in it so it is the same on every system).
+  The voices that go straight to the device are always mixed that way first, over the whole buffer,
+  whatever strips there are (`an_unused_bus_changes_no_sample_of_the_other_cues`, at 256, 2048 and
+  3000 frames). Then, if any voice goes to a strip (or to a bus that isn't here: `Route::Nowhere`,
+  mixed into a scratch buffer and thrown away, so a removed bus's cue goes silent), blocks of `BLOCK`
+  (1024) frames: each such voice into its strip; then `run_strips` (inside `catch_unwind`: a panic
+  lets the strips go): every bus's EQ and level (and its loudness into `StripShared::level`, with a
+  `beat`), then each bus's ducking, delay, limiter, meters and matrix into its output's strip or the
+  device; then each output strip's whole processing, added into the device buffer. A silent sample is
+  never added (`-0.0 + 0.0` changes bits). `Bin`: a bounded channel to the janitor (no allocation
+  on send), a few kept back when full, leaked if there is no janitor; the voice list never grows past
+  `MOST_VOICES` on the audio thread; strip buffers are touched off it (`dsp::touch`).
 - Strips are made off the audio thread by `AudioOut::set_mixing(&MixPlan)` (`MixPlan::of(show)`,
   given each tick by `Engine::buses_tick`; it compares and returns, and goes again after
   `sync_placed` or a device reopened by `retry_failed`), sent over `Device::strips_tx`; the callback
@@ -204,9 +209,14 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   response), `Eq`, `Delay` (whole samples, a ring of a power of two), `Limiter` (linked channels;
   the gain each sample needs, a sliding minimum over `LOOKAHEAD` (1.5 ms) and a box average of it, so
   the gain applied to a sample held back `len - 1` frames is never more than it needs: brickwall by
-  construction; release one-pole), `Ducker` (moves in dB, `amount/attack` per sample down while the
-  key bus's last buffer peaked over the threshold, `amount/release` back). A key bus on another
-  device is a buffer late (its atomic).
+  construction; a running minimum and sum, O(1) a sample; release one-pole), `Ducker` (moves in dB,
+  `amount/attack` per sample down while the key bus's last buffer peaked over the threshold, held
+  `DUCK_HOLD` (50 ms), `amount/release` back; a key whose `beat` hasn't moved for `KEY_STALE`
+  (100 ms) is silent, and a strip taken away is `silenced`). A key bus on another device is a buffer
+  late (its atomic). `Eq::process` turns a non-number into silence and clears its memory, and
+  flushes memory under 1e-30 (no denormals in silence; done in the sums rather than with FTZ/DAZ,
+  which would need per-system code on the audio thread). `Eq::adopt` keeps each unchanged band's
+  memory; `Delay::adopt` copies the sound it holds in order when its ring grows.
 - Tests: `src/media/audio/dsp_tests.rs`, `src/media/audio/bus_tests.rs` (tones made on the audio
   thread by `AudioOut::spawn_made_voice`, test-only, through a show's buses on
   `AudioOut::with_manual_device_of(n)`; EQ within 0.5 dB of `response_db`, delay to the sample,

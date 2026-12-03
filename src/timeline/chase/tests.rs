@@ -780,3 +780,25 @@ fn a_chased_ramp_is_where_the_played_ramp_is_for_every_curve() {
         }
     }
 }
+
+/// Two sounds on one audio output are on one track unless one goes to a
+/// bus, or to a bus on another output.
+#[test]
+fn sounds_share_a_track_by_where_they_really_play() {
+    let mut show = Show::default();
+    let a1 = show.add_audio_output();
+    let a2 = show.add_audio_output();
+    let bus = show.add_bus();
+    show.bus_mut(bus).unwrap().output = Some(a2);
+    let mut x = show.make_cue(CueType::Audio, None, 0);
+    let mut y = show.make_cue(CueType::Audio, None, 0);
+    x.kind.media_mut().unwrap().audio_output = Some(a1);
+    y.kind.media_mut().unwrap().audio_output = Some(a1);
+    assert!(same_track(&show, &x, &y));
+    y.kind.media_mut().unwrap().audio_bus = Some(bus);
+    assert!(!same_track(&show, &x, &y), "y plays on the bus's output");
+    x.kind.media_mut().unwrap().audio_output = Some(a2);
+    assert!(!same_track(&show, &x, &y), "one through the bus, one not");
+    x.kind.media_mut().unwrap().audio_bus = Some(bus);
+    assert!(same_track(&show, &x, &y));
+}

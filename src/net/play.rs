@@ -263,6 +263,28 @@ pub struct PlayState {
         deserialize_with = "crate::show::compat::lenient_vec"
     )]
     pub screens: Vec<ScreenNow>,
+    /// Each bus a fade cue has moved (`engine/buses.rs`): a computer that
+    /// joins late has it faded too. Left out when none is; read leniently.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::show::compat::lenient_vec"
+    )]
+    pub buses: Vec<BusNow>,
+}
+
+/// A faded bus, as the heartbeat has it: its level at the heartbeat's time
+/// and, while a fade is under way, where it goes and how long it has left.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BusNow {
+    pub bus: crate::show::BusId,
+    pub level_db: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<f32>,
+    #[serde(default)]
+    pub left: f64,
+    #[serde(default, deserialize_with = "crate::show::compat::lenient")]
+    pub curve: Curve,
 }
 
 /// A moved screen, as the heartbeat has it.

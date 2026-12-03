@@ -246,7 +246,7 @@ impl Param {
             .map(|r| (r.from, r.to, r.duration, r.curve))
     }
     /// Seconds its ramp has to go (0 with none).
-    fn left(&self) -> f64 {
+    pub(super) fn left(&self) -> f64 {
         self.ramp
             .as_ref()
             .map_or(0.0, |r| (r.duration - r.t).max(0.0))
@@ -3681,6 +3681,7 @@ impl Engine {
                 // A timeline's clips waiting for this fade to raise them start now
                 // (from their in points), and it fades them up.
                 hit |= self.timeline_wake(show, f, &targets);
+                let mut messages_later: Vec<String> = Vec::new();
                 // A bus's level (`engine/buses.rs`), which keeps what it is faded to.
                 if let Some(b) = f.bus {
                     hit |= self.bus_fade(show, b, f, instance, active.elapsed);
@@ -3733,8 +3734,18 @@ impl Engine {
                     }
                     if let Some(v) = t.voice() {
                         for c in &f.matrix {
-                            if c.db.is_finite() {
-                                v.fade_crosspoint(c.from, c.to, c.db, f.duration);
+                            if c.db.is_finite()
+                                && !v.fade_crosspoint(c.from, c.to, c.db, f.duration)
+                                && v.has_crosspoints()
+                            {
+                                messages_later.push(format!(
+                                    "Fade cue {}: crosspoint {} → {} can't be faded (the cue \
+                                     hasn't it, or it is past the first {} of its matrix)",
+                                    cue.number,
+                                    u32::from(c.from) + 1,
+                                    u32::from(c.to) + 1,
+                                    crate::media::audio::MAX_FADEABLE
+                                ));
                             }
                         }
                     }
@@ -3753,7 +3764,15 @@ impl Engine {
                     self.pending.retain(|p| !targets.contains(&p.cue_id));
                     hit |= self.pending.len() != waiting;
                 }
-                if !hit {
+                for m in messages_later {
+                    self.log(m);
+                }
+                if !hit && f.bus.is_some() {
+                    self.log(format!(
+                        "Fade cue {}: its bus isn't in the show, or it sets no level",
+                        cue.number
+                    ));
+                } else if !hit {
                     let target = f
                         .target
                         .and_then(|t| show.cue(t))

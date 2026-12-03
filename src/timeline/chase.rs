@@ -418,7 +418,13 @@ pub fn same_track(show: &Show, a: &Cue, b: &Cue) -> bool {
         let on = mb.displays(show);
         ma.layer == mb.layer && ma.displays(show).iter().any(|o| on.contains(o))
     } else {
-        is_sound(&a.kind) && is_sound(&b.kind) && ma.audio_output == mb.audio_output
+        // Sounds on the same audio output (a bus's, for one sent to a bus)
+        // and the same bus.
+        is_sound(&a.kind)
+            && is_sound(&b.kind)
+            && show.sound_output(ma) == show.sound_output(mb)
+            && ma.audio_bus.filter(|x| show.bus(*x).is_some())
+                == mb.audio_bus.filter(|x| show.bus(*x).is_some())
     }
 }
 
