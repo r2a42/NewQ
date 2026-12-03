@@ -474,7 +474,7 @@ restart and `adapters::look_every`.
   white ≥ 0.2% of the frame, others ≥ ¼ of white's change) → `latency` → first frame newer than
   the one seen then. White with no change in `first_wait`: unseen, rest of that display
   skipped. An inverse with no change in `stripe_wait`: finer bits of that axis skipped.
-  `cancel`/finish → `Displays::restore`. `camera.rs`: FFmpeg `input_args` → `-pix_fmt gray
+  `cancel`/finish → `Displays::restore`; no new camera frame for `camera_wait` (5 s): `stalled`, restored. `camera.rs`: FFmpeg `input_args` → `-pix_fmt gray
   rawvideo`, `reaper::watch`, "align-camera" thread with `crash::OnPanic`, killed and reaped on a
   thread when dropped. `session.rs`: `AlignUi` (in `UiState::align`), `Request`s, `Outcome`,
   `apply` (part of the shared picture or a new "Aligned picture" of `Solved::picture`, mesh, blend
@@ -484,7 +484,7 @@ restart and `adapters::look_every`.
   App (`app/align.rs`): `align_pass` (requests, step, live frame to the UI, solve on an
   "align-solve" thread with `OnPanic`), `align_lists`: a covered monitor's list is only its
   pattern (`renew_rgba` at monitor size) or nothing, `mapped` cleared, blend off (after the
-  line-up crosses); `drawn` counts passes with every pattern texture in, shown at 2. Only this
+  line-up crosses); `drawn` counts passes with every pattern texture in (a new texture per pattern, so filled means this one), shown at 2; a result applies only in the show it was captured in (`AlignUi::epoch`). Only this
   computer's displays with a window (any with the simulated camera: shown at once).
   **Blend maps** (`blend::BlendMap`, `EdgeBlend::map`, an `Option<Arc<..>>`, so `EdgeBlend` is
   no longer `Copy`): up to `MAP_MOST` 3840 u16 shares, base64 in the show (`map_serde`: one not
