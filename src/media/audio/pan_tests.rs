@@ -136,12 +136,18 @@ fn a_symmetric_layout_gives_mirrored_gains() {
         }
         // On the line of symmetry, the two sides alike.
         let g = gains(&p, [0.0, 1.5, -1.0], 0.0);
-        assert!((g[0] - g[1]).abs() < 1e-6 && (g[2] - g[3]).abs() < 1e-6, "{g:?}");
+        assert!(
+            (g[0] - g[1]).abs() < 1e-6 && (g[2] - g[3]).abs() < 1e-6,
+            "{g:?}"
+        );
     }
     // The theatre is mirrored too, but for the centre and the sub.
     let p = Panner::new(&theatre()[..5], DBAP);
     let g = gains(&p, [0.0, 2.0, 5.0], 0.0);
-    assert!((g[0] - g[1]).abs() < 1e-6 && (g[3] - g[4]).abs() < 1e-6, "{g:?}");
+    assert!(
+        (g[0] - g[1]).abs() < 1e-6 && (g[3] - g[4]).abs() < 1e-6,
+        "{g:?}"
+    );
 }
 
 #[test]
@@ -166,7 +172,10 @@ fn vbap_between_two_speakers_is_the_tangent_law() {
     // the others nothing.
     let p = Panner::new(&quad(), Method::Vbap);
     let g = gains(&p, [0.0, 1.5, -3.0], 0.0);
-    assert!((g[0] - g[1]).abs() < 1e-6 && g[2] < 1e-6 && g[3] < 1e-6, "{g:?}");
+    assert!(
+        (g[0] - g[1]).abs() < 1e-6 && g[2] < 1e-6 && g[3] < 1e-6,
+        "{g:?}"
+    );
     assert!((g[0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5);
     // A source straight overhead on a dome: the top speaker alone.
     let p = Panner::new(&dome(), Method::Vbap);
@@ -174,7 +183,10 @@ fn vbap_between_two_speakers_is_the_tangent_law() {
     assert!(g[12] > 0.999, "{g:?}");
     // Spread mixes the others in.
     let wide = gains(&p, [0.0, 50.0, 0.0], 3.0);
-    assert!(wide[12] < g[12] && wide.iter().all(|v| *v > 0.0), "{wide:?}");
+    assert!(
+        wide[12] < g[12] && wide.iter().all(|v| *v > 0.0),
+        "{wide:?}"
+    );
 }
 
 #[test]
@@ -211,7 +223,10 @@ fn strange_layouts_never_panic_or_give_non_numbers() {
             for s in srcs {
                 for spread in [0.0, nan, -1.0, inf, 1e30] {
                     let g = gains(&p, s, spread);
-                    assert!(g.iter().all(|v| v.is_finite()), "{l:?} {method:?} {s:?}: {g:?}");
+                    assert!(
+                        g.iter().all(|v| v.is_finite()),
+                        "{l:?} {method:?} {s:?}: {g:?}"
+                    );
                     let want = if valid == 0 { 0.0 } else { 1.0 };
                     assert!(
                         (power(&g) - want).abs() < 1e-6,
@@ -227,9 +242,17 @@ fn strange_layouts_never_panic_or_give_non_numbers() {
         }
     }
     // One speaker: everything.
-    let g = gains(&Panner::new(&[[4.0, 2.0, 1.0]], Method::Vbap), [9.0, 0.0, 0.0], 0.0);
+    let g = gains(
+        &Panner::new(&[[4.0, 2.0, 1.0]], Method::Vbap),
+        [9.0, 0.0, 0.0],
+        0.0,
+    );
     assert_eq!(g, vec![1.0]);
     // All at one point: alike.
-    let g = gains(&Panner::new(&[[1.0, 1.0, 1.0]; 4], DBAP), [5.0, 0.0, 0.0], 0.0);
+    let g = gains(
+        &Panner::new(&[[1.0, 1.0, 1.0]; 4], DBAP),
+        [5.0, 0.0, 0.0],
+        0.0,
+    );
     assert!(g.iter().all(|v| (v - 0.5).abs() < 1e-6), "{g:?}");
 }

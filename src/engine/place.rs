@@ -16,8 +16,8 @@
 //! has the moves from the primary's heartbeat (`places_now`/`places_correct`).
 
 use super::{ActiveCue, Engine, Param};
-use crate::media::audio::pan::{Method, Panner};
 use crate::media::audio::PAN_CHANNELS;
+use crate::media::audio::pan::{Method, Panner};
 use crate::show::{BusId, CueId, Curve, FadeCue, Panning, Place, Placed, Show};
 use std::collections::HashMap;
 
@@ -132,9 +132,16 @@ impl Rooms {
             };
             let key = (
                 placed.clone(),
-                speakers.iter().map(|s| (s.channel, s.at)).collect::<Vec<_>>(),
+                speakers
+                    .iter()
+                    .map(|s| (s.channel, s.at))
+                    .collect::<Vec<_>>(),
             );
-            if self.layouts.get(&b.id).is_some_and(|l| same_key(&l.key, &key)) {
+            if self
+                .layouts
+                .get(&b.id)
+                .is_some_and(|l| same_key(&l.key, &key))
+            {
                 continue;
             }
             let method = match placed.panning {
@@ -304,11 +311,7 @@ impl Engine {
     /// Where a playing cue's sound is in the room now (its own place, or
     /// where a fade moved it), if it is on a bus placed in the room.
     pub fn place_now(&self, show: &Show, cue: CueId) -> Option<Place> {
-        let a = self
-            .active
-            .iter()
-            .filter(|a| a.cue_id == cue)
-            .last()?;
+        let a = self.active.iter().rev().find(|a| a.cue_id == cue)?;
         let m = show.cue(cue)?.kind.media()?;
         show.place_of(m)?;
         Some(match &a.live_place {

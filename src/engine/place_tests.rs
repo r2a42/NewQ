@@ -119,7 +119,10 @@ fn a_fade_cue_moves_a_sound_across_the_speakers_on_the_card() {
     let (at, l, r) = half.unwrap();
     let want = 20.0 * f64::from((3.0 - at) / (at + 3.0)).log10();
     let db = 10.0 * (l / r).log10();
-    assert!((db - want).abs() < 0.5, "half way {db} dB, designed {want} dB");
+    assert!(
+        (db - want).abs() < 0.5,
+        "half way {db} dB, designed {want} dB"
+    );
     // At the end: on the right, and it stays there.
     assert_eq!(x(&e, &show, sound), 3.0);
     let (l, r) = (power(&card.channel(0)), power(&card.channel(1)));
@@ -194,7 +197,11 @@ fn a_move_on_a_timeline_keeps_to_its_clock_and_is_chased_on_a_seek() {
     // Cued (the tone read ahead), then running to its pause at 3 s.
     let began = std::time::Instant::now();
     while !(matches!(clock(&e, g).0, RunState::Paused { .. }) && clock(&e, g).1 > 2.9) {
-        assert!(began.elapsed().as_secs() < 60, "never paused: {:?}", clock(&e, g));
+        assert!(
+            began.elapsed().as_secs() < 60,
+            "never paused: {:?}",
+            clock(&e, g)
+        );
         e.tick(&show, 0.05);
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
@@ -239,12 +246,19 @@ fn a_move_on_a_timeline_keeps_to_its_clock_and_is_chased_on_a_seek() {
     // On to the end of the move (past the pause cue at 3 s), as the clock goes.
     let began = std::time::Instant::now();
     while clock(&e, g).1 < 4.5 {
-        assert!(began.elapsed().as_secs() < 60, "never got there: {:?}", clock(&e, g));
+        assert!(
+            began.elapsed().as_secs() < 60,
+            "never got there: {:?}",
+            clock(&e, g)
+        );
         let (state, pos) = clock(&e, g);
         let at = x(&e, &show, sound);
         if pos > 2.0 && pos < 3.9 {
             let want = -3.0 + 6.0 * ((pos - 2.0) / 2.0) as f32;
-            assert!((at - want).abs() < 0.2, "at {pos} ({state:?}): {at}, not {want}");
+            assert!(
+                (at - want).abs() < 0.2,
+                "at {pos} ({state:?}): {at}, not {want}"
+            );
         }
         if matches!(state, RunState::Paused { .. }) {
             e.go(&show);

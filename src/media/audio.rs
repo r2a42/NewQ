@@ -931,7 +931,12 @@ impl AudioOut {
         self.mixing_stale = false;
         self.mixing = Some(plan.clone());
         self.bus_outputs = plan.buses.iter().map(|b| (b.id, b.output)).collect();
-        self.placed = plan.buses.iter().filter(|b| b.placed).map(|b| b.id).collect();
+        self.placed = plan
+            .buses
+            .iter()
+            .filter(|b| b.placed)
+            .map(|b| b.id)
+            .collect();
         self.bus_shared
             .retain(|id, _| plan.buses.iter().any(|b| b.id == *id));
         for b in &plan.buses {
@@ -2191,7 +2196,11 @@ impl Voice {
             return;
         };
         for (c, slot) in self.shared.pan_target.0.iter().enumerate() {
-            let g = gains.get(c).copied().filter(|g| g.is_finite()).unwrap_or(0.0);
+            let g = gains
+                .get(c)
+                .copied()
+                .filter(|g| g.is_finite())
+                .unwrap_or(0.0);
             slot.store(g.to_bits(), Ordering::Relaxed);
         }
         self.shared.pan_on.store(true, Ordering::Release);
