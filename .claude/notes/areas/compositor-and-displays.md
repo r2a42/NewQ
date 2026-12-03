@@ -339,7 +339,7 @@ restart and `adapters::look_every`.
   Rgba16Float/R16Unorm/Rgba16Unorm/Rgb10a2Unorm as render targets, blendable and filterable, but
   its Xvfb surface offers only Bgra8: the 10-bit surface path never ran. Lavapipe filters 8-bit
   textures in 8 bits (a stretched 8-bit texture is no ramp source there). No real 10-bit monitor,
-  projector or card. HDR: parked (`gaps-plan.md`).
+  projector or card. HDR: below.
   After review (Dec 2026): `every_8_bit_code_survives_16_bits` (lavapipe, Rgba8 and Bgra8, all 256
   codes over a whole tile), `the_dead_zone_holds_every_8_bit_code_through_a_half_float` (CPU, worst
   0.1245 < `DEAD`, nearest and toward zero), `a_10_bit_surface_is_dithered_with_no_dead_zone` (an `Rgb10a2Unorm` texture as
@@ -348,3 +348,62 @@ restart and `adapters::look_every`.
   `back_at_8_bits_a_window_lets_its_16_bit_picture_go`; the ignored window test also draws
   `SixteenTo10` (dithered: Xvfb offers no 10-bit surface) and fails after a minute without a
   picture.
+
+## HDR output: PQ and HLG (`src/deep.rs`, `deep_hdr_tests.rs`)
+
+  `OutputConfig::range` (`show::DynamicRange`: `Sdr` default and unwritten, `HdrPq`, `HdrHlg`, a
+  newer NewQ's in `Other(Kept)` sent as SDR) and `OutputConfig::sdr_white` (nits, `SDR_WHITE` =
+  203, BT.2408, unwritten at 203; read through `sdr_white_nits`, within `SDR_WHITE_RANGE` 80-1000
+  without a clamp, NaN → 203). `Show::range_of` (pure): HDR only while `precision_of` is 16-bit,
+  a sub display's its display's; `sdr_white_of` likewise. `show/range_tests.rs`.
+  **The window** (`render.rs::output_loop`): `app.rs::screen_hdr` sends a `deep::Hdr` (range,
+  white) with each frame (`OutputThread::submit_mapped`, `ScreenWindow::hdr` a redraw like
+  `precision`). The loop reads `format_capabilities` once at its start (`deep::hdr_offered`: the
+  pairs of `HDR_FORMATS` = `Rgb10a2Unorm`, `Rgba16Float` with `Bt2100Pq`/`Bt2100Hlg`; a format
+  offered only in an HDR space is in `format_capabilities`, not `formats`; an OS HDR switch made
+  later is not seen until the window opens again) and chooses a `deep::Surface` (format and
+  colour space) a frame with `surface_choice` (pure: the range's pair, 10 bits first, else SDR as
+  `surface_format`); a change of either reconfigures through `Ready::configure` (→
+  `Gpu::try_configure` → `Gpu::configure`; wgpu-core refuses an unoffered colour space as a
+  validation error, not a panic). `after_configure` is generic (format, or `Surface`): a refused
+  HDR pair falls back to the first SDR surface at once, is retried after `RETRY_CONFIGURE`, and
+  after a second refusal leaves the window's HDR list, counted apart from the 10-bit format
+  (`hdr_failures`), so `SixteenTo10` keeps its 10-bit SDR. What the display shows of it
+  (`deep::HdrShown::of`: `Sdr`, `Hdr(range)`, `NotOffered`, `Refused`) is logged once on a change
+  (a warning for the two fallbacks, naming what was offered) and stored per slot
+  (`render::HDR`, `output_hdr`, zeroed when the thread ends); `app.rs` copies it into
+  `UiState::output_hdr` by display, as `output_fps`. Only this computer's windows: a display on
+  another computer of a show network gets no note on the main computer (its own page and log
+  have it). **The present pass** encodes for the colour space as configured, never as asked
+  (`Encode::of(config.color_space, white)`; `WindowKit::set_encode`, the uniform's z, w = mode,
+  scale, rewritten on a change; `Shot::encode` a new picture): `clamp(v, 0, 1)`, the sRGB curve
+  (IEC 61966-2-1; the composite holds sRGB-encoded values, which is what a non-sRGB surface
+  format means and how the system shows SDR on the same monitor; BT.2408's display-referred
+  mapping would use BT.1886's 2.4 instead, a difference only in the deep shadows), BT.709 →
+  BT.2020 (`BT709_TO_2020`, BT.2087, rows; negative results zeroed), times the scale, then PQ
+  (ST 2084, scale = white / 10000) or HLG's OETF (BT.2100, scale = `hlg_scale` = (white /
+  1000)^(1/1.2): scene light for a 1000-nit HLG monitor with system gamma 1.2, so 203 nits is
+  75% of the signal (BT.2408) and the monitor's own OOTF makes it 203 nits; greys below white
+  get HLG's system gamma, as scene-referred SDR in HLG does; no OOTF of ours). Then the dither
+  as at 10 bits (dead zone 0) on `Rgb10a2Unorm`, none on `Rgba16Float`. Mode 0 (SDR) takes the
+  old shader path unchanged. No scRGB (`ExtendedSrgbLinear`), no HDR metadata (wgpu sets none),
+  nothing brighter than SDR white is made. **UI**: `ui.rs::range_row` below *Picture precision*
+  ("Displays ▸ {name} ▸ Dynamic range ▸ {label}"), `add_enabled` only at 16 bits with
+  `HDR_NEEDS_16_BITS` as hover and note, *SDR white* a `DragValue` (via `within`) and a "203"
+  reset, the window's note (`HdrShown::note`, a warning colour for the fallbacks, noted as
+  "Displays ▸ {name} ▸ {note}").
+  Tests: `deep_hdr_tests.rs`: PQ at 0/100/203/1000/10000 nits (0, 0.508078, 0.580690,
+  0.751827, 1; codes 520, 594) and rising; HLG at 0, 1/12, 1, out of range, BT.2408's 75% from
+  the OETF's inverse; the sRGB curve, the matrix's rows summing to 1 and 709 red being its first
+  column (a transposed matrix fails); `surface_choice` over none / PQ only / HLG only / both /
+  half float only, never at 8 bits or for `Other`; refused → retried → given up, the 10-bit SDR
+  kept, `Encode::of` following the surface; and on lavapipe the present pass into
+  `Rgb10a2Unorm` (PQ 203, HLG 203, PQ 1000, HLG 80) every pixel of a 256-code ramp and 16 colour
+  patches within a 10-bit code of `encoded` of the picture read back, and of `dithered` (worst
+  0.99 of a code), SDR white at its level, back to SDR byte for byte the window's first picture,
+  and `Rgba16Float` undithered within 1e-3. `ui/projection_tests.rs::dynamic_range_is_offered_at_16_bits_and_set_by_mouse`
+  (both interfaces: greyed at 8, set at 16, written, the white level shown, the not-offered note
+  shown from `UiState::output_hdr`, SDR unwritten). The ignored window test asks a real Xvfb
+  window for PQ and HLG: told "not offered", SDR sent, thread alive. Only simulated: no surface
+  here offers HDR (Xvfb + lavapipe: `Bgra8Unorm` sRGB only), so a PQ/HLG configure, a refusal by
+  a real driver and how a real monitor shows the signal have never run.

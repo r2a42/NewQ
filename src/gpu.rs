@@ -418,8 +418,8 @@ impl Gpu {
             caps.present_modes
         );
         // Which colour spaces (HDR's PQ and HLG among them) the monitor's
-        // system offers, for the day NewQ sends HDR (gaps plan: parked, as
-        // nothing here can show it).
+        // system offers: what a display set to HDR can be sent in
+        // (`deep::hdr_offered`).
         let spaces: Vec<String> = caps
             .format_capabilities
             .iter()
