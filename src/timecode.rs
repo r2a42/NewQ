@@ -917,10 +917,13 @@ mod tests {
         assert_eq!(i.source(), Some(Source::Mtc));
         let (code, age) = i.last().unwrap();
         assert_eq!((code.secs, age), (7200.0, 0.0));
+        // Heard some time within the tick after it: half of it, then whole ones.
         i.tick(0.2);
-        assert_eq!(i.last().unwrap().1, 0.2);
+        assert_eq!(i.last().unwrap().1, 0.1);
+        i.tick(0.2);
+        assert!((i.last().unwrap().1 - 0.3).abs() < 1e-12);
         // Silent: nothing is followed.
-        i.tick(0.4);
+        i.tick(0.2);
         assert!(i.source().is_none() && i.last().is_none());
         // Drop frame only at 29.97.
         assert!(i.arrived(Source::Mtc, tc(1, 0, 0, 0), Rate::Fps30, true));
