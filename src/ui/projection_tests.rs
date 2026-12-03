@@ -273,3 +273,120 @@ fn a_33_by_33_mesh_point_is_picked_nudged_and_dragged_by_mouse() {
         assert_eq!(dragged.points[k], after.points[k]);
     }
 }
+
+/// Frames until `done` (an import read on its thread has been taken).
+fn until(w: &mut Win, show: &mut Show, st: &mut UiState, what: &str, done: impl Fn(&Show, &UiState) -> bool) {
+    let start = std::time::Instant::now();
+    while !done(show, st) {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(20),
+            "gave up waiting for {what}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        w.frame(show, st, vec![]);
+    }
+    w.settle(show, st);
+}
+
+/// *Use an MPCDI file…* asks for a file; the file chosen is read and used
+/// with its first region free; the region is chosen from the file's, the
+/// file turned off and removed, each by mouse, in both interfaces; a broken
+/// file says what is wrong on the row and changes nothing.
+#[test]
+fn an_mpcdi_file_is_chosen_its_region_picked_turned_off_and_removed_by_mouse() {
+    use crate::mpcdi::tests::{TestRegion, scratch, write_file};
+    let dir = scratch("ui");
+    let file = dir.join("wall.mpcdi");
+    let mut l = TestRegion::new("L", (64, 36), (3, 3), |u, v| [u * 0.55, v, 0.0]);
+    l.buffer = "wall".into();
+    let mut r = TestRegion::new("R", (64, 36), (3, 3), |u, v| [0.45 + u * 0.55, v, 0.0]);
+    r.buffer = "wall".into();
+    write_file(&file, "2d", &[l, r]);
+    let junk = dir.join("junk.mpcdi");
+    std::fs::write(&junk, b"no zip here").unwrap();
+    for modern in [false, true] {
+        let (mut show, mut st, display) = displays_page(modern);
+        st.dialogs_asked = Some(Vec::new());
+        let mut w = Win::new();
+        w.settle(&mut show, &mut st);
+        w.press(&mut show, &mut st, "Displays ▸ Left ▸ MPCDI ▸ Use an MPCDI file…");
+        assert_eq!(
+            st.dialogs_asked.as_deref(),
+            Some(&[DialogFor::MpcdiFile(display)][..]),
+            "modern {modern}"
+        );
+        // The dialog's answer: a file that isn't one.
+        let answer = DialogFor::MpcdiFile(display).answer(junk.clone(), false);
+        apply(answer, &mut show, &mut w.e, &mut st);
+        until(&mut w, &mut show, &mut st, "the refusal", |_, st| {
+            st.mpcdi.refused.contains_key(&display)
+        });
+        assert!(show.output(display).unwrap().mpcdi.is_none());
+        assert!(
+            st.mpcdi.refused[&display].contains("junk.mpcdi can't be used: it isn't an MPCDI file"),
+            "{}",
+            st.mpcdi.refused[&display]
+        );
+        // The real one: used, with its first region.
+        let answer = DialogFor::MpcdiFile(display).answer(file.clone(), false);
+        apply(answer, &mut show, &mut w.e, &mut st);
+        until(&mut w, &mut show, &mut st, "the file used", |show, _| {
+            show.output(display).unwrap().mpcdi.is_some()
+        });
+        assert!(st.mpcdi.refused.is_empty(), "the refusal goes");
+        let m = show.output(display).unwrap().mpcdi.clone().unwrap();
+        assert_eq!((m.path.as_path(), m.region.as_str(), m.on), (file.as_path(), "L", true));
+        // The app reads the file's regions (`mpcdi_live`); here, as it would.
+        st.mpcdi.regions.insert(
+            file.clone(),
+            vec![("L".into(), "L".into()), ("R".into(), "R".into())],
+        );
+        w.settle(&mut show, &mut st);
+        w.press(&mut show, &mut st, "Displays ▸ Left ▸ MPCDI ▸ Region");
+        w.press(&mut show, &mut st, "Displays ▸ Left ▸ MPCDI ▸ Region ▸ R");
+        assert_eq!(show.output(display).unwrap().mpcdi.as_ref().unwrap().region, "R");
+        w.press(&mut show, &mut st, "Displays ▸ Left ▸ MPCDI ▸ On");
+        assert!(!show.output(display).unwrap().mpcdi.as_ref().unwrap().on, "modern {modern}");
+        assert!(show.mpcdi_of(display).is_none());
+        w.press(&mut show, &mut st, "Displays ▸ Left ▸ MPCDI ▸ On");
+        assert!(show.mpcdi_of(display).is_some());
+        w.press(&mut show, &mut st, "Displays ▸ Left ▸ MPCDI ▸ Remove");
+        assert!(show.output(display).unwrap().mpcdi.is_none(), "modern {modern}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A file chosen for a display whose answer comes after another show was
+/// opened (or a test's show put in) sets nothing in it; one answered in the
+/// show it was chosen in does.
+#[test]
+fn an_mpcdi_file_read_for_a_closed_show_sets_nothing_in_the_next() {
+    let (mut show, mut st, display) = displays_page(false);
+    let mut e = Engine::for_tests();
+    let answered = || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Ok(vec![("p1".to_string(), "p1".to_string())])).unwrap();
+        rx
+    };
+    let path = std::path::PathBuf::from("/cal/wall.mpcdi");
+    st.mpcdi
+        .imports
+        .push((st.show_epoch, display, path.clone(), answered()));
+    load_into(Show::default(), None, &mut show, &mut e, &mut st);
+    assert!(mpcdi_ui::take_imports(&mut st, &show).is_empty(), "dropped");
+    assert!(st.mpcdi.imports.is_empty(), "and forgotten");
+    st.mpcdi
+        .imports
+        .push((st.show_epoch, display, path.clone(), answered()));
+    let stash = st.begin_test(&mut show, &mut e, Show::default());
+    assert!(mpcdi_ui::take_imports(&mut st, &show).is_empty());
+    st.end_test(&mut show, &mut e, stash);
+    st.mpcdi
+        .imports
+        .push((st.show_epoch, display, path.clone(), answered()));
+    let actions = mpcdi_ui::take_imports(&mut st, &show);
+    assert!(
+        matches!(&actions[..], [Action::SetMpcdi(d, Some(m))] if *d == display && m.region == "p1"),
+        "used in the show it was chosen in"
+    );
+}
