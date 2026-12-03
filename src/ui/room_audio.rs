@@ -168,8 +168,9 @@ pub(super) fn plan(ui: &mut Ui, tag: &str, points: &mut [PlanPoint]) -> bool {
         if r.dragged() {
             let d = r.drag_delta() / k;
             if d != egui::Vec2::ZERO {
-                p.at[0] = round_cm(p.at[0] + d.x);
-                p.at[2] = round_cm(p.at[2] + d.y);
+                // (Not rounded: a slow drag's small steps add up.)
+                p.at[0] += d.x;
+                p.at[2] += d.y;
                 moved = true;
             }
         }
@@ -525,9 +526,10 @@ pub(super) fn place_editor(
     }
 }
 
-/// A fade cue's move of its target's sound: which parts move, where to, and
-/// the plan of the target's speakers where the place is dragged (`from`:
-/// the target's own place).
+/// A fade cue's move of its target's sound: which parts move (a tick each:
+/// x, y, z, spread), where to, and the plan of the target's speakers where
+/// the place is dragged (`from`: the target's own place). Only what the user
+/// changes is written: viewing a fade cue leaves it as it was.
 pub(super) fn fade_place(ui: &mut Ui, target: &mut PlaceTarget, speakers: &[Speaker], from: Place) {
     let mut on = !target.is_empty();
     let r = ui
@@ -536,42 +538,60 @@ pub(super) fn fade_place(ui: &mut Ui, target: &mut PlaceTarget, speakers: &[Spea
             "Move the target's sound (a cue on a bus placed in the room) here over the duration",
         );
     note_control(ui, "Fade ▸ Move in the room", &r);
-    if on && target.is_empty() {
-        *target = PlaceTarget::to(from);
-    } else if !on {
-        *target = PlaceTarget::default();
+    if r.changed() {
+        *target = if on {
+            // Across the plan: x and z, from where the sound is.
+            PlaceTarget {
+                x: Some(from.at[0]),
+                z: Some(from.at[2]),
+                ..PlaceTarget::default()
+            }
+        } else {
+            PlaceTarget::default()
+        };
+    }
+    if target.is_empty() {
         return;
     }
-    let mut to = Place {
-        at: [
-            target.x.unwrap_or(from.at[0]),
-            target.y.unwrap_or(from.at[1]),
-            target.z.unwrap_or(from.at[2]),
-        ],
-        spread: target.spread.unwrap_or(from.spread),
-    };
+    let own = from.parts();
     ui.horizontal_wrapped(|ui| {
-        for (k, axis) in ["x", "y", "z"].iter().enumerate() {
-            ui.label(*axis);
-            let r = ui.add(
-                egui::DragValue::new(&mut to.at[k])
+        for (k, name) in ["x", "y", "z", "Spread"].iter().enumerate() {
+            let part = match k {
+                0 => &mut target.x,
+                1 => &mut target.y,
+                2 => &mut target.z,
+                _ => &mut target.spread,
+            };
+            let mut set = part.is_some();
+            let r = ui
+                .checkbox(&mut set, *name)
+                .on_hover_text("Ticked: the fade moves this; unticked: it is left where it is");
+            note_control(ui, &format!("Fade ▸ Place ▸ {name} moves"), &r);
+            if r.changed() {
+                *part = set.then_some(own[k]);
+            }
+            let mut v = part.unwrap_or(own[k]);
+            let range = if k == 3 { 0.0..=50.0 } else { -500.0..=500.0 };
+            let r = ui.add_enabled(
+                part.is_some(),
+                egui::DragValue::new(&mut v)
                     .speed(0.05)
-                    .range(-500.0..=500.0)
+                    .range(range)
                     .max_decimals(2)
                     .suffix(" m"),
             );
-            note_control(ui, &format!("Fade ▸ Place ▸ {axis}"), &r);
+            note_control(ui, &format!("Fade ▸ Place ▸ {name}"), &r);
+            if r.changed() && part.is_some() {
+                *part = Some(v);
+            }
         }
-        ui.label("Spread");
-        let r = ui.add(
-            egui::DragValue::new(&mut to.spread)
-                .speed(0.05)
-                .range(0.0..=50.0)
-                .max_decimals(2)
-                .suffix(" m"),
-        );
-        note_control(ui, "Fade ▸ Place ▸ Spread", &r);
     });
+    let to = Place::from_parts([
+        target.x.unwrap_or(own[0]),
+        target.y.unwrap_or(own[1]),
+        target.z.unwrap_or(own[2]),
+        target.spread.unwrap_or(own[3]),
+    ]);
     let mut points: Vec<PlanPoint> = speakers
         .iter()
         .map(|s| PlanPoint {
@@ -597,9 +617,11 @@ pub(super) fn fade_place(ui: &mut Ui, target: &mut PlaceTarget, speakers: &[Spea
         movable: false,
     });
     if plan(ui, "Fade ▸ Place", &mut points) {
-        to.at = points[speakers.len()].at;
+        // Dragged on the plan: x and z are what it moves.
+        let at = points[speakers.len()].at;
+        target.x = Some(at[0]);
+        target.z = Some(at[2]);
     }
-    *target = PlaceTarget::to(to);
 }
 
 #[cfg(test)]
