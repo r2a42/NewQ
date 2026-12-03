@@ -12,6 +12,7 @@ pub(crate) mod mpcdi_ui;
 use menus::menu_bar;
 mod modern;
 mod preview;
+mod room_audio;
 pub(crate) use preview::part_shape;
 mod net_media;
 mod network;
@@ -6256,6 +6257,30 @@ fn audio_panel(
         .iter()
         .map(|b| (b.id, b.name.clone()))
         .collect();
+    // The sounds placed in the room playing now, on each output's speakers
+    // (as often as the preview governor lets the plans be drawn anew).
+    let first_output = show.audio_outputs.first().map(|o| o.id);
+    let sounds_on: Vec<(AudioOutputId, Vec<(String, crate::show::Place)>)> = show
+        .audio_outputs
+        .iter()
+        .enumerate()
+        .map(|(n, o)| {
+            let v = room_audio::live_sounds(ui, st, n as u32, || {
+                show.audio_buses
+                    .iter()
+                    .filter(|b| b.placed.is_some() && b.output.or(first_output) == Some(o.id))
+                    .flat_map(|b| engine.places_on(show, b.id))
+                    .map(|(c, p)| {
+                        let name = show
+                            .cue(c)
+                            .map_or_else(|| "?".to_string(), |c| c.number.clone());
+                        (name, p)
+                    })
+                    .collect()
+            });
+            (o.id, v)
+        })
+        .collect();
     for (n, o) in show.audio_outputs.iter_mut().enumerate() {
         ui.group(|ui| {
             ui.horizontal(|ui| {
@@ -6344,6 +6369,35 @@ fn audio_panel(
             audio_buses::note_control(
                 ui,
                 &format!("Audio {} ▸ Processing", n + 1),
+                &r.header_response,
+            );
+            let r = egui::CollapsingHeader::new(if o.speakers.is_empty() {
+                "Speakers in the room".to_string()
+            } else {
+                format!("Speakers in the room • {}", o.speakers.len())
+            })
+            .id_salt(("output_speakers", o.id.0))
+            .show(ui, |ui| {
+                let channels = engine
+                    .audio
+                    .device_status(Some(o.id))
+                    .map_or(crate::show::room::MAX_SPEAKERS, |d| usize::from(d.channels));
+                let sounds = sounds_on
+                    .iter()
+                    .find(|(id, _)| *id == o.id)
+                    .map(|(_, v)| v.as_slice())
+                    .unwrap_or_default();
+                room_audio::speakers_editor(
+                    ui,
+                    &format!("Audio {}", n + 1),
+                    &mut o.speakers,
+                    channels,
+                    sounds,
+                );
+            });
+            audio_buses::note_control(
+                ui,
+                &format!("Audio {} ▸ Speakers", n + 1),
                 &r.header_response,
             );
         });
@@ -9283,6 +9337,29 @@ fn inspector_one(
         .iter()
         .map(|b| (b.id, b.name.clone(), b.width()))
         .collect();
+    // The buses placed in the room, with their speakers; where the selected
+    // cue's sound is now; and a fade cue's target's speakers and own place.
+    let cue_rooms: Vec<(BusId, Vec<crate::show::Speaker>)> = show
+        .audio_buses
+        .iter()
+        .filter_map(|b| {
+            show.room_of(b.id)
+                .map(|(_, sp)| (b.id, sp.into_iter().cloned().collect()))
+        })
+        .collect();
+    let place_now = engine.place_now(show, show.cues[idx].id);
+    let fade_room: Option<(Vec<crate::show::Speaker>, crate::show::Place)> =
+        match &show.cues[idx].kind {
+            CueKind::Fade(f) if f.bus.is_none() => f
+                .target
+                .and_then(|t| show.cue(t))
+                .and_then(|t| t.kind.media())
+                .and_then(|m| {
+                    let sp = cue_rooms.iter().find(|r| Some(r.0) == m.audio_bus)?;
+                    Some((sp.1.clone(), m.place.unwrap_or_default()))
+                }),
+            _ => None,
+        };
     // Only a control cue picks from the other cues.
     let show_cues: Vec<(CueId, String)> = if matches!(show.cues[idx].kind, CueKind::Control(_)) {
         show.cues.iter().map(|c| (c.id, cue_label(c))).collect()
@@ -9522,6 +9599,8 @@ fn inspector_one(
                         audio: &audio_outputs,
                         live_sound: false,
                         buses: &show_buses,
+                        rooms: &cue_rooms,
+                        place_now,
                     },
                     engine,
                     actions,
@@ -9671,6 +9750,13 @@ fn inspector_one(
                             }
                         });
                         ui.end_row();
+                        if let Some((speakers, from)) = &fade_room {
+                            ui.label("Place");
+                            ui.vertical(|ui| {
+                                room_audio::fade_place(ui, &mut f.place, speakers, *from)
+                            });
+                            ui.end_row();
+                        }
                         ui.label("");
                         ui.checkbox(&mut f.stop_target, "Stop target when done");
                         ui.end_row();
@@ -9808,6 +9894,8 @@ fn inspector_one(
                         audio: &audio_outputs,
                         live_sound: false,
                         buses: &show_buses,
+                        rooms: &cue_rooms,
+                        place_now,
                     },
                     engine,
                     actions,
@@ -9827,6 +9915,8 @@ fn inspector_one(
                         audio: &audio_outputs,
                         live_sound: false,
                         buses: &show_buses,
+                        rooms: &cue_rooms,
+                        place_now,
                     },
                     engine,
                     actions,
@@ -9846,6 +9936,8 @@ fn inspector_one(
                         audio: &audio_outputs,
                         live_sound: false,
                         buses: &show_buses,
+                        rooms: &cue_rooms,
+                        place_now,
                     },
                     engine,
                     actions,
@@ -9871,6 +9963,8 @@ fn inspector_one(
                         audio: &audio_outputs,
                         live_sound,
                         buses: &show_buses,
+                        rooms: &cue_rooms,
+                        place_now,
                     },
                     engine,
                     actions,
@@ -9890,6 +9984,8 @@ fn inspector_one(
                         audio: &audio_outputs,
                         live_sound: false,
                         buses: &show_buses,
+                        rooms: &cue_rooms,
+                        place_now,
                     },
                     engine,
                     actions,
@@ -10026,6 +10122,10 @@ struct OutputChoices<'a> {
     live_sound: bool,
     /// The show's buses: id, name and how many channels.
     buses: &'a [(BusId, String, usize)],
+    /// The buses placed in the room, with their speakers.
+    rooms: &'a [(BusId, Vec<crate::show::Speaker>)],
+    /// Where the cue's sound is in the room now, while it plays.
+    place_now: Option<crate::show::Place>,
 }
 
 /// What the Deinterlace choice does, said where it is chosen.
@@ -10052,6 +10152,8 @@ fn media_inspector(
         audio: audio_outputs,
         live_sound,
         buses: show_buses,
+        rooms,
+        place_now,
     } = choices;
     let bus_names: Vec<(BusId, String)> = show_buses.iter().map(|b| (b.0, b.1.clone())).collect();
     // Channels of the cue's bus, when it sends to one.
@@ -10287,6 +10389,18 @@ fn media_inspector(
                         settings::BUSES.path()
                     ));
                     audio_buses::cue_bus_combo(ui, &bus_names, &mut m.audio_bus);
+                    ui.end_row();
+                }
+                // On a bus placed in the room: where its sound is.
+                if let Some((_, speakers)) = m
+                    .audio_bus
+                    .and_then(|b| rooms.iter().find(|r| r.0 == b))
+                {
+                    ui.label("Place").on_hover_text(
+                        "Where its sound is in the room: it is panned over the bus's speakers \
+                         by where they are. A fade cue can move it.",
+                    );
+                    room_audio::place_editor(ui, &mut m.place, speakers, place_now);
                     ui.end_row();
                 }
                 ui.label("Channels");

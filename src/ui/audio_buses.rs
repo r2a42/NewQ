@@ -198,9 +198,21 @@ pub(super) fn buses_section(
             .iter()
             .map(|b| (b.id, b.name.clone()))
             .collect();
+        // How many speakers each bus's audio output has (for one placed in the room).
+        let speakers: Vec<usize> = show
+            .audio_buses
+            .iter()
+            .map(|b| {
+                b.output
+                    .and_then(|o| show.audio_outputs.iter().find(|x| x.id == o))
+                    .or_else(|| show.audio_outputs.first())
+                    .map_or(0, |o| o.placed_speakers().len())
+            })
+            .collect();
         for (n, b) in show.audio_buses.iter_mut().enumerate() {
             ui.separator();
             bus_rows(ui, n, b, &outputs, &others, engine, actions);
+            super::room_audio::bus_placement(ui, &format!("Bus {}", n + 1), b, speakers[n]);
         }
     });
 }
