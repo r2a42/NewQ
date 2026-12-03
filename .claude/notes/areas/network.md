@@ -389,6 +389,8 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
 - Buses (after 0.31, `show::buses`): every computer runs the show's buses through its own engine
   (`Engine::buses_tick`); a bus is built only where its audio output plays (`AudioOut::set_mixing`
   leaves out one `is_elsewhere`), and a cue on it is `Elsewhere` on the others (`AudioOut::sound_output`).
-  A bus fade travels as its fade cue does. Not sent: *Put back* (`Action::ResetBus` ->
-  `Engine::reset_bus`) acts on the computer it is clicked on; ducking by a bus that plays on another
-  computer never ducks (its level is not sent).
+  A bus fade travels as its fade cue does, and the heartbeat carries each faded bus
+  (`PlayState::buses`, `BusNow`: its level, where a fade under way goes and how long it has left;
+  lenient; left out when none is faded): `Engine::buses_correct` puts a bus as the primary has it
+  where no fade cue here is moving it (a late joiner, *Put back* on the primary). Ducking by a bus
+  that plays on another computer never ducks (its level is not sent).

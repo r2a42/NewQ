@@ -174,6 +174,77 @@ impl Engine {
         self.audio.set_mixing(&MixPlan::of(show));
     }
 
+    /// The faded buses for the heartbeat.
+    pub(super) fn buses_now(&self) -> Vec<crate::net::play::BusNow> {
+        let mut v: Vec<_> = self
+            .buses
+            .levels
+            .iter()
+            .filter(|(_, l)| l.faded)
+            .map(|(id, l)| {
+                let ramp = l.param.ramp_parts();
+                crate::net::play::BusNow {
+                    bus: *id,
+                    level_db: l.param.value,
+                    to: ramp.map(|r| r.1),
+                    left: l.param.left(),
+                    curve: ramp.map_or(crate::show::Curve::Linear, |r| r.3),
+                }
+            })
+            .collect();
+        v.sort_by_key(|b| b.bus);
+        v
+    }
+
+    /// Put the buses as the primary's heartbeat `s` (at shared time `now`)
+    /// has them, where they differ and no fade here is moving them: a
+    /// computer that joined after a bus fade has the bus faded too.
+    pub(super) fn buses_correct(
+        &mut self,
+        show: &Show,
+        s: &crate::net::play::PlayState,
+        now: f64,
+    ) -> Vec<String> {
+        let mut done = Vec::new();
+        for b in &show.audio_buses {
+            let theirs = s.buses.iter().find(|x| x.bus == b.id);
+            let l = self
+                .buses
+                .levels
+                .entry(b.id)
+                .or_insert_with(|| BusLevel::new(b.level_db));
+            // A fade cue here is moving it: that is the primary's fade too.
+            if l.owner.is_some() {
+                continue;
+            }
+            match theirs {
+                Some(t) if t.level_db.is_finite() => {
+                    let left = t.left - (now - s.time).max(0.0);
+                    let same = l.faded
+                        && (l.param.value - t.level_db).abs() < 0.5
+                        && l.param.ramp_parts().map(|r| r.1) == t.to;
+                    if same {
+                        continue;
+                    }
+                    l.faded = true;
+                    l.param = Param::level(t.level_db);
+                    if let Some(to) = t.to.filter(|v| v.is_finite()) {
+                        l.param.ramp_to(to, left.max(0.0), t.curve);
+                    }
+                    done.push(format!("bus {} at {:.1} dB", b.name, t.level_db));
+                }
+                Some(_) => {}
+                None if l.faded && !l.param.ramping() => {
+                    l.faded = false;
+                    l.param = Param::level(b.level_db);
+                    done.push(format!("bus {} back at its own level", b.name));
+                }
+                None => {}
+            }
+        }
+        done
+    }
+
     /// Where bus `id`'s level is now (dB), as the engine has it.
     pub fn bus_level(&self, id: BusId) -> Option<f32> {
         self.buses.levels.get(&id).map(|l| l.param.value)

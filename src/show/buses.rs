@@ -140,6 +140,7 @@ impl Processing {
 pub struct EqBand {
     pub kind: EqKind,
     /// Its frequency (Hz): the middle of a peak, the corner of a shelf or filter.
+    #[serde(default = "default_freq")]
     pub freq: f32,
     /// Boost or cut (dB); not used by the filters.
     #[serde(default, skip_serializing_if = "is_zero_f")]
@@ -153,6 +154,10 @@ pub struct EqBand {
 
 fn default_q() -> f32 {
     1.0
+}
+
+fn default_freq() -> f32 {
+    1_000.0
 }
 
 impl EqBand {
@@ -235,6 +240,7 @@ impl EqKind {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Limiter {
     /// The most the sound reaches (dBFS).
+    #[serde(default = "default_limit")]
     pub threshold_db: f32,
     /// How long it takes to let go after a peak (ms).
     #[serde(default = "default_limiter_release")]
@@ -245,10 +251,14 @@ fn default_limiter_release() -> f32 {
     100.0
 }
 
+fn default_limit() -> f32 {
+    -1.0
+}
+
 impl Default for Limiter {
     fn default() -> Limiter {
         Limiter {
-            threshold_db: -1.0,
+            threshold_db: default_limit(),
             release_ms: default_limiter_release(),
         }
     }
@@ -258,9 +268,12 @@ impl Default for Limiter {
 /// voice-over).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Duck {
-    /// The bus whose sound turns this one down.
+    /// The bus whose sound turns this one down (none read: none, so it ducks
+    /// nothing).
+    #[serde(default = "no_bus")]
     pub by: BusId,
     /// How far down (dB, a positive number).
+    #[serde(default = "default_amount")]
     pub amount_db: f32,
     /// How long going down takes (ms).
     #[serde(default = "default_attack")]
@@ -271,6 +284,14 @@ pub struct Duck {
     /// How loud the other bus must be to turn this one down (dBFS).
     #[serde(default = "default_duck_threshold")]
     pub threshold_db: f32,
+}
+
+fn no_bus() -> BusId {
+    BusId(0)
+}
+
+fn default_amount() -> f32 {
+    12.0
 }
 
 fn default_attack() -> f32 {
@@ -289,7 +310,7 @@ impl Duck {
     pub fn by(by: BusId) -> Duck {
         Duck {
             by,
-            amount_db: 12.0,
+            amount_db: default_amount(),
             attack_ms: default_attack(),
             release_ms: default_duck_release(),
             threshold_db: default_duck_threshold(),
@@ -367,6 +388,7 @@ impl Show {
         match m.audio_bus.and_then(|b| self.bus(b)) {
             Some(bus) => bus
                 .output
+                .filter(|o| self.audio_outputs.iter().any(|x| x.id == *o))
                 .or_else(|| self.audio_outputs.first().map(|o| o.id)),
             None => m.audio_output,
         }
@@ -512,6 +534,33 @@ mod tests {
             panic!("a fade cue")
         };
         assert_eq!((f.bus, f.target), (None, None));
+    }
+
+    #[test]
+    fn processing_with_numbers_left_out_reads_with_their_defaults() {
+        let p: Processing = serde_json::from_value(serde_json::json!({
+            "eq": [{"kind": "Peak", "gain_db": 3.0}],
+            "limiter": {},
+            "duck": {"attack_ms": 20.0}
+        }))
+        .unwrap();
+        assert_eq!(p.eq[0].freq, 1_000.0);
+        assert_eq!(p.limiter, Some(Limiter::default()));
+        let d = p.duck.unwrap();
+        assert_eq!((d.by, d.amount_db), (BusId(0), 12.0));
+    }
+
+    #[test]
+    fn a_bus_whose_output_is_gone_plays_on_the_first() {
+        let mut show = old_show();
+        let first = show.audio_outputs[0].id;
+        let b = show.add_bus();
+        show.bus_mut(b).unwrap().output = Some(crate::show::AudioOutputId(4242));
+        if let Some(m) = show.cues[0].kind.media_mut() {
+            m.audio_bus = Some(b);
+        }
+        let m = show.cues[0].kind.media().unwrap().clone();
+        assert_eq!(show.sound_output(&m), Some(first));
     }
 
     #[test]

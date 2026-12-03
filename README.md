@@ -1204,20 +1204,27 @@ stays on the computer until you send it yourself.
   then the bus's. A **fade cue** can fade a bus (*Fades: A bus*, a level, a time,
   a curve); the bus keeps the level it was faded to, after the fade cue and
   through *Stop all*, until another fade moves it, *Put back* on its row, or the
-  show is opened again; a paused show holds a bus's fade. A show with no buses
-  plays exactly as before. LTC from a timecode cue never goes through a bus. In a
-  show network a bus plays on the computers its audio output is given to; *Put
-  back* puts it back on this computer only, and a bus can be ducked only by a bus
-  that plays on the same computer.
+  show is opened again. A bus's fade keeps to its fade cue's time: it waits while
+  the show is paused or its timeline's clock stands, a fade cue stopped part way
+  (*Stop all*, *Panic*) leaves the bus where it had got to, and a timeline jumped
+  past a bus fade has the bus faded. A cue whose bus is taken away while it plays
+  goes silent. A show with no buses plays exactly as before. LTC from a timecode
+  cue never goes through a bus. In a show network a bus plays on the computers
+  its audio output is given to, and a computer that joins after a bus fade has
+  the bus faded too; a bus can be ducked only by a bus that plays on the same
+  computer.
 - **Speaker processing.** Each audio output and each bus has *Processing*: up to
   eight bands of **EQ** (high-pass, low shelf, peak, high shelf, low-pass), a
   **delay** to line the speakers up (up to 500 ms, to the sample; not the same
   as the *Sync* page's sound delay, which lines sound up with pictures by
   starting it later), a
   **limiter** (the sound never goes over its threshold; it looks 1.5 ms ahead, so
-  the sound is that much later while it is on) and **ducking**: turned down by
-  an amount while another bus is over a threshold (music under a voice-over),
-  going down over its attack and back up over its release. All of it is off
+  the sound is that much later while it is on; a bus's limiter is on the bus's
+  own channels, before its matrix, so an audio output fed by several buses needs
+  its own limiter) and **ducking**: turned down by an amount while another bus is
+  over a threshold (music under a voice-over), going down over its attack, held
+  for 50 ms after the other bus was last loud, and back up over its release.
+  A bus's sound goes through its audio output's processing too. All of it is off
   until set, and off it changes nothing. LTC goes past an output's processing
   untouched. Tried only in simulation: no real speakers or interface.
 - **Arm and disarm cues:** untick *Armed* in a cue's inspector (or press A, or
