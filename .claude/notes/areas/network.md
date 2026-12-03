@@ -78,7 +78,8 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
   count; `tick` alone (the app) is unchanged.
   `src/net/store/` is the media store (stage 3; rulings R4, R13-R20; used by `net/media/` below): `manifest.rs`
   (`media_paths`: the cues' files, then the 3D stage's venue model and its model screens' files
-  (`Stage3d::model_keys`, 0.29), whose own files `build` adds
+  (`Stage3d::model_keys`, 0.29), and the displays' MPCDI files (`Show::mpcdi_paths`, 0.30; no
+  FFprobe facts: `is_model_part` takes `.mpcdi`), whose own files `build` adds
   through `stage3d::load::venue_files`; `Manifest`: show path, `rel` to the show folder, size, SHA-256, `missing`, `library`; id = hash of
   the entries without times; built on a thread by `Hashing` from `Sources` with a `HashCache` keyed by
   path, size and mtime; `Lookup` matches a path exactly, then ignoring case, then by the longest `rel`

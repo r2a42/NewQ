@@ -37,6 +37,14 @@ release page, and a release is refused if it has none.
   preview a click takes the nearest point, and the arrow keys move it as before. Existing meshes
   look exactly as they did. A NewQ older than 0.30 shows a mesh finer than 9 × 9 as no mesh. Tried
   only in simulation.
+- **MPCDI files from camera line-up systems.** A display can use the warp, blend and black level
+  that VIOSO, Scalable or another line-up system saved in an `.mpcdi` file: *Settings ▸ Displays ▸
+  Use an MPCDI file…*, then choose which of its projectors the display is. While it is on it
+  replaces the display's own corner pin, mesh and edge blend, which come back unchanged when you
+  turn it off. The file travels to the show network's computers and is listed in the Media
+  manager like any media file; until it has been read the display keeps its own line-up, and a
+  file that can't be used says why on the display's row. Tried only in simulation, never with a
+  file from a real line-up system.
 
 ## 0.29.0
 

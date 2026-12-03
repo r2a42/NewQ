@@ -498,8 +498,9 @@ fn take_read(e: &mut FileEntry, path: &Path) -> Vec<String> {
     let (stood, read) = match rx.try_recv() {
         Ok(done) => done,
         Err(TryRecvError::Empty) => return Vec::new(),
+        // (Said as a failure of the file, read again once it changes.)
         Err(TryRecvError::Disconnected) => (
-            Stood::Missing,
+            Stood::Here(PathBuf::new(), 0, None),
             Err("reading it stopped unexpectedly".to_string()),
         ),
     };
@@ -542,7 +543,7 @@ fn start_read(e: &mut FileEntry, path: &Path, locate: fn(&Path) -> Found) {
             let said = tx.clone();
             let _said = crate::crash::OnPanic(move || {
                 let _ = said.send((
-                    Stood::Missing,
+                    Stood::Here(PathBuf::new(), 0, None),
                     Err("reading it stopped unexpectedly".into()),
                 ));
             });
@@ -575,7 +576,7 @@ fn start_read(e: &mut FileEntry, path: &Path, locate: fn(&Path) -> Found) {
             e.changed = None;
         }
         Err(err) => {
-            e.stood = Some(Stood::Missing);
+            e.stood = Some(Stood::Here(PathBuf::new(), 0, None));
             e.read = Some(Err(err.to_string()));
             e.stale = false;
         }
