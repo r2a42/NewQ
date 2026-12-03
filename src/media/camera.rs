@@ -450,7 +450,9 @@ pub fn says_interlaced(device: &str, mode_code: &str) -> bool {
         return false;
     }
     let code = mode_code.trim();
-    code.eq_ignore_ascii_case("ntsc") || code.eq_ignore_ascii_case("pal") || code.starts_with("Hi")
+    code.eq_ignore_ascii_case("ntsc")
+        || code.eq_ignore_ascii_case("pal")
+        || code.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("hi"))
 }
 
 /// Whether this FFmpeg lists `decklink` among its input devices (`-devices`
@@ -905,7 +907,9 @@ mod tests {
     #[test]
     fn only_a_card_asked_for_an_interlaced_mode_is_known_to_be_interlaced() {
         let card = "decklink:DeckLink Mini Recorder";
-        for code in ["Hi50", "Hi59", "Hi60", "pal ", "ntsc", "PAL"] {
+        for code in [
+            "Hi50", "Hi59", "Hi60", "hi50", "HI60", "pal ", "ntsc", "PAL",
+        ] {
             assert!(super::says_interlaced(card, code), "{code}");
         }
         // 1080p, 720p, and a card left to find its mode, aren't.

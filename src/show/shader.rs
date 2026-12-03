@@ -22,7 +22,12 @@
 //! // @param tint color 1 0.5 0 1   (a colour: red, green, blue, alpha, 0 to 1)
 //! ```
 //!
-//! read in the shader as `param_glow()` (an `f32`) and `param_tint()` (a
+//! (`newq.time` counts from the cue's own start, worked out in 64 bits and
+//! handed over as a 32-bit float: a step of 1 ms or less for the first 2
+//! hours of a cue, 4 ms by 9 hours. It isn't wrapped, so a shader never
+//! sees it jump.)
+//!
+//! Parameters are read in the shader as `param_glow()` (an `f32`) and `param_tint()` (a
 //! `vec4<f32>`). The cue sets each one's value (`ShaderCue::params`; one not
 //! set has the file's default), and a fade cue moves them (`FadeCue::shader`).
 
