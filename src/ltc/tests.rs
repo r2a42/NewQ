@@ -443,6 +443,63 @@ fn a_wavering_2997_source_is_not_read_as_30_now_and_then() {
     assert_eq!(flips, 1);
 }
 
+/// One decoder, one source and then, after a silence, another at another
+/// rate: the second is learnt afresh (nothing read until its rate is known,
+/// then every frame at it), as a reader left open between sessions is.
+#[test]
+fn after_a_silence_a_source_at_another_rate_is_learnt_afresh() {
+    let sr = 48_000;
+    let pairs = [
+        ((Rate::Fps25, false), (Rate::Fps30, false)),
+        ((Rate::Fps25, false), (Rate::Fps24, false)),
+        ((Rate::Fps30, false), (Rate::Fps2997, false)),
+        ((Rate::Fps2997, true), (Rate::Fps25, false)),
+    ];
+    for ((r1, d1), (r2, d2)) in pairs {
+        let what = format!("{} then {}", r1.label_drop(d1), r2.label_drop(d2));
+        let mut take = Take::new();
+        let mut e = Encoder::new(tc(1, 0, 0, 0), r1, d1, sr);
+        take.record(&mut e, sr as usize * 2, |_, s| s);
+        take.record(&mut e, sr as usize * 3 / 2, |_, _| 0.0);
+        let second = take.samples.len() as f64;
+        let mut e = Encoder::new(tc(2, 0, 0, 0), r2, d2, sr);
+        take.record(&mut e, sr as usize * 3, |_, s| s);
+        let reads = take.decode(sr);
+        let after: Vec<_> = reads.iter().filter(|r| r.end > second).collect();
+        // Three seconds of it, less the warm-up.
+        let most = r2.nominal() as usize * 3;
+        assert!(after.len() + 12 >= most, "{what}: {} read", after.len());
+        for r in &after {
+            assert_eq!((r.rate, r.drop), (r2, d2), "{what}: {}", r.tc);
+        }
+        for w in after.windows(2) {
+            assert_eq!(w[1].tc, w[0].tc.later(1, r2, d2), "{what}");
+        }
+    }
+}
+
+/// The polarity check alone: a frame whose time is right but one of its
+/// user bits flipped (the count of ones odd) is not read.
+#[test]
+fn a_frame_with_its_count_of_ones_odd_is_not_read() {
+    let reads = spoiled_take(|b| b[4] = !b[4]);
+    let spoiled = tc(1, 0, 0, 0).later(30, Rate::Fps25, false);
+    assert!(
+        reads.iter().all(|r| r.tc != spoiled),
+        "the odd frame was read"
+    );
+    assert!(
+        reads
+            .iter()
+            .any(|r| r.tc == spoiled.later(1, Rate::Fps25, false))
+    );
+    assert!(
+        reads
+            .iter()
+            .any(|r| r.tc.later(1, Rate::Fps25, false) == spoiled)
+    );
+}
+
 /// Biphase mark of `frames` by the textbook, at 25 fps and 48 kHz (12
 /// samples a half bit), starting low.
 fn modulate(frames: &[[bool; BITS]]) -> Vec<f32> {
