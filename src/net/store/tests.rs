@@ -1872,3 +1872,42 @@ fn a_stores_sequence_folders_go_with_its_objects() {
     assert!(!s2.root().join("sequences/.y.part-9-9").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A render that rewrites every frame of a sequence at once: one worker
+/// hashes them, a few versions (not one a frame) are published, and the last
+/// has every frame's new digest (no batch undoes another's).
+#[test]
+fn two_hundred_frames_changed_at_once_make_a_few_versions_with_every_new_digest() {
+    use std::collections::HashMap;
+    let dir = scratch("rerender");
+    let frames: Vec<PathBuf> = (1..=200)
+        .map(|i| dir.join("show").join(format!("f_{i:04}.png")))
+        .collect();
+    for (i, f) in frames.iter().enumerate() {
+        put(f, &bytes(1_000 + i as u64, 300));
+    }
+    let main = Main::new(&frames, &[], None);
+    let before = main.primary.published();
+    let later = std::time::SystemTime::now() + Duration::from_secs(10);
+    let mut want = HashMap::new();
+    for (i, f) in frames.iter().enumerate() {
+        let data = bytes(5_000 + i as u64, 300);
+        let mut w = std::fs::OpenOptions::new().write(true).open(f).unwrap();
+        w.write_all(&data).unwrap();
+        w.set_modified(later).unwrap();
+        want.insert(text(f), sha(&data));
+    }
+    let _watch = main.primary.watch(Duration::from_millis(100));
+    wait_for("every frame's new digest", || {
+        main.primary.current().is_some_and(|m| {
+            m.entries
+                .iter()
+                .all(|e| want.get(&e.path) == Some(&e.sha256))
+        })
+    });
+    let versions = main.primary.published() - before;
+    // (A round of the watch may catch the writing part way: a few, never
+    // one a frame.)
+    assert!((1..=10).contains(&versions), "{versions} versions");
+    let _ = std::fs::remove_dir_all(&dir);
+}

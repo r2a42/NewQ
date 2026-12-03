@@ -25,8 +25,14 @@ struct State {
 struct Inner {
     state: Mutex<State>,
     cache: Arc<Mutex<HashCache>>,
-    /// Paths being hashed again after a change.
+    /// Paths being hashed again after a change (waiting or under way).
     rehashing: Mutex<HashSet<String>>,
+    /// The changed paths waiting for the one rehash worker, and whether it
+    /// runs: a render that rewrites thousands of frames is one queue and one
+    /// thread, not a thread a file.
+    queue: Mutex<(VecDeque<String>, bool)>,
+    /// Versions published (tests count them).
+    published: std::sync::atomic::AtomicU64,
     // ---- Take control (stage 5) ----
     /// A primary that was a follower before (it took control): its store,
     /// whose objects stand in for files the show names that aren't on this
@@ -49,6 +55,8 @@ impl Primary {
                 state: Mutex::new(State::default()),
                 cache,
                 rehashing: Mutex::new(HashSet::new()),
+                queue: Mutex::new((VecDeque::new(), false)),
+                published: std::sync::atomic::AtomicU64::new(0),
                 store: Mutex::new(None),
                 inherited: Mutex::new(HashSet::new()),
             }),
@@ -116,6 +124,10 @@ impl Primary {
     /// nothing but the times it holds.
     pub fn publish(&self, m: Manifest) {
         let mut st = self.inner.state.lock();
+        self.publish_in(&mut st, m);
+    }
+
+    fn publish_in(&self, st: &mut State, m: Manifest) {
         if let Some(old) = st.current.take()
             && old.id != m.id
         {
@@ -124,7 +136,18 @@ impl Primary {
             st.older.truncate(OLDER_KEPT);
         }
         st.current = Some(m);
-        index(&mut st);
+        index(st);
+        self.inner
+            .published
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Versions published so far.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn published(&self) -> u64 {
+        self.inner
+            .published
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub fn current(&self) -> Option<Manifest> {
@@ -152,6 +175,7 @@ impl Primary {
         let Some(cur) = self.current() else {
             return;
         };
+        let mut changed = Vec::new();
         for e in &cur.entries {
             let now = std::fs::metadata(&e.path).ok().filter(|m| m.is_file());
             let same = match (&now, e.missing) {
@@ -162,9 +186,11 @@ impl Primary {
                 _ => false,
             };
             if !same {
-                self.changed(&e.path);
+                changed.push(e.path.clone());
             }
         }
+        // All of a round's changes together: one version for them.
+        self.changed_all(changed);
     }
 
     /// `check_files` every `every` on a thread, until the `Watch` is dropped.
@@ -189,83 +215,162 @@ impl Primary {
         Watch { stop, thread }
     }
 
-    /// A file of the show has changed: hash it again on a thread and publish
-    /// a version with its new digest (or marked missing).
-    fn changed(&self, path: &str) {
-        if !self.inner.rehashing.lock().insert(path.to_string()) {
+    /// Files of the show have changed: queue them for the one rehash worker
+    /// (started if it isn't running), which publishes a version with their
+    /// new digests (or marked missing).
+    fn changed_all(&self, paths: Vec<String>) {
+        let mut fresh: Vec<String> = Vec::new();
+        {
+            let mut r = self.inner.rehashing.lock();
+            for p in paths {
+                if r.insert(p.clone()) {
+                    fresh.push(p);
+                }
+            }
+        }
+        if fresh.is_empty() {
             return;
         }
+        let mut q = self.inner.queue.lock();
+        q.0.extend(fresh);
+        if q.1 {
+            return;
+        }
+        q.1 = true;
+        drop(q);
         let me = self.clone();
-        let path = path.to_string();
         let spawned = std::thread::Builder::new()
             .name("media-rehash".into())
-            .spawn({
-                let path = path.clone();
-                move || {
-                    let me2 = me.clone();
-                    let p2 = path.clone();
-                    let _done = crate::crash::OnPanic(move || {
-                        me2.inner.rehashing.lock().remove(&p2);
-                    });
-                    me.rehash(&path);
-                    me.inner.rehashing.lock().remove(&path);
-                }
+            .spawn(move || {
+                let me2 = me.clone();
+                let _done = crate::crash::OnPanic(move || {
+                    let mut q = me2.inner.queue.lock();
+                    let left: Vec<String> = q.0.drain(..).collect();
+                    q.1 = false;
+                    drop(q);
+                    let mut r = me2.inner.rehashing.lock();
+                    for p in left {
+                        r.remove(&p);
+                    }
+                    r.clear();
+                });
+                me.work();
             });
         if spawned.is_err() {
-            self.inner.rehashing.lock().remove(&path);
+            let mut q = self.inner.queue.lock();
+            let left: Vec<String> = q.0.drain(..).collect();
+            q.1 = false;
+            drop(q);
+            let mut r = self.inner.rehashing.lock();
+            for p in left {
+                r.remove(&p);
+            }
         }
     }
 
-    fn rehash(&self, path: &str) {
-        let file = PathBuf::from(path);
-        let never = AtomicBool::new(false);
-        // Until it stays the same while it is read (a file being written).
-        let looked = loop {
-            let Some(before) = std::fs::metadata(&file).ok().filter(|m| m.is_file()) else {
-                break None;
-            };
-            let (size, modified) = (before.len(), modified_ns(&before));
-            if let Some(sha) = self.inner.cache.lock().get(path, size, modified) {
-                break Some((size, modified, sha));
-            }
-            // A file still being written is waited for, not read again and
-            // again.
-            std::thread::sleep(std::time::Duration::from_millis(500));
-            let still = std::fs::metadata(&file)
-                .ok()
-                .is_some_and(|m| m.len() == size && modified_ns(&m) == modified);
-            if !still {
-                continue;
-            }
-            match manifest::hash_file(&file, &never, &mut |_| {}) {
-                Ok(sha) => {
-                    let after = std::fs::metadata(&file).ok();
-                    if after.is_some_and(|m| m.len() == size && modified_ns(&m) == modified) {
-                        let mut c = self.inner.cache.lock();
-                        c.put(path, size, modified, &sha);
-                        let _ = c.save();
-                        break Some((size, modified, sha));
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(200));
+    /// The rehash worker: takes what is queued, a batch at a time, until the
+    /// queue is empty.
+    fn work(&self) {
+        loop {
+            let batch: Vec<String> = {
+                let mut q = self.inner.queue.lock();
+                if q.0.is_empty() {
+                    q.1 = false;
+                    return;
                 }
-                Err(HashError::Io(_)) => break None,
-                Err(HashError::Cancelled) => return,
+                q.0.drain(..).collect()
+            };
+            let (looked, again) = self.look_all(&batch);
+            self.apply(&looked);
+            {
+                let mut r = self.inner.rehashing.lock();
+                for (p, _) in &looked {
+                    r.remove(p);
+                }
             }
+            // Still being written: looked at again in the next batch.
+            if !again.is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                self.inner.queue.lock().0.extend(again);
+            }
+        }
+    }
+
+    /// Each file's size, time and digest, once it stays the same while it is
+    /// read (one wait for the whole batch, not one a file); the files still
+    /// being written are handed back. The hash cache is saved once.
+    fn look_all(&self, batch: &[String]) -> (Vec<(String, Option<Looked>)>, Vec<String>) {
+        let never = AtomicBool::new(false);
+        let stat = |p: &str| {
+            std::fs::metadata(p)
+                .ok()
+                .filter(|m| m.is_file())
+                .map(|m| (m.len(), modified_ns(&m)))
         };
-        let st = self.inner.state.lock();
+        let mut out = Vec::new();
+        let mut unknown: Vec<(String, (u64, u64))> = Vec::new();
+        for p in batch {
+            match stat(p) {
+                None => out.push((p.clone(), None)),
+                Some((size, modified)) => match self.inner.cache.lock().get(p, size, modified) {
+                    Some(sha) => out.push((p.clone(), Some((size, modified, sha)))),
+                    None => unknown.push((p.clone(), (size, modified))),
+                },
+            }
+        }
+        let mut again = Vec::new();
+        if !unknown.is_empty() {
+            // A file still being written is waited for, not read again and again.
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let mut put = false;
+            for (p, (size, modified)) in unknown {
+                if stat(&p) != Some((size, modified)) {
+                    again.push(p);
+                    continue;
+                }
+                match manifest::hash_file(std::path::Path::new(&p), &never, &mut |_| {}) {
+                    Ok(sha) if stat(&p) == Some((size, modified)) => {
+                        self.inner.cache.lock().put(&p, size, modified, &sha);
+                        put = true;
+                        out.push((p, Some((size, modified, sha))));
+                    }
+                    Ok(_) => again.push(p),
+                    Err(HashError::Io(_)) => out.push((p, None)),
+                    Err(HashError::Cancelled) => again.push(p),
+                }
+            }
+            if put {
+                let _ = self.inner.cache.lock().save();
+            }
+        }
+        (out, again)
+    }
+
+    /// Put what was looked at into the current version and publish it, all
+    /// under the one lock (two batches never undo each other's changes).
+    fn apply(&self, looked: &[(String, Option<Looked>)]) {
+        if looked.is_empty() {
+            return;
+        }
+        let by_path: HashMap<&str, &Option<Looked>> =
+            looked.iter().map(|(p, l)| (p.as_str(), l)).collect();
+        let mut st = self.inner.state.lock();
         let Some(cur) = st.current.clone() else {
             return;
         };
         let mut entries = cur.entries.clone();
         let mut touched = false;
-        for e in entries.iter_mut().filter(|e| e.path == path) {
+        for e in entries.iter_mut() {
+            let Some(l) = by_path.get(e.path.as_str()) else {
+                continue;
+            };
             touched = true;
             // What was read from the file before isn't true of it now (the
             // media manager reads it again).
-            if looked.as_ref().is_none_or(|(_, _, sha)| *sha != e.sha256) {
+            if l.as_ref().is_none_or(|(_, _, sha)| *sha != e.sha256) {
                 e.facts = None;
             }
-            match &looked {
+            match l {
                 Some((size, modified, sha)) => {
                     e.size = *size;
                     e.modified = *modified;
@@ -284,21 +389,18 @@ impl Primary {
             return;
         }
         let next = Manifest::new(entries);
-        drop(st);
         if next.id == cur.id {
-            // Only its time changed: the same version, with the new time.
-            let mut st = self.inner.state.lock();
-            if let Some(c) = &mut st.current
-                && c.id == next.id
-            {
-                *c = next;
-                index(&mut st);
-            }
+            // Only times changed: the same version, with the new times.
+            st.current = Some(next);
+            index(&mut st);
         } else {
-            self.publish(next);
+            self.publish_in(&mut st, next);
         }
     }
 }
+
+/// A file's size, time and digest.
+type Looked = (u64, u64, String);
 
 fn index(st: &mut State) {
     let mut by_sha: HashMap<String, Vec<Entry>> = HashMap::new();
@@ -357,7 +459,7 @@ impl Provider for Primary {
                 _ => {
                     // Changed or gone since the version was made.
                     changed = true;
-                    self.changed(&e.path);
+                    self.changed_all(vec![e.path.clone()]);
                 }
             }
         }
