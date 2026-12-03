@@ -5,6 +5,7 @@ mod buses;
 mod cards;
 mod displays;
 mod net;
+mod place;
 mod screens;
 pub use screens::length as screen_cue_length;
 mod live;
@@ -615,6 +616,10 @@ pub struct ActiveCue {
     pub speed: Option<std::sync::Arc<crate::speed::SpeedMap>>,
     /// Set once a fade cue has moved the cue's geometry: it then keeps what that says.
     live_transform: Option<LiveTransform>,
+    /// Set once a fade cue has moved its sound in the room (`engine/place.rs`).
+    live_place: Option<place::LivePlace>,
+    /// What its voice was last panned with (`engine/place.rs`).
+    pan_sent: Option<place::PanSent>,
     pub opacity: Param,
     /// Volume in dB.
     pub volume: Param,
@@ -1001,6 +1006,9 @@ impl ActiveCue {
         if let Some(lt) = &mut self.live_transform {
             lt.follow(clock);
         }
+        if let Some(lp) = &mut self.live_place {
+            lp.follow(clock);
+        }
         for s in &mut self.screens {
             if let Some(p) = &mut s.exit {
                 p.follow(clock);
@@ -1342,6 +1350,8 @@ pub struct Engine {
     screens: screens::Screens,
     /// Each bus's level now (`engine/buses.rs`).
     buses: buses::BusLevels,
+    /// The speakers of the buses placed in the room (`engine/place.rs`).
+    rooms: place::Rooms,
 }
 
 /// Where the shared clock was at the last `Engine::tick_shared`.
@@ -1410,6 +1420,7 @@ impl Engine {
             transfer_cards: true,
             screens: screens::Screens::default(),
             buses: buses::BusLevels::default(),
+            rooms: place::Rooms::default(),
         }
     }
 
@@ -1469,6 +1480,7 @@ impl Engine {
             transfer_cards: true,
             screens: screens::Screens::default(),
             buses: buses::BusLevels::default(),
+            rooms: place::Rooms::default(),
         }
     }
 
@@ -3246,6 +3258,8 @@ impl Engine {
             pass_len: None,
             speed: None,
             live_transform: None,
+            live_place: None,
+            pan_sent: None,
             opacity,
             volume: Param::level(0.0),
             started: true,
@@ -3347,6 +3361,8 @@ impl Engine {
             pass_len: None,
             speed: None,
             live_transform: None,
+            live_place: None,
+            pan_sent: None,
             opacity: Param::new(1.0),
             volume: Param::level(0.0),
             started: true,
@@ -3761,6 +3777,12 @@ impl Engine {
                             }
                         }
                     }
+                    // Its sound moved in the room (`engine/place.rs`).
+                    if !f.place.is_empty()
+                        && let Some(m) = show.cue(t.cue_id).and_then(|c| c.kind.media())
+                    {
+                        place::fade(t, m.place, f, instance, active.elapsed);
+                    }
                     if !f.shader.is_empty()
                         && let ActiveKind::Image(i) = &mut t.kind
                         && let Some(sh) = &mut i.shader
@@ -4101,6 +4123,8 @@ impl Engine {
         self.tick_inner(show, dt);
         // Where the screens are, from the cues' times this tick.
         self.screens_tick(show, dt);
+        // The cues placed in the room, panned by where they are now.
+        self.places_tick(show, dt);
         // The buses and speaker processing the mixer plays through, and the
         // buses' levels now.
         self.buses_tick(show, dt);

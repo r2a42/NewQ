@@ -669,6 +669,8 @@ pub struct AudioOut {
     out_shared: HashMap<AudioOutputId, Arc<StripShared>>,
     /// The output each bus plays on (None: the show has none).
     bus_outputs: HashMap<BusId, Option<AudioOutputId>>,
+    /// The buses placed in the room (with speakers to pan over).
+    placed: HashSet<BusId>,
 }
 
 /// The buses and speaker processing a show asks the mixer for: only what is
@@ -688,6 +690,8 @@ pub struct BusPlan {
     pub output: Option<AudioOutputId>,
     pub matrix: Vec<(usize, usize, f32)>,
     pub processing: crate::show::Processing,
+    /// Placed in the room: its voices are panned (`Voice::set_pan`).
+    pub placed: bool,
     /// Its level (a gain) and mute as the show has them, for a bus the mixer
     /// is given for the first time (so a muted bus never starts loud). Not
     /// compared: the engine sets them as they move (`AudioOut::set_bus`).
@@ -696,7 +700,7 @@ pub struct BusPlan {
 
 impl PartialEq for BusPlan {
     fn eq(&self, o: &BusPlan) -> bool {
-        (self.id, self.width, self.output) == (o.id, o.width, o.output)
+        (self.id, self.width, self.output, self.placed) == (o.id, o.width, o.output, o.placed)
             && self.matrix == o.matrix
             && self.processing == o.processing
     }
@@ -720,6 +724,7 @@ impl MixPlan {
                     // channel, each on its own (the voices are panned into
                     // it). Not where they are: a speaker dragged changes
                     // the voices' gains, never the strips.
+                    let room = show.room_of(b.id).is_some();
                     let (width, matrix) = match show.room_of(b.id) {
                         Some((_, speakers)) => {
                             let w = speakers
@@ -731,11 +736,12 @@ impl MixPlan {
                         }
                         None => (b.width(), b.points()),
                     };
-                    (b, width, matrix)
+                    (b, width, matrix, room)
                 })
-                .map(|(b, width, matrix)| BusPlan {
+                .map(|(b, width, matrix, placed)| BusPlan {
                     id: b.id,
                     width,
+                    placed,
                     output: b
                         .output
                         .filter(|o| show.audio_outputs.iter().any(|x| x.id == *o))
@@ -770,6 +776,7 @@ impl AudioOut {
             bus_shared: HashMap::new(),
             out_shared: HashMap::new(),
             bus_outputs: HashMap::new(),
+            placed: HashSet::new(),
         }
     }
 
@@ -924,6 +931,7 @@ impl AudioOut {
         self.mixing_stale = false;
         self.mixing = Some(plan.clone());
         self.bus_outputs = plan.buses.iter().map(|b| (b.id, b.output)).collect();
+        self.placed = plan.buses.iter().filter(|b| b.placed).map(|b| b.id).collect();
         self.bus_shared
             .retain(|id, _| plan.buses.iter().any(|b| b.id == *id));
         for b in &plan.buses {
@@ -1016,6 +1024,18 @@ impl AudioOut {
             Some(o) => *o,
             None => output,
         }
+    }
+
+    /// A new voice's shared numbers: one for a bus placed in the room is
+    /// panned from its first buffer, silent until the engine places it (so
+    /// it never plays a buffer on its bus's first channel), then gliding to
+    /// where it is.
+    fn voice_shared(&self, to: &Dest) -> VoiceShared {
+        let shared = VoiceShared::default();
+        if to.bus.is_some_and(|b| self.placed.contains(&b)) {
+            shared.pan_on.store(true, Ordering::Relaxed);
+        }
+        shared
     }
 
     /// Where a voice for `output` (and `bus`) is mixed.
@@ -1321,7 +1341,7 @@ impl AudioOut {
         let per_pass = playback.pass_len().map(samples);
         let first_pass = playback.first_pass_len().map(samples);
 
-        let shared = Arc::new(VoiceShared::default());
+        let shared = Arc::new(self.voice_shared(&to));
         shared.gain_bits.store(gain.to_bits(), Ordering::Relaxed);
         shared.paused.store(true, Ordering::Relaxed);
         if let Some(m) = matrix {
@@ -1519,7 +1539,7 @@ impl AudioOut {
         let supported = pick_input_config(&source)?;
         let format = supported.sample_format();
         let config = supported.config();
-        let shared = Arc::new(VoiceShared::default());
+        let shared = Arc::new(self.voice_shared(&to));
         shared.gain_bits.store(gain.to_bits(), Ordering::Relaxed);
         shared.paused.store(true, Ordering::Relaxed);
         // A fifth of a second is the most that waits to be played: if the
@@ -1632,7 +1652,7 @@ impl AudioOut {
                 route.1 + 1
             ));
         }
-        let shared = Arc::new(VoiceShared::default());
+        let shared = Arc::new(self.voice_shared(&to));
         shared.gain_bits.store(gain.to_bits(), Ordering::Relaxed);
         shared.paused.store(true, Ordering::Relaxed);
         // One crosspoint: its one channel to the device channel, at unity.
@@ -1790,7 +1810,7 @@ impl AudioOut {
         }
         let sr = device.sample_rate;
         let (chain, fx) = build_chain(sound, sr);
-        let shared = Arc::new(VoiceShared::default());
+        let shared = Arc::new(self.voice_shared(&to));
         shared.gain_bits.store(gain.to_bits(), Ordering::Relaxed);
         shared.paused.store(true, Ordering::Relaxed);
         let points: Vec<(usize, usize, f32)> = matrix
@@ -2175,6 +2195,10 @@ impl Voice {
             slot.store(g.to_bits(), Ordering::Relaxed);
         }
         self.shared.pan_on.store(true, Ordering::Release);
+    }
+    /// Which voice it is (while it lives, no other has the same).
+    pub fn id(&self) -> usize {
+        Arc::as_ptr(&self.shared) as usize
     }
     /// Whether it is placed in the room (`set_pan`).
     pub fn is_panned(&self) -> bool {
