@@ -1913,11 +1913,18 @@ impl Engine {
                     let clips = model::clips(show, key, &mut |c| self.cue_duration(show, c));
                     if model::length(&clips).is_none_or(|l| at < l) {
                         self.as_input(|e| e.timeline_run_from(show, key, at));
-                    } else if clock.is_some() {
-                        // Past its end: over, as it would be had it run there
-                        // (a locate back into it starts it again).
-                        self.log("The timecode is past the timeline's end: it is stopped");
-                        self.as_input(|e| e.timeline_stop(show, key, 0.0));
+                    } else {
+                        // Not made: nothing is to be caught up the next time
+                        // the run is put somewhere (by hand, say).
+                        if let Some(c) = self.runs.chases.get_mut(&key) {
+                            c.not_made();
+                        }
+                        if clock.is_some() {
+                            // Past its end: over, as it would be had it run
+                            // there (a locate back into it starts it again).
+                            self.log("The timecode is past the timeline's end: it is stopped");
+                            self.as_input(|e| e.timeline_stop(show, key, 0.0));
+                        }
                     }
                 }
                 Steer::Before => {
