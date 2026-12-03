@@ -5018,6 +5018,7 @@ fn mapped_frames(
                 // blending (mapping plan 4.5).
                 shares: key.1 != crate::mapped::MapUse::Stream,
                 gamma: p.lens.gamma(),
+                beta: false,
             };
             Some((*key, frame))
         })

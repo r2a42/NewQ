@@ -117,6 +117,7 @@ fn frame_of(
         lens,
         shares: false,
         gamma: 2.2,
+        beta: false,
     }
 }
 

@@ -752,6 +752,16 @@ pub struct OutputConfig {
     /// Display: edges that fade out where projectors overlap.
     #[serde(default, skip_serializing_if = "EdgeBlend::is_unset")]
     pub blend: EdgeBlend,
+    /// Display: an MPCDI file's warp and blend for one of its regions, in
+    /// place of its own corner pin, mesh and edge blend while on. Only the
+    /// reference: the file is read by the app (`mpcdi_live.rs`). (One this
+    /// NewQ can't read reads as none, `compat::lenient`.)
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "compat::lenient"
+    )]
+    pub mpcdi: Option<MpcdiRef>,
     /// Display: its picture is also sent out as a video stream. (One of a
     /// kind a newer NewQ wrote reads as none, `compat::lenient`.)
     #[serde(
@@ -837,6 +847,7 @@ impl OutputConfig {
             part_of: None,
             picture: None,
             blend: EdgeBlend::default(),
+            mpcdi: None,
             stream: None,
             delay_ms: 0,
             monitor: None,
@@ -1268,6 +1279,41 @@ impl EdgeBlend {
                 0.0
             },
         }
+    }
+}
+
+/// A display's MPCDI file (`mpcdi.rs`): which file, which of its regions
+/// (projectors) the display is, and whether it is used. Turned off, the
+/// display's own corner pin, mesh and blend are used again, as they were
+/// (they are never changed by it).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MpcdiRef {
+    #[serde(default)]
+    pub path: PathBuf,
+    /// The region's id in the file.
+    #[serde(default)]
+    pub region: String,
+    /// Used (written only when off).
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub on: bool,
+    /// What a later NewQ wrote that this one doesn't know, kept.
+    #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl MpcdiRef {
+    pub fn new(path: PathBuf, region: String) -> MpcdiRef {
+        MpcdiRef {
+            path,
+            region,
+            on: true,
+            extra: Default::default(),
+        }
+    }
+
+    /// Whether it is to be used: on, with a file and a region.
+    pub fn in_use(&self) -> bool {
+        self.on && !self.path.as_os_str().is_empty() && !self.region.is_empty()
     }
 }
 
