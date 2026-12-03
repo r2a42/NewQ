@@ -6265,7 +6265,9 @@ fn audio_panel(
         .iter()
         .enumerate()
         .filter(|(_, o)| {
-            !o.speakers.is_empty() && show.audio_buses.iter().any(|b| b.placed.is_some())
+            !o.speakers.is_empty()
+                && show.audio_buses.iter().any(|b| b.placed.is_some())
+                && room_audio::plan_open(ui, o.id.0)
         })
         .map(|(n, o)| {
             let v = room_audio::live_sounds(ui, st, n as u32, || {
@@ -6396,6 +6398,7 @@ fn audio_panel(
                     &mut o.speakers,
                     channels,
                     sounds,
+                    o.id.0,
                 );
             });
             audio_buses::note_control(
@@ -9357,7 +9360,8 @@ fn inspector_one(
         .and_then(|m| m.audio_bus)
         .is_some_and(|b| cue_rooms.iter().any(|r| r.0 == b));
     let place_now = if placed {
-        room_audio::live_place(ui, st, || engine.place_now(show, show.cues[idx].id))
+        let id = show.cues[idx].id;
+        room_audio::live_place(ui, st, id, || engine.place_now(show, id))
     } else {
         None
     };

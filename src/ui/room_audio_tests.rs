@@ -320,3 +320,20 @@ fn viewing_a_fade_cue_that_moves_only_x_leaves_the_show_as_it_was() {
         );
     }
 }
+
+/// Two speakers close together on the plan (their grips overlap): a drag
+/// started on one moves that one, not the one drawn over it.
+#[test]
+fn a_drag_on_stacked_speakers_takes_the_one_nearest_the_pointer() {
+    for modern in [false, true] {
+        let mut show = Show::default();
+        show.add_audio_output();
+        show.audio_outputs[0].speakers = vec![speaker(0, 0.0), speaker(1, 0.12)];
+        let (mut w, mut st) = audio_page(modern, &mut show);
+        w.press(&mut show, &mut st, "Audio 1 ▸ Speakers");
+        w.drag(&mut show, &mut st, "Audio 1 ▸ 1", -40.0);
+        let sp = &show.audio_outputs[0].speakers;
+        assert!(sp[0].at[0] < -0.3, "modern {modern}: {:?}", sp[0].at);
+        assert_eq!(sp[1].at[0], 0.12, "modern {modern}: the other stays");
+    }
+}

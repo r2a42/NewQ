@@ -22,8 +22,10 @@
 //!   or three (a dome: the faces of the directions' convex hull) speakers
 //!   around it. Exact at a speaker. Speakers all in a line are panned
 //!   between neighbours by where the source is along the line (equal power).
-//!   A direction no pair or face holds goes to the nearest (gains below 0
-//!   are 0); one that still gives nothing falls back to DBAP. The spread
+//!   A direction no pair or face holds goes to the pair or face closest to
+//!   holding it (gains below 0 are 0); a source at the middle, or straight
+//!   off a flat layout's plane, has no direction there and plays on all the
+//!   speakers alike (DBAP is used only if VBAP has no speaker at all). The spread
 //!   mixes in all the speakers evenly, by spread / (spread + the layout's
 //!   mean radius).
 //!
