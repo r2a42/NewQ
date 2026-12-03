@@ -9600,7 +9600,13 @@ fn inspector_one(
                     ui.separator();
                     let was = g.timeline.clone().unwrap_or_default();
                     let mut s = was.clone();
-                    timeline::settings_fields(ui, &mut s);
+                    // Frames typed in a start are at the rate coming in.
+                    let fps = engine
+                        .incoming
+                        .last()
+                        .map_or(crate::timecode::Rate::default(), |(c, _)| c.rate)
+                        .nominal();
+                    timeline::settings_fields(ui, &mut s, fps);
                     if s != was {
                         // Back to none at the defaults, so the group is written as before.
                         g.timeline = (!s.is_default()).then_some(s);

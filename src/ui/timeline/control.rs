@@ -480,8 +480,10 @@ pub fn clip_fields(ui: &mut Ui, show: &Show, cue_id: CueId, m: &mut MediaCue) {
         });
 }
 
-/// A timeline's own settings (the two flags), in the group's or list's inspector.
-pub fn settings_fields(ui: &mut Ui, s: &mut TimelineSettings) {
+/// A timeline's own settings (the two flags), in the group's or list's
+/// inspector. `fps`: frames a second of the timecode coming in (or the
+/// default rate), for a start typed with frames.
+pub fn settings_fields(ui: &mut Ui, s: &mut TimelineSettings, fps: u32) {
     note_row(ui, "settings");
     ui.checkbox(
         &mut s.start_on_fade_in,
@@ -496,12 +498,12 @@ pub fn settings_fields(ui: &mut Ui, s: &mut TimelineSettings) {
             "A clip that starts while an earlier one on its track is still playing crossfades \
              over it for as long as they overlap. Off: it comes in by its own transition.",
         );
-    follow_fields(ui, s);
+    follow_fields(ui, s, fps);
 }
 
 /// "Follows timecode": its clock is the incoming code, from where its start
 /// is, with a freewheel and what comes after it (`FollowTimecode`).
-fn follow_fields(ui: &mut Ui, s: &mut TimelineSettings) {
+fn follow_fields(ui: &mut Ui, s: &mut TimelineSettings, fps: u32) {
     use crate::timeline::{CodeStops, FollowTimecode};
     let mut follows = s.timecode.is_some();
     let pointer = crate::ui::settings::TIMECODE.path();
@@ -523,10 +525,11 @@ fn follow_fields(ui: &mut Ui, s: &mut TimelineSettings) {
         .num_columns(2)
         .spacing([12.0, 6.0])
         .show(ui, |ui| {
-            ui.label(CODE_AT_START).on_hover_text(
-                "The timecode at the timeline's 0 (hours:minutes:seconds). Before it, the \
-                 timeline waits.",
-            );
+            ui.label(CODE_AT_START).on_hover_text(format!(
+                "The timecode at the timeline's 0 (hours:minutes:seconds, or with frames \
+                 as hours:minutes:seconds:frames, at {fps} a second: the rate coming in). \
+                 Before it, the timeline waits."
+            ));
             let mut start = if f.offset.is_finite() {
                 (-f.offset).max(0.0)
             } else {
@@ -538,7 +541,7 @@ fn follow_fields(ui: &mut Ui, s: &mut TimelineSettings) {
                         .range(0.0..=DAY)
                         .speed(1.0)
                         .custom_formatter(|v, _| clock_text(v))
-                        .custom_parser(parse_clock),
+                        .custom_parser(|t| parse_clock(t, fps)),
                 )
                 .changed()
             {
@@ -599,8 +602,9 @@ pub fn clock_text(secs: f64) -> String {
     }
 }
 
-/// "01:00:00", "1:00:00.5", "59:30" (minutes and seconds) or plain seconds.
-pub fn parse_clock(text: &str) -> Option<f64> {
+/// "01:00:00", "1:00:00.5", "59:30" (minutes and seconds) or plain seconds;
+/// or a timecode with frames, "01:00:00:12", at `fps` frames a second.
+pub fn parse_clock(text: &str, fps: u32) -> Option<f64> {
     let parts: Vec<&str> = text.trim().split(':').collect();
     let num = |p: &str| {
         p.trim()
@@ -612,6 +616,11 @@ pub fn parse_clock(text: &str) -> Option<f64> {
         [s] => num(s)?,
         [m, s] => num(m)? * 60.0 + num(s)?,
         [h, m, s] => num(h)? * 3600.0 + num(m)? * 60.0 + num(s)?,
+        [h, m, s, f] => {
+            let f: u32 = f.trim().parse().ok().filter(|f| *f < fps.max(1))?;
+            let whole = |p: &str| p.trim().parse::<u32>().ok().map(f64::from);
+            whole(h)? * 3600.0 + whole(m)? * 60.0 + whole(s)? + f64::from(f) / f64::from(fps)
+        }
         _ => return None,
     };
     (secs <= DAY).then_some(secs)
