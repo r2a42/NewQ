@@ -3588,7 +3588,9 @@ mod tests {
                 2 => shared[0].gain_bits.store(0.5f32.to_bits(), Ordering::Relaxed),
                 4 => {
                     shared[0].gain_bits.store(1.0f32.to_bits(), Ordering::Relaxed);
-                    fade_crosspoint(&shared[1], &[(0, 1), (1, 2)], (1, 2), -12.0, 0.01);
+                    // Crosspoint 1 heads for a quarter at 40 a second (no `powf`).
+                    shared[1].xp_target.0[1].store(0.25f32.to_bits(), Ordering::Relaxed);
+                    shared[1].xp_rate.0[1].store(40.0f32.to_bits(), Ordering::Relaxed);
                 }
                 6 => shared[3].paused.store(true, Ordering::Relaxed),
                 8 => {
@@ -3621,7 +3623,7 @@ mod tests {
                 mix_voice(v, mix, frames, channels)
             })
         });
-        assert_eq!(hash, 0x092c_ed5f_476a_845c, "{hash:#x}");
+        assert_eq!(hash, 0x78fe_a7dd_ac98_96fa, "{hash:#x}");
     }
 
     #[test]
