@@ -547,11 +547,12 @@ fn follow_fields(ui: &mut Ui, s: &mut TimelineSettings) {
             ui.end_row();
             ui.label("Freewheel").on_hover_text(
                 "When the code stops, the timeline runs on by itself this long (a dropout \
-                 is ridden through), then does what Then says.",
+                 is ridden through), then does what Then says. At least half a second: the \
+                 code is taken to have stopped only after that much silence.",
             );
             ui.add(
                 egui::DragValue::new(&mut f.freewheel)
-                    .range(0.0..=60.0)
+                    .range(0.5..=60.0)
                     .speed(0.1)
                     .suffix(" s"),
             );

@@ -377,6 +377,9 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
   `TimelineRunFrom`/`TimelineStop`/`TimelinePause`), at the code plus `net_lead` (the lead
   `play_primary` last used, `net_set_lead`). The primary then slews its clock (anchor moved); a
   follower's `RunFix::Nudge` for such a timeline is eased (`Runs::ease_to`/`ease`, at most
-  `MAX_SLEW` fast or slow) instead of placed, R21; other timelines are nudged as before. Tested in
+  `MAX_SLEW` fast or slow; the targets move with `net_shift` and go with `net_unanchor`) instead of
+  placed, R21; other timelines are nudged as before. Each ease is still a correction to
+  `Follower` (`in_step` false, `corrections`, the info log), so a follower under varispeed reports
+  corrections every few heartbeats. Tested in
   `engine/timeline/tests/follow.rs` (the gate's command and its lead; the follower's ease), not
   through `World`/two computers.

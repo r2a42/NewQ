@@ -316,7 +316,13 @@ fn a_clip_on_a_slewed_clock_keeps_to_the_clock() {
     while view(&mut e, &show, key(g)).state != RunState::Running || !playing(&e, clip) {
         assert!(t0.elapsed() < Duration::from_secs(20), "never ran");
         std::thread::sleep(Duration::from_millis(2));
-        desk.tick(&mut e, &show);
+        // While its clips are got ready no show time passes (a slow machine's
+        // decoders would otherwise leave the code seconds on).
+        if view(&mut e, &show, key(g)).state == RunState::Cueing {
+            e.tick(&show, 0.0);
+        } else {
+            desk.tick(&mut e, &show);
+        }
     }
     for _ in 0..180 {
         std::thread::sleep(Duration::from_millis(2));
@@ -377,4 +383,36 @@ fn a_follower_eases_its_clock_to_the_primarys_rather_than_jumping() {
     }
     assert_eq!(anchor(&f), to);
     assert!(f.runs.easing.is_empty());
+    // The shared clock moved meanwhile: where it is eased to moves with it.
+    f.runs.ease_to(key(g), to - 0.1);
+    f.runs.net_shift(5.0);
+    assert_eq!(f.runs.easing.get(&key(g)), Some(&(to + 4.9)));
+    // No longer by a shared clock: nothing is eased.
+    f.runs.net_unanchor();
+    assert!(f.runs.easing.is_empty());
+}
+
+#[test]
+fn a_locate_past_the_end_stops_the_timeline_once_and_a_locate_back_runs_it() {
+    let (show, g) = following(FollowTimecode::default());
+    let mut e = Engine::for_tests();
+    let mut desk = Desk::new(10.0);
+    desk.run(&mut e, &show, 1.0);
+    assert_eq!(view(&mut e, &show, key(g)).state, RunState::Running);
+    // Ten minutes long: 15 minutes in is past its end.
+    desk.code = 900.0;
+    desk.run(&mut e, &show, 6.0);
+    assert_eq!(view(&mut e, &show, key(g)).state, RunState::Stopped);
+    let said = |e: &Engine| {
+        e.messages
+            .iter()
+            .filter(|m| m.1.contains("past the timeline's end"))
+            .count()
+    };
+    assert_eq!(said(&e), 1, "{:?}", e.messages);
+    desk.code = 20.0;
+    desk.run(&mut e, &show, 1.0);
+    assert_eq!(view(&mut e, &show, key(g)).state, RunState::Running);
+    let off = off_by(&mut e, &show, g, &desk, 0.0);
+    assert!(off.abs() < 0.03, "{off}");
 }

@@ -140,7 +140,9 @@ is a piece of a longer entry that covered several areas.
   no windup while at the limit; the first tick after a start or jump (the run's `placed` mark
   changed) catches up at once by what the code ran on while it cued, `CATCH_UP` at most),
   `Before` (the code went before its 0: stopped, started again at 0) or `Lost` (silent past the
-  freewheel). A Stop by hand stays until the code stops and starts again or jumps. Engine side:
+  freewheel; a freewheel under `SOURCE_SILENCE`, 0.5 s, acts as 0.5 s, and the field starts there).
+  A start or jump past the timeline's length (`model::length`) is not made: a running one is
+  stopped (said once). A Stop by hand stays until the code stops and starts again or jumps. Engine side:
   `Engine::timeline_follow` in `timeline_tick` (not on a show network's follower); starts, jumps,
   `Before`'s stop and `Lost`'s pause go through `as_input` (a primary's gate, timed ahead by
   `net_lead`, `network.md`); `Run::chasing` runs step by `dt × rate` (by a shared clock the anchor
