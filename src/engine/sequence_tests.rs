@@ -547,3 +547,33 @@ fn on_a_follower_a_sequence_waits_with_its_card_until_every_frame_is_here() {
     e.stop_all(0.0);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_sequence_whose_file_is_no_pattern_is_never_played() {
+    // A frame stands as the cue's file, with a sequence: it is not played as
+    // a film of that one picture, nor as frames.
+    let Some(ff) = ffmpeg() else { return };
+    let dir = folder("no_pattern");
+    make_frames(&dir, 1, 3, true, 320, 180);
+    let mut show = Show::default();
+    let id = sequence_cue(
+        &mut show,
+        &dir.join("shot_0001.png"),
+        ImageSequence {
+            start: 1,
+            count: 3,
+            fps: 25.0,
+        },
+    );
+    let (mut e, out) = engine_on(ff, &show, (320, 180));
+    e.playhead = Some(id);
+    e.go(&show);
+    let t0 = Instant::now();
+    while !e.messages.iter().any(|(_, m)| m.contains("isn't played")) {
+        e.tick(&show, 0.01);
+        assert!(t0.elapsed() < Duration::from_secs(30), "{}", why(&e));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(e.layers(out).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

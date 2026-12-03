@@ -44,7 +44,7 @@ pub fn handle(m: &MediaCue) -> PathBuf {
 /// Whether a cue's media is all there: its file, or every frame of its
 /// sequence (from one listing of its folder, `listing`).
 pub fn is_there(m: &MediaCue, listing: &mut sequence::Listing) -> bool {
-    match &m.sequence {
+    match m.sequence_here() {
         Some(seq) => listing.all_there(&m.file, seq),
         None => m.file.is_file(),
     }

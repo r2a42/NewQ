@@ -113,7 +113,7 @@ impl Engine {
     /// local_sequence`: not until all are here). The frames are asked about
     /// again only when the finder's generation changes.
     pub(super) fn local_media(&self, m: &crate::show::MediaCue) -> Local {
-        let Some(seq) = &m.sequence else {
+        let Some(seq) = m.sequence_here() else {
             return self.local_file(&m.file);
         };
         let Some(f) = self.media_finder.clone().or_else(crate::net::media::finder) else {
