@@ -317,6 +317,81 @@ fn a_file_gone_or_broken_mid_show_keeps_the_last_line_up_till_it_changes() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A file written again whole but with the display's region broken (its
+/// warp cut short): that region's last read is kept and said on the row;
+/// written right again, read again.
+#[test]
+fn a_region_broken_in_a_new_copy_keeps_its_last_line_up() {
+    use std::io::Write;
+    let dir = scratch("live-region-blip");
+    let file = dir.join("wall.mpcdi");
+    one_region_file(&file);
+    let (show, id) = show_with(&file, "proj1");
+    let mut live = MpcdiLive {
+        locate: here,
+        watch_every: Duration::ZERO,
+        ..Default::default()
+    };
+    let wants = [want(id, (16, 9))];
+    until(&mut live, &show, &wants, "baked", |l| {
+        l.bakes.get(&id).is_some_and(|b| b.done.is_some())
+    });
+    let first = live.bakes[&id].done.as_ref().unwrap().0.clone();
+    // The same description, its warp cut short.
+    let r = TestRegion::new("proj1", (64, 36), (5, 5), |u, v| [u, v, 0.0]);
+    let mut warp = crate::mpcdi::tests::pfm_bytes(&r.warp);
+    warp.truncate(warp.len() - 7);
+    let mut z = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+    let o = zip::write::SimpleFileOptions::default();
+    z.start_file("mpcdi.xml", o).unwrap();
+    z.write_all(crate::mpcdi::tests::xml("2d", std::slice::from_ref(&r)).as_bytes())
+        .unwrap();
+    z.start_file("proj1_warp.pfm", o).unwrap();
+    z.write_all(&warp).unwrap();
+    z.finish().unwrap();
+    until(&mut live, &show, &wants, "the cut copy read", |l| {
+        matches!(
+            l.status.get(&id),
+            Some(Status::Read {
+                kept: Some(Kept::Unreadable(_)),
+                ..
+            })
+        )
+    });
+    let words = live.status[&id].words("wall.mpcdi", "proj1");
+    assert!(
+        words.contains("cut short") && words.contains("using the last line-up read"),
+        "{words}"
+    );
+    assert!(live.region_of(&show, id).is_some(), "still its line-up");
+    let start = Instant::now();
+    while live.bakes[&id].done.as_ref().unwrap().0.1 == first.1 && live.busy() {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(5));
+        live.look_after(&show, &wants);
+    }
+    assert!(live.bakes[&id].done.is_some(), "a picture all along");
+    // Not read again every pass.
+    for _ in 0..30 {
+        live.look_after(&show, &wants);
+        assert!(live.files[&file].loading.is_none(), "not read again");
+    }
+    // Written right: read again, nothing kept.
+    let big = TestRegion::new("proj1", (128, 72), (9, 9), |u, v| [u, v, 0.0]);
+    write_file(&file, "2d", &[big]);
+    until(&mut live, &show, &wants, "read right", |l| {
+        matches!(
+            l.status.get(&id),
+            Some(Status::Read {
+                kept: None,
+                resolution: (128, 72),
+                ..
+            })
+        )
+    });
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A display naming no file says so (never "Reading…" for ever).
 #[test]
 fn a_display_naming_no_file_says_so() {
