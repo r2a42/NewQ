@@ -168,12 +168,17 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   channel < 64 once.
 - Engine (`engine/place.rs`, run in `tick` after `screens_tick`, before `buses_tick`): `Rooms`
   keeps a `Panner` per placed bus, rebuilt only when its speakers or panning change (compared by
-  bits); per `ActiveCue`, `pan_sent` (place bits, bus, layout generation, voice id) so gains are
-  worked out only when something changed. `live_place: Option<LivePlace>` once a fade cue moved
-  it (four `Param`s); the bus pattern: `owner` (the fade cue's instance) → `ramp_at(its elapsed)`
-  (pause, timeline and shared clocks for free); owner stopping → hold; owner gone → at its end if
-  it got there, else held. With no owner (a seek's chase, a heartbeat's), `Param::step` on the
-  run's clocks (`ActiveCue::follow` covers it). `place_now`, `places_on` for the UI.
-  Tests `engine/place_tests.rs` (real tone, `ManualMix`, 10 ms ticks): a move across two
-  speakers (equal power half way within 0.5 dB), paused/Stop all, a timeline's pause and GO, a
-  seek past and into a move, a late joiner.
+  bits); per `ActiveCue`, `pan_sent` (place bits, bus, layout generation, `Voice::id`, a serial
+  never reused) so gains are worked out only when something changed. `live_place:
+  Option<LivePlace>` once a fade cue moved it (four `Param`s, each with its own `owners[k]`, so a
+  fade of z doesn't rewind another fade's move of x); the bus pattern: owner (the fade cue's
+  instance) → `ramp_at(its elapsed)` (pause, timeline and shared clocks for free); owner stopping
+  → hold; owner gone → at its end if it got there, else held. With no owner (a seek's chase, a
+  heartbeat's), `Param::step` on the run's clocks (`ActiveCue::follow` covers it). `place_now`,
+  `places_on` for the UI. A clip a timeline restarts (a new instance) starts from its own place,
+  as its geometry does.
+  Tests `engine/place_tests.rs` (real tone, `ManualMix`, 10 ms ticks = 10 ms buffers, within
+  what the decoder queued): a 1 s move across two speakers (half way, each speaker as DBAP
+  designs it for where the sound is, within 0.5 dB), paused/Stop all, two fades moving different
+  parts at once, a timeline's pause and GO (its sound started before its clock runs), a seek past
+  and into a move, a late joiner.
