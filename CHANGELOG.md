@@ -15,9 +15,10 @@ release page, and a release is refused if it has none.
   a delay to line speakers up, a limiter that never lets the sound over its threshold, and ducking
   under another bus (music under a voice-over). Off until set. Tried only in simulation (no real
   speakers or interface).
-- **More fade curves**: Equal power (a crossfade that keeps its loudness), Exponential and
-  Logarithmic, beside Linear and S-curve, for fade cues and a cue's own fades. Existing fades are
-  unchanged.
+- **More fade curves**: Equal power (a crossfade that keeps its loudness), Exponential (slow, then
+  fast: -24 dB half way into a fade from silence) and Logarithmic (fast, then slow: -6 dB half way),
+  beside Linear and S-curve, for fade cues and a cue's own fades; each fades out as it fades in,
+  backwards. Existing fades are unchanged.
 - **Files with more than eight channels** (16- or 64-channel WAVs, 7.1.4 stems) play every channel
   through the matrix; before, only the first eight could be routed.
 

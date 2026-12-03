@@ -120,6 +120,8 @@ struct Track {
     t0: f64,
     dur: f64,
     curve: Curve,
+    /// A sound's level (dB): moved as `Curve::value` moves a level.
+    level: bool,
 }
 
 impl Track {
@@ -131,6 +133,15 @@ impl Track {
             t0,
             dur,
             curve,
+            level: false,
+        }
+    }
+
+    /// A sound's level, in dB.
+    fn level_db(from: f32, to: f32, t0: f64, dur: f64, curve: Curve) -> Track {
+        Track {
+            level: true,
+            ..Track::new(from, to, t0, dur, curve)
         }
     }
 
@@ -140,8 +151,8 @@ impl Track {
         } else if t <= self.t0 {
             self.from
         } else {
-            let k = self.curve.apply((t - self.t0) / self.dur) as f32;
-            self.from + (self.to - self.from) * k
+            self.curve
+                .value(self.from, self.to, (t - self.t0) / self.dur, self.level)
         }
     }
 
@@ -273,7 +284,13 @@ impl Clip<'_> {
         let end = self.screens.iter().filter_map(|s| s.gone).fold(t, f64::max);
         let o = self.opacity_at(t);
         self.opacity = Some(Track::new(o, o, t, end - t, Curve::Linear));
-        self.volume = Some(Track::new(self.volume_at(t), MIN_DB, t, end - t, curve));
+        self.volume = Some(Track::level_db(
+            self.volume_at(t),
+            MIN_DB,
+            t,
+            end - t,
+            curve,
+        ));
         self.gone = Some(end);
     }
 
@@ -320,7 +337,7 @@ impl Clip<'_> {
 
     fn fades_out(&mut self, t: f64, secs: f64, curve: Curve) {
         self.opacity = Some(Track::new(self.opacity_at(t), 0.0, t, secs, curve));
-        self.volume = Some(Track::new(self.volume_at(t), MIN_DB, t, secs, curve));
+        self.volume = Some(Track::level_db(self.volume_at(t), MIN_DB, t, secs, curve));
         self.gone = Some(t + secs.max(0.0));
     }
 }
@@ -608,7 +625,7 @@ pub fn chase(show: &Show, key: TimelineKey, pos: f64, dur: Dur) -> Chase {
                         c.opacity = Some(Track::new(c.opacity_at(t), o, t, f.duration, f.curve));
                     }
                     if let Some(v) = f.volume_db {
-                        c.volume = Some(Track::new(c.volume_at(t), v, t, f.duration, f.curve));
+                        c.volume = Some(Track::level_db(c.volume_at(t), v, t, f.duration, f.curve));
                     }
                     let base = geometry_base(c.m, t - c.zero);
                     let named = geometry_fields(&f.geometry);
@@ -819,7 +836,7 @@ fn enter(show: &Show, key: TimelineKey, clips: &mut [Clip], i: usize, t: f64, du
         c.opacity = Some(Track::new(0.0, m.opacity, t, fade_op, m.curve));
     }
     if fade_vol > 0.0 {
-        c.volume = Some(Track::new(MIN_DB, m.volume_db, t, fade_vol, m.curve));
+        c.volume = Some(Track::level_db(MIN_DB, m.volume_db, t, fade_vol, m.curve));
     }
 }
 

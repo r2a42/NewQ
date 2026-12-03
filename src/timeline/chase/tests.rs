@@ -743,3 +743,40 @@ fn overlapping_sounds_fade_across_in_the_chase() {
     let (_, to, left, _) = alive(&ch, b).unwrap().volume_db.unwrap();
     assert!(to == 0.0 && near(left, 0.5));
 }
+
+/// A level or an opacity chased to a point of its ramp is where the ramp
+/// itself is when it plays there, for every curve, rising and falling.
+#[test]
+fn a_chased_ramp_is_where_the_played_ramp_is_for_every_curve() {
+    use crate::engine::Param;
+    for curve in Curve::FADES {
+        for (from, to, level) in [
+            (MIN_DB, 0.0, true),
+            (0.0, MIN_DB, true),
+            (-20.0, -6.0, true),
+            (0.0, 1.0, false),
+            (1.0, 0.25, false),
+        ] {
+            let track = if level {
+                Track::level_db(from, to, 10.0, 4.0, curve)
+            } else {
+                Track::new(from, to, 10.0, 4.0, curve)
+            };
+            for k in [0.1, 0.25, 0.5, 0.75, 0.9] {
+                let mut p = if level {
+                    Param::level(from)
+                } else {
+                    Param::new(from)
+                };
+                p.ramp_to(to, 4.0, curve);
+                p.advance(4.0 * k);
+                let chased = track.at(10.0 + 4.0 * k);
+                assert!(
+                    (chased - p.value).abs() < 1e-4,
+                    "{curve:?} {from}→{to} at {k}: chased {chased}, played {}",
+                    p.value
+                );
+            }
+        }
+    }
+}

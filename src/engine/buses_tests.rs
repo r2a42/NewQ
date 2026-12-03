@@ -133,19 +133,33 @@ fn the_curves_a_fade_takes_go_their_own_ways_and_the_old_ones_are_as_they_were()
         let k = (t * t * (3.0 - 2.0 * t)) as f32;
         assert_eq!(p.value, -40.0 + 40.0 * k, "an S-curve still moves the dB");
     }
-    // Exponential is slow at first, logarithmic fast; both reach the end.
-    let (e, l) = (Curve::Exponential, Curve::Logarithmic);
-    assert!(e.apply(0.5) < 0.25 && l.apply(0.5) > 0.75);
+    // A sound faded in from silence: exponential is slow at first (about
+    // -24 dB half way), logarithmic fast (about -6 dB), each in the ranges
+    // the README's table gives.
+    let half = |c: Curve, from: f32, to: f32| c.value(from, to, 0.5, true);
+    let e = half(Curve::Exponential, MIN_DB, 0.0);
+    let l = half(Curve::Logarithmic, MIN_DB, 0.0);
+    assert!((-30.0..=-20.0).contains(&e), "exponential half way {e}");
+    assert!((-10.0..=-5.9).contains(&l), "logarithmic half way {l}");
     for c in Curve::FADES {
-        assert_eq!(c.apply(0.0), 0.0, "{c:?}");
-        assert!((c.apply(1.0) - 1.0).abs() < 1e-12, "{c:?}");
-        // Never back on itself.
-        let xs: Vec<f64> = (0..=100).map(|i| c.apply(f64::from(i) / 100.0)).collect();
-        assert!(xs.windows(2).all(|w| w[1] >= w[0]), "{c:?}");
-    }
-    // Logarithmic is exponential's mirror.
-    for t in [0.1, 0.3, 0.7] {
-        assert!((l.apply(e.apply(t)) - t).abs() < 1e-9);
+        for level in [true, false] {
+            let (lo, hi) = if level { (MIN_DB, 0.0) } else { (0.0, 1.0) };
+            let up: Vec<f32> = (0..=100)
+                .map(|i| c.value(lo, hi, f64::from(i) / 100.0, level))
+                .collect();
+            assert_eq!((up[0], up[100]), (lo, hi), "{c:?} {level}");
+            // Never back on itself.
+            assert!(up.windows(2).all(|w| w[1] >= w[0]), "{c:?} {level}");
+            // Its fade out is its fade in played backwards.
+            for i in 0..=100 {
+                let down = c.value(hi, lo, i as f64 / 100.0, level);
+                assert!(
+                    (down - up[100 - i]).abs() < 1e-3,
+                    "{c:?} level {level} at {i}%: down {down}, up {}",
+                    up[100 - i]
+                );
+            }
+        }
     }
 }
 
