@@ -204,8 +204,9 @@ impl Engine {
         if self.rooms.layouts.is_empty() && !any_moved {
             // Nothing is placed: a voice that was is let go of.
             for a in &mut self.active {
-                if a.pan_sent.take().is_some()
-                    && let Some(v) = a.voice()
+                a.pan_sent = None;
+                if let Some(v) = a.voice()
+                    && v.is_panned()
                 {
                     v.set_pan(None);
                 }
