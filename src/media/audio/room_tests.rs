@@ -153,52 +153,107 @@ fn a_moving_source_follows_the_designed_curve_on_each_speaker() {
 }
 
 /// A source thrown at once from one speaker to the other: no sample moves
-/// by more than the stated bound, the gain's change over the buffer
-/// (1, from one speaker to none) times the level, over its frames.
+/// by more than the stated bound, level / 256 (the glide is `PAN_GLIDE`,
+/// 15 ms = 720 samples at 48 kHz, whatever the buffer), at 256-frame and at
+/// 64-frame buffers; and it gets there.
 #[test]
-fn a_jump_in_place_glides_over_a_buffer_without_a_click() {
+fn a_jump_in_place_glides_without_a_click_at_any_buffer_size() {
+    for frames in [256, 64] {
+        let (show, out, b) = room();
+        let (audio, mut card) = card(&show);
+        let level = 0.8f32;
+        let v = audio
+            .spawn_made_voice(Box::new(Level(level)), 1.0, (Some(out), 0), Some(b))
+            .unwrap();
+        v.set_pan(Some(&[1.0, 0.0, 0.0, 0.0]));
+        v.set_paused(false);
+        let bound = level / 256.0 + 1e-6;
+        let mut last = [0.0f32; 4];
+        let mut first = true;
+        // 40 ms a step, at any buffer size.
+        let per = 1920 / frames;
+        for k in 0..6 * per {
+            if k == 2 * per {
+                v.set_pan(Some(&[0.0, 0.0, 0.0, 1.0]));
+            }
+            if k == 4 * per {
+                v.set_pan(Some(&[0.7, 0.0, 0.0, 0.7]));
+            }
+            card.mix(frames);
+            for f in card.last().as_chunks::<4>().0 {
+                if !first {
+                    for c in 0..4 {
+                        assert!(
+                            (f[c] - last[c]).abs() <= bound,
+                            "{frames} frames, buffer {k} channel {c}: {} to {}",
+                            last[c],
+                            f[c]
+                        );
+                    }
+                }
+                first = false;
+                last.copy_from_slice(f);
+            }
+        }
+        // And it got there.
+        assert!(
+            (last[0] - 0.7 * level).abs() < 1e-6 && (last[3] - 0.7 * level).abs() < 1e-6,
+            "{frames}: {last:?}"
+        );
+        // Let go of the room: back to its own route (the bus's channel 1).
+        v.set_pan(None);
+        card.mix(frames);
+        assert!(card.channel(0).iter().all(|s| (*s - level).abs() < 1e-6));
+        assert!(card.channel(3).iter().all(|s| *s == 0.0));
+    }
+}
+
+/// Counts its samples: 1, 2, 3... (thousandths).
+struct Count(u32);
+impl Generate for Count {
+    fn next_sample(&mut self) -> f32 {
+        self.0 += 1;
+        self.0 as f32 * 0.001
+    }
+}
+
+/// A voice on a placed bus let play before the engine has placed it (its
+/// tick hasn't come yet) waits: nothing is mixed or taken, so when it is
+/// placed its first sample comes out first, at the placed gain (its attack
+/// isn't lost to a buffer at gain 0).
+#[test]
+fn a_placed_voice_let_play_before_it_is_placed_loses_none_of_its_attack() {
     let (show, out, b) = room();
     let (audio, mut card) = card(&show);
-    let level = 0.8f32;
     let v = audio
-        .spawn_made_voice(Box::new(Level(level)), 1.0, (Some(out), 0), Some(b))
+        .spawn_made_voice(Box::new(Count(0)), 1.0, (Some(out), 0), Some(b))
         .unwrap();
-    v.set_pan(Some(&[1.0, 0.0, 0.0, 0.0]));
     v.set_paused(false);
-    let frames = 256;
-    let bound = level / frames as f32 + 1e-6;
-    let mut last = [0.0f32; 4];
-    let mut first = true;
-    for k in 0..6 {
-        if k == 2 {
-            v.set_pan(Some(&[0.0, 0.0, 0.0, 1.0]));
-        }
-        if k == 4 {
-            v.set_pan(Some(&[0.7, 0.0, 0.0, 0.7]));
-        }
-        card.mix(frames);
-        for f in card.last().as_chunks::<4>().0 {
-            if !first {
-                for c in 0..4 {
-                    assert!(
-                        (f[c] - last[c]).abs() <= bound,
-                        "buffer {k} channel {c}: {} to {}",
-                        last[c],
-                        f[c]
-                    );
-                }
-            }
-            first = false;
-            last.copy_from_slice(f);
-        }
-    }
-    // And it got there.
-    assert!((last[0] - 0.7 * level).abs() < 1e-6 && (last[3] - 0.7 * level).abs() < 1e-6);
-    // Let go of the room: back to its own route (the bus's channel 1).
-    v.set_pan(None);
-    card.mix(frames);
-    assert!(card.channel(0).iter().all(|s| (*s - level).abs() < 1e-6));
-    assert!(card.channel(3).iter().all(|s| *s == 0.0));
+    card.mix(128);
+    assert!(card.last().iter().all(|s| *s == 0.0));
+    v.set_pan(Some(&[0.0, 0.0, 0.0, 0.5]));
+    card.mix(128);
+    let right = card.channel(3);
+    assert_eq!(
+        right[0],
+        0.001 * 0.5,
+        "its first sample, at the placed gain"
+    );
+    assert!((right[9] - 0.005).abs() < 1e-7);
+    assert!(card.channel(0).iter().all(|s| *s == 0.0));
+}
+
+/// A source of several channels is summed to one point at equal power: two
+/// alike come out 3 dB louder than one; two in opposite phase cancel.
+#[test]
+fn a_wide_source_is_summed_at_equal_power() {
+    assert_eq!(super::to_one(&[0.5]), 0.5);
+    assert!((super::to_one(&[0.5, 0.5]) - 0.5 * 2f32.sqrt()).abs() < 1e-6);
+    assert!(
+        super::to_one(&[0.5, -0.5]).abs() < 1e-6,
+        "opposite phase cancels"
+    );
+    assert!((super::to_one(&[1.0; 4]) - 2.0).abs() < 1e-6);
 }
 
 /// The first buffer of a placed voice starts where it is placed, not from

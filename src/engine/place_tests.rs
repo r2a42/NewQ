@@ -471,3 +471,56 @@ fn a_seek_into_two_moves_has_each_part_arrive_on_its_own_time() {
     }
     assert!(seen_half, "the spread was seen on its way");
 }
+
+fn panned(e: &Engine, cue: CueId) -> bool {
+    e.active
+        .iter()
+        .find(|a| a.cue_id == cue)
+        .and_then(|a| a.voice())
+        .expect("its voice")
+        .is_panned()
+}
+
+/// A cue's bus edited while it plays: its sound stays in the strip it was
+/// made for, so it is panned by that bus, not the one the show now names
+/// (either way round), and a cue taken out of the show keeps being panned.
+#[test]
+fn a_playing_cue_is_panned_by_the_bus_its_sound_is_in_not_the_one_edited_in() {
+    let Some((mut show, ff, sound, _, placed)) = room(1.0) else {
+        return;
+    };
+    let plain = show.add_bus();
+    // On the placed bus, then moved to the plain one while it plays.
+    let (mut e, _c) = start(&show, ff.clone(), sound);
+    e.tick(&show, 0.01);
+    assert!(panned(&e, sound));
+    show.cue_mut(sound)
+        .unwrap()
+        .kind
+        .media_mut()
+        .unwrap()
+        .audio_bus = Some(plain);
+    for _ in 0..3 {
+        e.tick(&show, 0.01);
+    }
+    assert!(panned(&e, sound), "still in the placed bus's strip");
+    // And taken out of the show: still panned where it was.
+    let mut gone = show.clone();
+    gone.cues.retain(|c| c.id != sound);
+    e.tick(&gone, 0.01);
+    assert!(panned(&e, sound));
+    // On the plain bus, then moved to the placed one while it plays.
+    let (mut e, _c) = start(&show, ff, sound);
+    e.tick(&show, 0.01);
+    assert!(!panned(&e, sound));
+    show.cue_mut(sound)
+        .unwrap()
+        .kind
+        .media_mut()
+        .unwrap()
+        .audio_bus = Some(placed);
+    for _ in 0..3 {
+        e.tick(&show, 0.01);
+    }
+    assert!(!panned(&e, sound), "its sound is in the plain bus's strip");
+}
