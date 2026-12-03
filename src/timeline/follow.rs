@@ -196,12 +196,17 @@ impl Chase {
         // the last, and is about to be moved on by this tick's step.
         let err = target - (pos + dt);
         // The first tick after a start or jump: what the code ran on while it
-        // was made up at once.
+        // was made up at once. (A tick of no time can't move it: the catch-up
+        // waits for one that can. A run by a shared clock has run on by its
+        // anchor while it cued, so it has nothing to catch up, and moving its
+        // anchor at once would jump every computer's picture uncommanded, R21:
+        // what is left is a jump, commanded, or the slew.)
         if let Some(was) = self.sent
             && was != Some(mark)
+            && dt > 0.0
         {
             self.sent = None;
-            if err > 0.0 && err < CATCH_UP && dt > 0.0 {
+            if err > 0.0 && err < CATCH_UP && !anchored {
                 return Steer::Rate(1.0 + err / dt);
             }
         }
@@ -221,6 +226,13 @@ impl Chase {
         }
         let rate = 1.0 + KP * err + KI * self.integral;
         Steer::Rate(rate.clamp(1.0 - MAX_SLEW, 1.0 + MAX_SLEW))
+    }
+
+    /// The start or jump `steer` asked for was not made (past the
+    /// timeline's end): nothing is to be caught up when the run is next put
+    /// somewhere, by hand or otherwise.
+    pub fn not_made(&mut self) {
+        self.sent = None;
     }
 
     /// A start or a jump: remembered, so the next ones wait and the first
@@ -619,5 +631,81 @@ mod tests {
         r.run(1.0);
         assert_eq!(jumps(&r.said), 2, "{:?}", r.said);
         assert!((r.clock.unwrap() - r.code).abs() < 0.02);
+    }
+
+    /// A chase that has asked for a start at the code (10 s), then heard the
+    /// code run on for `cueing` seconds while the run got its clips ready.
+    fn started_and_cued(cueing: f64) -> Chase {
+        let mut c = Chase::default();
+        let f = FollowTimecode::default();
+        c.hear(DT, Some((10.0, 0.0)));
+        assert_eq!(c.steer(None, &f, DT), Steer::Start(10.0));
+        let ticks = (cueing / DT).round() as usize;
+        for i in 1..=ticks {
+            c.hear(DT, Some((10.0 + i as f64 * DT, 0.0)));
+        }
+        c
+    }
+
+    fn clock(pos: f64, mark: u64, anchored: bool) -> Option<Clock> {
+        Some(Clock {
+            pos,
+            mark,
+            anchored,
+        })
+    }
+
+    #[test]
+    fn a_tick_of_no_time_keeps_the_catch_up_for_the_next() {
+        let f = FollowTimecode::default();
+        let mut c = started_and_cued(0.3);
+        // Let go at 10 s (a new mark), first on a tick of no time.
+        let first = c.steer(clock(10.0, 1, false), &f, 0.0);
+        assert!(
+            matches!(first, Steer::Rate(r) if (r - 1.0).abs() <= MAX_SLEW),
+            "{first:?}"
+        );
+        // The next tick that moves catches up what the code ran on, at once.
+        c.hear(DT, Some((10.3 + DT, 0.0)));
+        let Steer::Rate(r) = c.steer(clock(10.0, 1, false), &f, DT) else {
+            panic!("no rate");
+        };
+        let moved = r * DT;
+        assert!((moved - (0.3 + DT)).abs() < 1e-9, "moved {moved}");
+    }
+
+    #[test]
+    fn a_start_not_made_leaves_nothing_to_catch_up() {
+        let f = FollowTimecode::default();
+        let mut c = started_and_cued(0.3);
+        // Past the timeline's end, say: the engine made no start.
+        c.not_made();
+        // Later the run is put at 10 s by hand (a new mark): followed by the
+        // slew, not moved at once.
+        c.hear(DT, Some((10.3 + DT, 0.0)));
+        let s = c.steer(clock(10.0, 7, false), &f, DT);
+        assert!(
+            matches!(s, Steer::Rate(r) if (r - 1.0).abs() <= MAX_SLEW + 1e-9),
+            "{s:?}"
+        );
+    }
+
+    #[test]
+    fn a_run_by_a_shared_clock_is_never_caught_up_at_once() {
+        // Its anchor has kept it to the time while it cued; moving the anchor
+        // at once would jump every computer's picture, uncommanded (R21).
+        let f = FollowTimecode::default();
+        let mut c = started_and_cued(0.3);
+        c.hear(DT, Some((10.3 + DT, 0.0)));
+        let s = c.steer(clock(10.0, 1, true), &f, DT);
+        assert!(
+            matches!(s, Steer::Rate(r) if (r - 1.0).abs() <= MAX_SLEW + 1e-9),
+            "{s:?}"
+        );
+        // Unanchored, the same tick catches up.
+        let mut c = started_and_cued(0.3);
+        c.hear(DT, Some((10.3 + DT, 0.0)));
+        let s = c.steer(clock(10.0, 1, false), &f, DT);
+        assert!(matches!(s, Steer::Rate(r) if r > 2.0), "{s:?}");
     }
 }
