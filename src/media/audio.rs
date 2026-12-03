@@ -32,8 +32,24 @@ use mixer::{Dest, Garbage, Mixer, Strip, StripKey};
 /// Seconds of decoded audio buffered ahead of playback.
 const BUFFER_SECONDS: usize = 2;
 
-/// How many crosspoints of a voice's matrix can be faded while it plays.
-pub const MAX_FADEABLE: usize = 64;
+/// Frames of a voice's queue: `BUFFER_SECONDS` of a file of up to eight
+/// channels; a wider one holds as much sound in all as eight channels do
+/// (16 channels a second, 64 a quarter of one), but never under half a
+/// second, so a 64-channel file at 192 kHz doesn't take a hundred megabytes
+/// a cue.
+fn queue_frames(rate: u32, channels: usize) -> usize {
+    let rate = rate as usize;
+    let full = rate * BUFFER_SECONDS;
+    if channels <= 8 {
+        full
+    } else {
+        (full * 8 / channels).max(rate / 2)
+    }
+}
+
+/// How many crosspoints of a voice's matrix can be faded while it plays
+/// (a fade cue that names one past these says so: `Engine`'s fade cue).
+pub const MAX_FADEABLE: usize = 256;
 
 /// Per-crosspoint numbers shared between the engine and the mixer (an `f32`'s bits each).
 struct Crosspoints([AtomicU32; MAX_FADEABLE]);
@@ -1256,7 +1272,7 @@ impl AudioOut {
                 shared.xp_rate.0[i].store(f32::INFINITY.to_bits(), Ordering::Relaxed);
             }
         }
-        let (mut producer, consumer) = rtrb::RingBuffer::new(sr as usize * src * BUFFER_SECONDS);
+        let (mut producer, consumer) = rtrb::RingBuffer::new(queue_frames(sr, src) * src);
 
         let shared2 = shared.clone();
         std::thread::Builder::new()
@@ -2477,7 +2493,7 @@ where
 fn mix_each<C: mixer::Silence + ?Sized>(
     voices: &mut Vec<MixVoice>,
     mix: &mut C,
-    dead: &crossbeam_channel::Sender<Garbage>,
+    bin: &mut mixer::Bin,
     mut one: impl FnMut(&mut MixVoice, &mut C) -> bool,
 ) {
     let mut i = 0;
@@ -2488,7 +2504,7 @@ fn mix_each<C: mixer::Silence + ?Sized>(
         match mixed {
             Ok(true) => i += 1,
             Ok(false) => {
-                let _ = dead.send(Garbage::Voice(voices.swap_remove(i)));
+                bin.throw(Garbage::Voice(voices.swap_remove(i)));
             }
             Err(_) => {
                 // What it had put in the mix so far may be anything: this
@@ -2497,7 +2513,7 @@ fn mix_each<C: mixer::Silence + ?Sized>(
                 let gone = voices.swap_remove(i);
                 gone.shared.stopped.store(true, Ordering::Relaxed);
                 gone.shared.eof.store(true, Ordering::Release);
-                let _ = dead.send(Garbage::Voice(gone));
+                bin.throw(Garbage::Voice(gone));
             }
         }
     }
@@ -2558,6 +2574,17 @@ fn emit(
 fn cross(out: &mut [f32], frame: &[f32], matrix: &[(usize, usize, f32)], gain: f32) {
     for &(from, to, g) in matrix {
         if let (Some(s), Some(o)) = (frame.get(from), out.get_mut(to)) {
+            *o += s * g * gain;
+        }
+    }
+}
+
+/// `cross`, leaving out silent crosspoints (a wide file's mostly are).
+fn cross_sparse(out: &mut [f32], frame: &[f32], matrix: &[(usize, usize, f32)], gain: f32) {
+    for &(from, to, g) in matrix {
+        if g != 0.0
+            && let (Some(s), Some(o)) = (frame.get(from), out.get_mut(to))
+        {
             *o += s * g * gain;
         }
     }
@@ -2679,8 +2706,11 @@ fn mix_voice(v: &mut MixVoice, mix: &mut [f32], frames: usize, channels: usize) 
                     frame[1] = pair[1];
                     cross(out, &frame[..src.max(2)], &v.matrix, 1.0);
                 }
-            } else {
+            } else if src <= 8 {
                 cross(out, &frame[..src], &v.matrix, g);
+            } else {
+                // A wide file's grid is mostly silent crosspoints: passed over.
+                cross_sparse(out, &frame[..src], &v.matrix, g);
             }
         }
         chunk.commit_all();
@@ -2974,7 +3004,7 @@ mod tests {
         let (bad, good) = (voice(&[1.0, 1.0], 0), voice(&[0.25, 0.25], 0));
         let (bad_shared, good_shared) = (bad.shared.clone(), good.shared.clone());
         let mut voices = vec![bad, good];
-        let (dead_tx, dead_rx) = crossbeam_channel::unbounded();
+        let (mut bin, dead_rx) = mixer::Bin::for_test();
         let mut mix = vec![0.0f32; 2];
         let mix_one = |v: &mut MixVoice, mix: &mut [f32]| {
             if Arc::ptr_eq(&v.shared, &bad_shared) {
@@ -2984,7 +3014,7 @@ mod tests {
             mix_voice(v, mix, 1, 2)
         };
         // (Told to the panic hook as expected, so the test leaves no report.)
-        crate::crash::catch_expected(|| mix_each(&mut voices, &mut mix[..], &dead_tx, mix_one))
+        crate::crash::catch_expected(|| mix_each(&mut voices, &mut mix[..], &mut bin, mix_one))
             .expect("the panic stays inside");
         assert_eq!(voices.len(), 1, "the one that panicked is gone");
         assert!(Arc::ptr_eq(&voices[0].shared, &good_shared));
@@ -3855,6 +3885,11 @@ mod tests {
     /// frames with `mix` (one device callback), moving levels and crosspoints
     /// between buffers as the engine does, and hashes every sample's bits.
     fn golden_mix(strips: Option<Vec<Strip>>) -> u64 {
+        golden_mix_in(strips, 256)
+    }
+
+    /// `golden_mix` in buffers of `frames` frames.
+    fn golden_mix_in(strips: Option<Vec<Strip>>, frames: usize) -> u64 {
         let voices = golden_voices();
         let shared: Vec<Arc<VoiceShared>> = voices.iter().map(|v| v.shared.clone()).collect();
         let (voices_tx, voices_rx) = unbounded();
@@ -3867,7 +3902,7 @@ mod tests {
         }
         // The device's own mixer, as its callback runs it.
         let mut mixer = Mixer::new(voices_rx, strips_rx, false);
-        let (channels, frames) = (4, 256);
+        let channels = 4;
         let mut buf = vec![0.0f32; frames * channels];
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
         for n in 0..14 {
@@ -3916,17 +3951,25 @@ mod tests {
     /// bit for bit.
     #[test]
     fn an_unused_bus_changes_no_sample_of_the_other_cues() {
-        let bus = Strip::new(
-            StripKey::Bus(BusId(77)),
-            2,
-            48_000,
-            &crate::show::Processing::default(),
-            Arc::new(StripShared::default()),
-            None,
-            vec![(0, 0, 1.0), (1, 1, 1.0)],
-        );
-        let with = golden_mix(Some(mixer::arrange(vec![(bus, None)], Vec::new())));
-        assert_eq!(with, golden_mix(None), "{with:#x}");
+        let bus = || {
+            Strip::new(
+                StripKey::Bus(BusId(77)),
+                2,
+                48_000,
+                &crate::show::Processing::default(),
+                Arc::new(StripShared::default()),
+                None,
+                vec![(0, 0, 1.0), (1, 1, 1.0)],
+            )
+        };
+        // In buffers shorter and longer than the strips' blocks.
+        for frames in [256, 2048, 3000] {
+            let with = golden_mix_in(
+                Some(mixer::arrange(vec![(bus(), None)], Vec::new())),
+                frames,
+            );
+            assert_eq!(with, golden_mix_in(None, frames), "{frames}: {with:#x}");
+        }
     }
 
     #[test]

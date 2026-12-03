@@ -128,14 +128,124 @@ fn the_ducker_goes_down_by_its_amount_in_its_attack_and_back_in_its_release() {
     let ms = |m: usize| m * RATE as usize / 1000;
     // The key is loud: half way through the attack it is half way down.
     let mut buf = vec![1.0f32; ms(50)];
-    duck.process(&mut buf, ms(50), 1, 0.5);
+    duck.process(&mut buf, ms(50), 1, 0.5, 1);
     assert!((duck.db + 6.0).abs() < 0.01, "{}", duck.db);
     let mut buf = vec![1.0f32; ms(60)];
-    duck.process(&mut buf, ms(60), 1, 0.5);
+    duck.process(&mut buf, ms(60), 1, 0.5, 2);
     assert_eq!(duck.db, -12.0);
     assert!((20.0 * buf.last().unwrap().log10() + 12.0).abs() < 0.01);
-    // Quiet key (under the threshold): back up over the release.
-    let mut buf = vec![1.0f32; ms(200)];
-    duck.process(&mut buf, ms(200), 1, 0.001);
+    // Quiet key (under the threshold): held down for `DUCK_HOLD` (a pause
+    // between words), then back up over the release.
+    let mut buf = vec![1.0f32; ms(40)];
+    duck.process(&mut buf, ms(40), 1, 0.001, 3);
+    assert_eq!(duck.db, -12.0, "held through a short pause");
+    let mut buf = vec![1.0f32; ms(210)];
+    duck.process(&mut buf, ms(210), 1, 0.001, 4);
     assert!((duck.db + 6.0).abs() < 0.01, "{}", duck.db);
+}
+
+#[test]
+fn a_key_that_is_no_longer_mixed_stops_ducking() {
+    let d = Duck {
+        attack_ms: 0.0,
+        release_ms: 0.0,
+        ..Duck::by(crate::show::BusId(1))
+    };
+    let mut duck = Ducker::new(&d, RATE);
+    let ms = |m: usize| m * RATE as usize / 1000;
+    let mut buf = vec![1.0f32; ms(10)];
+    duck.process(&mut buf, ms(10), 1, 0.5, 7);
+    assert_eq!(duck.db, -12.0);
+    // Its strip stops (its device lost): the same level, the same beat, on
+    // and on. Past `KEY_STALE` and the hold it lets go.
+    for _ in 0..20 {
+        let mut buf = vec![1.0f32; ms(10)];
+        duck.process(&mut buf, ms(10), 1, 0.5, 7);
+    }
+    assert_eq!(duck.db, 0.0, "a stale key ducks nothing");
+}
+
+#[test]
+fn a_sample_that_isnt_a_number_is_silence_and_the_eq_plays_on() {
+    let mut eq = Eq::new(&[band(EqKind::Peak, 1000.0, 6.0, 1.0)], RATE, 2).unwrap();
+    let mut buf = sine(1000.0, 0.25, 0.1, 2);
+    buf[200] = f32::NAN;
+    buf[201] = f32::INFINITY;
+    let n = buf.len() / 2;
+    eq.process(&mut buf, n);
+    assert!(
+        buf.iter().all(|s| s.is_finite()),
+        "nothing but numbers come out"
+    );
+    // The sound after it is the sound, not silence.
+    let tail = &buf[buf.len() - 2000..];
+    assert!(peak_db(tail) > -20.0, "{}", peak_db(tail));
+    // The limiter too.
+    let mut l = Limiter::new(-6.0, 50.0, RATE, 2);
+    let mut buf = sine(440.0, 0.1, 0.05, 2);
+    buf[100] = f32::NAN;
+    let n = buf.len() / 2;
+    l.process(&mut buf, n);
+    assert!(buf.iter().all(|s| s.is_finite()));
+    assert!(peak_db(&buf[buf.len() - 400..]) > -25.0);
+}
+
+#[test]
+fn after_silence_the_eqs_memory_is_exactly_nothing() {
+    let mut eq = Eq::new(
+        &[
+            band(EqKind::Peak, 1000.0, 6.0, 1.0),
+            band(EqKind::HighPass, 80.0, 0.0, 1.0),
+        ],
+        RATE,
+        2,
+    )
+    .unwrap();
+    let mut buf = sine(300.0, 0.5, 0.05, 2);
+    let n = buf.len() / 2;
+    eq.process(&mut buf, n);
+    assert!(eq.memory().iter().any(|z| z[0] != 0.0));
+    let mut quiet = vec![0.0f32; 2 * RATE as usize * 2];
+    eq.process(&mut quiet, RATE as usize * 2);
+    assert!(
+        eq.memory().iter().all(|z| *z == [0.0, 0.0]),
+        "{:?}",
+        eq.memory()
+    );
+}
+
+#[test]
+fn a_band_switched_off_leaves_the_other_bands_sound_as_it_was() {
+    let bands = vec![
+        band(EqKind::Peak, 1000.0, 6.0, 1.0),
+        band(EqKind::LowShelf, 200.0, 4.0, 1.0),
+    ];
+    let mut a = Eq::new(&bands, RATE, 1).unwrap();
+    let mut buf = sine(150.0, 0.5, 0.02, 1);
+    let n = buf.len();
+    a.process(&mut buf, n);
+    let mut off = bands.clone();
+    off[0].on = false;
+    let mut b = Eq::new(&off, RATE, 1).unwrap();
+    b.adopt(&mut a);
+    // The shelf (the second band, still on) carries its memory over.
+    assert_eq!(b.memory()[0], a.memory()[1]);
+    assert_ne!(b.memory()[0], [0.0, 0.0]);
+}
+
+#[test]
+fn a_longer_delay_keeps_the_sound_already_in_it() {
+    let mut short = Delay::new(10.0, RATE, 1).unwrap();
+    // A click at frame 100, then on to frame 400.
+    let mut buf = vec![0.0f32; 400];
+    buf[100] = 1.0;
+    short.process(&mut buf, 400);
+    // Now 30 ms (a bigger ring): the click, 300 frames ago, comes out at
+    // 1440 - 300 = 1140 frames from here.
+    let mut long = Delay::new(30.0, RATE, 1).unwrap();
+    long.adopt(&mut short);
+    let mut buf = vec![0.0f32; 2000];
+    long.process(&mut buf, 2000);
+    let at: Vec<usize> = (0..2000).filter(|i| buf[*i] != 0.0).collect();
+    assert_eq!(at, [1140]);
 }
