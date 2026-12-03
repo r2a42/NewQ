@@ -428,7 +428,9 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
   `Links::forget` (the folders holding it are dropped from memory and the disk) and bumps
   `Store::removals`; `gc` calls `Links::tidy` (folders whose objects no kept version protects,
   and `.part-` leftovers; `GcReport::sequence_folders_removed`, copies' bytes in `bytes_freed`);
-  `Store::open` clears `.part-` leftovers. `MediaReport::sequence_copies` (unwritten at 0) is the
+  `Store::open` clears `.part-` leftovers. A follower's manager puts its show's sequences together ahead of their cues
+  (`FollowerSide::ready_sequences`, a `media-sequences` thread whenever the store's generation
+  changes), so the first GO, after a restart too, finds them ready. `MediaReport::sequence_copies` (unwritten at 0) is the
   copies' bytes. `MediaView::lacks_sequence` (the cue list's mark) matches the lacking paths by
   the pattern. The primary's changed files (`Primary::check_files`, a round's changes together,
   and `object`) go to one `media-rehash` worker (`changed_all`, `work`, `look_all`: one 500 ms
