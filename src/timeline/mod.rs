@@ -470,6 +470,47 @@ mod tests {
         );
     }
 
+    /// A whole show, a timeline group and a timeline list each following
+    /// timecode, through its file and back.
+    #[test]
+    fn a_show_with_timelines_following_timecode_round_trips() {
+        use crate::show::{CueKind, CueList, CueType, Show};
+        let mut show = Show::default();
+        let mut g = show.make_cue(CueType::Group, None, 0);
+        let follow = FollowTimecode {
+            offset: -36_000.48,
+            freewheel: 4.5,
+            then: CodeStops::CarryOn,
+        };
+        if let CueKind::Group(gc) = &mut g.kind {
+            gc.timeline = Some(TimelineSettings {
+                timecode: Some(follow.clone()),
+                ..TimelineSettings::for_editor()
+            });
+        }
+        let gid = g.id;
+        show.cues.push(g);
+        show.lists.push(CueList {
+            id: 1,
+            name: "Timeline 1".into(),
+            timeline: Some(TimelineSettings {
+                timecode: Some(FollowTimecode::default()),
+                ..TimelineSettings::default()
+            }),
+        });
+        let json = serde_json::to_string(&show).unwrap();
+        let back: Show = serde_json::from_str(&json).unwrap();
+        assert_eq!(serde_json::to_string(&back).unwrap(), json);
+        let CueKind::Group(gc) = &back.cue(gid).unwrap().kind else {
+            panic!("not a group");
+        };
+        assert_eq!(gc.timeline.as_ref().unwrap().timecode, Some(follow));
+        assert_eq!(
+            back.lists[0].timeline.as_ref().unwrap().timecode,
+            Some(FollowTimecode::default())
+        );
+    }
+
     #[test]
     fn keys_points_tracks_and_markers_round_trip() {
         let s = TimelineSettings {
