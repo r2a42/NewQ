@@ -257,7 +257,7 @@ restart and `adapters::look_every`.
   numbers) then made in Validation and Internal error scopes; `status(id)` keeps the result.
   Draws into the layer's `LayerTexture::new_target` (`is_target` added) with a uniform buffer per
   target, through `Gpu::submit`, then `mark_drawn` (stamp moves). `app.rs::picture_layers` takes
-  `shaders` and draws only where `upload` is true (so a preview-only display's shader goes at the
+  `shaders` and draws only where `upload` is true and the runner says a refresh has passed (`due`, `interval`: a program slower than a refresh is asked for less often; each batch is waited for on the card, `wait_done`; a program drawing when the card is lost is `STOPPED_THE_CARD` for the run; a stopped thread is started again, `is_dead`) (so a preview-only display's shader goes at the
   governor's pace and `held_layers` keeps the last picture); a shader that failed is skipped
   without setting `uploads_waiting`. The compositor shader is unchanged. Tests:
   `src/shader_tests.rs` (lavapipe: drawn and composited, its time and parameters in the pixels;
