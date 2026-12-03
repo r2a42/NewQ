@@ -1346,6 +1346,8 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
     }
     // Before the keys, so that Esc answers it (and isn't also the panic key).
     leave::window(ui.ctx(), engine, st);
+    // The same for the question about an image sequence.
+    sequence_ui::question(ui.ctx(), st, &mut actions);
     // A computer following a primary is locked: the show is run from there.
     let locked = network::locked(st);
     // A model screen whose file has changed size: written into the show
@@ -1444,7 +1446,6 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
         dock_area(ui, show, engine, st, &mut actions);
     }
     media_window(ui.ctx(), show, st, &mut actions);
-    sequence_ui::question(ui.ctx(), st, &mut actions);
     about_window(ui.ctx(), st);
     keys::window(ui.ctx(), st);
     crate::testmode::gui::window(ui.ctx(), engine, st);

@@ -222,7 +222,9 @@ fn a_jump_lands_on_its_frame_and_a_loop_goes_round_to_the_first() {
     // lands on the next one, as in any video: FFmpeg's `-ss` lets go of a
     // frame that begins before it.)
     e.seek(&show, instance, 0.7).unwrap();
-    wait_for_frame(&mut e, &show, out, now, 7, &[0]);
+    // (Until the jump's decoders have their frame, the picture from before
+    // it may go on: any frame up to the one it lands on.)
+    wait_for_frame(&mut e, &show, out, now, 7, &[0, 1, 2, 3, 4, 5, 6]);
     now += 0.15;
     wait_for_frame(&mut e, &show, out, now, 8, &[7]);
     e.stop_all(0.0);
