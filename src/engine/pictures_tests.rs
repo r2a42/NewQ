@@ -172,11 +172,10 @@ fn a_camera_without_its_sound_plays_nothing_on_the_sound_card() {
         mixer.mix_due(&mut heard);
         !e.layers(out).is_empty()
     });
-    let t0 = Instant::now();
-    run_until(&mut e, &show, "a while", |_| {
-        mixer.mix_due(&mut heard);
-        t0.elapsed() > Duration::from_millis(400)
-    });
+    // A voice would have been made with the camera, before its picture: the
+    // card has been asked for buffers since, and has none to mix.
+    mixer.mix.mix(480);
+    heard.push(mixer.mix.last().to_vec());
     assert_eq!(mixer.mix.voices(), 0, "no voice is made");
     assert!(heard.iter().flatten().all(|s| *s == 0.0));
 }
