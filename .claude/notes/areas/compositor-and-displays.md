@@ -290,8 +290,9 @@ restart and `adapters::look_every`.
   draws it on the surface: `floor(v * L + t) / L` with `L` the surface's levels
   (`dither_levels`: 255, 1023 for `Rgb10a2Unorm`, 0 = none for float or sRGB surfaces: an
   sRGB-only surface isn't dithered, documented) and `t` an 8 × 8 Bayer threshold squeezed into
-  [`dead`, 1 - `dead`] (`dither_dead`: `DEAD` = 0.07 at 8 bits, just over f16's worst rounding of
-  an 8-bit code, 0.0623; 0 at 10 bits): static (no shimmer on projectors, a still picture's frames
+  [`dead`, 1 - `dead`] (`dither_dead`: `DEAD` = 0.13 at 8 bits, just over f16's worst error on
+  an 8-bit code, a whole step near white, 0.1245, as lavapipe rounds toward zero (Vulkan allows
+  it; nearest would need 0.0623, and 0.07 failed on lavapipe); 0 at 10 bits): static (no shimmer on projectors, a still picture's frames
   identical), exact black and white, every 8-bit code through f16 unchanged. Not mean-exact: a
   tile's mean is within `dead` + 1/128 of a level. `surface_format(base, offered, precision)`
   (pure): `Rgb10a2Unorm` only for `SixteenTo10` and while offered. `output_loop` asks
@@ -341,7 +342,7 @@ restart and `adapters::look_every`.
   projector or card. HDR: parked (`gaps-plan.md`).
   After review (Dec 2026): `every_8_bit_code_survives_16_bits` (lavapipe, Rgba8 and Bgra8, all 256
   codes over a whole tile), `the_dead_zone_holds_every_8_bit_code_through_a_half_float` (CPU, worst
-  0.0623 < `DEAD`), `a_10_bit_surface_is_dithered_with_no_dead_zone` (an `Rgb10a2Unorm` texture as
+  0.1245 < `DEAD`, nearest and toward zero), `a_10_bit_surface_is_dithered_with_no_dead_zone` (an `Rgb10a2Unorm` texture as
   the surface: pixel for pixel `dithered(.., 1023, 0)`, mean within 1/128 + 0.01 of a 10-bit
   level), `a_refused_10_bit_surface_is_tried_once_more_then_given_up` (pure),
   `back_at_8_bits_a_window_lets_its_16_bit_picture_go`; the ignored window test also draws

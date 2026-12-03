@@ -448,7 +448,10 @@ fn the_dither_keeps_black_white_and_8_bit_levels_and_the_mean() {
             worst = worst.max((mean - (100.0 + f)).abs());
         }
         let most = dead + 1.0 / 128.0 + 1e-3;
-        assert!(worst <= most, "{levels} levels: a tile's mean off by {worst} (most {most})");
+        assert!(
+            worst <= most,
+            "{levels} levels: a tile's mean off by {worst} (most {most})"
+        );
     }
     // No dither: the value as it is.
     assert_eq!(dithered(0.123, 1, 1, 0.0, DEAD), 0.123);
@@ -461,26 +464,43 @@ fn the_dither_keeps_black_white_and_8_bit_levels_and_the_mean() {
 }
 
 /// `DEAD` is what a half float needs and no more: every 8-bit code, held
-/// in the nearest half float, is within `DEAD` of its level (the worst,
-/// near white, 2^-12 × 255 = 0.0623), so it presents as itself at every
-/// pixel of the tile.
+/// in a half float rounded to nearest or toward zero (Vulkan allows either;
+/// lavapipe truncates), is within `DEAD` of its level (the worst, near
+/// white, a whole step: 2^-11 × 255 = 0.1245), so it presents as itself at
+/// every pixel of the tile.
 #[test]
 fn the_dead_zone_holds_every_8_bit_code_through_a_half_float() {
     let mut worst = 0.0f32;
     for k in 0..=255u32 {
-        let held = half(f16_bits(k as f32 / 255.0));
-        worst = worst.max((held * 255.0 - k as f32).abs());
-        for y in 0..8 {
-            for x in 0..8 {
-                assert_eq!(
-                    (dithered(held, x, y, 255.0, DEAD) * 255.0).round() as u32,
-                    k,
-                    "{k} at ({x}, {y})"
-                );
+        let near = half(f16_bits(k as f32 / 255.0));
+        let toward_zero = half(f16_truncated(k as f32 / 255.0));
+        for held in [near, toward_zero] {
+            worst = worst.max((held * 255.0 - k as f32).abs());
+            for y in 0..8 {
+                for x in 0..8 {
+                    assert_eq!(
+                        (dithered(held, x, y, 255.0, DEAD) * 255.0).round() as u32,
+                        k,
+                        "{k} held as {held} at ({x}, {y})"
+                    );
+                }
             }
         }
     }
-    assert!(worst < DEAD && worst > 0.06, "a half float rounds 8-bit codes by up to {worst}");
+    assert!(
+        worst < DEAD && worst > 0.12,
+        "a half float holds 8-bit codes off by up to {worst}"
+    );
+}
+
+/// The half float toward zero's bits (as a card may convert).
+fn f16_truncated(v: f32) -> u16 {
+    if v == 0.0 {
+        return 0;
+    }
+    let e = v.log2().floor() as i32;
+    let m = ((v / 2f32.powi(e) - 1.0) * 1024.0).floor() as u32;
+    (((e + 15) as u16) << 10) | m as u16
 }
 
 /// The nearest half float's bits (round to nearest even is not needed here).
@@ -539,13 +559,19 @@ fn a_refused_10_bit_surface_is_tried_once_more_then_given_up() {
             fall_back: true
         }
     );
-    assert_eq!(surface_format(first, &once.offered, Precision::SixteenTo10), TEN_BIT);
+    assert_eq!(
+        surface_format(first, &once.offered, Precision::SixteenTo10),
+        TEN_BIT
+    );
     // Refused again: given up; 16-bit to a 10-bit monitor is dithered to 8.
     let twice = after_configure(TEN_BIT, first, false, once.failures, &once.offered);
     assert_eq!(twice.format, first);
     assert!(twice.fall_back && twice.failures == 2);
     assert_eq!(twice.offered, vec![F::Bgra8Unorm]);
-    assert_eq!(surface_format(first, &twice.offered, Precision::SixteenTo10), first);
+    assert_eq!(
+        surface_format(first, &twice.offered, Precision::SixteenTo10),
+        first
+    );
     // Refused, then taken on the retry: kept.
     let retry = after_configure(TEN_BIT, first, true, once.failures, &once.offered);
     assert_eq!(retry.format, TEN_BIT);
@@ -654,7 +680,9 @@ fn a_10_bit_surface_is_dithered_with_no_dead_zone() {
     );
     let out = read(&gpu, &t, cmds);
     let deep = halves(&read(&gpu, &kit.deep_texture().unwrap(), Vec::new()));
-    let red = |i: usize| u32::from_le_bytes([out[4 * i], out[4 * i + 1], out[4 * i + 2], out[4 * i + 3]]) & 0x3ff;
+    let red = |i: usize| {
+        u32::from_le_bytes([out[4 * i], out[4 * i + 1], out[4 * i + 2], out[4 * i + 3]]) & 0x3ff
+    };
     let (mut sum, mut truth) = (0.0f64, 0.0f64);
     for y in 0..ROWS {
         for x in 0..N {
@@ -1492,8 +1520,8 @@ fn an_output_window_presents_at_8_and_16_bits() {
         Precision::SixteenTo10,
         Precision::Eight,
     ]
-        .into_iter()
-        .enumerate()
+    .into_iter()
+    .enumerate()
     {
         let before = pictures();
         thread.submit_mapped((320, 180), groups.clone(), blend, precision, Vec::new());
