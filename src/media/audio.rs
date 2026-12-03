@@ -26,6 +26,7 @@ use std::time::Duration;
 mod bus_tests;
 mod dsp;
 mod mixer;
+pub mod pan;
 pub use mixer::StripShared;
 use mixer::{Dest, Garbage, Mixer, Strip, StripKey};
 
@@ -3123,6 +3124,7 @@ mod tests {
             computers: Vec::new(),
             devices_on: Default::default(),
             processing: Default::default(),
+            speakers: Vec::new(),
         }
     }
 

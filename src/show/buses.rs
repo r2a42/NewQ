@@ -41,6 +41,10 @@ pub struct AudioBus {
     pub matrix: Vec<Crosspoint>,
     #[serde(default, skip_serializing_if = "Processing::is_default")]
     pub processing: Processing,
+    /// Placed in the room (`show::room`): each of its cues is panned over its
+    /// output's speakers by where it is. None: an ordinary bus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placed: Option<super::Placed>,
 }
 
 fn two() -> u16 {
@@ -348,6 +352,7 @@ impl Show {
                 })
                 .collect(),
             processing: Processing::default(),
+            placed: None,
         });
         id
     }
