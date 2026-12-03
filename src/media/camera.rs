@@ -439,6 +439,20 @@ pub fn parse_decklink_formats(text: &str) -> Vec<DeviceMode> {
     tidy(modes)
 }
 
+/// Whether a live source is known to be interlaced before it is opened, for
+/// `Deinterlace::Auto`: a Blackmagic card asked for an interlaced mode by its
+/// code (`ntsc`, `pal `, `Hi50`, `Hi59`, `Hi60`: 1080i; `hp50` is 720p).
+/// Anything else isn't known (a card left to detect its mode, a webcam, a
+/// capture stick), and Automatic leaves it as it comes: a live picture is
+/// never held up to find out.
+pub fn says_interlaced(device: &str, mode_code: &str) -> bool {
+    if decklink_name(device).is_none() {
+        return false;
+    }
+    let code = mode_code.trim();
+    code.eq_ignore_ascii_case("ntsc") || code.eq_ignore_ascii_case("pal") || code.starts_with("Hi")
+}
+
 /// Whether this FFmpeg lists `decklink` among its input devices (`-devices`
 /// lines like ` D  decklink  Blackmagic DeckLink input`).
 pub fn parse_has_decklink(devices_text: &str) -> bool {
@@ -887,6 +901,24 @@ pub fn parse_avfoundation_screens(text: &str) -> Vec<u32> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn only_a_card_asked_for_an_interlaced_mode_is_known_to_be_interlaced() {
+        let card = "decklink:DeckLink Mini Recorder";
+        for code in ["Hi50", "Hi59", "Hi60", "pal ", "ntsc", "PAL"] {
+            assert!(super::says_interlaced(card, code), "{code}");
+        }
+        // 1080p, 720p, and a card left to find its mode, aren't.
+        for code in ["Hp25", "Hp60", "hp50", "4k25", ""] {
+            assert!(!super::says_interlaced(card, code), "{code}");
+        }
+        // Nor is anything but a Blackmagic card, whatever its code says.
+        assert!(!super::says_interlaced("/dev/video0", "Hi50"));
+        assert!(!super::says_interlaced(
+            crate::show::TEST_PATTERN_DEVICE,
+            ""
+        ));
+    }
 
     #[test]
     fn asking_a_device_for_its_modes_never_holds_up_the_caller() {

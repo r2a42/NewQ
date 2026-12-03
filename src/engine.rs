@@ -6,6 +6,8 @@ mod displays;
 mod net;
 mod screens;
 pub use screens::length as screen_cue_length;
+#[cfg(test)]
+mod pictures_tests;
 mod timeline;
 
 pub use net::{NetCorrection, NetMode};
@@ -2586,7 +2588,11 @@ impl Engine {
             } else {
                 ColorMatrix::Bt601
             };
-            let player = VideoPlayer::spawn_ndi(source, matrix, c.fps, size)
+            let more = crate::ndi::deinterlace_flag(c.media.deinterlace)
+                .map(String::from)
+                .into_iter()
+                .collect();
+            let player = VideoPlayer::spawn_ndi(source, matrix, c.fps, size, more)
                 .map_err(|e| format!("{e:#}"))?;
             return Ok(Prepared {
                 cue_id: cue.id,
@@ -2625,8 +2631,15 @@ impl Engine {
         } else {
             ColorMatrix::Bt601
         };
-        let player = VideoPlayer::spawn_live(ff, input, matrix, c.fps, size)
-            .map_err(|e| format!("{e:#}"))?;
+        // Automatic deinterlaces only what is known to be interlaced before
+        // it opens (`camera::says_interlaced`).
+        let deinterlace = c
+            .media
+            .deinterlace
+            .wanted(camera::says_interlaced(&c.device, &c.mode_code));
+        let player =
+            VideoPlayer::spawn_live(ff, input, matrix, c.fps, size, deinterlace, Vec::new())
+                .map_err(|e| format!("{e:#}"))?;
         Ok(Prepared {
             cue_id: cue.id,
             pass_len: None,
@@ -2881,7 +2894,7 @@ impl Engine {
                 let player = if video::plays_as_hap(vi) {
                     VideoPlayer::spawn_hap(ff, &file, vi, m.start, playback, rate, speed.clone())
                 } else {
-                    VideoPlayer::spawn_at_rate(
+                    VideoPlayer::spawn_decoding(
                         ff,
                         &file,
                         vi,
@@ -2890,6 +2903,7 @@ impl Engine {
                         size,
                         rate,
                         speed.clone(),
+                        m.deinterlace.wanted(vi.interlaced),
                     )
                 }
                 .map_err(|e| format!("{e:#}"))?;

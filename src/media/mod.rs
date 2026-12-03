@@ -393,6 +393,64 @@ pub fn test_media_with_hap(file: &str) -> Option<(Ffmpeg, PathBuf)> {
     }
 }
 
+/// A second of interlaced picture (320×240, 25 frames a second made of 50
+/// moving fields, top field first, MPEG-2 marked interlaced, so FFprobe gives
+/// it a field order), made once in a folder of its own. MPEG-2 because every
+/// FFmpeg build has its encoder.
+#[cfg(test)]
+pub fn interlaced_clip(ff: &crate::media::ffmpeg::Ffmpeg) -> Option<PathBuf> {
+    static MADE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    MADE.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("newq_test_interlaced_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).ok()?;
+        let clip = dir.join("interlaced.mpg");
+        let made = ff
+            .command()
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x240:rate=50,tinterlace=interleave_top,fieldorder=tff",
+                "-t",
+                "1",
+                "-c:v",
+                "mpeg2video",
+                "-flags",
+                "+ildct+ilme",
+                "-top",
+                "1",
+                "-q:v",
+                "2",
+            ])
+            .arg(&clip)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !made && std::env::var_os("NEWQ_REQUIRE_MEDIA").is_some() {
+            panic!("NEWQ_REQUIRE_MEDIA is set but the interlaced clip could not be made");
+        }
+        made.then_some(clip)
+    })
+    .clone()
+}
+
+/// How combed a yuv420p picture of `w`×`h` is: the mean difference, in
+/// levels, between each odd line's luma and the mean of the lines either
+/// side of it. A woven interlaced frame of something moving is high; a
+/// whole picture (deinterlaced, or progressive) is low.
+#[cfg(test)]
+pub fn combing(yuv: &[u8], w: usize, h: usize) -> f64 {
+    let (mut sum, mut n) = (0.0, 0u64);
+    for r in (1..h.saturating_sub(1)).step_by(2) {
+        for x in 0..w {
+            let (a, b, c) = (yuv[(r - 1) * w + x], yuv[r * w + x], yuv[(r + 1) * w + x]);
+            sum += (f64::from(b) - (f64::from(a) + f64::from(c)) / 2.0).abs();
+            n += 1;
+        }
+    }
+    sum / n.max(1) as f64
+}
+
 /// Read `r` to its end, keeping only the last `keep` bytes of it as text.
 pub(crate) fn read_tail(mut r: impl std::io::Read, keep: usize) -> String {
     let mut tail: Vec<u8> = Vec::new();

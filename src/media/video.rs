@@ -184,7 +184,11 @@ fn read_at_speed(
 /// claim a million frames a second (AVFoundation's "1000k tbr"), so every real
 /// frame was followed by thousands of copies and the picture stood still on
 /// the first.
-fn live_output_args(w: u32, h: u32) -> Vec<String> {
+///
+/// `deinterlace` is FFmpeg's deinterlacing filter, put before the scaling
+/// (None: the arguments are as they always were).
+fn live_output_args(w: u32, h: u32, deinterlace: Option<&str>) -> Vec<String> {
+    let first = deinterlace.map(|d| format!("{d},")).unwrap_or_default();
     [
         "-map",
         "0:v:0",
@@ -192,7 +196,7 @@ fn live_output_args(w: u32, h: u32) -> Vec<String> {
         "-sn",
         "-dn",
         "-vf",
-        &format!("scale={w}:{h}:flags=bicubic:out_range=tv,format=yuv420p"),
+        &format!("{first}scale={w}:{h}:flags=bicubic:out_range=tv,format=yuv420p"),
         "-fps_mode",
         "passthrough",
         "-f",
@@ -203,6 +207,15 @@ fn live_output_args(w: u32, h: u32) -> Vec<String> {
     ]
     .map(String::from)
     .to_vec()
+}
+
+/// A file's picture filters: deinterlaced first if asked (`deinterlace`,
+/// FFmpeg's filter), its speed (`setpts`, empty at normal speed), then scaled
+/// to `w` x `h` and put in the format the pipe carries (`tail`). Without
+/// deinterlacing it is the chain it always was.
+fn file_filters(deinterlace: Option<&str>, setpts: &str, w: u32, h: u32, tail: &str) -> String {
+    let first = deinterlace.map(|d| format!("{d},")).unwrap_or_default();
+    format!("{first}{setpts}scale={w}:{h}:flags=bicubic:{tail}")
 }
 
 impl VideoPlayer {
@@ -237,6 +250,24 @@ impl VideoPlayer {
         size: (u32, u32),
         rate: f64,
         speed: Option<SpeedPlan>,
+    ) -> Result<VideoPlayer> {
+        Self::spawn_decoding(ff, path, info, start, playback, size, rate, speed, false)
+    }
+
+    /// `spawn_at_rate`, deinterlaced if `deinterlace` (FFmpeg's `bwdif`, or
+    /// `yadif`; with neither it plays as it is). One picture a frame comes
+    /// out, so the frame count, loops and the sound's clock are as without.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_decoding(
+        ff: &Ffmpeg,
+        path: &Path,
+        info: &VideoInfo,
+        start: f64,
+        playback: Playback,
+        size: (u32, u32),
+        rate: f64,
+        speed: Option<SpeedPlan>,
+        deinterlace: bool,
     ) -> Result<VideoPlayer> {
         let (w, h) = size;
         let fps = info.fps;
@@ -280,6 +311,8 @@ impl VideoPlayer {
                 } else {
                     playback.limit_args_at(rate)
                 });
+                // (Asked of FFmpeg once, here on the reader thread.)
+                let deint = if deinterlace { ff.deinterlacer() } else { None };
                 cmd.args([
                     "-map",
                     "0:v:0",
@@ -287,7 +320,7 @@ impl VideoPlayer {
                     "-sn",
                     "-dn",
                     "-vf",
-                    &format!("{setpts}scale={w}:{h}:flags=bicubic:{scale_tail}"),
+                    &file_filters(deint, &setpts, w, h, &scale_tail),
                     "-fps_mode",
                     "cfr",
                     "-r",
@@ -474,12 +507,18 @@ impl VideoPlayer {
     /// Open a camera with the given ffmpeg input options (see
     /// `camera::input_args`), delivering frames of `size`. Nothing waits for
     /// a slow viewer: the oldest frame is dropped to make room for a new one.
+    ///
+    /// `deinterlace` puts FFmpeg's deinterlacer before the scaling; `more`
+    /// is added after the picture's output (the source's sound sent on as a
+    /// second output, `live_sound`).
     pub fn spawn_live(
         ff: &Ffmpeg,
         input: Vec<String>,
         matrix: ColorMatrix,
         fps: u32,
         size: (u32, u32),
+        deinterlace: bool,
+        more: Vec<String>,
     ) -> Result<VideoPlayer> {
         anyhow::ensure!(!input.is_empty(), "no camera chosen");
         let (w, h) = size;
@@ -489,7 +528,9 @@ impl VideoPlayer {
                 let mut cmd = ff.command();
                 cmd.args(["-fflags", "nobuffer", "-flags", "low_delay"]);
                 cmd.args(&input);
-                cmd.args(live_output_args(w, h));
+                let deint = if deinterlace { ff.deinterlacer() } else { None };
+                cmd.args(live_output_args(w, h, deint));
+                cmd.args(&more);
                 cmd
             }
         };
@@ -508,14 +549,16 @@ impl VideoPlayer {
     }
 
     /// Take an NDI source as a live picture of `size`. NewQ's own helper
-    /// program talks to NDI and writes yuv420p frames (see `ndi.rs`).
+    /// program talks to NDI and writes yuv420p frames (see `ndi.rs`); `more`
+    /// is added to its arguments (deinterlacing, where to send the sound).
     pub fn spawn_ndi(
         source: &str,
         matrix: ColorMatrix,
         fps: u32,
         size: (u32, u32),
+        more: Vec<String>,
     ) -> Result<VideoPlayer> {
-        let args: Vec<String> = [
+        let mut args: Vec<String> = [
             "--ndi-receive",
             source,
             &size.0.to_string(),
@@ -528,6 +571,7 @@ impl VideoPlayer {
         ]
         .map(String::from)
         .to_vec();
+        args.extend(more);
         let make = move || {
             // `current_exe` can fail only if the program was removed under
             // us; then the start below fails with the reason.
@@ -904,6 +948,101 @@ pub fn load_image(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every frame of a player that plays once, in order, as fast as it decodes.
+    fn every_frame(mut p: VideoPlayer) -> Vec<Vec<u8>> {
+        let t0 = std::time::Instant::now();
+        let mut out = Vec::new();
+        loop {
+            assert!(t0.elapsed().as_secs() < 30, "never ended");
+            // The clock is put on each frame as it arrives: none is passed over.
+            if let Some(pts) = p.next_pts() {
+                p.update(pts);
+                if let Some(f) = p.current() {
+                    out.push(f.data.clone());
+                }
+                continue;
+            }
+            if p.finished() {
+                return out;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn without_deinterlacing_a_files_filters_are_what_they_always_were() {
+        let tail = "out_range=tv,format=yuv420p";
+        assert_eq!(
+            file_filters(None, "", 320, 240, tail),
+            "scale=320:240:flags=bicubic:out_range=tv,format=yuv420p"
+        );
+        assert_eq!(
+            file_filters(None, "setpts=PTS/2.000000,", 320, 240, tail),
+            "setpts=PTS/2.000000,scale=320:240:flags=bicubic:out_range=tv,format=yuv420p"
+        );
+        // Deinterlacing goes first, before the speed and the scaling (it
+        // needs the fields as they were coded).
+        assert!(
+            file_filters(Some(crate::media::ffmpeg::BWDIF), "", 320, 240, tail)
+                .starts_with("bwdif=mode=send_frame:parity=auto:deint=all,scale=320:240")
+        );
+        assert_eq!(
+            live_output_args(64, 36, None)[6],
+            "scale=64:36:flags=bicubic:out_range=tv,format=yuv420p"
+        );
+        assert!(live_output_args(64, 36, Some("yadif"))[6].starts_with("yadif,scale=64:36"));
+    }
+
+    #[test]
+    fn an_interlaced_file_is_said_so_and_deinterlaced_frame_for_frame() {
+        let Some((ff, progressive)) = crate::media::test_media("testsrc_10s.mp4") else {
+            return;
+        };
+        let Some(clip) = crate::media::interlaced_clip(&ff) else {
+            return;
+        };
+        let info = ff.probe(&clip).expect("probe");
+        let vi = info.video.as_ref().expect("a video stream");
+        assert!(vi.interlaced, "FFprobe gives it a field order");
+        let pv = ff.probe(&progressive).expect("probe");
+        assert!(!pv.video.as_ref().expect("video").interlaced);
+        assert!(
+            ff.deinterlacer().is_some(),
+            "this FFmpeg has bwdif or yadif"
+        );
+        let decode = |deinterlace: bool| {
+            let p = VideoPlayer::spawn_decoding(
+                &ff,
+                &clip,
+                vi,
+                0.0,
+                Playback::Once { duration: None },
+                (320, 240),
+                1.0,
+                None,
+                deinterlace,
+            )
+            .expect("spawn");
+            every_frame(p)
+        };
+        let (woven, whole) = (decode(false), decode(true));
+        // One picture a frame either way: the same count, at the frame rate.
+        assert_eq!(woven.len(), whole.len());
+        assert!((20..=30).contains(&whole.len()), "{} frames", whole.len());
+        let mean = |frames: &[Vec<u8>]| {
+            frames
+                .iter()
+                .map(|f| crate::media::combing(f, 320, 240))
+                .sum::<f64>()
+                / frames.len().max(1) as f64
+        };
+        let (before, after) = (mean(&woven), mean(&whole));
+        assert!(
+            after < before / 2.0,
+            "combing {before:.2} left as it was ({after:.2})"
+        );
+    }
 
     /// Wait up to `secs` for every flag to be set.
     fn all_set(flags: &[Arc<AtomicBool>], secs: u64) -> bool {
@@ -1343,7 +1482,7 @@ mod tests {
             "-t",
             "2",
         ]);
-        cmd.args(live_output_args(64, 64));
+        cmd.args(live_output_args(64, 64, None));
         let out = cmd.output().expect("ffmpeg runs");
         assert!(
             out.status.success(),

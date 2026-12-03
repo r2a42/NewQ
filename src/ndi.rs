@@ -114,6 +114,9 @@ const FRAME_TYPE_ERROR: i32 = 4;
 const COLOR_FORMAT_UYVY_BGRA: i32 = 1;
 const BANDWIDTH_HIGHEST: i32 = 100;
 const FRAME_FORMAT_PROGRESSIVE: i32 = 1;
+/// `NDIlib_frame_format_type_interleaved`: both fields in one frame, line
+/// by line (what an interlaced source sends with fields not allowed apart).
+const FRAME_FORMAT_INTERLEAVED: i32 = 0;
 const TIMECODE_SYNTHESIZE: i64 = i64::MAX;
 
 type Instance = *mut c_void;
@@ -333,8 +336,30 @@ pub fn run_list(out: &mut impl Write) -> i32 {
     0
 }
 
-/// `--ndi-receive <source> <width> <height> <601|709>`: write the source's
-/// pictures to standard output as raw yuv420p frames of that size.
+/// How the helper deinterlaces, from its argument `deint=off|on` (anything
+/// else, or none, is automatic: a frame NDI says is interleaved is).
+fn deinterlace_arg(arg: Option<&String>) -> crate::show::Deinterlace {
+    use crate::show::Deinterlace;
+    match arg.map(String::as_str) {
+        Some("deint=off") => Deinterlace::Off,
+        Some("deint=on") => Deinterlace::On,
+        _ => Deinterlace::Auto,
+    }
+}
+
+/// The helper's argument for `d` (none for Automatic, its default).
+pub fn deinterlace_flag(d: crate::show::Deinterlace) -> Option<&'static str> {
+    use crate::show::Deinterlace;
+    match d.here() {
+        Deinterlace::Off => Some("deint=off"),
+        Deinterlace::On => Some("deint=on"),
+        _ => None,
+    }
+}
+
+/// `--ndi-receive <source> <width> <height> <601|709> [deint=off|on]`: write
+/// the source's pictures to standard output as raw yuv420p frames of that
+/// size, deinterlaced as asked (`deinterlace_arg`).
 pub fn run_receive(args: &[String], out: &mut impl Write) -> i32 {
     let (Some(name), Some(w), Some(h)) = (
         args.first(),
@@ -345,6 +370,7 @@ pub fn run_receive(args: &[String], out: &mut impl Write) -> i32 {
         return 1;
     };
     let bt709 = args.get(3).is_none_or(|m| m != "601");
+    let deinterlace = deinterlace_arg(args.get(4));
     let (w, h) = ((w.max(2)) & !1, (h.max(2)) & !1);
     let ndi = match Ndi::load() {
         Ok(n) => n,
@@ -415,7 +441,8 @@ pub fn run_receive(args: &[String], out: &mut impl Write) -> i32 {
         if kind != FRAME_TYPE_VIDEO {
             continue;
         }
-        let ok = convert_frame(&video, w, h, bt709, &mut frame);
+        let deint = deinterlace.wanted(video.frame_format_type == FRAME_FORMAT_INTERLEAVED);
+        let ok = convert_frame(&video, w, h, bt709, deint, &mut frame);
         // SAFETY: the frame came from this receiver and is freed once.
         unsafe { (ndi.recv_free_video)(recv, &video) };
         if !ok {
@@ -434,9 +461,16 @@ pub fn run_receive(args: &[String], out: &mut impl Write) -> i32 {
     code
 }
 
-/// A frame from NDI, as yuv420p of `w`×`h` in `out`. False if the format
-/// isn't one this converts.
-fn convert_frame(v: &VideoFrame, w: usize, h: usize, bt709: bool, out: &mut Vec<u8>) -> bool {
+/// A frame from NDI, as yuv420p of `w`×`h` in `out`, deinterlaced first if
+/// `deint` (`line_double`). False if the format isn't one this converts.
+fn convert_frame(
+    v: &VideoFrame,
+    w: usize,
+    h: usize,
+    bt709: bool,
+    deint: bool,
+    out: &mut Vec<u8>,
+) -> bool {
     if v.data.is_null() || v.xres < 2 || v.yres < 2 || v.line_stride <= 0 {
         return false;
     }
@@ -451,12 +485,17 @@ fn convert_frame(v: &VideoFrame, w: usize, h: usize, bt709: bool, out: &mut Vec<
     }
     // SAFETY: NDI gives `stride` bytes for each of the `yres` rows.
     let data = unsafe { std::slice::from_raw_parts(v.data, stride * sh) };
-    let planes = match v.fourcc {
+    let mut planes = match v.fourcc {
         FOURCC_UYVY => i420_from_uyvy(data, stride, sw & !1, sh & !1),
         FOURCC_BGRA | FOURCC_BGRX => i420_from_rgb(data, stride, sw & !1, sh & !1, true, bt709),
         _ => i420_from_rgb(data, stride, sw & !1, sh & !1, false, bt709),
     };
     let (sw, sh) = (sw & !1, sh & !1);
+    if deint {
+        line_double(&mut planes.0, sw, sh);
+        line_double(&mut planes.1, sw / 2, sh / 2);
+        line_double(&mut planes.2, sw / 2, sh / 2);
+    }
     out.clear();
     for (plane, (pw, ph), (dw, dh)) in [
         (&planes.0, (sw, sh), (w, h)),
@@ -470,6 +509,29 @@ fn convert_frame(v: &VideoFrame, w: usize, h: usize, bt709: bool, out: &mut Vec<
         }
     }
     true
+}
+
+/// Deinterlace a plane of `w`×`h` by keeping its first field (the even
+/// lines) and putting in each odd line the mean of the lines either side of
+/// it (the last, with none below, takes the one above). Not FFmpeg's `bwdif`,
+/// which an NDI picture never passes through: a plain line doubling, with
+/// half the height's detail, and no combing.
+fn line_double(plane: &mut [u8], w: usize, h: usize) {
+    if w == 0 || plane.len() < w * h {
+        return;
+    }
+    for row in (1..h).step_by(2) {
+        let (above, rest) = plane.split_at_mut(row * w);
+        let above = &above[(row - 1) * w..];
+        let (this, below) = rest.split_at_mut(w);
+        if row + 1 < h {
+            for x in 0..w {
+                this[x] = (above[x] as u16 + below[x] as u16).div_ceil(2) as u8;
+            }
+        } else {
+            this.copy_from_slice(above);
+        }
+    }
 }
 
 /// The three planes of 4:2:0 from packed 4:2:2 UYVY (U Y V Y per two pixels):
@@ -774,7 +836,7 @@ mod tests {
             ..VideoFrame::empty()
         };
         let mut out = Vec::new();
-        assert!(convert_frame(&v, 4, 2, true, &mut out));
+        assert!(convert_frame(&v, 4, 2, true, false, &mut out));
         assert_eq!(out.len(), 4 * 2 + 2 * 2);
         assert!(out[..8].iter().all(|&p| p == 120));
         // Frames in formats it doesn't know, or with no data, are refused.
@@ -782,7 +844,56 @@ mod tests {
             fourcc: fourcc(b'P', b'2', b'1', b'6'),
             ..VideoFrame::empty()
         };
-        assert!(!convert_frame(&odd, 4, 2, true, &mut out));
+        assert!(!convert_frame(&odd, 4, 2, true, false, &mut out));
+    }
+
+    #[test]
+    fn deinterlacing_keeps_the_first_field_and_fills_the_second_between_its_lines() {
+        // Combing: even lines (the first field) 100, odd lines 200.
+        let (w, h) = (4usize, 6usize);
+        let mut plane: Vec<u8> = (0..h)
+            .flat_map(|r| std::iter::repeat_n(if r % 2 == 0 { 100 } else { 200 }, w))
+            .collect();
+        line_double(&mut plane, w, h);
+        assert!(plane.iter().all(|&p| p == 100), "{plane:?}");
+        // A ramp down the first field is filled in between.
+        let mut ramp: Vec<u8> = (0..h)
+            .flat_map(|r| std::iter::repeat_n(if r % 2 == 0 { r as u8 * 10 } else { 0 }, w))
+            .collect();
+        line_double(&mut ramp, w, h);
+        let col: Vec<u8> = (0..h).map(|r| ramp[r * w]).collect();
+        assert_eq!(col, vec![0, 10, 20, 30, 40, 40]);
+        // A whole interleaved frame comes out without combing; a progressive
+        // one asked not to be deinterlaced comes out as it was.
+        let (sw, sh) = (8usize, 4usize);
+        let mut data: Vec<u8> = (0..sh)
+            .flat_map(|r| {
+                let y = if r % 2 == 0 { 60 } else { 180 };
+                (0..sw / 2).flat_map(move |_| [128, y, 128, y])
+            })
+            .collect();
+        let v = VideoFrame {
+            xres: sw as i32,
+            yres: sh as i32,
+            fourcc: FOURCC_UYVY,
+            line_stride: (sw * 2) as i32,
+            data: data.as_mut_ptr(),
+            frame_format_type: FRAME_FORMAT_INTERLEAVED,
+            ..VideoFrame::empty()
+        };
+        let mut out = Vec::new();
+        assert!(convert_frame(&v, sw, sh, true, true, &mut out));
+        assert!(out[..sw * sh].iter().all(|&p| p == 60), "{out:?}");
+        assert!(convert_frame(&v, sw, sh, true, false, &mut out));
+        assert_eq!(out[sw], 180, "left alone, the second field is there");
+        // The flag: Automatic is no flag (the helper's default).
+        use crate::show::Deinterlace;
+        assert_eq!(deinterlace_flag(Deinterlace::Auto), None);
+        for d in [Deinterlace::Off, Deinterlace::On] {
+            let flag = deinterlace_flag(d).map(String::from);
+            assert_eq!(deinterlace_arg(flag.as_ref()), d);
+        }
+        assert_eq!(deinterlace_arg(None), Deinterlace::Auto);
     }
 
     #[test]
