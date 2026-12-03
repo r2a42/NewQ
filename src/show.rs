@@ -2985,9 +2985,10 @@ pub enum TimecodeSends {
 
 impl<'de> Deserialize<'de> for TimecodeSends {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(match String::deserialize(d)?.as_str() {
-            "Ltc" => TimecodeSends::Ltc,
-            "Both" => TimecodeSends::Both,
+        // Any value at all: a later NewQ's choice may carry settings.
+        Ok(match serde_json::Value::deserialize(d)? {
+            serde_json::Value::String(s) if s == "Ltc" => TimecodeSends::Ltc,
+            serde_json::Value::String(s) if s == "Both" => TimecodeSends::Both,
             _ => TimecodeSends::Mtc,
         })
     }
@@ -7161,9 +7162,11 @@ mod tests {
         let json = serde_json::to_string(&set).unwrap();
         assert_eq!(serde_json::from_str::<TimecodeCue>(&json).unwrap(), set);
         // What a later NewQ sends that this one doesn't know is MTC, as before.
-        let later = r#"{"port":null,"sends":"Smpte2110"}"#;
-        let t: TimecodeCue = serde_json::from_str(later).unwrap();
-        assert_eq!(t.sends, TimecodeSends::Mtc);
+        for sends in [r#""Smpte2110""#, r#"{"Aes":{"channel":3}}"#, "2"] {
+            let later = format!(r#"{{"port":null,"sends":{sends}}}"#);
+            let t: TimecodeCue = serde_json::from_str(&later).unwrap();
+            assert_eq!(t.sends, TimecodeSends::Mtc, "{sends}");
+        }
     }
 
     #[test]
