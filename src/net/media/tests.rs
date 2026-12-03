@@ -1193,3 +1193,46 @@ fn a_sequences_frames_are_fetched_in_their_order_where_its_cue_stands() {
         ["a.mp4", "s_08.png", "s_09.png", "s_10.png", "b.wav"]
     );
 }
+
+/// A primary that took control: frames where the show names them are read
+/// there; a mix of the store's objects (the old primary's version) and this
+/// computer's own files is not played.
+#[test]
+fn a_sequence_half_from_the_store_and_half_from_this_disk_is_not_played() {
+    struct Mixed(usize);
+    impl Finder for Mixed {
+        fn local(&self, p: &Path) -> Local {
+            let n: usize = p
+                .file_stem()
+                .unwrap()
+                .to_string_lossy()
+                .trim_start_matches("f_")
+                .parse()
+                .unwrap();
+            if n <= self.0 {
+                Local::Here(PathBuf::from(format!("/store/objects/{n:02}.png")))
+            } else {
+                Local::Here(p.to_path_buf())
+            }
+        }
+        fn facts(&self, _: &Path) -> Option<crate::net::store::manifest::Facts> {
+            None
+        }
+        fn generation(&self) -> u64 {
+            0
+        }
+    }
+    let file = Path::new("/show/f_%02d.png");
+    let seq = crate::show::ImageSequence {
+        start: 1,
+        count: 4,
+        fps: 25.0,
+    };
+    // All on this disk, where the show names them: read there.
+    assert_eq!(
+        local_sequence(&Mixed(0), file, &seq),
+        Local::Here(file.to_path_buf())
+    );
+    // Two from the store, two from this disk: not played.
+    assert_eq!(local_sequence(&Mixed(2), file, &seq), Local::NotFound);
+}
