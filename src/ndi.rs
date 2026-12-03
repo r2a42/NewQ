@@ -100,6 +100,38 @@ impl VideoFrame {
     }
 }
 
+/// `NDIlib_audio_frame_v3_t`: planar audio, `no_channels` runs of
+/// `no_samples` values `channel_stride_in_bytes` apart, of `fourcc` (32-bit
+/// float, `FLTp`, is what a receiver is given).
+#[repr(C)]
+struct AudioFrame {
+    sample_rate: i32,
+    no_channels: i32,
+    no_samples: i32,
+    timecode: i64,
+    fourcc: u32,
+    data: *mut u8,
+    channel_stride_in_bytes: i32,
+    metadata: *const c_char,
+    timestamp: i64,
+}
+
+impl AudioFrame {
+    fn empty() -> AudioFrame {
+        AudioFrame {
+            sample_rate: 0,
+            no_channels: 0,
+            no_samples: 0,
+            timecode: 0,
+            fourcc: 0,
+            data: std::ptr::null_mut(),
+            channel_stride_in_bytes: 0,
+            metadata: std::ptr::null(),
+            timestamp: 0,
+        }
+    }
+}
+
 const fn fourcc(a: u8, b: u8, c: u8, d: u8) -> u32 {
     a as u32 | (b as u32) << 8 | (c as u32) << 16 | (d as u32) << 24
 }
@@ -108,7 +140,10 @@ const FOURCC_BGRA: u32 = fourcc(b'B', b'G', b'R', b'A');
 const FOURCC_BGRX: u32 = fourcc(b'B', b'G', b'R', b'X');
 const FOURCC_RGBA: u32 = fourcc(b'R', b'G', b'B', b'A');
 
+const FOURCC_FLTP: u32 = fourcc(b'F', b'L', b'T', b'p');
+
 const FRAME_TYPE_VIDEO: i32 = 1;
+const FRAME_TYPE_AUDIO: i32 = 2;
 /// `NDIlib_frame_type_error`: the connection to the source has failed.
 const FRAME_TYPE_ERROR: i32 = 4;
 const COLOR_FORMAT_UYVY_BGRA: i32 = 1;
@@ -134,6 +169,7 @@ struct Ndi {
     recv_capture:
         unsafe extern "C" fn(Instance, *mut VideoFrame, *mut c_void, *mut c_void, u32) -> i32,
     recv_free_video: unsafe extern "C" fn(Instance, *const VideoFrame),
+    recv_free_audio: unsafe extern "C" fn(Instance, *const AudioFrame),
     send_create: unsafe extern "C" fn(*const SendCreate) -> Instance,
     send_destroy: unsafe extern "C" fn(Instance),
     send_video: unsafe extern "C" fn(Instance, *const VideoFrame),
@@ -223,6 +259,7 @@ impl Ndi {
             recv_destroy: get!("NDIlib_recv_destroy"),
             recv_capture: get!("NDIlib_recv_capture_v3"),
             recv_free_video: get!("NDIlib_recv_free_video_v2"),
+            recv_free_audio: get!("NDIlib_recv_free_audio_v3"),
             send_create: get!("NDIlib_send_create"),
             send_destroy: get!("NDIlib_send_destroy"),
             send_video: get!("NDIlib_send_send_video_v2"),
@@ -336,15 +373,70 @@ pub fn run_list(out: &mut impl Write) -> i32 {
     0
 }
 
-/// How the helper deinterlaces, from its argument `deint=off|on` (anything
-/// else, or none, is automatic: a frame NDI says is interleaved is).
-fn deinterlace_arg(arg: Option<&String>) -> crate::show::Deinterlace {
+/// How the helper deinterlaces, from its arguments after the first four
+/// (`deint=off|on`; anything else, or none, is automatic: a frame NDI says is
+/// interleaved is).
+fn deinterlace_arg(more: &[String]) -> crate::show::Deinterlace {
     use crate::show::Deinterlace;
-    match arg.map(String::as_str) {
+    match more
+        .iter()
+        .find(|a| a.starts_with("deint="))
+        .map(String::as_str)
+    {
         Some("deint=off") => Deinterlace::Off,
         Some("deint=on") => Deinterlace::On,
         _ => Deinterlace::Auto,
     }
+}
+
+/// Where the source's sound goes (`live_sound::ndi_sound_arg`), opened: a
+/// connection to the show's reader. None when it isn't asked for or can't
+/// be made (the picture comes all the same).
+fn sound_out(more: &[String]) -> Option<(std::net::TcpStream, u32)> {
+    let (port, rate) = more
+        .iter()
+        .find_map(|a| crate::media::live_sound::parse_ndi_sound_arg(a))?;
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    match std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(5)) {
+        Ok(s) => Some((s, rate)),
+        Err(e) => {
+            eprintln!("NDI's sound can't be sent to the show: {e}");
+            None
+        }
+    }
+}
+
+/// An NDI audio frame as interleaved stereo f32 (little-endian) at the rate
+/// `resample` makes, appended to `out`: its first two channels (a mono
+/// source on both). False if it isn't one this reads (only `FLTp` is).
+fn audio_to_stereo(
+    a: &AudioFrame,
+    resample: &mut crate::media::live_sound::Resampler,
+    out: &mut Vec<u8>,
+) -> bool {
+    if a.fourcc != FOURCC_FLTP
+        || a.data.is_null()
+        || a.no_channels < 1
+        || a.no_samples < 1
+        || (a.channel_stride_in_bytes as usize) < a.no_samples as usize * 4
+    {
+        return false;
+    }
+    let (n, stride) = (a.no_samples as usize, a.channel_stride_in_bytes as usize);
+    let channel = |c: usize| {
+        // SAFETY: NDI gives `no_channels` runs of `no_samples` floats, each
+        // `stride` bytes after the last (float-aligned).
+        unsafe { std::slice::from_raw_parts(a.data.add(c * stride) as *const f32, n) }
+    };
+    let left = channel(0);
+    let right = if a.no_channels > 1 { channel(1) } else { left };
+    for (l, r) in left.iter().zip(right) {
+        resample.feed([*l, *r], &mut |f| {
+            out.extend_from_slice(&f[0].to_le_bytes());
+            out.extend_from_slice(&f[1].to_le_bytes());
+        });
+    }
+    true
 }
 
 /// The helper's argument for `d` (none for Automatic, its default).
@@ -370,7 +462,8 @@ pub fn run_receive(args: &[String], out: &mut impl Write) -> i32 {
         return 1;
     };
     let bt709 = args.get(3).is_none_or(|m| m != "601");
-    let deinterlace = deinterlace_arg(args.get(4));
+    let more = args.get(4..).unwrap_or_default();
+    let deinterlace = deinterlace_arg(more);
     let (w, h) = ((w.max(2)) & !1, (h.max(2)) & !1);
     let ndi = match Ndi::load() {
         Ok(n) => n,
@@ -419,24 +512,42 @@ pub fn run_receive(args: &[String], out: &mut impl Write) -> i32 {
     }
     let mut frame = Vec::new();
     let mut said_format = false;
+    // The sound, if the show asked for it (`live_sound`).
+    let mut sound = sound_out(more);
+    let mut resample = crate::media::live_sound::Resampler::new(48_000, 48_000);
+    let mut sound_bytes: Vec<u8> = Vec::new();
     let code = loop {
         let mut video = VideoFrame::empty();
-        // SAFETY: `video` is ours; the audio and metadata pointers may be null
-        // (those frames are then not delivered).
-        let kind = unsafe {
-            (ndi.recv_capture)(
-                recv,
-                &mut video,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                1000,
-            )
+        let mut audio = AudioFrame::empty();
+        let audio_ptr: *mut c_void = if sound.is_some() {
+            (&mut audio as *mut AudioFrame).cast()
+        } else {
+            std::ptr::null_mut()
         };
+        // SAFETY: `video` and `audio` are ours; the audio pointer is null
+        // unless the sound is wanted, and the metadata's is (those frames are
+        // then not delivered).
+        let kind =
+            unsafe { (ndi.recv_capture)(recv, &mut video, audio_ptr, std::ptr::null_mut(), 1000) };
         if kind == FRAME_TYPE_ERROR {
             // Leaving is how the show hears of it (the picture would
             // otherwise stand still for good, with nothing said).
             eprintln!("The NDI source “{name}” was lost");
             break 3;
+        }
+        if kind == FRAME_TYPE_AUDIO {
+            if let Some((out, rate)) = &mut sound {
+                resample.rate_is(audio.sample_rate.max(1) as u32, *rate);
+                sound_bytes.clear();
+                let ok = audio_to_stereo(&audio, &mut resample, &mut sound_bytes);
+                // The show stopped reading: the picture goes on without it.
+                if ok && out.write_all(&sound_bytes).is_err() {
+                    sound = None;
+                }
+            }
+            // SAFETY: the frame came from this receiver and is freed once.
+            unsafe { (ndi.recv_free_audio)(recv, &audio) };
+            continue;
         }
         if kind != FRAME_TYPE_VIDEO {
             continue;
@@ -765,6 +876,65 @@ mod tests {
         assert_eq!(std::mem::offset_of!(SendCreate, clock_video), 2 * p);
         assert_eq!(FOURCC_UYVY, 0x59565955);
         assert_eq!(FOURCC_BGRA, 0x41524742);
+        // NDIlib_audio_frame_v3_t: three ints, the 8-byte time code, the
+        // FourCC, the data pointer, the stride, metadata, the time stamp.
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert_eq!(std::mem::offset_of!(AudioFrame, timecode), 16);
+            assert_eq!(std::mem::offset_of!(AudioFrame, fourcc), 24);
+            assert_eq!(std::mem::offset_of!(AudioFrame, data), 32);
+            assert_eq!(
+                std::mem::offset_of!(AudioFrame, channel_stride_in_bytes),
+                40
+            );
+            assert_eq!(std::mem::offset_of!(AudioFrame, metadata), 48);
+            assert_eq!(std::mem::offset_of!(AudioFrame, timestamp), 56);
+            assert_eq!(std::mem::size_of::<AudioFrame>(), 64);
+        }
+        assert_eq!(FOURCC_FLTP, 0x70544c46);
+    }
+
+    #[test]
+    fn ndi_sound_is_its_first_two_channels_as_stereo_at_the_rate_asked() {
+        // Three channels of 4 samples, planar, with room after each.
+        let mut planes: Vec<f32> = vec![0.0; 3 * 6];
+        for i in 0..4 {
+            planes[i] = 0.5;
+            planes[6 + i] = -0.5;
+            planes[12 + i] = 0.9;
+        }
+        let a = AudioFrame {
+            sample_rate: 48_000,
+            no_channels: 3,
+            no_samples: 4,
+            fourcc: FOURCC_FLTP,
+            data: planes.as_mut_ptr().cast(),
+            channel_stride_in_bytes: 6 * 4,
+            ..AudioFrame::empty()
+        };
+        let mut r = crate::media::live_sound::Resampler::new(48_000, 48_000);
+        let mut out = Vec::new();
+        assert!(audio_to_stereo(&a, &mut r, &mut out));
+        let f: Vec<f32> = out
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect();
+        assert_eq!(f, [0.5, -0.5].repeat(4));
+        // Mono plays on both; a format it doesn't read is refused.
+        let mono = AudioFrame {
+            no_channels: 1,
+            ..a
+        };
+        out.clear();
+        assert!(audio_to_stereo(&mono, &mut r, &mut out));
+        assert_eq!(f32::from_le_bytes([out[4], out[5], out[6], out[7]]), 0.5);
+        let other = AudioFrame {
+            fourcc: fourcc(b'S', b'1', b'6', b'L'),
+            ..mono
+        };
+        assert!(!audio_to_stereo(&other, &mut r, &mut out));
     }
 
     /// A UYVY frame of one flat colour: `y`, `u`, `v`.
@@ -890,10 +1060,14 @@ mod tests {
         use crate::show::Deinterlace;
         assert_eq!(deinterlace_flag(Deinterlace::Auto), None);
         for d in [Deinterlace::Off, Deinterlace::On] {
-            let flag = deinterlace_flag(d).map(String::from);
-            assert_eq!(deinterlace_arg(flag.as_ref()), d);
+            let flag: Vec<String> = deinterlace_flag(d).map(String::from).into_iter().collect();
+            assert_eq!(deinterlace_arg(&flag), d);
         }
-        assert_eq!(deinterlace_arg(None), Deinterlace::Auto);
+        assert_eq!(deinterlace_arg(&[]), Deinterlace::Auto);
+        assert_eq!(
+            deinterlace_arg(&["sound=1@48000".into(), "deint=on".into()]),
+            Deinterlace::On
+        );
     }
 
     #[test]
@@ -922,6 +1096,9 @@ typedef struct { bool show_local; const char* groups; const char* extra; } FindC
 typedef struct { Source source; int color_format; int bandwidth; bool fields; const char* name; } RecvCreate;
 typedef struct { const char* name; const char* groups; bool clock_video, clock_audio; } SendCreate;
 typedef struct { int xres, yres; uint32_t fourcc; int fr_n, fr_d; float aspect; int format; int64_t timecode; uint8_t* data; int stride; const char* metadata; int64_t timestamp; } Video;
+typedef struct { int rate, channels, samples; int64_t timecode; uint32_t fourcc; uint8_t* data; int stride; const char* metadata; int64_t timestamp; } Audio;
+static float sound[2 * 480];
+static int turn;
 static Source sources[2] = { {"FAKE (Camera A)", "1.2.3.4:5960"}, {"FAKE (Camera B)", "1.2.3.5:5960"} };
 static uint8_t picture[8 * 4 * 2];
 static int dummy;
@@ -934,12 +1111,18 @@ const Source* NDIlib_find_get_current_sources(void* f, uint32_t* n) { *n = 2; re
 void* NDIlib_recv_create_v3(const RecvCreate* c) {
   return c && c->source.name && strcmp(c->source.name, "FAKE (Camera A)") == 0 && c->color_format == 1 ? &dummy : 0; }
 void NDIlib_recv_destroy(void* r) {}
-int NDIlib_recv_capture_v3(void* r, Video* v, void* a, void* m, uint32_t ms) {
+int NDIlib_recv_capture_v3(void* r, Video* v, Audio* a, void* m, uint32_t ms) {
+  if (a && (turn++ % 2)) {
+    for (int i = 0; i < 480; i++) { sound[i] = 0.25f; sound[480 + i] = -0.25f; }
+    memset(a, 0, sizeof *a);
+    a->rate = 48000; a->channels = 2; a->samples = 480; a->fourcc = 0x70544c46;
+    a->data = (uint8_t*)sound; a->stride = 480 * 4; return 2; }
   for (int i = 0; i < 8 * 4; i += 2) { picture[2 * i] = 128; picture[2 * i + 1] = 120; picture[2 * i + 2] = 128; picture[2 * i + 3] = 120; }
   memset(v, 0, sizeof *v);
   v->xres = 8; v->yres = 4; v->fourcc = 0x59565955; v->fr_n = 30; v->fr_d = 1;
   v->data = picture; v->stride = 16; return 1; }
 void NDIlib_recv_free_video_v2(void* r, const Video* v) {}
+void NDIlib_recv_free_audio_v3(void* r, const Audio* a) {}
 void* NDIlib_send_create(const SendCreate* c) { return c && c->name && c->clock_video ? &dummy : 0; }
 void NDIlib_send_destroy(void* s) {}
 void NDIlib_send_send_video_v2(void* s, const Video* v) {
@@ -1018,6 +1201,28 @@ void NDIlib_send_send_video_v2(void* s, const Video* v) {
         assert_eq!(out.0.len(), 3 * 12);
         assert!(out.0[..8].iter().all(|&p| p == 120));
         assert!(out.0[8..12].iter().all(|&p| p == 128));
+        // With its sound asked for: the sound to the port given, as stereo
+        // floats at the rate given, beside the same pictures.
+        let (listener, port) = crate::media::live_sound::listen().unwrap();
+        let heard = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut got = Vec::new();
+            let _ = s.read_to_end(&mut got);
+            got
+        });
+        let mut out = Three(Vec::new(), 0);
+        let mut args: Vec<String> = ["FAKE (Camera A)", "4", "2", "709"]
+            .map(String::from)
+            .to_vec();
+        args.push(crate::media::live_sound::ndi_sound_arg(port, 48_000));
+        assert_eq!(run_receive(&args, &mut out), 0);
+        assert_eq!(out.0.len(), 3 * 12, "the pictures as without it");
+        let got = heard.join().unwrap();
+        assert!(got.len() >= 2 * 480 * 8, "{} bytes of sound", got.len());
+        assert_eq!(got.len() % 8, 0);
+        let first =
+            |at: usize| f32::from_le_bytes([got[at], got[at + 1], got[at + 2], got[at + 3]]);
+        assert_eq!((first(0), first(4)), (0.25, -0.25));
         // A source that isn't there is said so, with the exit code for that.
         let mut none = Vec::new();
         let missing: Vec<String> = ["Nobody", "4", "2"].map(String::from).to_vec();

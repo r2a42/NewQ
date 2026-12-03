@@ -60,6 +60,127 @@ fn pictures(e: &mut Engine, show: &Show, out: OutputId, n: usize) -> (Shown, (u3
     (got, size)
 }
 
+/// A camera cue on the test pattern, whose "sound" is a 440 Hz tone, played
+/// on a sound card the test mixes (`ManualMix`), at the pace of the clock.
+fn camera_with_sound(sound: bool, volume_db: f32) -> Option<(Engine, Show, ManualMixer, CueId)> {
+    let (ff, _) = crate::media::test_media("tone_5s.wav")?;
+    let (audio, mix) = crate::media::audio::AudioOut::with_manual_device();
+    let mut e = Engine::for_tests();
+    e.ff = Some(ff);
+    e.audio = audio;
+    let mut show = Show::default();
+    let mut c = show.make_cue(CueType::Camera, None, 0);
+    if let CueKind::Camera(cam) = &mut c.kind {
+        cam.device = crate::show::TEST_PATTERN_DEVICE.into();
+        cam.width = 320;
+        cam.height = 180;
+        cam.sound = sound;
+        cam.media.transition = crate::show::Transition::Cut;
+        cam.media.fade_in = 0.0;
+        cam.media.volume_db = volume_db;
+    }
+    let id = c.id;
+    show.cues.push(c);
+    Some((
+        e,
+        show,
+        ManualMixer {
+            mix,
+            began: None,
+            done: 0,
+        },
+        id,
+    ))
+}
+
+/// Mixes as a sound card would, in step with the clock (`ManualMix`).
+struct ManualMixer {
+    mix: crate::media::audio::ManualMix,
+    began: Option<Instant>,
+    done: u64,
+}
+
+impl ManualMixer {
+    /// Mix whatever the clock says is due, 10 ms at a time; each buffer's
+    /// left channel to `heard`.
+    fn mix_due(&mut self, heard: &mut Vec<Vec<f32>>) {
+        let began = *self.began.get_or_insert_with(Instant::now);
+        let due = (began.elapsed().as_secs_f64() * 100.0) as u64;
+        while self.done < due {
+            self.mix.mix(480);
+            heard.push(self.mix.last().iter().step_by(2).copied().collect());
+            self.done += 1;
+        }
+    }
+}
+
+#[test]
+fn a_cameras_sound_plays_with_its_picture_at_its_level() {
+    let Some((mut e, show, mut mixer, id)) = camera_with_sound(true, -6.0) else {
+        return;
+    };
+    let out = show.outputs[0].id;
+    e.playhead = Some(id);
+    e.go(&show);
+    let mut heard: Vec<Vec<f32>> = Vec::new();
+    run_until(&mut e, &show, "the picture", |e| {
+        mixer.mix_due(&mut heard);
+        !e.layers(out).is_empty()
+    });
+    // Its sound: the tone, whole 10 ms buffers of it (a buffer the clock
+    // got to before the sound had arrived has silence in it), at -6 dB.
+    // FFmpeg's sine is at 1/8, and its one channel is spread over the two at
+    // -3 dB each: 0.125 x 0.5 x 0.707 = 0.044.
+    let mut whole: Vec<Vec<f32>> = Vec::new();
+    run_until(&mut e, &show, "a tenth of a second of its sound", |_| {
+        mixer.mix_due(&mut heard);
+        whole.extend(
+            heard
+                .drain(..)
+                .filter(|b| b.iter().filter(|s| **s == 0.0).count() < 4),
+        );
+        whole.len() >= 10
+    });
+    for b in &whole {
+        let peak = b.iter().fold(0.0f32, |p, s| p.max(s.abs()));
+        assert!((0.04..=0.049).contains(&peak), "peak {peak}");
+        // 440 Hz: about 8.8 sign changes in 10 ms.
+        let crossings = b
+            .windows(2)
+            .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
+            .count();
+        assert!((6..=12).contains(&crossings), "{crossings} crossings");
+    }
+    assert_eq!(mixer.mix.voices(), 1);
+    // Stopped, the sound goes with the picture.
+    e.stop_all(0.0);
+    e.tick(&show, 0.01);
+    mixer.mix.mix(480);
+    assert_eq!(mixer.mix.voices(), 0);
+}
+
+#[test]
+fn a_camera_without_its_sound_plays_nothing_on_the_sound_card() {
+    let Some((mut e, show, mut mixer, id)) = camera_with_sound(false, 0.0) else {
+        return;
+    };
+    let out = show.outputs[0].id;
+    e.playhead = Some(id);
+    e.go(&show);
+    let mut heard: Vec<Vec<f32>> = Vec::new();
+    run_until(&mut e, &show, "the picture", |e| {
+        mixer.mix_due(&mut heard);
+        !e.layers(out).is_empty()
+    });
+    let t0 = Instant::now();
+    run_until(&mut e, &show, "a while", |_| {
+        mixer.mix_due(&mut heard);
+        t0.elapsed() > Duration::from_millis(400)
+    });
+    assert_eq!(mixer.mix.voices(), 0, "no voice is made");
+    assert!(heard.iter().flatten().all(|s| *s == 0.0));
+}
+
 #[test]
 fn an_interlaced_file_is_deinterlaced_by_default_and_not_when_off() {
     let Some((ff, _)) = crate::media::test_media("testsrc_10s.mp4") else {

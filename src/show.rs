@@ -3701,6 +3701,20 @@ pub struct CameraCue {
     /// empty lets the device detect what it is given.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mode_code: String,
+    /// Play the source's sound with its picture, routed, levelled and faded
+    /// by `media` as any cue's sound is: an NDI source's, a Blackmagic card's
+    /// embedded sound, or for a camera that has none of its own the audio
+    /// input `sound_input` (`media::live_sound`). Off in older shows.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sound: bool,
+    /// For a camera whose sound comes in on an audio input of this computer:
+    /// the input by name; None is the system's default input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound_input: Option<String>,
+    /// That input's first channel, counting from 0 (it and the next are the
+    /// left and the right).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub sound_channel: u16,
     /// Where, when and how it shows. `end` is how long it runs (None = until stopped).
     pub media: MediaCue,
 }
@@ -3742,6 +3756,9 @@ impl CameraCue {
             fps: 30,
             format: CaptureFormat::Auto,
             mode_code: String::new(),
+            sound: false,
+            sound_input: None,
+            sound_channel: 0,
             media,
         }
     }
