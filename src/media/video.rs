@@ -89,6 +89,9 @@ pub struct VideoPlayer {
     /// Set by the reader thread as it ends (only tests look).
     #[cfg_attr(not(test), allow(dead_code))]
     reader_done: Arc<AtomicBool>,
+    /// A live source's sound, played with it (`live_sound`): it goes when
+    /// the picture does.
+    sound: Option<Box<super::audio::Voice>>,
 }
 
 /// Compute an even-sized decode resolution no larger than the source, fitted
@@ -501,6 +504,7 @@ impl VideoPlayer {
             live: false,
             frozen: false,
             reader_done,
+            sound: None,
         })
     }
 
@@ -731,6 +735,7 @@ impl VideoPlayer {
             live,
             frozen: false,
             reader_done,
+            sound: None,
         })
     }
 
@@ -780,6 +785,19 @@ impl VideoPlayer {
         self.pending.as_ref().map(|f| f.pts)
     }
 
+    /// Give it the voice that plays its source's sound (`live_sound`).
+    pub fn with_sound(mut self, voice: super::audio::Voice) -> VideoPlayer {
+        self.sound = Some(Box::new(voice));
+        self
+    }
+
+    /// The voice playing its source's sound, if it has one. It is not the
+    /// picture's clock (a live picture shows its newest frame), never holds
+    /// up its start, and plays at the cue's level, pause and effects.
+    pub fn sound(&self) -> Option<&super::audio::Voice> {
+        self.sound.as_deref()
+    }
+
     /// A camera, which has no end of its own.
     pub fn is_live(&self) -> bool {
         self.live
@@ -823,6 +841,7 @@ impl VideoPlayer {
             live: false,
             frozen: false,
             reader_done: Arc::new(AtomicBool::new(true)),
+            sound: None,
         }
     }
 

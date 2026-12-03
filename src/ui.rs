@@ -9289,6 +9289,7 @@ fn inspector_one(
                     video: &outputs,
                     mapped: &mapped_outputs,
                     audio: &audio_outputs,
+                    live_sound: false,
                 },
                 engine,
                 actions,
@@ -9509,6 +9510,7 @@ fn inspector_one(
                         video: &outputs,
                         mapped: &mapped_outputs,
                         audio: &audio_outputs,
+                        live_sound: false,
                     },
                     engine,
                     actions,
@@ -9526,6 +9528,7 @@ fn inspector_one(
                         video: &outputs,
                         mapped: &mapped_outputs,
                         audio: &audio_outputs,
+                        live_sound: false,
                     },
                     engine,
                     actions,
@@ -9537,7 +9540,9 @@ fn inspector_one(
             }
             CueKind::Camera(c) => {
                 camera_inspector(ui, c, engine);
+                camera_sound_inspector(ui, c, st);
                 ui.separator();
+                let live_sound = c.sound;
                 media_inspector(
                     ui,
                     cue_id,
@@ -9547,6 +9552,7 @@ fn inspector_one(
                         video: &outputs,
                         mapped: &mapped_outputs,
                         audio: &audio_outputs,
+                        live_sound,
                     },
                     engine,
                     actions,
@@ -9564,6 +9570,7 @@ fn inspector_one(
                         video: &outputs,
                         mapped: &mapped_outputs,
                         audio: &audio_outputs,
+                        live_sound: false,
                     },
                     engine,
                     actions,
@@ -9702,6 +9709,8 @@ struct OutputChoices<'a> {
     /// Mapped projectors' displays: listed last, greyed (they take no cues).
     mapped: &'a [(OutputId, String)],
     audio: &'a [(AudioOutputId, String)],
+    /// A camera that plays its sound: its level and audio output are shown.
+    live_sound: bool,
 }
 
 /// What the Deinterlace choice does, said where it is chosen.
@@ -9725,6 +9734,7 @@ fn media_inspector(
         video: outputs,
         mapped: mapped_outputs,
         audio: audio_outputs,
+        live_sound,
     } = choices;
     let visual = !matches!(ty, CueType::Audio | CueType::LiveAudio);
     // Text, images and live sound are held or run for a time rather than
@@ -9733,11 +9743,10 @@ fn media_inspector(
         ty,
         CueType::Image | CueType::Text | CueType::Shape | CueType::Camera | CueType::LiveAudio
     );
-    // What is shown has no sound; the rest is played (with volume and output).
-    let still = matches!(
-        ty,
-        CueType::Image | CueType::Text | CueType::Shape | CueType::Camera
-    );
+    // What is shown has no sound (a camera unless it plays its own); the rest
+    // is played (with volume and output).
+    let still = matches!(ty, CueType::Image | CueType::Text | CueType::Shape)
+        || (ty == CueType::Camera && !live_sound);
     // Text, cameras and live sound have no file to choose.
     let is_text = matches!(
         ty,
@@ -11234,6 +11243,76 @@ fn camera_inspector(ui: &mut Ui, c: &mut CameraCue, engine: &mut Engine) {
 }
 
 /// Which audio input a live audio cue plays, and from which channel.
+/// What *Play its sound* does, said where it is ticked.
+pub const CAMERA_SOUND_WORDS: &str = "Plays the source's sound with its picture, on the audio \
+     output below at the cue's volume, faded with it. An NDI source's sound and a Blackmagic \
+     card's embedded sound come with the picture; any other camera's comes from the sound input \
+     chosen here (a capture device's own, a microphone). The sound is kept to a tenth of a second \
+     behind at most: a source whose clock runs fast loses a little now and then, one that runs \
+     slow leaves short gaps, and neither drifts from its picture.";
+
+/// A camera cue's sound: whether it plays, and for a camera with no sound of
+/// its own, the input it comes in on.
+fn camera_sound_inspector(ui: &mut Ui, c: &mut CameraCue, st: &UiState) {
+    use crate::media::live_sound::SoundFrom;
+    egui::Grid::new("camera_sound")
+        .num_columns(2)
+        .spacing([12.0, 6.0])
+        .show(ui, |ui| {
+            ui.label("Sound");
+            ui.checkbox(&mut c.sound, "Play its sound")
+                .on_hover_text(CAMERA_SOUND_WORDS);
+            ui.end_row();
+            if !c.sound {
+                return;
+            }
+            match SoundFrom::of(&c.device) {
+                SoundFrom::WithPicture => {
+                    ui.label("");
+                    ui.label(RichText::new("Comes with the picture").weak());
+                    ui.end_row();
+                }
+                SoundFrom::None => {
+                    ui.label("");
+                    ui.label(
+                        RichText::new(
+                            "A screen has no sound to take here: a Live audio cue can play \
+                             a sound input",
+                        )
+                        .color(PREWAIT),
+                    );
+                    ui.end_row();
+                }
+                SoundFrom::Input => {
+                    ui.label("Sound from");
+                    let selected = c
+                        .sound_input
+                        .clone()
+                        .unwrap_or_else(|| "System default".into());
+                    egui::ComboBox::from_id_salt("camera_sound_input")
+                        .selected_text(selected)
+                        .width(260.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut c.sound_input, None, "System default");
+                            for d in &st.audio_input_devices {
+                                ui.selectable_value(&mut c.sound_input, Some(d.clone()), d);
+                            }
+                        });
+                    ui.end_row();
+                    ui.label("Its channels");
+                    ui.horizontal(|ui| {
+                        let mut first = c.sound_channel + 1;
+                        ui.add(egui::DragValue::new(&mut first).range(1..=64))
+                            .on_hover_text("The first input channel: left, and the next is right");
+                        c.sound_channel = first.saturating_sub(1);
+                        ui.label(RichText::new(format!("and {}", c.sound_channel + 2)).weak());
+                    });
+                    ui.end_row();
+                }
+            }
+        });
+}
+
 fn live_audio_inspector(ui: &mut Ui, c: &mut LiveAudioCue, st: &UiState) {
     egui::Grid::new("live_audio")
         .num_columns(2)

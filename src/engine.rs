@@ -6,6 +6,7 @@ mod displays;
 mod net;
 mod screens;
 pub use screens::length as screen_cue_length;
+mod live;
 #[cfg(test)]
 mod pictures_tests;
 mod timeline;
@@ -907,9 +908,11 @@ impl ActiveCue {
     pub fn is_matte(&self) -> bool {
         matches!(self.kind, ActiveKind::Matte(_))
     }
+    /// The voice its level, pause, fades and effects go to: a file's sound,
+    /// or a live source's (`VideoPlayer::sound`).
     fn voice(&self) -> Option<&Voice> {
         match &self.kind {
-            ActiveKind::Video(v) => v.voice.as_ref(),
+            ActiveKind::Video(v) => v.voice.as_ref().or_else(|| v.player.sound()),
             ActiveKind::Audio(v) => Some(v),
             _ => None,
         }
@@ -1078,8 +1081,17 @@ fn group_children_wanted(wanted: &[CueId], show: &Show) -> usize {
 /// What a preload was made for. It is reused only if the cue still asks for
 /// the same decoding (see `MediaCue::decodes_like`), so dragging a volume or
 /// opacity slider doesn't restart the decoders on every frame.
-/// A camera's device and mode (the size, the rate, the format, the mode code).
-type CameraSig = (String, u32, u32, u32, CaptureFormat, String);
+/// A camera's device and mode (the size, the rate, the format, the mode
+/// code), and its sound (played, from which input and channel).
+type CameraSig = (
+    String,
+    u32,
+    u32,
+    u32,
+    CaptureFormat,
+    String,
+    (bool, Option<String>, u16),
+);
 
 #[derive(Clone)]
 struct PrepSig {
@@ -2559,6 +2571,7 @@ impl Engine {
                     // camera preloaded before that is opened again with it.
                     self.camera_format(c),
                     c.mode_code.clone(),
+                    (c.sound, c.sound_input.clone(), c.sound_channel),
                 )),
             });
         }
@@ -2588,12 +2601,17 @@ impl Engine {
             } else {
                 ColorMatrix::Bt601
             };
+            let sound = self.live_sound(c);
             let more = crate::ndi::deinterlace_flag(c.media.deinterlace)
                 .map(String::from)
                 .into_iter()
+                .chain(sound.ndi)
                 .collect();
-            let player = VideoPlayer::spawn_ndi(source, matrix, c.fps, size, more)
+            let mut player = VideoPlayer::spawn_ndi(source, matrix, c.fps, size, more)
                 .map_err(|e| format!("{e:#}"))?;
+            if let Some(voice) = sound.voice {
+                player = player.with_sound(voice);
+            }
             return Ok(Prepared {
                 cue_id: cue.id,
                 pass_len: None,
@@ -2604,7 +2622,7 @@ impl Engine {
                     voice: None,
                 },
                 duration: c.media.end.filter(|d| *d > 0.0),
-                warning: None,
+                warning: sound.warning,
                 t0: 0.0,
                 file_from: 0.0,
                 shift: 0.0,
@@ -2637,9 +2655,22 @@ impl Engine {
             .media
             .deinterlace
             .wanted(camera::says_interlaced(&c.device, &c.mode_code));
-        let player =
-            VideoPlayer::spawn_live(ff, input, matrix, c.fps, size, deinterlace, Vec::new())
-                .map_err(|e| format!("{e:#}"))?;
+        let sound = self.live_sound(c);
+        let mut input = input;
+        input.extend(sound.ffmpeg_in);
+        let mut player = VideoPlayer::spawn_live(
+            ff,
+            input,
+            matrix,
+            c.fps,
+            size,
+            deinterlace,
+            sound.ffmpeg_out,
+        )
+        .map_err(|e| format!("{e:#}"))?;
+        if let Some(voice) = sound.voice {
+            player = player.with_sound(voice);
+        }
         Ok(Prepared {
             cue_id: cue.id,
             pass_len: None,
@@ -2650,7 +2681,7 @@ impl Engine {
                 voice: None,
             },
             duration: c.media.end.filter(|d| *d > 0.0),
-            warning: None,
+            warning: sound.warning,
             t0: 0.0,
             file_from: 0.0,
             shift: 0.0,
@@ -4167,6 +4198,10 @@ impl Engine {
                                 vo.set_lead(audio_lead);
                                 vo.set_paused(voice_paused);
                             }
+                            // A live source's sound plays from now (`live`).
+                            if let Some(vo) = v.player.sound() {
+                                vo.set_paused(voice_paused);
+                            }
                         } else if v.player.finished() {
                             let err = v.player.error().unwrap_or_else(|| "no frames".into());
                             messages.push(format!(
@@ -4530,7 +4565,7 @@ impl Engine {
                         v.transform = geometry;
                         v.color = m.color;
                         v.fx = VideoFx::at(&m.effects, kt);
-                        if let Some(voice) = &v.voice {
+                        if let Some(voice) = v.voice.as_ref().or_else(|| v.player.sound()) {
                             voice.set_effects(&m.effects, kt);
                         }
                     }

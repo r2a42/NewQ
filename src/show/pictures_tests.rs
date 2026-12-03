@@ -63,3 +63,36 @@ fn deinterlacing_is_part_of_what_a_preload_was_made_for() {
     assert!(!a.decodes_like(&b), "a change opens the file again");
     assert!(Deinterlace::On.wanted(false) && !Deinterlace::Off.wanted(true));
 }
+
+#[test]
+fn a_cameras_sound_is_off_in_an_old_file_and_unwritten_until_used() {
+    let mut show = Show::default();
+    let cam = show.make_cue(CueType::Camera, None, 0);
+    let v = serde_json::to_value(&cam).unwrap();
+    let c = &v["kind"]["Camera"];
+    for field in ["sound", "sound_input", "sound_channel"] {
+        assert!(
+            c.get(field).is_none(),
+            "{field} is not written at its default"
+        );
+    }
+    let back: Cue = serde_json::from_value(v).unwrap();
+    let CueKind::Camera(c) = &back.kind else {
+        panic!("a camera");
+    };
+    assert!(!c.sound && c.sound_input.is_none() && c.sound_channel == 0);
+    // Used, it is written and read back.
+    let mut cam = back.clone();
+    if let CueKind::Camera(c) = &mut cam.kind {
+        c.sound = true;
+        c.sound_input = Some("USB Capture".into());
+        c.sound_channel = 2;
+    }
+    let w = serde_json::to_value(&cam).unwrap();
+    assert_eq!(w["kind"]["Camera"]["sound"], json!(true));
+    let again: Cue = serde_json::from_value(w).unwrap();
+    assert_eq!(
+        serde_json::to_value(&again).unwrap(),
+        serde_json::to_value(&cam).unwrap()
+    );
+}

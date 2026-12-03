@@ -449,6 +449,10 @@ impl ManualMix {
     pub fn last(&self) -> &[f32] {
         &self.mix
     }
+    /// Voices it is mixing (taken from the device at the last `mix`).
+    pub fn voices(&self) -> usize {
+        self.voices.len()
+    }
 }
 
 /// Where a recording takes a copy of the sound a device plays: stereo,
@@ -1323,6 +1327,248 @@ impl AudioOut {
             .filter(|d| d.open)
             .map(|d| d.sample_rate)
     }
+}
+
+/// A live source's sound waits to be played at most this long (seconds):
+/// past it, what comes in is dropped (`LiveIn`) until the wait is down to
+/// `LIVE_LOW`. A source whose clock runs faster than the sound card's so
+/// keeps its place against its picture instead of falling ever further
+/// behind; one that runs slower leaves gaps of silence.
+pub const LIVE_HIGH: f64 = 0.12;
+/// Where dropping stops (seconds waiting).
+pub const LIVE_LOW: f64 = 0.04;
+
+/// The feeding end of a live source's voice (`AudioOut::spawn_live_voice`):
+/// stereo frames at the sound card's rate, queued to be played. Nothing it
+/// does blocks: a frame that would make the wait longer than `LIVE_HIGH` is
+/// dropped (and so on down to `LIVE_LOW`), and while the voice is paused (a
+/// camera opened ahead of GO, a paused show) everything is dropped, so GO
+/// plays what comes in from then on, not what came in before.
+pub struct LiveIn {
+    producer: rtrb::Producer<f32>,
+    shared: Arc<VoiceShared>,
+    capacity: usize,
+    high: usize,
+    low: usize,
+    dropping: bool,
+    dropped: Arc<AtomicU64>,
+}
+
+impl LiveIn {
+    /// Queue one stereo frame (or drop it, as above).
+    pub fn push(&mut self, l: f32, r: f32) {
+        if self.shared.paused.load(Ordering::Relaxed) || self.shared.stopped.load(Ordering::Relaxed)
+        {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        let waiting = (self.capacity - self.producer.slots()) / 2;
+        if self.dropping && waiting <= self.low {
+            self.dropping = false;
+        }
+        if !self.dropping && waiting >= self.high {
+            self.dropping = true;
+        }
+        if self.dropping || self.producer.slots() < 2 {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        let _ = self.producer.push(l);
+        let _ = self.producer.push(r);
+        self.shared.received_frames.fetch_add(1, Ordering::Relaxed);
+    }
+    #[cfg(test)]
+    /// Frames waiting to be played.
+    pub fn waiting(&self) -> usize {
+        (self.capacity - self.producer.slots()) / 2
+    }
+    #[cfg(test)]
+    /// Frames dropped so far (paused, or the wait too long).
+    pub fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+    /// The voice is gone: nothing more will be played.
+    pub fn is_stopped(&self) -> bool {
+        self.shared.stopped.load(Ordering::Relaxed)
+    }
+    /// Nothing more will come (the source closed): the voice ends once what
+    /// is queued has been played.
+    pub fn end(&self) {
+        self.shared.eof.store(true, Ordering::Release);
+    }
+}
+
+impl AudioOut {
+    /// A voice for a live source's sound (a camera's or an NDI source's),
+    /// fed by whoever holds the `LiveIn` (`media::live_sound`): stereo at the
+    /// rate the result gives (the output's), routed to `route` or through
+    /// `matrix` (two source channels), with the cue's sound effects. Starts
+    /// paused.
+    pub fn spawn_live_voice(
+        &self,
+        gain: f32,
+        route: (Option<AudioOutputId>, u16),
+        sound: &[EffectKind],
+        matrix: Option<&Matrix>,
+    ) -> Result<(Voice, LiveIn, u32)> {
+        if self.is_elsewhere(route.0) {
+            return Err(anyhow!(
+                "its sound output plays on other computers of the show network"
+            ));
+        }
+        let device = self
+            .device_for(route.0)
+            .ok_or_else(|| anyhow!("no audio output device"))?;
+        if !device.open {
+            return Err(anyhow!(
+                "{}",
+                device.error.as_deref().unwrap_or("no audio output device")
+            ));
+        }
+        let sr = device.sample_rate;
+        let (chain, fx) = build_chain(sound, sr);
+        let shared = Arc::new(VoiceShared::default());
+        shared.gain_bits.store(gain.to_bits(), Ordering::Relaxed);
+        shared.paused.store(true, Ordering::Relaxed);
+        let points: Vec<(usize, usize, f32)> = matrix
+            .map(|m| {
+                m.points
+                    .iter()
+                    .filter(|p| p.0 < 2)
+                    .copied()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let keys: Vec<(u8, u16)> = matrix
+            .map(|m| {
+                m.keys
+                    .iter()
+                    .zip(&m.points)
+                    .filter(|(_, p)| p.0 < 2)
+                    .map(|(k, _)| *k)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (i, p) in points.iter().take(MAX_FADEABLE).enumerate() {
+            shared.xp_target.0[i].store(p.2.to_bits(), Ordering::Relaxed);
+            shared.xp_now.0[i].store(p.2.to_bits(), Ordering::Relaxed);
+            shared.xp_rate.0[i].store(f32::INFINITY.to_bits(), Ordering::Relaxed);
+        }
+        let per_sec = sr as f64;
+        let high = (LIVE_HIGH * per_sec) as usize;
+        let low = (LIVE_LOW * per_sec) as usize;
+        // Room for a little over the most that is let wait.
+        let capacity = 2 * (high + sr as usize / 50);
+        let (producer, consumer) = rtrb::RingBuffer::new(capacity);
+        let _ = device.voices_tx.send(MixVoice {
+            shared: shared.clone(),
+            consumer,
+            gain,
+            first_channel: route.1 as usize,
+            fx: chain.zip(fx.clone()),
+            src: 2,
+            matrix: points,
+            sr: sr as f32,
+            maker: None,
+        });
+        let live = LiveIn {
+            producer,
+            shared: shared.clone(),
+            capacity,
+            high,
+            low,
+            dropping: false,
+            dropped: Arc::new(AtomicU64::new(0)),
+        };
+        let voice = Voice {
+            shared,
+            children: Children::new(),
+            sample_rate: sr,
+            error: Arc::new(Mutex::new(None)),
+            lost: device.lost.clone(),
+            _input: None,
+            fx,
+            release: None,
+            tail_len: 0.0,
+            matrix_keys: keys,
+        };
+        Ok((voice, live, sr))
+    }
+}
+
+impl Voice {
+    /// Feed `live` from an input device of this computer (`input` by name;
+    /// None is the system's default), its channel `first_in` and the next,
+    /// resampled to the voice's rate: a camera whose sound comes in on a
+    /// sound card of its own (a USB capture device's, a webcam's microphone).
+    /// The input closes with the voice.
+    pub fn take_input(&mut self, input: Option<&str>, first_in: u16, live: LiveIn) -> Result<()> {
+        let source = find_input_device(input)?;
+        let supported = pick_input_config(&source)?;
+        let format = supported.sample_format();
+        let config = supported.config();
+        let feed = LiveInputFeed {
+            convert: InputConverter::new(first_in as usize, config.sample_rate, self.sample_rate),
+            channels: config.channels as usize,
+            live,
+        };
+        let stream = match format {
+            cpal::SampleFormat::F32 => build_live_input::<f32>(&source, config, feed, &self.error)?,
+            cpal::SampleFormat::I16 => build_live_input::<i16>(&source, config, feed, &self.error)?,
+            cpal::SampleFormat::U16 => build_live_input::<u16>(&source, config, feed, &self.error)?,
+            cpal::SampleFormat::I32 => build_live_input::<i32>(&source, config, feed, &self.error)?,
+            other => return Err(anyhow!("unsupported sample format {other:?}")),
+        };
+        stream.play()?;
+        self._input = Some(stream);
+        Ok(())
+    }
+}
+
+/// What a camera's sound input's callback needs.
+struct LiveInputFeed {
+    convert: InputConverter,
+    channels: usize,
+    live: LiveIn,
+}
+
+fn build_live_input<T>(
+    device: &cpal::Device,
+    config: cpal::StreamConfig,
+    mut feed: LiveInputFeed,
+    error: &Arc<Mutex<Option<String>>>,
+) -> Result<cpal::Stream>
+where
+    T: SizedSample,
+    f32: FromSample<T>,
+{
+    let error = error.clone();
+    let mut frame: Vec<f32> = Vec::with_capacity(feed.channels);
+    let stream = device.build_input_stream::<T, _, _>(
+        config,
+        move |data: &[T], _| {
+            let channels = feed.channels.max(1);
+            for chunk in data.chunks_exact(channels) {
+                frame.clear();
+                frame.extend(
+                    chunk
+                        .iter()
+                        .map(|&s| <f32 as FromSample<T>>::from_sample_(s)),
+                );
+                let live = &mut feed.live;
+                feed.convert.feed(&frame, &mut |f| live.push(f[0], f[1]));
+            }
+        },
+        move |e| {
+            log::error!("camera sound input error: {e}");
+            if ends_stream(e.kind()) {
+                // The picture plays on without its sound.
+                *error.lock() = Some(format!("Its sound input was lost: {e}"));
+            }
+        },
+        None,
+    )?;
+    Ok(stream)
 }
 
 /// Turns an input device's interleaved frames into stereo at the output's
@@ -2307,6 +2553,51 @@ mod tests {
         assert!(got > 700, "{got}");
         // Nothing that isn't a number gets in.
         assert!(LoadMeter::default().note(f32::NAN) == 0);
+    }
+
+    /// A live source's sound waits no longer than `LIVE_HIGH` whatever comes
+    /// in, drops back to `LIVE_LOW` once over, takes nothing while paused (a
+    /// camera opened ahead of GO), and is heard as it was sent.
+    #[test]
+    fn a_live_sound_is_kept_to_a_short_wait_and_drops_what_comes_while_paused() {
+        let (out, mut mix) = AudioOut::with_manual_device();
+        let (voice, mut live, rate) = out.spawn_live_voice(1.0, (None, 0), &[], None).unwrap();
+        assert_eq!(rate, 48_000);
+        // Paused (as opened ahead of GO): all dropped, nothing waits.
+        for _ in 0..4800 {
+            live.push(0.3, -0.3);
+        }
+        assert_eq!((live.waiting(), live.dropped()), (0, 4800));
+        voice.set_paused(false);
+        // A second arrives at once (the source's clock ahead, or a burst):
+        // no more than the most it may wait is kept.
+        for _ in 0..48_000 {
+            live.push(0.3, -0.3);
+        }
+        let high = (LIVE_HIGH * 48_000.0) as usize;
+        let low = (LIVE_LOW * 48_000.0) as usize;
+        assert!(live.waiting() <= high, "{} waiting", live.waiting());
+        assert!(live.waiting() >= high - 1);
+        // Played down a little, it takes nothing more until it is under the
+        // low mark: a burst is dropped, not let in a frame at a time.
+        mix.mix(480);
+        live.push(0.3, -0.3);
+        assert!(live.waiting() < high, "it drops on while over the low mark");
+        mix.mix(high - low);
+        live.push(0.3, -0.3);
+        assert!(live.waiting() <= low + 1, "it takes in again under it");
+        // What is played is what was sent, on its channels.
+        mix.mix(4);
+        assert_eq!(&mix.last()[..2], &[0.3, -0.3]);
+        // Nothing waiting: silence, and it is still there for more.
+        mix.mix(high + 480);
+        mix.mix(480);
+        assert!(mix.last().iter().all(|s| *s == 0.0));
+        assert_eq!(mix.voices(), 1);
+        drop(voice);
+        mix.mix(480);
+        assert_eq!(mix.voices(), 0, "gone with its voice");
+        assert!(live.is_stopped());
     }
 
     #[test]
