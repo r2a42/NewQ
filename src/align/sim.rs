@@ -45,6 +45,12 @@ pub struct Rig {
     /// A light that is on only while a projector shows black (camera
     /// pixels), and how much light it adds: black brighter than white there.
     pub black_light: Option<([f64; 4], f64)>,
+    /// The camera lens's radial distortion (k1, at the corners' distance 1):
+    /// another family than the fit's homography and grid.
+    pub lens: f64,
+    /// A bump in the surface: centre (camera pixels), width (its sigma) and
+    /// how far it pushes outward from its centre at most.
+    pub bump: Option<([f64; 2], f64, f64)>,
     homographies: Vec<Homography>,
     inverses: Vec<Homography>,
     /// Per projector, per camera pixel: the projector place it sees (NaN
@@ -79,6 +85,8 @@ impl Rig {
             exposure: 0.8,
             occluder: None,
             black_light: None,
+            lens: 0.0,
+            bump: None,
             homographies: Vec::new(),
             inverses: Vec::new(),
             lookups: Vec::new(),
@@ -153,20 +161,53 @@ impl Rig {
         ]
     }
 
+    /// The surface's push at `c`: the bow and the bump.
+    fn surface_at(&self, c: [f64; 2]) -> [f64; 2] {
+        let mut b = self.bow_at(c);
+        if let Some((m, sigma, amount)) = self.bump {
+            let d = [c[0] - m[0], c[1] - m[1]];
+            let r = (d[0] * d[0] + d[1] * d[1]).sqrt();
+            if r > 1e-9 {
+                let push = amount * (r / sigma) * (-(r * r) / (2.0 * sigma * sigma)).exp() * 1.65;
+                b[0] += push * d[0] / r;
+                b[1] += push * d[1] / r;
+            }
+        }
+        b
+    }
+
+    /// The lens's factor at `x` (camera pixels, undistorted).
+    fn lens_at(&self, x: [f64; 2]) -> f64 {
+        let (hw, hh) = (self.camera.0 as f64 / 2.0, self.camera.1 as f64 / 2.0);
+        let r2 = ((x[0] - hw).powi(2) + (x[1] - hh).powi(2)) / (hw * hw + hh * hh);
+        1.0 + self.lens * r2
+    }
+
     /// Where projector `k`'s place `p` (its pixels) is in the camera.
     pub fn to_camera(&self, k: usize, p: [f64; 2]) -> [f64; 2] {
         let q = self.homographies[k].apply(p);
-        let b = self.bow_at(q);
-        [q[0] + b[0], q[1] + b[1]]
+        let b = self.surface_at(q);
+        let x = [q[0] + b[0], q[1] + b[1]];
+        let (hw, hh) = (self.camera.0 as f64 / 2.0, self.camera.1 as f64 / 2.0);
+        let f = self.lens_at(x);
+        [hw + (x[0] - hw) * f, hh + (x[1] - hh) * f]
     }
 
-    /// Which place of projector `k` the camera sees at `c` (exactly: the bow
-    /// undone by iteration), or None past its horizon.
+    /// Which place of projector `k` the camera sees at `c` (exactly: the
+    /// lens and the surface undone by iteration), or None past its horizon.
     pub fn to_projector(&self, k: usize, c: [f64; 2]) -> Option<[f64; 2]> {
-        let mut q = c;
-        for _ in 0..30 {
-            let b = self.bow_at(q);
-            q = [c[0] - b[0], c[1] - b[1]];
+        let (hw, hh) = (self.camera.0 as f64 / 2.0, self.camera.1 as f64 / 2.0);
+        let mut x = c;
+        if self.lens != 0.0 {
+            for _ in 0..40 {
+                let f = self.lens_at(x);
+                x = [hw + (c[0] - hw) / f, hh + (c[1] - hh) / f];
+            }
+        }
+        let mut q = x;
+        for _ in 0..40 {
+            let b = self.surface_at(q);
+            q = [x[0] - b[0], x[1] - b[1]];
         }
         let (p, w) = self.inverses[k].apply_w(q);
         (w > 0.0).then_some(p)

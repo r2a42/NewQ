@@ -126,6 +126,9 @@ struct Measured {
     alone: f64,
     overlap_points: usize,
     folds: usize,
+    /// The largest change of one projector's share between neighbouring
+    /// points (1/200 of the canvas apart): a seam is a big step.
+    step: f64,
 }
 
 /// Measure `solved` against the rig's truth, through `Mesh::eval` and
@@ -170,18 +173,23 @@ fn measure(rig: &Rig, solved: &Solved, skip: &dyn Fn([f64; 2]) -> bool) -> Measu
         mesh.push(((sum / n.max(1) as f64).sqrt(), worst));
     }
     let (mut overlap, mut alone, mut overlap_points) = (0.0f64, 0.0f64, 0usize);
-    for j in 1..200 {
-        for i in 1..200 {
-            let q = [i as f64 / 200.0, j as f64 / 200.0];
+    // Each projector's drawn share at each point (None: skipped), for steps.
+    const N: usize = 200;
+    let mut drawn = vec![vec![None::<f64>; (N + 1) * (N + 1)]; solved.projectors.len()];
+    // Up to the canvas's own edge.
+    for j in 0..=N {
+        for i in 0..=N {
+            let q = [i as f64 / N as f64, j as f64 / N as f64];
             let c = canvas.apply(q);
             if skip(c) {
                 continue;
             }
             let mut total = 0.0;
             let mut covering = 0;
-            for out in &solved.projectors {
+            for (n, out) in solved.projectors.iter().enumerate() {
                 let k = out.index;
                 let (w, h) = rig.projectors[k].size;
+                drawn[n][j * (N + 1) + i] = Some(0.0);
                 let Some(p) = rig.to_projector(k, c) else {
                     continue;
                 };
@@ -195,10 +203,12 @@ fn measure(rig: &Rig, solved: &Solved, skip: &dyn Fn([f64; 2]) -> bool) -> Measu
                     && (q[1] as f32) >= y
                     && (q[1] as f32) <= y + ph;
                 if in_part {
-                    total += out
+                    let s = out
                         .blend
                         .share_at((p[0] / w as f64) as f32, (p[1] / h as f64) as f32)
                         as f64;
+                    total += s;
+                    drawn[n][j * (N + 1) + i] = Some(s);
                 }
             }
             let off = (total - 1.0).abs();
@@ -210,12 +220,29 @@ fn measure(rig: &Rig, solved: &Solved, skip: &dyn Fn([f64; 2]) -> bool) -> Measu
             }
         }
     }
+    let mut step = 0.0f64;
+    for d in &drawn {
+        for j in 0..=N {
+            for i in 0..=N {
+                let here = d[j * (N + 1) + i];
+                for (a, b) in [(i + 1, j), (i, j + 1)] {
+                    if a <= N
+                        && b <= N
+                        && let (Some(x), Some(y)) = (here, d[b * (N + 1) + a])
+                    {
+                        step = step.max((x - y).abs());
+                    }
+                }
+            }
+        }
+    }
     Measured {
         mesh,
         overlap,
         alone,
         overlap_points,
         folds: folded,
+        step,
     }
 }
 
@@ -238,7 +265,16 @@ fn check(m: &Measured, rms: f64, max: f64, blend: f64) {
     );
     assert!(m.alone <= blend, "lone sums off by {:.4}; {m:?}", m.alone);
     assert_eq!(m.folds, 0, "folded cells: {m:?}");
+    assert!(
+        m.step <= STEP,
+        "a share steps by {:.3} (limit {STEP}); {m:?}",
+        m.step
+    );
 }
+
+/// The most one projector's share may change between neighbouring measured
+/// points (1/200 of the canvas apart): more is a seam.
+const STEP: f64 = 0.12;
 
 /// The headline case: two 1280 × 720 projectors on a curved screen seen by
 /// a 1920 × 1080 camera, through noise, gamma, vignetting, blur and black
@@ -298,8 +334,8 @@ fn an_occluded_patch_is_filled_and_folds_nothing() {
     assert!(width > 700.0, "canvas {:?}", solved.canvas);
     let m = measure(&rig, &solved, &|_| false);
     eprintln!("occluded: {m:?}");
-    // Inside the hole the map is a fill, not a reading: a little looser.
-    check(&m, 1.0, 3.0, 0.03);
+    // Inside the hole the map is a fill, not a reading: still within 0.02.
+    check(&m, 1.0, 3.0, 0.02);
     let outside = measure(&rig, &solved, &|c| {
         c[0] > pole[0] - 20.0
             && c[0] < pole[2] + 20.0
@@ -545,4 +581,64 @@ fn apply_writes_parts_meshes_and_blend_maps_and_nothing_else() {
     let (again, words) = apply(&mut show, &outcome);
     assert_eq!((again, show.outputs.len()), (picture, n));
     assert!(!words.contains("new display"), "{words}");
+}
+
+/// A projector inside another's picture (a fill-in, as for a dark corner):
+/// the outer one has no overlap's edge, and its weight is in the same units
+/// as the inner one's (before, it was 1 against pixels squared, and the
+/// inner one took everything up to a pixel from its edge: a seam). The
+/// shares sum to one and change smoothly.
+#[test]
+fn a_fill_in_projector_inside_another_blends_smoothly() {
+    let camera = (960, 540);
+    let mut rig = Rig::new(
+        camera,
+        vec![
+            projector(
+                (640, 360),
+                camera,
+                [[0.06, 0.08], [0.94, 0.06], [0.95, 0.92], [0.05, 0.94]],
+            ),
+            projector(
+                (640, 360),
+                camera,
+                [[0.35, 0.3], [0.68, 0.32], [0.67, 0.66], [0.34, 0.65]],
+            ),
+        ],
+    );
+    rig.bow = 0.01 * camera.1 as f64;
+    rig.prepare();
+    let decoded = decode_all(&rig, &capture(&rig));
+    let solved = solve_all(&decoded, CanvasChoice::Largest).expect("solved");
+    let m = measure(&rig, &solved, &|_| false);
+    eprintln!("fill-in: {m:?}");
+    check(&m, 1.0, 3.0, 0.02);
+}
+
+/// Another family of distortion than the fit's (a homography plus a smooth
+/// grid): the camera's lens bends lines radially and a bump pushes the
+/// surface out (a Gaussian, not a polynomial). Still within a pixel.
+#[test]
+fn a_lens_and_a_bump_the_fit_doesnt_model_still_line_up() {
+    let camera = (960, 540);
+    let mut rig = two(camera, (640, 360), 0.01);
+    rig.lens = -0.06;
+    rig.bump = Some(([520.0, 280.0], 50.0, 5.0));
+    rig.prepare();
+    let decoded = decode_all(&rig, &capture(&rig));
+    let solved = solve_all(&decoded, CanvasChoice::Largest).expect("solved");
+    let m = measure(&rig, &solved, &|_| false);
+    eprintln!("lens and bump: {m:?}");
+    check(&m, 1.0, 3.0, 0.02);
+}
+
+/// A mesh with a point that isn't a number is folded, whatever turned first.
+#[test]
+fn a_mesh_that_isnt_numbers_is_folded() {
+    let mut m = crate::mesh::Mesh::grid(5, 5);
+    *m.point_mut(2, 2) = [f32::NAN, 0.5];
+    assert!(folds(&m, 1.0) > 0);
+    let mut m = crate::mesh::Mesh::grid(5, 5);
+    *m.point_mut(0, 0) = [f32::NAN, f32::NAN];
+    assert!(folds(&m, 1.0) > 0);
 }
