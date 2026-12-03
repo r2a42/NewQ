@@ -496,4 +496,117 @@ pub fn settings_fields(ui: &mut Ui, s: &mut TimelineSettings) {
             "A clip that starts while an earlier one on its track is still playing crossfades \
              over it for as long as they overlap. Off: it comes in by its own transition.",
         );
+    follow_fields(ui, s);
+}
+
+/// "Follows timecode": its clock is the incoming code, from where its start
+/// is, with a freewheel and what comes after it (`FollowTimecode`).
+fn follow_fields(ui: &mut Ui, s: &mut TimelineSettings) {
+    use crate::timeline::{CodeStops, FollowTimecode};
+    let mut follows = s.timecode.is_some();
+    let pointer = crate::ui::settings::TIMECODE.path();
+    if ui
+        .checkbox(&mut follows, FOLLOWS_TIMECODE)
+        .on_hover_text(format!(
+            "Its clock follows the incoming timecode (MIDI Time Code or LTC, as {pointer} \
+             chooses): the code starts it, a jump in the code jumps it, and the code going a \
+             little fast or slow is followed smoothly."
+        ))
+        .changed()
+    {
+        s.timecode = follows.then(FollowTimecode::default);
+    }
+    let Some(f) = &mut s.timecode else {
+        return;
+    };
+    egui::Grid::new("follow_timecode")
+        .num_columns(2)
+        .spacing([12.0, 6.0])
+        .show(ui, |ui| {
+            ui.label(CODE_AT_START).on_hover_text(
+                "The timecode at the timeline's 0 (hours:minutes:seconds). Before it, the \
+                 timeline waits.",
+            );
+            let mut start = if f.offset.is_finite() {
+                (-f.offset).max(0.0)
+            } else {
+                0.0
+            };
+            if ui
+                .add(
+                    egui::DragValue::new(&mut start)
+                        .range(0.0..=DAY)
+                        .speed(1.0)
+                        .custom_formatter(|v, _| clock_text(v))
+                        .custom_parser(parse_clock),
+                )
+                .changed()
+            {
+                f.offset = -start;
+            }
+            ui.end_row();
+            ui.label("Freewheel").on_hover_text(
+                "When the code stops, the timeline runs on by itself this long (a dropout \
+                 is ridden through), then does what Then says.",
+            );
+            ui.add(
+                egui::DragValue::new(&mut f.freewheel)
+                    .range(0.0..=60.0)
+                    .speed(0.1)
+                    .suffix(" s"),
+            );
+            ui.end_row();
+            ui.label("Then");
+            egui::ComboBox::from_id_salt("code_stops")
+                .selected_text(f.then.label())
+                .show_ui(ui, |ui| {
+                    for c in CodeStops::ALL {
+                        ui.selectable_value(&mut f.then, c, c.label())
+                            .on_hover_text(c.description());
+                    }
+                });
+            ui.end_row();
+        });
+    ui.label(
+        RichText::new(format!(
+            "It follows the timecode the show follows ({pointer}). In a show network only the \
+             primary reads it; the other computers follow the primary's timeline."
+        ))
+        .weak(),
+    );
+}
+
+/// The words of the "Follows timecode" rows (a test clicks them).
+pub const FOLLOWS_TIMECODE: &str = "Follows timecode";
+pub const CODE_AT_START: &str = "Code at its start";
+const DAY: f64 = 86_400.0 - 0.01;
+
+/// Seconds as hours:minutes:seconds, with hundredths when there are any.
+pub fn clock_text(secs: f64) -> String {
+    let secs = if secs.is_finite() { secs.max(0.0) } else { 0.0 };
+    let cents = (secs * 100.0).round() as u64;
+    let (h, m, s, c) = (
+        cents / 360_000,
+        cents / 6_000 % 60,
+        cents / 100 % 60,
+        cents % 100,
+    );
+    if c == 0 {
+        format!("{h:02}:{m:02}:{s:02}")
+    } else {
+        format!("{h:02}:{m:02}:{s:02}.{c:02}")
+    }
+}
+
+/// "01:00:00", "1:00:00.5", "59:30" (minutes and seconds) or plain seconds.
+pub fn parse_clock(text: &str) -> Option<f64> {
+    let parts: Vec<&str> = text.trim().split(':').collect();
+    let num = |p: &str| p.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0);
+    let secs = match parts[..] {
+        [s] => num(s)?,
+        [m, s] => num(m)? * 60.0 + num(s)?,
+        [h, m, s] => num(h)? * 3600.0 + num(m)? * 60.0 + num(s)?,
+        _ => return None,
+    };
+    (secs <= DAY).then_some(secs)
 }

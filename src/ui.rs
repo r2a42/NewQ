@@ -13239,6 +13239,10 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
 mod fine_tune_tests;
 
 #[cfg(test)]
+#[path = "ui/follow_timecode_tests.rs"]
+mod follow_timecode_tests;
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn pointers_and_shortcuts_are_drawn_with_real_characters_not_boxes() {
