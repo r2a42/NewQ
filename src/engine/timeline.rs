@@ -247,6 +247,9 @@ struct Run {
     /// which its clock was (or would have been) at 0, while it runs or cues to
     /// run. Its clock is then that time's distance, not a sum of ticks.
     anchor: Option<f64>,
+    /// Its clock follows timecode this tick (`timeline_follow`): it may run a
+    /// little faster or slower than the show's time, and its clips keep to it.
+    chasing: bool,
 }
 
 impl Run {
@@ -268,6 +271,7 @@ impl Run {
             at_end: false,
             placed: 0,
             anchor: None,
+            chasing: false,
         }
     }
 
@@ -302,6 +306,8 @@ pub struct Runs {
     /// Ticking by a shared clock: the shared time a run's clock step has got
     /// to while it starts what it reaches (a jump made there is anchored to it).
     stepping_at: Option<f64>,
+    /// The timelines that follow timecode, each following it.
+    chases: HashMap<TimelineKey, crate::timeline::follow::Chase>,
 }
 
 /// What a run placed at a new time does there.
@@ -385,6 +391,16 @@ impl Runs {
             .collect()
     }
 
+    /// The runs (instances) whose running clocks follow timecode: their clips
+    /// keep to their clocks even when not ticking by a shared clock.
+    pub(super) fn locked(&self) -> HashSet<u64> {
+        self.map
+            .values()
+            .filter(|r| r.state == RunState::Running && r.chasing)
+            .map(|r| r.instance)
+            .collect()
+    }
+
     /// The shared time a run's clock step has got to (see `stepping_at`).
     pub(super) fn shared_at(&self) -> Option<f64> {
         self.stepping_at
@@ -405,9 +421,15 @@ impl Runs {
             .values()
             .filter(|r| r.state != RunState::Stopped)
             .map(|r| {
+                // A clock following timecode may run a little fast.
+                let most = if r.chasing {
+                    dt * (1.0 + crate::timeline::follow::MAX_SLEW)
+                } else {
+                    dt
+                };
                 let moved = before
                     .get(&r.instance)
-                    .map_or(0.0, |b| (r.pos - b).max(0.0).min(dt));
+                    .map_or(0.0, |b| (r.pos - b).max(0.0).min(most));
                 (r.instance, ClockStep { pos: r.pos, moved })
             })
             .collect()
@@ -1776,6 +1798,64 @@ impl Engine {
         self.problem("A timeline started too many cues at once; the rest wait for the next frame");
     }
 
+    /// The timelines that follow timecode (`FollowTimecode`), each tick the
+    /// show runs: the code starting starts one, a jump in it jumps one (a
+    /// seek, through the same gated way in as the editor's), its stopping
+    /// pauses one after its freewheel (or lets it carry on). Returns the speed
+    /// each running one is to move at this tick (`timeline::follow`). In a show
+    /// network only the primary follows timecode; a follower's clocks are the
+    /// primary's.
+    fn timeline_follow(&mut self, show: &Show, dt: f64) -> HashMap<TimelineKey, f64> {
+        use crate::timeline::follow::Steer;
+        let mut rates = HashMap::new();
+        if self.net_follows() {
+            self.runs.chases.clear();
+            return rates;
+        }
+        let following: Vec<(TimelineKey, crate::timeline::FollowTimecode)> = show
+            .cues
+            .iter()
+            .filter(|c| matches!(&c.kind, CueKind::Group(g) if g.mode == GroupMode::Timeline))
+            .map(|c| TimelineKey::Group(c.id))
+            .chain(show.lists.iter().map(|l| TimelineKey::List(l.id)))
+            .filter_map(|k| Some((k, model::settings(show, k)?.timecode.clone()?)))
+            .collect();
+        self.runs
+            .chases
+            .retain(|k, _| following.iter().any(|f| f.0 == *k));
+        if following.is_empty() {
+            return rates;
+        }
+        let code = self.incoming.last().map(|(c, age)| (c.secs, age));
+        for (key, f) in following {
+            let state = self.runs.map.get(&key).map(|r| (r.state, r.pos));
+            let chase = self.runs.chases.entry(key).or_default();
+            chase.hear(dt, code);
+            // Getting its clips ready after a start or a jump: the code runs
+            // on meanwhile, and the slew makes it up.
+            if matches!(state, Some((RunState::Cueing, _))) {
+                continue;
+            }
+            let clock = state.filter(|s| s.0 == RunState::Running).map(|s| s.1);
+            match chase.steer(clock, &f, dt) {
+                Steer::Idle => {}
+                Steer::Rate(r) => {
+                    rates.insert(key, r);
+                }
+                Steer::Start(at) | Steer::Jump(at) => {
+                    self.timeline_run_from(show, key, at.max(FIRST_FRAME));
+                }
+                Steer::Lost => {
+                    if f.then.is_stop() && clock.is_some() {
+                        self.log("The timecode stopped: the timeline is paused where it was");
+                        self.timeline_pause(show, key, PauseFreeze::Everything, &[], false, false);
+                    }
+                }
+            }
+        }
+        rates
+    }
+
     /// The runs' clocks move on with the show (not while it is paused). A run
     /// cueing goes once its clips are ready, or have had `CUE_LIMIT`.
     pub(super) fn timeline_tick(&mut self, show: &Show, dt: f64) {
@@ -1784,6 +1864,7 @@ impl Engine {
         if self.paused {
             return;
         }
+        let rates = self.timeline_follow(show, dt);
         let cueing: Vec<(TimelineKey, u64, Option<Instant>)> = self
             .runs
             .map
@@ -1808,7 +1889,17 @@ impl Engine {
             .map(|(k, _)| *k)
             .collect();
         for key in running {
-            self.timeline_step(show, key, dt);
+            let rate = rates.get(&key).copied();
+            let shared = self.sync.is_some();
+            if let Some(r) = self.runs.map.get_mut(&key) {
+                r.chasing = rate.is_some();
+                // By a shared clock the clock is its anchor's distance: a
+                // faster or slower clock is an anchor moved back or on.
+                if let (Some(rate), true, Some(a)) = (rate, shared, &mut r.anchor) {
+                    *a -= (rate - 1.0) * dt;
+                }
+            }
+            self.timeline_step(show, key, dt * rate.unwrap_or(1.0));
         }
     }
 
