@@ -2616,6 +2616,16 @@ impl App {
                 Err(e) => log::warn!("shader cues can't be drawn: {e}"),
             }
         }
+        // No shader is drawn more often than the fastest monitor shows a frame.
+        if let Some(r) = &self.shaders {
+            let fastest = self
+                .ui
+                .monitors
+                .iter()
+                .filter_map(|m| m.refresh_hz)
+                .fold(0.0f32, f32::max);
+            r.set_refresh(fastest);
+        }
         // The times of outputs that are gone (an output removed, another show).
         let outputs = &self.show.outputs;
         self.preview_uploads
@@ -4768,6 +4778,7 @@ fn upload_restart_due(stopped: Option<Instant>, now: Instant) -> bool {
 /// went; later pictures go through the uploads thread. A layer whose texture
 /// still holds nothing (a frame too short to write) is left out and
 /// `waiting` set.
+#[allow(clippy::too_many_arguments)]
 fn picture_layers(
     textures: &mut HashMap<u64, (Arc<LayerTexture>, u64)>,
     gpu: &Gpu,
@@ -4851,8 +4862,11 @@ fn picture_layers(
                 let fits = |t: &LayerTexture| (t.width, t.height) == s.size && t.is_target();
                 match textures.get_mut(&l.instance) {
                     Some(entry) if fits(&entry.0) => {
-                        if entry.1 != s.frame {
-                            runner.draw(src.clone(), entry.0.clone(), s.uniforms);
+                        // (At most once a refresh: a frame not drawn now is
+                        // asked for again at the next pass.)
+                        if entry.1 != s.frame
+                            && runner.draw(src.clone(), entry.0.clone(), s.uniforms)
+                        {
                             entry.1 = s.frame;
                         }
                     }
@@ -6583,9 +6597,10 @@ mod tests {
             // A new frame: drawn again, into the same texture.
             let second = ShaderPlay::for_test(src.clone(), (32, 18), u, 2);
             let made = Arc::as_ptr(&textures[&7].0);
-            let _ = run(&mut textures, &second);
+            // (Asked again each pass until a refresh has gone by: `due`.)
             while runner.drawn() < 2 {
                 assert!(t0.elapsed() < Duration::from_secs(20), "never drawn again");
+                let _ = run(&mut textures, &second);
                 std::thread::sleep(Duration::from_millis(2));
             }
             assert_eq!(Arc::as_ptr(&textures[&7].0), made);

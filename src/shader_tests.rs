@@ -145,7 +145,10 @@ fn a_shader_draws_its_picture_with_its_time_and_parameters_as_a_layer() {
         (64, 36),
         &[[0.75, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
     );
-    runner.draw(src.clone(), target.clone(), opaque);
+    // (The same target again: drawn once a refresh has gone by.)
+    while !runner.draw(src.clone(), target.clone(), opaque) {
+        std::thread::sleep(Duration::from_millis(2));
+    }
     wait_for("the second picture", || runner.drawn() >= 2);
     let px = composite(&gpu, &target, (64, 36));
     let at = |x: usize, y: usize| px[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4].to_vec();
@@ -194,4 +197,18 @@ fn a_shader_that_does_not_compile_says_why_and_draws_nothing() {
     let target = Arc::new(LayerTexture::new_target(&gpu, 16, 16));
     runner.draw(good, target.clone(), [0u8; UNIFORM_BYTES]);
     wait_for("the good one", || target.is_filled());
+}
+
+#[test]
+fn a_target_is_drawn_at_most_once_a_refresh() {
+    let every = Duration::from_millis(16);
+    let t = Instant::now();
+    assert!(due(None, t, every), "the first picture at once");
+    let at = |ms: u64| t.checked_add(Duration::from_millis(ms)).unwrap();
+    assert!(!due(Some(t), at(5), every));
+    assert!(!due(Some(t), at(14), every));
+    assert!(due(Some(t), at(15), every), "a little early is near enough");
+    assert!(due(Some(t), at(40), every));
+    // A clock that seems to go back never panics, and waits.
+    assert!(!due(Some(at(40)), t, every));
 }

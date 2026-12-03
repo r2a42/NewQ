@@ -26,6 +26,7 @@ use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
 /// A shader file's text made ready to compile: the whole program, its
 /// parameters, and an id (the program's hash) its compiled form is kept by.
@@ -129,7 +130,22 @@ struct Job {
 /// The thread that compiles and draws shader cues' pictures.
 pub struct ShaderRunner {
     tx: Sender<Job>,
+    #[cfg_attr(not(test), allow(dead_code))]
     drawn: Arc<AtomicU64>,
+    /// At most one picture a refresh of the fastest monitor (nanoseconds).
+    every: AtomicU64,
+    /// When each target (by its address) was last given a picture.
+    last: Mutex<HashMap<usize, Instant>>,
+}
+
+/// The fastest a shader is drawn when the monitors' rate isn't known.
+const DEFAULT_HZ: f32 = 60.0;
+
+/// Whether a picture is due: none given yet, or at least nine tenths of a
+/// refresh (`every`) since the last (a little early, so a draw that lands
+/// just before a refresh isn't put off a whole one).
+pub fn due(last: Option<Instant>, now: Instant, every: Duration) -> bool {
+    last.is_none_or(|t| now.saturating_duration_since(t) >= every.mul_f32(0.9))
 }
 
 impl ShaderRunner {
@@ -145,24 +161,57 @@ impl ShaderRunner {
                 });
                 run(gpu, rx, d)
             })?;
-        Ok(ShaderRunner { tx, drawn })
+        Ok(ShaderRunner {
+            tx,
+            drawn,
+            every: AtomicU64::new((1e9 / f64::from(DEFAULT_HZ)) as u64),
+            last: Mutex::new(HashMap::new()),
+        })
     }
 
-    /// Draw `source` into `target` with these uniforms (`shader::uniform_bytes`).
+    /// The fastest monitor's refresh rate (Hz): no shader is drawn more often.
+    pub fn set_refresh(&self, hz: f32) {
+        let hz = if hz.is_finite() && hz > 0.0 {
+            hz.clamp(10.0, 1000.0)
+        } else {
+            DEFAULT_HZ
+        };
+        self.every
+            .store((1e9 / f64::from(hz)) as u64, Ordering::Relaxed);
+    }
+
+    /// Draw `source` into `target` with these uniforms (`shader::uniform_bytes`),
+    /// if a picture is due for it (`due`); false if not (asked again later).
     pub fn draw(
         &self,
         source: Arc<ShaderSource>,
         target: Arc<LayerTexture>,
         uniforms: [u8; UNIFORM_BYTES],
-    ) {
+    ) -> bool {
+        let key = Arc::as_ptr(&target) as usize;
+        let now = Instant::now();
+        let every = Duration::from_nanos(self.every.load(Ordering::Relaxed));
+        {
+            let mut last = self.last.lock();
+            if !due(last.get(&key).copied(), now, every) {
+                return false;
+            }
+            last.insert(key, now);
+            // Targets not drawn for a while are forgotten.
+            if last.len() > 64 {
+                last.retain(|_, t| now.saturating_duration_since(*t) < Duration::from_secs(5));
+            }
+        }
         let _ = self.tx.send(Job {
             source,
             target,
             uniforms,
         });
+        true
     }
 
     /// Pictures drawn so far.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn drawn(&self) -> u64 {
         self.drawn.load(Ordering::Relaxed)
     }
@@ -296,6 +345,12 @@ fn run(gpu: Gpu, rx: Receiver<Job>, drawn: Arc<AtomicU64>) {
             by_use.sort();
             for (_, id) in by_use.iter().take(pipes.len() - KEPT_PIPES) {
                 pipes.remove(id);
+                // What it was found to be goes with it: the map stays as
+                // small as the programs kept (a shader played again is
+                // compiled, and told, again).
+                if let Some(s) = STATUS.lock().as_mut() {
+                    s.remove(id);
+                }
             }
         }
     }

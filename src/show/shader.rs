@@ -287,8 +287,9 @@ pub fn uniform_bytes(
     out
 }
 
-/// A shader to start from, for *New shader file…* and the README: a slow
+/// A shader to start from (the README has the same; the tests use it): a slow
 /// colour wash with a glow and a tint.
+#[cfg(test)]
 pub const EXAMPLE: &str = "// A NewQ shader (WGSL). NewQ calls shade(uv) for each pixel: uv is 0..1
 // across and down from the top left; return red, green, blue, alpha (0..1).
 // newq.time is the cue's time in seconds (at its speed), newq.resolution the
