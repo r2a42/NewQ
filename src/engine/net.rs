@@ -913,6 +913,7 @@ fn restartable(show: &Show, id: CueId) -> bool {
                 | CueKind::Audio(_)
                 | CueKind::Text(_)
                 | CueKind::Shape(_)
+                | CueKind::Shader(_)
                 | CueKind::Camera(_)
                 | CueKind::LiveAudio(_)
                 | CueKind::Wait(_)

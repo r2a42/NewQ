@@ -26,6 +26,7 @@ pub(crate) mod stage_projectors;
 pub(crate) mod stage_view;
 // The screen cue's page in the inspector (mapping plan 4.2).
 mod screen_cue;
+pub(crate) mod shader_cue;
 mod timeline;
 
 use crate::clicker::{BACK_GUARD, Button, Do};
@@ -290,6 +291,8 @@ pub use crate::mediamtx::Status as HostingStatus;
 
 #[derive(Default)]
 pub struct UiState {
+    /// Shader files as last read and checked on a thread (`shader_cue`).
+    pub shader_looks: shader_cue::Looks,
     /// The show network as its thread last published it (set by the app each pass).
     pub net: std::sync::Arc<crate::net::hub::NetView>,
     /// What the page asked of it, for the app to pass on.
@@ -2262,6 +2265,7 @@ fn outputs_text(show: &Show, m: &MediaCue) -> String {
 
 pub(crate) fn cue_target_text(show: &Show, c: &Cue) -> String {
     match &c.kind {
+        CueKind::Shader(s) => shader_cue::target_text(s, &outputs_text(show, &s.media)),
         CueKind::LiveAudio(a) => {
             let input = a
                 .device
@@ -3712,7 +3716,7 @@ fn media_window(ctx: &egui::Context, show: &Show, st: &mut UiState, actions: &mu
             let files: Vec<(&Cue, &MediaCue)> = show
                 .cues
                 .iter()
-                .filter_map(|c| c.kind.file_media().map(|m| (c, m)))
+                .filter_map(|c| c.kind.linked_media().map(|m| (c, m)))
                 .filter(|(_, m)| !m.file.as_os_str().is_empty())
                 .collect();
             let missing = relink::missing_among(show, &st.missing);
@@ -9032,6 +9036,21 @@ fn inspector_one(
         .filter(|c| c.kind.media().is_some() || matches!(c.kind, CueKind::Group(_)))
         .map(|c| (c.id, cue_label(c)))
         .collect();
+    // A fade cue whose target is a shader cue: that shader's parameters (as
+    // last read) and the values the cue gives them, to fade them.
+    let fade_shader = match &show.cues[idx].kind {
+        CueKind::Fade(f) => f
+            .target
+            .and_then(|t| show.cue(t))
+            .and_then(|t| match &t.kind {
+                CueKind::Shader(s) => Some((
+                    st.shader_looks.decls(&s.media.file, ui.ctx()),
+                    s.params.clone(),
+                )),
+                _ => None,
+            }),
+        _ => None,
+    };
     // Displays first (canvases among them), then sub displays with the
     // display they are part of, then mapped projectors' displays, which take
     // no cues (offered greyed, so a cue already sent to one can be seen).
@@ -9385,6 +9404,13 @@ fn inspector_one(
                         ui.label("");
                         ui.checkbox(&mut f.stop_target, "Stop target when done");
                         ui.end_row();
+                        if let Some((decls, values)) = &fade_shader {
+                            ui.label("");
+                            ui.vertical(|ui| {
+                                shader_cue::fade_targets(ui, decls, values, &mut f.shader)
+                            });
+                            ui.end_row();
+                        }
                         ui.label("Presets");
                         ui.horizontal(|ui| {
                             if ui.button("Fade out & stop").clicked() {
@@ -9506,6 +9532,24 @@ fn inspector_one(
                     cue_id,
                     cue_type,
                     &mut t.media,
+                    OutputChoices {
+                        video: &outputs,
+                        mapped: &mapped_outputs,
+                        audio: &audio_outputs,
+                        live_sound: false,
+                    },
+                    engine,
+                    actions,
+                );
+            }
+            CueKind::Shader(s) => {
+                shader_cue::inspector(ui, cue_id, s, &mut st.shader_looks, actions);
+                ui.separator();
+                media_inspector(
+                    ui,
+                    cue_id,
+                    cue_type,
+                    &mut s.media,
                     OutputChoices {
                         video: &outputs,
                         mapped: &mapped_outputs,
@@ -9741,16 +9785,24 @@ fn media_inspector(
     // played from a file.
     let timed = matches!(
         ty,
-        CueType::Image | CueType::Text | CueType::Shape | CueType::Camera | CueType::LiveAudio
+        CueType::Image
+            | CueType::Text
+            | CueType::Shape
+            | CueType::Shader
+            | CueType::Camera
+            | CueType::LiveAudio
     );
     // What is shown has no sound (a camera unless it plays its own); the rest
     // is played (with volume and output).
-    let still = matches!(ty, CueType::Image | CueType::Text | CueType::Shape)
-        || (ty == CueType::Camera && !live_sound);
-    // Text, cameras and live sound have no file to choose.
+    let still = matches!(
+        ty,
+        CueType::Image | CueType::Text | CueType::Shape | CueType::Shader
+    ) || (ty == CueType::Camera && !live_sound);
+    // Text, cameras and live sound have no file to choose (a shader's is
+    // chosen on its own part of the page: it is no media file).
     let is_text = matches!(
         ty,
-        CueType::Text | CueType::Shape | CueType::Camera | CueType::LiveAudio
+        CueType::Text | CueType::Shape | CueType::Shader | CueType::Camera | CueType::LiveAudio
     );
     egui::Grid::new("media")
         .num_columns(2)
@@ -11971,6 +12023,7 @@ fn media_dialog(ty: CueType) -> rfd::FileDialog {
                 "wav", "mp3", "aif", "aiff", "flac", "ogg", "m4a", "aac", "opus",
             ],
         ),
+        CueType::Shader => d.add_filter("WGSL shader", &["wgsl"]),
         _ => d,
     }
     .add_filter("All files", &["*"])
@@ -13249,7 +13302,7 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
         Action::RelinkCue(id, new) => {
             let old = show
                 .cue(id)
-                .and_then(|c| c.kind.file_media())
+                .and_then(|c| c.kind.linked_media())
                 .map(|m| m.file.clone());
             if let Some(old) = old {
                 let n = relink::apply(show, &HashMap::from([(old, new.clone())]));
@@ -13266,7 +13319,7 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
                 let mut files: Vec<PathBuf> = show
                     .cues
                     .iter()
-                    .filter_map(|c| c.kind.file_media())
+                    .filter_map(|c| c.kind.linked_media())
                     .map(|m| m.file.clone())
                     .filter(|f| !f.as_os_str().is_empty())
                     .collect();

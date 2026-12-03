@@ -469,6 +469,7 @@ fn add_menu(ui: &mut Ui, actions: &mut Vec<Action>) {
             &[
                 CueType::Text,
                 CueType::Shape,
+                CueType::Shader,
                 CueType::Clock,
                 CueType::Timer,
             ][..],

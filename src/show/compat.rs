@@ -23,7 +23,7 @@ pub const THIS_NEWQ: &str = env!("CARGO_PKG_VERSION");
 /// The names `CueKind`'s variants are written under (a test keeps it so): a
 /// `CueKind::Unknown` of one of these is a cue of a kind this NewQ knows whose
 /// settings it can't read.
-pub const KNOWN_KINDS: [&str; 15] = [
+pub const KNOWN_KINDS: [&str; 16] = [
     "Video",
     "Image",
     "Audio",
@@ -39,6 +39,7 @@ pub const KNOWN_KINDS: [&str; 15] = [
     "Control",
     "Timecode",
     "Screen",
+    "Shader",
 ];
 
 /// A value a newer NewQ wrote that this one doesn't know, kept so that it is
@@ -424,6 +425,7 @@ pub(crate) mod tests {
             CueType::Control,
             CueType::Timecode,
             CueType::Screen,
+            CueType::Shader,
         ] {
             let c = show.make_cue(ty, None, 0);
             names.push(super::kind_name(&serde_json::to_value(&c.kind).unwrap()));

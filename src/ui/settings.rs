@@ -1260,7 +1260,7 @@ fn media_page(ui: &mut Ui, show: &mut Show, st: &mut UiState, actions: &mut Vec<
     let files = show
         .cues
         .iter()
-        .filter_map(|c| c.kind.file_media())
+        .filter_map(|c| c.kind.linked_media())
         .filter(|m| !m.file.as_os_str().is_empty())
         .count()
         + relink::venue_files(show, &st.venue_side).len()

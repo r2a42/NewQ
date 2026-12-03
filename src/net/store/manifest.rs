@@ -366,7 +366,7 @@ pub fn media_paths(show: &Show) -> Vec<PathBuf> {
     let mpcdi = show.mpcdi_paths();
     show.cues
         .iter()
-        .filter_map(|c| c.kind.file_media())
+        .filter_map(|c| c.kind.linked_media())
         .map(|m| m.file.clone())
         .chain(venue)
         .chain(models)
@@ -377,14 +377,14 @@ pub fn media_paths(show: &Show) -> Vec<PathBuf> {
 }
 
 /// Whether a file is a venue model or one a model reads beside it (its
-/// data, its materials), or a display's MPCDI file: no FFprobe facts are
-/// looked for for it.
+/// data, its materials), a display's MPCDI file or a shader cue's WGSL: no
+/// FFprobe facts are looked for for it.
 pub fn is_model_part(path: &Path) -> bool {
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase());
     crate::stage3d::load::is_model_file(path)
-        || matches!(ext.as_deref(), Some("bin" | "mtl" | "mpcdi"))
+        || matches!(ext.as_deref(), Some("bin" | "mtl" | "mpcdi" | "wgsl"))
 }
 
 /// Reading a file to hash it: how much at a time.

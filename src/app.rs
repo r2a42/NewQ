@@ -359,6 +359,9 @@ pub struct App {
     closing: Vec<(Arc<Window>, JoinHandle<()>)>,
     /// GPU textures for playing layers, with the serial of the uploaded frame.
     textures: HashMap<u64, (Arc<LayerTexture>, u64)>,
+    /// The thread that draws shader cues' pictures, started when one first
+    /// plays (none for a show without them), and again on a new device.
+    shaders: Option<crate::shader::ShaderRunner>,
     /// The size each output was last shown at, kept while its display is away.
     last_sizes: HashMap<OutputId, (u32, u32)>,
     /// Test-pattern textures per output.
@@ -666,6 +669,7 @@ impl App {
             saved_layout: String::new(),
             last_layout_save: Instant::now(),
             textures: HashMap::new(),
+            shaders: None,
             last_sizes: HashMap::new(),
             patterns: HashMap::new(),
             streams: HashMap::new(),
@@ -1431,6 +1435,8 @@ impl App {
     /// uploads thread that was to write them died.
     fn forget_pictures(&mut self) {
         self.textures.clear();
+        // (It drew on the device that went: a new one is started with the next.)
+        self.shaders = None;
         self.patterns.clear();
         self.fps_labels.clear();
         self.play.cards.clear();
@@ -2604,6 +2610,12 @@ impl App {
             };
         }
         let was_waiting = std::mem::take(&mut self.uploads_waiting);
+        if self.shaders.is_none() && self.engine.plays_shaders() {
+            match crate::shader::ShaderRunner::spawn(gpu.clone()) {
+                Ok(r) => self.shaders = Some(r),
+                Err(e) => log::warn!("shader cues can't be drawn: {e}"),
+            }
+        }
         // The times of outputs that are gone (an output removed, another show).
         let outputs = &self.show.outputs;
         self.preview_uploads
@@ -2847,6 +2859,7 @@ impl App {
                     &mut self.textures,
                     gpu,
                     self.uploader.as_ref(),
+                    self.shaders.as_ref(),
                     engine_layers,
                     &mut self.uploads_waiting,
                     &mut self.slowest_upload,
@@ -4759,6 +4772,7 @@ fn picture_layers(
     textures: &mut HashMap<u64, (Arc<LayerTexture>, u64)>,
     gpu: &Gpu,
     up: Option<&upload::Uploader>,
+    shaders: Option<&crate::shader::ShaderRunner>,
     engine_layers: Vec<crate::engine::LayerRef<'_>>,
     waiting: &mut bool,
     slowest: &mut Option<(u64, u32, u32, Duration, bool)>,
@@ -4819,6 +4833,33 @@ fn picture_layers(
                         let tex = Arc::new(LayerTexture::new_rgba(gpu, img.width, img.height));
                         upload::first(up, gpu, &tex, upload::Kind::Rgba, &img.data);
                         textures.insert(l.instance, (tex, version));
+                    }
+                }
+                &textures[&l.instance]
+            }
+            // Drawn by its shader on the shaders' thread, into a texture of
+            // its own at its display's size, again when its uniforms move.
+            LayerSource::Shader(s) => {
+                let (Some(runner), Some(src)) = (shaders, &s.source) else {
+                    continue;
+                };
+                // One that doesn't compile draws nothing and is never shown:
+                // nothing to wait for.
+                if matches!(crate::shader::status(src.id), Some(Err(_))) {
+                    continue;
+                }
+                let fits = |t: &LayerTexture| (t.width, t.height) == s.size && t.is_target();
+                match textures.get_mut(&l.instance) {
+                    Some(entry) if fits(&entry.0) => {
+                        if entry.1 != s.frame {
+                            runner.draw(src.clone(), entry.0.clone(), s.uniforms);
+                            entry.1 = s.frame;
+                        }
+                    }
+                    _ => {
+                        let tex = Arc::new(LayerTexture::new_target(gpu, s.size.0, s.size.1));
+                        runner.draw(src.clone(), tex.clone(), s.uniforms);
+                        textures.insert(l.instance, (tex, s.frame));
                     }
                 }
                 &textures[&l.instance]
@@ -6477,6 +6518,7 @@ mod tests {
                 textures,
                 gpu,
                 Some(up),
+                None,
                 layers,
                 &mut waiting,
                 &mut slowest,
@@ -6652,6 +6694,7 @@ mod tests {
             let out = picture_layers(
                 &mut textures,
                 &gpu,
+                None,
                 None,
                 vec![layer(1, LayerSource::Image(&a, 1))],
                 &mut waiting,

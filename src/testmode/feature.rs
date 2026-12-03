@@ -2919,6 +2919,7 @@ pub fn observe(show: &Show, engine: &Engine, t: f64) -> Obs {
             let frame = match &l.source {
                 LayerSource::Video(p) => p.current().map(|_| p.serial.max(1)),
                 LayerSource::Image(_, version) => Some(version + 1),
+                LayerSource::Shader(s) => Some(s.frame.max(1)),
                 LayerSource::Solid(_) => None,
             };
             if let (Some(frame), Some(c)) =

@@ -17,6 +17,8 @@ pub mod compat;
 pub use compat::{Kept, THIS_NEWQ};
 pub mod screen;
 pub use screen::{ScreenCue, ScreenTarget};
+pub mod shader;
+pub use shader::{ParamValue, ShaderCue};
 #[cfg(test)]
 mod pictures_tests;
 
@@ -1782,6 +1784,8 @@ pub enum CueKind {
     Timecode(TimecodeCue),
     /// Moves a 3D stage screen (`show::screen`, mapping plan 4.2).
     Screen(ScreenCue),
+    /// A picture drawn by a WGSL shader (`show::shader`).
+    Shader(ShaderCue),
     /// A cue this NewQ can't read: of a kind a newer NewQ made, or of a kind
     /// it knows with settings it doesn't (`show::compat`). The kind is kept as
     /// it was written (`{"Kind": {...}}`) and written back so; the cue keeps its
@@ -1815,6 +1819,8 @@ pub enum CueType {
     Timecode,
     /// Moves a 3D stage screen.
     Screen,
+    /// Draws a picture with a WGSL shader.
+    Shader,
     /// A cue this NewQ can't read (`CueKind::Unknown`). Never made here.
     Unknown,
 }
@@ -1839,6 +1845,7 @@ impl CueType {
             CueType::Timer => "Timer",
             CueType::Timecode => "Timecode",
             CueType::Screen => "Move a screen",
+            CueType::Shader => "Shader",
             CueType::Unknown => "Unknown",
         }
     }
@@ -1861,6 +1868,7 @@ impl CueType {
             CueType::Timer => "⏳",
             CueType::Timecode => "🎞",
             CueType::Screen => "🔀",
+            CueType::Shader => "🌈",
             CueType::Unknown => "❓",
         }
     }
@@ -1884,6 +1892,7 @@ impl CueKind {
             CueKind::Control(_) => CueType::Control,
             CueKind::Timecode(_) => CueType::Timecode,
             CueKind::Screen(_) => CueType::Screen,
+            CueKind::Shader(_) => CueType::Shader,
             CueKind::Unknown(_) => CueType::Unknown,
         }
     }
@@ -1910,6 +1919,7 @@ impl CueKind {
             CueKind::Video(m) | CueKind::Image(m) | CueKind::Audio(m) => Some(m),
             CueKind::Text(t) => Some(&t.media),
             CueKind::Shape(s) => Some(&s.media),
+            CueKind::Shader(s) => Some(&s.media),
             CueKind::Camera(c) => Some(&c.media),
             CueKind::LiveAudio(c) => Some(&c.media),
             _ => None,
@@ -1929,6 +1939,7 @@ impl CueKind {
             CueKind::Video(m) | CueKind::Image(m) | CueKind::Audio(m) => Some(m),
             CueKind::Text(t) => Some(&mut t.media),
             CueKind::Shape(s) => Some(&mut s.media),
+            CueKind::Shader(s) => Some(&mut s.media),
             CueKind::Camera(c) => Some(&mut c.media),
             CueKind::LiveAudio(c) => Some(&mut c.media),
             _ => None,
@@ -1946,6 +1957,17 @@ impl CueKind {
         match self {
             CueKind::Video(m) | CueKind::Image(m) | CueKind::Audio(m) => Some(m),
             _ => None,
+        }
+    }
+    /// The settings of a cue that names a file the show needs: a media
+    /// file's (`file_media`), or a shader's. These travel to the other
+    /// computers of a show network and are found missing, relinked and
+    /// copied together by the Media manager; only `file_media`'s are
+    /// decoded by FFmpeg.
+    pub fn linked_media(&self) -> Option<&MediaCue> {
+        match self {
+            CueKind::Shader(s) => Some(&s.media),
+            other => other.file_media(),
         }
     }
 }
@@ -2792,6 +2814,10 @@ pub struct FadeCue {
     /// crosspoint the target already has.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub matrix: Vec<Crosspoint>,
+    /// Values to move a shader cue's parameters to, by name (`show::shader`);
+    /// a parameter not named is left where it is.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shader: BTreeMap<String, ParamValue>,
 }
 
 /// The position, scale and rotation a fade cue moves a picture to.
@@ -4414,6 +4440,7 @@ impl Show {
                     stop_target: true,
                     geometry: GeometryTarget::default(),
                     matrix: Vec::new(),
+                    shader: BTreeMap::new(),
                 }),
             ),
             CueType::Stop => (
@@ -4433,6 +4460,10 @@ impl Show {
             CueType::Shape => (
                 "Shape".into(),
                 CueKind::Shape(ShapeCue::new(default_output)),
+            ),
+            CueType::Shader => (
+                "Shader".into(),
+                CueKind::Shader(ShaderCue::new(default_output)),
             ),
             CueType::Clock => (
                 "Clock".into(),

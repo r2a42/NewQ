@@ -544,6 +544,7 @@ pub(super) fn zero_of(cue: &Cue) -> f64 {
         CueKind::Video(m) | CueKind::Image(m) => Some(m),
         CueKind::Text(t) => Some(&t.media),
         CueKind::Shape(s) => Some(&s.media),
+        CueKind::Shader(s) => Some(&s.media),
         CueKind::Camera(c) => Some(&c.media),
         _ => None,
     }

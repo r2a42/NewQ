@@ -349,7 +349,7 @@ pub fn cue_mark(show: &Show, st: &UiState, c: &Cue) -> Option<(bool, String)> {
     if st.media.side != Side::Primary {
         return None;
     }
-    let m = c.kind.file_media()?;
+    let m = c.kind.linked_media()?;
     if m.file.as_os_str().is_empty() {
         return None;
     }
