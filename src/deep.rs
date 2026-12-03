@@ -409,4 +409,4 @@ pub(crate) fn present_shader() -> &'static str {
 
 #[cfg(test)]
 #[path = "deep_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -2705,7 +2705,11 @@ impl App {
         }
         self.ui.mpcdi.status = self.mpcdi.status.clone();
         self.ui.mpcdi.regions = self.mpcdi.regions.clone();
-        let mpcdi_maps = mpcdi_targets(gpu, self.mpcdi.maps(gpu), &mut self.mpcdi_targets);
+        let show = &self.show;
+        let mpcdi_maps =
+            mpcdi_targets_at(gpu, self.mpcdi.maps(gpu), &mut self.mpcdi_targets, &|id| {
+                show.precision_of(id).is_deep()
+            });
         let stage_bounds = self.ui.stage.bounds.map(|b| (b.min, b.max));
         let mut stage_outputs: Vec<crate::stage_live::StageOutput> = Vec::new();
         let mut pictures: HashMap<OutputId, crate::stage_live::PictureLayers> = HashMap::new();
@@ -2883,7 +2887,8 @@ impl App {
                 if preview_only && upload {
                     self.preview_uploads.insert(id, now);
                 }
-                vec![self.stage.output_layer(gpu, source, canvas)]
+                let deep = self.show.decodes_deep(source);
+                vec![self.stage.output_layer_at(gpu, source, canvas, deep)]
             } else if upload {
                 if preview_only {
                     self.preview_uploads.insert(id, now);
@@ -5049,10 +5054,14 @@ fn lens_maps(
                 .map_or(16.0 / 9.0, |p| p.aspect(w.size))
         });
         let key = (w.display, w.use_);
+        // A 16-bit display's window draws its mapped picture at 16 bits
+        // (`deep.rs`); a stream and a 3D view's light at 8.
+        let deep =
+            w.use_ == crate::mapped::MapUse::Window && show.precision_of(w.display).is_deep();
         let target = match targets.get(&key) {
-            Some(t) if (t.width, t.height) == map.size => t.clone(),
+            Some(t) if (t.width, t.height) == map.size && t.is_deep() == deep => t.clone(),
             _ => {
-                let t = Arc::new(LayerTexture::new_target(gpu, map.size.0, map.size.1));
+                let t = Arc::new(target_at(gpu, map.size, deep));
                 targets.insert(key, t.clone());
                 t
             }
@@ -5306,17 +5315,38 @@ fn mpcdi_wants(
 /// whether it has a black level. Targets no longer drawn are let go.
 type MpcdiMaps = HashMap<OutputId, (Arc<LayerTexture>, Arc<crate::mapped::LensMap>, bool)>;
 
+#[cfg(test)]
 fn mpcdi_targets(
     gpu: &Gpu,
     maps: HashMap<OutputId, (Arc<crate::mapped::LensMap>, bool)>,
     targets: &mut HashMap<OutputId, Arc<LayerTexture>>,
 ) -> MpcdiMaps {
+    mpcdi_targets_at(gpu, maps, targets, &|_| false)
+}
+
+/// A target for a mapped or MPCDI picture: 16-bit for a 16-bit display.
+fn target_at(gpu: &Gpu, size: (u32, u32), deep: bool) -> LayerTexture {
+    if deep {
+        LayerTexture::new_target_deep(gpu, size.0, size.1)
+    } else {
+        LayerTexture::new_target(gpu, size.0, size.1)
+    }
+}
+
+/// `mpcdi_targets`, a display's at 16 bits where `deep` says (`deep.rs`).
+fn mpcdi_targets_at(
+    gpu: &Gpu,
+    maps: HashMap<OutputId, (Arc<crate::mapped::LensMap>, bool)>,
+    targets: &mut HashMap<OutputId, Arc<LayerTexture>>,
+    deep: &dyn Fn(OutputId) -> bool,
+) -> MpcdiMaps {
     let mut out = HashMap::new();
     for (id, (map, black)) in maps {
+        let deep = deep(id);
         let target = match targets.get(&id) {
-            Some(t) if (t.width, t.height) == map.size => t.clone(),
+            Some(t) if (t.width, t.height) == map.size && t.is_deep() == deep => t.clone(),
             _ => {
-                let t = Arc::new(LayerTexture::new_target(gpu, map.size.0, map.size.1));
+                let t = Arc::new(target_at(gpu, map.size, deep));
                 targets.insert(id, t.clone());
                 t
             }

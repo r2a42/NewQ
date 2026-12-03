@@ -1754,6 +1754,41 @@ impl LayerTexture {
         )
     }
 
+    /// `new_target` in the 16-bit format (`deep::DEEP`): a mapped or MPCDI
+    /// display's picture, or a 3D view a display shows, for a 16-bit display.
+    pub fn new_target_deep(gpu: &Gpu, w: u32, h: u32) -> LayerTexture {
+        let tex = plane_for(
+            &gpu.device,
+            w.max(1),
+            h.max(1),
+            crate::deep::DEEP,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        let view = tex.create_view(&Default::default());
+        let dummy = &gpu.compositor.dummy;
+        LayerTexture {
+            deep: true,
+            ..Self::finish(
+                gpu,
+                Planes::Rgba(tex),
+                [&view, dummy, dummy],
+                w.max(1),
+                h.max(1),
+                ColorMatrix::Bt709,
+            )
+        }
+    }
+
+    /// The format a target (`new_target`, `new_target_deep`) is drawn in.
+    pub fn target_format(&self) -> Option<wgpu::TextureFormat> {
+        match &self.planes {
+            Planes::Rgba(t) if t.usage().contains(wgpu::TextureUsages::RENDER_ATTACHMENT) => {
+                Some(t.format())
+            }
+            _ => None,
+        }
+    }
+
     /// A view to draw into, for a layer made by `new_target`.
     pub fn render_view(&self) -> Option<wgpu::TextureView> {
         match &self.planes {

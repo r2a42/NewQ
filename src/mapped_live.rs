@@ -25,7 +25,7 @@
 //!   frame's canvases (unfed, an LED screen, a fifth canvas), are black and
 //!   still in the way, as the bake has them.
 
-use super::{FORMAT, MovingScreen};
+use super::MovingScreen;
 use crate::gpu::Gpu;
 use crate::render3d::maths::{self, Mat4, Vec3};
 use crate::render3d::{CanvasFrom, Paint, Scene};
@@ -418,12 +418,13 @@ pub(super) struct FrameLive {
 }
 
 impl LiveKit {
-    pub(super) fn new(gpu: &Gpu) -> LiveKit {
-        Self::with_source(gpu, &live_shader_source())
+    /// For targets of `format` (the map pass's).
+    pub(super) fn new(gpu: &Gpu, format: wgpu::TextureFormat) -> LiveKit {
+        Self::with_source(gpu, &live_shader_source(), format)
     }
 
     /// A live pass drawn by `source` (the tests' 0.28 shader).
-    pub(super) fn with_source(gpu: &Gpu, source: &str) -> LiveKit {
+    pub(super) fn with_source(gpu: &Gpu, source: &str, format: wgpu::TextureFormat) -> LiveKit {
         let device = &gpu.device;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("live pass"),
@@ -509,7 +510,7 @@ impl LiveKit {
                 entry_point: Some("fs_live"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: FORMAT,
+                    format,
                     // Over what the map pass drew by the fade; its alpha kept.
                     blend: Some(wgpu::BlendState {
                         color: wgpu::BlendComponent {

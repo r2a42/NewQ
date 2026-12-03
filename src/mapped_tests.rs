@@ -513,3 +513,110 @@ fn a_mapped_displays_stream_goes_through_ffmpeg_the_right_way_round() {
     each_pixel(&windowed, "the window", |x, y| pixel(last, x, y));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A 16-bit display's mapped picture (or MPCDI picture: the same pass) is
+/// drawn at 16 bits: its canvases, map pass and target `Rgba16Float`. Seen
+/// through a 16-bit window, the frame drawn into an 8-bit target and into a
+/// 16-bit one agree within rounding (half a level, and a quarter for the
+/// half float and the place packed in 16 bits), and the 16-bit one keeps
+/// the fractions of a level the map's
+/// coverage gives, which the 8-bit one rounds away. A drawer that has drawn
+/// at 16 bits draws an 8-bit frame as a new drawer does.
+#[test]
+fn a_16_bit_displays_mapped_picture_is_drawn_at_16_bits() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter here; skipping the 16-bit map pass test");
+        return;
+    };
+    let a = picture(90);
+    let ta = layer(&gpu, &a);
+    // Each pixel its own canvas pixel, its coverage falling across.
+    let map = made_up(1, |x, y| {
+        Some((0, (x, y), 1.0, 1.0 - x as f32 / (2 * W) as f32))
+    });
+    // The frame drawn by `drawer` into an 8 or 16-bit target, then shown
+    // by a 16-bit window: the window's 16-bit picture.
+    let through = |drawer: &mut Option<Drawer>, deep: bool| -> Vec<f32> {
+        let mut f = frame(&gpu, &map, vec![feed(100, &ta)]);
+        if deep {
+            f.target = Arc::new(LayerTexture::new_target_deep(&gpu, W, H));
+            assert_eq!(f.target.target_format(), Some(crate::deep::DEEP));
+        }
+        let mut cmds = draw_mapped(drawer, &gpu, MapOwner::Window(0), std::slice::from_ref(&f));
+        assert!(f.target.is_filled());
+        let (tex, view) = window_target(&gpu);
+        let mut kit = crate::deep::WindowKit::new(&gpu, FORMAT);
+        let groups = [shown(&f, plain((W, H)))];
+        let draw: Vec<_> = groups.iter().map(OutputGroup::draw).collect();
+        cmds.extend(kit.draw(
+            &gpu,
+            Slot::Window(0),
+            &view,
+            &draw,
+            &crate::show::EdgeBlend::default(),
+            crate::show::Precision::Sixteen,
+        ));
+        let _ = read(&gpu, &tex, cmds);
+        read_half(&gpu, &kit.deep_texture().expect("16 bits"), Vec::new())
+    };
+    let mut fresh = None;
+    let eight = through(&mut fresh, false);
+    let mut drawer = None;
+    let deep = through(&mut drawer, true);
+    let mut fractions = 0;
+    for y in 0..H {
+        for x in 0..W {
+            for c in 0..3 {
+                let i = ((y * W + x) * 4 + c) as usize;
+                let (d, e) = (deep[i] * 255.0, eight[i] * 255.0);
+                assert!(
+                    (d - e).abs() <= 0.75,
+                    "({x}, {y}) channel {c}: {d} from a 16-bit target, {e} from an 8-bit one"
+                );
+                if (d - d.round()).abs() > 0.15 {
+                    fractions += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        fractions > (W * H) as usize / 2,
+        "only {fractions} values between levels at 16 bits"
+    );
+    // The same drawer, back at 8 bits: as a new drawer draws it.
+    assert!(through(&mut drawer, false) == eight, "8 bits after 16");
+}
+
+/// Read a `W`×`H` `Rgba16Float` texture back as numbers.
+fn read_half(gpu: &Gpu, tex: &wgpu::Texture, cmds: Vec<wgpu::CommandBuffer>) -> Vec<f32> {
+    let row = W * 8; // 512: aligned
+    let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("readback"),
+        size: u64::from(row * H),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    enc.copy_texture_to_buffer(
+        tex.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buf,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: Some(H),
+            },
+        },
+        tex.size(),
+    );
+    gpu.submit(cmds.into_iter().chain([enc.finish()]));
+    let slice = buf.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+    gpu.device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
+    let data = slice.get_mapped_range().expect("mapped").to_vec();
+    crate::deep::tests::halves(&data)
+}

@@ -596,6 +596,8 @@ struct FrameKit {
     /// The live pass's uniforms and bind group, made at the first frame
     /// with a moving screen.
     live: Option<live::FrameLive>,
+    /// Made for a 16-bit display's target (`deep.rs`).
+    deep: bool,
 }
 
 /// Draws mapped pictures: one per thread that draws them (a window's, a
@@ -613,6 +615,10 @@ pub struct Drawer {
     /// screen; then None inside if the card refused it (moving screens
     /// aren't drawn; the map still is).
     live: Option<Option<live::LiveKit>>,
+    /// The map pass and live pass for a 16-bit display's target
+    /// (`deep::DEEP`): made at the first such frame (None inside: refused).
+    deep_kit: Option<Option<Kit>>,
+    deep_live: Option<Option<live::LiveKit>>,
     /// The moving screens' meshes on the card, by `MovingScreen::mesh_key`.
     meshes: std::collections::HashMap<u64, live::GpuMesh>,
     /// Counts `draw_all` calls (which meshes were drawn lately).
@@ -621,12 +627,14 @@ pub struct Drawer {
 
 impl Drawer {
     pub fn new(gpu: &Gpu) -> Drawer {
-        let kit = checked(&gpu.device, "the map pass", || Kit::new(gpu));
+        let kit = checked(&gpu.device, "the map pass", || Kit::new(gpu, FORMAT));
         Drawer {
             kit,
             frames: Vec::new(),
             serial: 0,
             live: None,
+            deep_kit: None,
+            deep_live: None,
             meshes: std::collections::HashMap::new(),
             generation: 0,
         }
@@ -657,15 +665,43 @@ impl Drawer {
         owner: MapOwner,
         frames: &[MappedFrame],
     ) -> Vec<wgpu::CommandBuffer> {
-        let Some(kit) = &self.kit else {
+        if self.kit.is_none() {
             return Vec::new();
-        };
+        }
         let mut cmds = Vec::with_capacity(frames.len() * (MAX_FEEDS + 1));
         self.generation += 1;
         let most = gpu.device.limits().max_texture_dimension_2d.max(1);
+        let deep_of = |f: &MappedFrame| f.target.target_format() == Some(crate::deep::DEEP);
+        if self.deep_kit.is_none() && frames.iter().take(MAX_FRAMES).any(deep_of) {
+            self.deep_kit = Some(checked(&gpu.device, "the 16-bit map pass", || {
+                Kit::new(gpu, crate::deep::DEEP)
+            }));
+        }
         for (i, frame) in frames.iter().take(MAX_FRAMES).enumerate() {
+            // A 16-bit display's target: its canvases, map pass and live
+            // pass at 16 bits (`deep.rs`); else as always.
+            let deep = deep_of(frame);
+            let (kit, live_slot, format) = if deep {
+                match &self.deep_kit {
+                    Some(Some(k)) => (k, &mut self.deep_live, crate::deep::DEEP),
+                    _ => continue,
+                }
+            } else {
+                match &self.kit {
+                    Some(k) => (k, &mut self.live, FORMAT),
+                    None => continue,
+                }
+            };
             if self.frames.len() <= i {
                 self.frames.resize_with(i + 1, FrameKit::default);
+            }
+            // A frame that changed precision starts again (its canvases,
+            // bind group and live uniforms were for the other format).
+            if self.frames[i].deep != deep {
+                self.frames[i] = FrameKit {
+                    deep,
+                    ..FrameKit::default()
+                };
             }
             let fk = &mut self.frames[i];
             // The canvases: each feed's layers on its plain picture.
@@ -674,7 +710,7 @@ impl Drawer {
                 if fk.canvases[j].as_ref().is_none_or(|c| c.size != size) {
                     self.serial += 1;
                     fk.canvases[j] = Some(Canvas {
-                        view: canvas_texture(gpu, size).create_view(&Default::default()),
+                        view: canvas_texture(gpu, size, format).create_view(&Default::default()),
                         size,
                         serial: self.serial,
                     });
@@ -749,10 +785,10 @@ impl Drawer {
             let live_kit = if frame.moving.is_empty() {
                 None
             } else {
-                self.live
+                live_slot
                     .get_or_insert_with(|| {
                         checked(&gpu.device, "the moving screens' pass", || {
-                            live::LiveKit::new(gpu)
+                            live::LiveKit::new(gpu, format)
                         })
                     })
                     .as_ref()
@@ -831,7 +867,7 @@ fn capped(size: (u32, u32), most: u32) -> (u32, u32) {
     (f(w), f(h))
 }
 
-fn canvas_texture(gpu: &Gpu, size: (u32, u32)) -> wgpu::Texture {
+fn canvas_texture(gpu: &Gpu, size: (u32, u32), format: wgpu::TextureFormat) -> wgpu::Texture {
     gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("mapped canvas"),
         size: wgpu::Extent3d {
@@ -842,7 +878,7 @@ fn canvas_texture(gpu: &Gpu, size: (u32, u32)) -> wgpu::Texture {
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: FORMAT,
+        format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::COPY_SRC,
@@ -851,7 +887,9 @@ fn canvas_texture(gpu: &Gpu, size: (u32, u32)) -> wgpu::Texture {
 }
 
 impl Kit {
-    fn new(gpu: &Gpu) -> Kit {
+    /// For targets of `format` (`FORMAT`, or `deep::DEEP` for a 16-bit
+    /// display's).
+    fn new(gpu: &Gpu, format: wgpu::TextureFormat) -> Kit {
         let device = &gpu.device;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("map pass"),
@@ -916,7 +954,7 @@ impl Kit {
                 entry_point: Some("fs_map"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: FORMAT,
+                    format,
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -932,12 +970,12 @@ impl Kit {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let blank = canvas_texture(gpu, (1, 1)).create_view(&Default::default());
+        let blank = canvas_texture(gpu, (1, 1), FORMAT).create_view(&Default::default());
         Kit {
             pipeline,
             layout,
             sampler,
-            compositor: gpu.compositor.pipeline(device, FORMAT),
+            compositor: gpu.compositor.pipeline(device, format),
             blank,
         }
     }

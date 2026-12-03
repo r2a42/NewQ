@@ -972,9 +972,22 @@ impl StageLive {
 
     /// The picture of display `id`, which shows the stage, `canvas` big: its
     /// target, made (or made again at a new size) here.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn output_layer(&mut self, gpu: &Gpu, id: OutputId, canvas: (u32, u32)) -> OutputLayer {
+        self.output_layer_at(gpu, id, canvas, false)
+    }
+
+    /// `output_layer`, drawn at 16 bits (`deep`: a 16-bit display shows it,
+    /// `deep.rs`).
+    pub fn output_layer_at(
+        &mut self,
+        gpu: &Gpu,
+        id: OutputId,
+        canvas: (u32, u32),
+        deep: bool,
+    ) -> OutputLayer {
         let size = capped(canvas);
-        let tex = self.target(gpu, ViewKey::Output(id), size);
+        let tex = self.target(gpu, ViewKey::Output(id), size, deep);
         OutputLayer {
             texture: tex,
             opacity: 1.0,
@@ -985,11 +998,21 @@ impl StageLive {
         }
     }
 
-    fn target(&mut self, gpu: &Gpu, key: ViewKey, size: (u32, u32)) -> Arc<LayerTexture> {
+    fn target(
+        &mut self,
+        gpu: &Gpu,
+        key: ViewKey,
+        size: (u32, u32),
+        deep: bool,
+    ) -> Arc<LayerTexture> {
         match self.targets.get(&key) {
-            Some(t) if (t.width, t.height) == size => t.clone(),
+            Some(t) if (t.width, t.height) == size && t.is_deep() == deep => t.clone(),
             _ => {
-                let t = Arc::new(LayerTexture::new_target(gpu, size.0, size.1));
+                let t = Arc::new(if deep {
+                    LayerTexture::new_target_deep(gpu, size.0, size.1)
+                } else {
+                    LayerTexture::new_target(gpu, size.0, size.1)
+                });
                 self.targets.insert(key, t.clone());
                 self.drawn_with.remove(&key);
                 t
@@ -1121,7 +1144,7 @@ impl StageLive {
             let key = ViewKey::Preview(r.id);
             shown.insert(r.id);
             self.asked_at.insert(r.id, now);
-            let target = self.target(gpu, key, capped(r.size));
+            let target = self.target(gpu, key, capped(r.size), false);
             shared.targets.insert(r.id, target.clone());
             // Giving way to the displays: asked for again next frame.
             if displays_behind {
