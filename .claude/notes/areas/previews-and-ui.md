@@ -174,3 +174,11 @@ mixer's load, `media-and-streams.md`'s area).
   sound (`camera_sound_inspector`, `CAMERA_SOUND_WORDS`); the Deinterlace row
   (`DEINTERLACE_WORDS`) for video and camera cues. Cue ▸ Add ▸ On screen has Shader. Tests by
   mouse in both interfaces: `ui/shader_cue_tests.rs`.
+- `src/ui/audio_buses.rs` (buses): the *Buses* section (`settings::BUSES`) at the end of
+  `ui.rs::audio_panel` (drawn with no audio output too), each output's and bus's *Processing*
+  (`processing_editor`), the crosspoint grid a bus and a cue's matrix share (`crosspoint_grid`,
+  rows in sight only), a cue's *Bus* (`cue_bus_combo`), a fade cue's *Fades: A cue / A bus*, and
+  `fade_curve_combo` (`ui.rs::curve_combo`, `Curve::FADES`). `Action::AddBus`/`RemoveBus` edit the
+  show; `ResetBus` (*Put back*) is live. The Patch view (`modern.rs`) has a node per bus; a cue
+  dropped on it sets `audio_bus`, on an audio output clears it. Controls are noted by name
+  (`audio_buses::control`) for `audio_buses_tests.rs` (both interfaces, by mouse).

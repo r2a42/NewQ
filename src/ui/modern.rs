@@ -682,7 +682,7 @@ fn patch(
     } else {
         ui.label(
             RichText::new(
-                "Drag from the dot on a cue to a display or an audio output to route it.",
+                "Drag from the dot on a cue to a display, an audio output or a bus to route it.",
             )
             .small()
             .weak(),
@@ -696,6 +696,8 @@ fn patch(
         sub: String,
         display: Option<OutputId>,
         audio: Option<Option<AudioOutputId>>,
+        /// A bus (`show::buses`): a cue dropped on it sends its sound there.
+        bus: Option<crate::show::BusId>,
         gear: String,
         gear_ok: bool,
         level: f32,
@@ -730,6 +732,7 @@ fn patch(
             },
             display: Some(o.id),
             audio: None,
+            bus: None,
             gear: gear_line(o),
             gear_ok: o.monitor.is_none() || connected,
             level: 0.0,
@@ -743,6 +746,7 @@ fn patch(
             sub: "audio".into(),
             display: None,
             audio: Some(None),
+            bus: None,
             gear: s
                 .as_ref()
                 .map_or("No audio device".into(), |s| s.name.clone()),
@@ -758,6 +762,7 @@ fn patch(
             sub: "audio".into(),
             display: None,
             audio: Some(Some(o.id)),
+            bus: None,
             gear: s.as_ref().map_or_else(
                 || o.device.clone().unwrap_or_else(|| "Default device".into()),
                 |s| match &s.error {
@@ -771,6 +776,33 @@ fn patch(
                 .meters(Some(o.id))
                 .into_iter()
                 .fold(0.0, f32::max),
+            takes_cues: true,
+        });
+    }
+    // The buses, each with the audio output it plays on as its gear.
+    for b in &show.audio_buses {
+        let out = b
+            .output
+            .and_then(|id| show.audio_outputs.iter().find(|o| o.id == id))
+            .or(show.audio_outputs.first())
+            .map_or_else(|| "Default audio output".to_string(), |o| o.name.clone());
+        let level = engine
+            .audio
+            .bus_shared(b.id)
+            .map_or(0.0, |s| s.peaks(b.width()).into_iter().fold(0.0, f32::max));
+        mids.push(Mid {
+            title: b.name.clone(),
+            sub: format!(
+                "bus · {} ch{}",
+                b.width(),
+                if b.mute { " · muted" } else { "" }
+            ),
+            display: None,
+            audio: None,
+            bus: Some(b.id),
+            gear: format!("→ {out}"),
+            gear_ok: true,
+            level,
             takes_cues: true,
         });
     }
@@ -816,7 +848,7 @@ fn patch(
             let fill = visuals.faint_bg_color;
             let line = visuals.widgets.noninteractive.bg_stroke;
             let text = visuals.text_color();
-            for (col, name) in ["Cues", "Displays and audio outputs", "Gear"]
+            for (col, name) in ["Cues", "Displays, audio outputs and buses", "Gear"]
                 .into_iter()
                 .enumerate()
             {
@@ -942,9 +974,10 @@ fn patch(
                     }
                     if routes_sound(&c.kind) {
                         let want = m.audio_output;
-                        let i = mids
-                            .iter()
-                            .position(|x| x.audio == Some(want))
+                        let i = m
+                            .audio_bus
+                            .and_then(|b| mids.iter().position(|x| x.bus == Some(b)))
+                            .or_else(|| mids.iter().position(|x| x.audio == Some(want)))
                             .or(first_audio);
                         if let Some(i) = i {
                             curve(
@@ -1025,6 +1058,11 @@ fn patch(
                         && sound
                     {
                         m.audio_output = a;
+                        m.audio_bus = None;
+                    } else if let Some(b) = mids[i].bus
+                        && sound
+                    {
+                        m.audio_bus = Some(b);
                     }
                 }
             }
@@ -1464,5 +1502,46 @@ mod tests {
                 assert_eq!(st.modern_view, v, "show {show_mode} test {test_locked}");
             }
         }
+    }
+
+    #[test]
+    fn a_cue_dropped_on_a_bus_sends_its_sound_there_and_on_an_output_straight_again() {
+        let mut show = Show::default();
+        let out = show.add_audio_output();
+        let bus = show.add_bus();
+        show.bus_mut(bus).unwrap().name = "Music".into();
+        let sound = show.make_cue(CueType::Audio, None, 0);
+        let id = sound.id;
+        show.cues.push(sound);
+        let (mut e, mut st) = (Engine::for_tests(), UiState::default());
+        let ctx = egui::Context::default();
+        let mut t = 0.0;
+        let still = pos2(1.0, 1.0);
+        drag_in_patch(&ctx, &mut show, &mut e, &mut st, &mut t, still, still);
+        let r = rects(&ctx);
+        assert!(
+            r.subs
+                .iter()
+                .any(|(n, s)| n == "Music" && s == "bus · 2 ch"),
+            "{:?}",
+            r.subs
+        );
+        let port = r.ports.iter().find(|(c, _)| *c == id).unwrap().1;
+        let mid = |name: &str| r.mids.iter().find(|(n, _)| n == name).unwrap().1.center();
+        drag_in_patch(&ctx, &mut show, &mut e, &mut st, &mut t, port, mid("Music"));
+        let m = show.cue(id).unwrap().kind.media().unwrap();
+        assert_eq!(m.audio_bus, Some(bus));
+        let out_name = show.audio_outputs[0].name.clone();
+        drag_in_patch(
+            &ctx,
+            &mut show,
+            &mut e,
+            &mut st,
+            &mut t,
+            port,
+            mid(&out_name),
+        );
+        let m = show.cue(id).unwrap().kind.media().unwrap();
+        assert_eq!((m.audio_bus, m.audio_output), (None, Some(out)));
     }
 }

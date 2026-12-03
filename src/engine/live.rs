@@ -33,7 +33,11 @@ impl Engine {
     /// it always was.
     pub(super) fn live_sound(&self, c: &CameraCue) -> LiveSound {
         let m = &c.media;
-        if !c.sound || self.audio.is_elsewhere(m.audio_output) {
+        if !c.sound
+            || self
+                .audio
+                .is_elsewhere(self.audio.sound_output(m.audio_output, m.audio_bus))
+        {
             return LiveSound::default();
         }
         let without = |why: String| LiveSound {
@@ -61,6 +65,7 @@ impl Engine {
             (m.audio_output, m.audio_channel),
             &m.sound_chain(),
             matrix.as_ref(),
+            m.audio_bus,
         ) {
             Ok(v) => v,
             Err(e) => return without(format!("{e:#}")),

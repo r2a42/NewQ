@@ -8,12 +8,12 @@ use super::playback::{Children, PassFeed, Playback};
 use crate::fx::{AudioChain, FxShared};
 #[cfg(test)]
 use crate::show::AudioOutputConfig;
-use crate::show::{AudioOutputId, Effect, EffectKind};
+use crate::show::{AudioOutputId, BusId, Effect, EffectKind, Show};
 use crate::speed::{SpeedPlan, Stretcher};
 use anyhow::{Result, anyhow};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
-use crossbeam_channel::{Receiver, Sender, unbounded};
+use crossbeam_channel::{Sender, unbounded};
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -21,6 +21,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
+
+#[cfg(test)]
+mod bus_tests;
+mod dsp;
+mod mixer;
+pub use mixer::StripShared;
+use mixer::{Dest, Garbage, Mixer, Strip, StripKey};
 
 /// Seconds of decoded audio buffered ahead of playback.
 const BUFFER_SECONDS: usize = 2;
@@ -92,6 +99,8 @@ struct MixVoice {
     /// on the audio thread, with as much as each buffer takes (no allocation:
     /// the queue is made beforehand).
     maker: Option<(Box<dyn Generate>, rtrb::Producer<f32>)>,
+    /// The bus or audio output it is mixed into (`mixer::Dest`).
+    to: Dest,
 }
 
 /// Makes a voice's sound sample by sample, on the audio thread: it must not
@@ -124,7 +133,7 @@ const GENERATED_QUEUE: usize = 16_384;
 pub const SOUND_SLACK: f64 = 0.04;
 
 /// The most channels of a file a matrix can use.
-pub const MAX_SOURCE_CHANNELS: usize = 8;
+pub const MAX_SOURCE_CHANNELS: usize = 64;
 
 /// A cue's routing as a grid: each crosspoint feeds a source channel of the
 /// file into a device channel at a gain.
@@ -189,6 +198,8 @@ struct Device {
     name: String,
     error: Option<String>,
     voices_tx: Sender<MixVoice>,
+    /// Where its buses and processing are sent (`AudioOut::set_mixing`).
+    strips_tx: Sender<Vec<Strip>>,
     /// Set if the stream ends under us.
     lost: Arc<Lost>,
     /// How hard the mixing works and how loud each channel is.
@@ -365,10 +376,12 @@ impl Device {
     /// isn't logged, so a missing device doesn't fill the log every few seconds.
     fn open_again(name: Option<&str>, earlier: Option<&str>) -> Device {
         let (voices_tx, voices_rx) = unbounded();
+        let (strips_tx, strips_rx) = unbounded();
         let lost = Arc::new(Lost::default());
         let stats = Arc::new(Stats::default());
         let tap = TapSlot::default();
-        match open_stream(name, voices_rx, lost.clone(), stats.clone(), tap.clone()) {
+        let mixer = Mixer::new(voices_rx, strips_rx, true);
+        match open_stream(name, mixer, lost.clone(), stats.clone(), tap.clone()) {
             Ok((stream, sample_rate, channels, device)) => {
                 log::info!("audio output opened: {device}, {sample_rate} Hz, {channels} channels");
                 Device {
@@ -379,6 +392,7 @@ impl Device {
                     name: device,
                     error: None,
                     voices_tx,
+                    strips_tx,
                     lost,
                     stats,
                     tap,
@@ -396,6 +410,7 @@ impl Device {
                     name: name.unwrap_or("default").to_string(),
                     error: Some(format!("{e:#}")),
                     voices_tx,
+                    strips_tx,
                     lost,
                     stats,
                     tap,
@@ -408,8 +423,9 @@ impl Device {
 impl Device {
     /// A device with no stream behind it, whose voices are mixed by whoever
     /// holds the receiver (a test, or `AudioOut::silent`'s thread).
-    fn for_test(channels: u16) -> (Device, Receiver<MixVoice>) {
+    fn for_test(channels: u16) -> (Device, Mixer) {
         let (voices_tx, voices_rx) = unbounded();
+        let (strips_tx, strips_rx) = unbounded();
         let device = Device {
             _stream: None,
             open: true,
@@ -418,20 +434,22 @@ impl Device {
             name: "no device (played in silence)".into(),
             error: None,
             voices_tx,
+            strips_tx,
             lost: Arc::new(Lost::default()),
             stats: Arc::new(Stats::default()),
             tap: TapSlot::default(),
         };
-        (device, voices_rx)
+        (device, Mixer::new(voices_rx, strips_rx, false))
     }
 }
 
 /// A test's sound card (`AudioOut::with_manual_device`).
 #[cfg(test)]
 pub struct ManualMix {
-    rx: Receiver<MixVoice>,
-    voices: Vec<MixVoice>,
+    mixer: Mixer,
     mix: Vec<f32>,
+    /// How many channels the card has.
+    pub channels: usize,
     /// Frames mixed in all.
     pub frames: u64,
 }
@@ -440,23 +458,30 @@ pub struct ManualMix {
 impl ManualMix {
     /// Mix (and throw away) `frames` frames of every voice, as one callback.
     pub fn mix(&mut self, frames: usize) {
-        while let Ok(v) = self.rx.try_recv() {
-            self.voices.push(v);
-        }
         self.mix.clear();
-        self.mix.resize(frames * 2, 0.0);
-        let mix = &mut self.mix;
-        self.voices.retain_mut(|v| mix_voice(v, mix, frames, 2));
+        self.mix.resize(frames * self.channels, 0.0);
+        self.mixer.mix(&mut self.mix, frames, self.channels);
         self.frames += frames as u64;
     }
 
-    /// What the last `mix` put out, interleaved over the device's two channels.
+    /// What the last `mix` put out, interleaved over the device's channels.
     pub fn last(&self) -> &[f32] {
         &self.mix
     }
+
     /// Voices it is mixing (taken from the device at the last `mix`).
     pub fn voices(&self) -> usize {
-        self.voices.len()
+        self.mixer.voices()
+    }
+
+    /// Channel `c` of what the last `mix` put out.
+    pub fn channel(&self, c: usize) -> Vec<f32> {
+        self.mix
+            .iter()
+            .skip(c)
+            .step_by(self.channels)
+            .copied()
+            .collect()
     }
 }
 
@@ -575,6 +600,70 @@ pub struct AudioOut {
     default_elsewhere: bool,
     /// The outputs the devices were last opened for (None: given to other computers).
     synced: Option<Vec<(AudioOutputId, Option<Option<String>>)>>,
+    /// The show's first audio output (what a cue that doesn't choose plays on).
+    first_output: Option<AudioOutputId>,
+    /// The buses and processing the devices were last given (`set_mixing`),
+    /// and whether they must be given again (a device opened since).
+    mixing: Option<MixPlan>,
+    mixing_stale: bool,
+    /// Each bus's and each processed output's numbers, kept while it is in
+    /// the show (a level set before the strip is made is kept).
+    bus_shared: HashMap<BusId, Arc<StripShared>>,
+    out_shared: HashMap<AudioOutputId, Arc<StripShared>>,
+    /// The output each bus plays on (None: the show has none).
+    bus_outputs: HashMap<BusId, Option<AudioOutputId>>,
+}
+
+/// The buses and speaker processing a show asks the mixer for: only what is
+/// there (an output whose processing is all off has nothing here), so a show
+/// without them has an empty plan, and the mixer is as it was.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MixPlan {
+    pub outputs: Vec<(AudioOutputId, crate::show::Processing)>,
+    pub buses: Vec<BusPlan>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BusPlan {
+    pub id: BusId,
+    pub width: usize,
+    /// None: the show has no audio output (the default device).
+    pub output: Option<AudioOutputId>,
+    pub matrix: Vec<(usize, usize, f32)>,
+    pub processing: crate::show::Processing,
+}
+
+impl MixPlan {
+    pub fn of(show: &Show) -> MixPlan {
+        let first = show.audio_outputs.first().map(|o| o.id);
+        MixPlan {
+            outputs: show
+                .audio_outputs
+                .iter()
+                .filter(|o| o.processing.is_active())
+                .map(|o| (o.id, o.processing.clone()))
+                .collect(),
+            buses: show
+                .audio_buses
+                .iter()
+                .map(|b| BusPlan {
+                    id: b.id,
+                    width: b.width(),
+                    output: b
+                        .output
+                        .filter(|o| show.audio_outputs.iter().any(|x| x.id == *o))
+                        .or(first),
+                    matrix: b.points(),
+                    processing: b.processing.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.outputs.is_empty() && self.buses.is_empty()
+    }
 }
 
 impl AudioOut {
@@ -587,6 +676,12 @@ impl AudioOut {
             elsewhere: HashSet::new(),
             default_elsewhere: false,
             synced: None,
+            first_output: None,
+            mixing: None,
+            mixing_stale: false,
+            bus_shared: HashMap::new(),
+            out_shared: HashMap::new(),
+            bus_outputs: HashMap::new(),
         }
     }
 
@@ -611,15 +706,21 @@ impl AudioOut {
     /// it late, or let it miss buffers.
     #[cfg(test)]
     pub fn with_manual_device() -> (AudioOut, ManualMix) {
-        let (good, rx) = Device::for_test(2);
+        AudioOut::with_manual_device_of(2)
+    }
+
+    /// `with_manual_device`, with `channels` channels.
+    #[cfg(test)]
+    pub fn with_manual_device_of(channels: u16) -> (AudioOut, ManualMix) {
+        let (good, mixer) = Device::for_test(channels);
         let mut out = AudioOut::new();
         out.devices.insert(None, good);
         (
             out,
             ManualMix {
-                rx,
-                voices: Vec::new(),
+                mixer,
                 mix: Vec::new(),
+                channels: usize::from(channels),
                 frames: 0,
             },
         )
@@ -638,38 +739,29 @@ impl AudioOut {
     /// computer with no sound device (a build server), where sound cues could
     /// otherwise not be tried at all. The thread ends with the `AudioOut`.
     pub fn silent() -> AudioOut {
-        let (good, rx) = Device::for_test(2);
+        let (good, mut mixer) = Device::for_test(2);
         let mut out = AudioOut::new();
         out.devices.insert(None, good);
         let _ = std::thread::Builder::new()
             .name("silent-mixer".into())
             .spawn(move || {
-                let mut voices: Vec<MixVoice> = Vec::new();
-                let (dead_tx, dead_rx) = crossbeam_channel::unbounded::<MixVoice>();
                 let frames = 480;
                 let mut mix = vec![0.0f32; frames * 2];
                 // Kept to the clock over the long run, however the sleeps fall.
                 let began = std::time::Instant::now();
                 let mut done: u64 = 0;
                 loop {
-                    loop {
-                        match rx.try_recv() {
-                            Ok(v) => voices.push(v),
-                            Err(crossbeam_channel::TryRecvError::Disconnected) => return,
-                            Err(_) => break,
-                        }
+                    if mixer.unplugged() {
+                        return;
                     }
                     let due = (began.elapsed().as_secs_f64() * 48_000.0 / frames as f64) as u64;
                     // (After a long stall, not a burst of catching up.)
                     done = done.max(due.saturating_sub(10));
                     while done < due {
                         mix.fill(0.0);
-                        mix_each(&mut voices, &mut mix, &dead_tx, |v, mix| {
-                            mix_voice(v, mix, frames, 2)
-                        });
+                        mixer.mix(&mut mix, frames, 2);
                         done += 1;
                     }
-                    while dead_rx.try_recv().is_ok() {}
                     std::thread::sleep(Duration::from_millis(5));
                 }
             });
@@ -728,6 +820,120 @@ impl AudioOut {
         }
         self.routes = here().collect();
         self.synced = Some(outputs.to_vec());
+        self.first_output = outputs.first().map(|(id, _)| *id);
+        // Devices may have been opened or moved: the strips go again.
+        self.mixing_stale = true;
+    }
+
+    /// Give the devices the buses and speaker processing `plan` asks for (made
+    /// here, off the audio thread, and swapped in by each device's callback,
+    /// carrying on with the sound in the strips they replace). Cheap when
+    /// nothing changed.
+    pub fn set_mixing(&mut self, plan: &MixPlan) {
+        if !self.mixing_stale && self.mixing.as_ref() == Some(plan) {
+            return;
+        }
+        self.mixing_stale = false;
+        self.mixing = Some(plan.clone());
+        self.bus_outputs = plan.buses.iter().map(|b| (b.id, b.output)).collect();
+        self.bus_shared
+            .retain(|id, _| plan.buses.iter().any(|b| b.id == *id));
+        for b in &plan.buses {
+            self.bus_shared.entry(b.id).or_default();
+        }
+        self.out_shared
+            .retain(|id, _| plan.outputs.iter().any(|(o, _)| o == id));
+        for (o, _) in &plan.outputs {
+            self.out_shared.entry(*o).or_default();
+        }
+        let key_of =
+            |p: &crate::show::Processing| p.duck.and_then(|d| self.bus_shared.get(&d.by).cloned());
+        for (key, d) in &self.devices {
+            if !d.open {
+                continue;
+            }
+            let here = |o: Option<AudioOutputId>| {
+                !self.is_elsewhere(o)
+                    && o.and_then(|id| self.routes.get(&id))
+                        .unwrap_or(&self.default_key)
+                        == key
+            };
+            let rate = d.sample_rate;
+            let outputs: Vec<Strip> = plan
+                .outputs
+                .iter()
+                .filter(|(o, _)| here(Some(*o)))
+                .map(|(o, p)| {
+                    Strip::new(
+                        StripKey::Output(*o),
+                        usize::from(d.channels),
+                        rate,
+                        p,
+                        self.out_shared[o].clone(),
+                        key_of(p),
+                        Vec::new(),
+                    )
+                })
+                .collect();
+            let buses: Vec<(Strip, Option<AudioOutputId>)> = plan
+                .buses
+                .iter()
+                .filter(|b| here(b.output))
+                .map(|b| {
+                    let strip = Strip::new(
+                        StripKey::Bus(b.id),
+                        b.width,
+                        rate,
+                        &b.processing,
+                        self.bus_shared[&b.id].clone(),
+                        key_of(&b.processing),
+                        b.matrix.clone(),
+                    );
+                    (strip, b.output)
+                })
+                .collect();
+            let _ = d.strips_tx.send(mixer::arrange(buses, outputs));
+        }
+    }
+
+    /// Set a bus's level (a gain) and mute, which the mixer ramps to.
+    pub fn set_bus(&self, id: BusId, gain: f32, mute: bool) {
+        if let Some(s) = self.bus_shared.get(&id) {
+            s.set(gain, mute);
+        }
+    }
+
+    /// A bus's numbers (its meters, how far it is ducked), while the mixer has it.
+    pub fn bus_shared(&self, id: BusId) -> Option<&Arc<StripShared>> {
+        self.bus_shared.get(&id)
+    }
+
+    /// A processed output's numbers, while the mixer has it.
+    pub fn output_shared(&self, id: AudioOutputId) -> Option<&Arc<StripShared>> {
+        self.out_shared.get(&id)
+    }
+
+    /// The audio output a cue's sound plays on: its bus's, when it sends to
+    /// a bus the mixer has, else `output`.
+    pub fn sound_output(
+        &self,
+        output: Option<AudioOutputId>,
+        bus: Option<BusId>,
+    ) -> Option<AudioOutputId> {
+        match bus.and_then(|b| self.bus_outputs.get(&b)) {
+            Some(o) => *o,
+            None => output,
+        }
+    }
+
+    /// Where a voice for `output` (and `bus`) is mixed.
+    fn dest(&self, output: Option<AudioOutputId>, bus: Option<BusId>) -> Dest {
+        let known = bus.filter(|b| self.bus_outputs.contains_key(b));
+        Dest {
+            bus: known,
+            output: self.sound_output(output, known).or(self.first_output),
+            direct: false,
+        }
     }
 
     /// Whether `output` (None = the default) is given only to other computers.
@@ -752,6 +958,7 @@ impl AudioOut {
             if could_open && (d.error.is_some() || d.lost.is_set()) {
                 let recording = d.tap.0.lock().take();
                 *d = Device::open_again(k.as_deref(), d.error.as_deref());
+                self.mixing_stale = true;
                 // A recording that was running keeps its sound, if the device
                 // comes back as it was.
                 if let Some(t) = recording
@@ -883,7 +1090,7 @@ impl AudioOut {
         rate: f64,
     ) -> Result<Voice> {
         self.spawn_voice_routed(
-            ff, path, start, playback, gain, route, sound, rate, None, None, None,
+            ff, path, start, playback, gain, route, sound, rate, None, None, None, None,
         )
     }
 
@@ -903,8 +1110,11 @@ impl AudioOut {
         matrix: Option<&Matrix>,
         play_on: Option<PlayOn>,
         speed: Option<SpeedPlan>,
+        bus: Option<BusId>,
     ) -> Result<Voice> {
         let src = matrix.map_or(2, |m| m.source_channels.clamp(1, MAX_SOURCE_CHANNELS));
+        let to = self.dest(route.0, bus);
+        let route = (self.sound_output(route.0, to.bus), route.1);
         if self.is_elsewhere(route.0) {
             return Err(anyhow!(
                 "its sound output plays on other computers of the show network"
@@ -1165,6 +1375,7 @@ impl AudioOut {
             matrix: matrix.map(|m| m.points.clone()).unwrap_or_default(),
             sr: sr as f32,
             maker: None,
+            to,
         });
         Ok(Voice {
             shared,
@@ -1190,7 +1401,10 @@ impl AudioOut {
         gain: f32,
         route: (Option<AudioOutputId>, u16),
         sound: &[EffectKind],
+        bus: Option<BusId>,
     ) -> Result<Voice> {
+        let to = self.dest(route.0, bus);
+        let route = (self.sound_output(route.0, to.bus), route.1);
         if self.is_elsewhere(route.0) {
             return Err(anyhow!(
                 "its sound output plays on other computers of the show network"
@@ -1243,6 +1457,7 @@ impl AudioOut {
             matrix: Vec::new(),
             sr: out_sr as f32,
             maker: None,
+            to,
         });
         Ok(Voice {
             shared,
@@ -1270,6 +1485,36 @@ impl AudioOut {
         gain: f32,
         route: (Option<AudioOutputId>, u16),
     ) -> Result<Voice> {
+        // LTC reaches the wire as it was made: no bus, no processing.
+        let to = Dest {
+            direct: true,
+            ..Dest::default()
+        };
+        self.spawn_made(generator, gain, route, to)
+    }
+
+    /// A made voice (as `spawn_generated_voice`) sent to `bus`, or to its
+    /// output's processing: a test's tone through the mixer.
+    #[cfg(test)]
+    pub fn spawn_made_voice(
+        &self,
+        generator: Box<dyn Generate>,
+        gain: f32,
+        route: (Option<AudioOutputId>, u16),
+        bus: Option<BusId>,
+    ) -> Result<Voice> {
+        let to = self.dest(route.0, bus);
+        let route = (self.sound_output(route.0, to.bus), route.1);
+        self.spawn_made(generator, gain, route, to)
+    }
+
+    fn spawn_made(
+        &self,
+        generator: Box<dyn Generate>,
+        gain: f32,
+        route: (Option<AudioOutputId>, u16),
+        to: Dest,
+    ) -> Result<Voice> {
         if self.is_elsewhere(route.0) {
             return Err(anyhow!(
                 "its sound output plays on other computers of the show network"
@@ -1284,7 +1529,7 @@ impl AudioOut {
                 device.error.as_deref().unwrap_or("no audio output device")
             ));
         }
-        if route.1 >= device.channels {
+        if to.bus.is_none() && route.1 >= device.channels {
             return Err(anyhow!(
                 "{} has {} channels; channel {} was chosen",
                 device.name,
@@ -1311,6 +1556,7 @@ impl AudioOut {
             matrix: vec![(0, usize::from(route.1), 1.0)],
             sr: device.sample_rate as f32,
             maker: Some((generator, producer)),
+            to,
         });
         Ok(Voice {
             shared,
@@ -1428,7 +1674,10 @@ impl AudioOut {
         route: (Option<AudioOutputId>, u16),
         sound: &[EffectKind],
         matrix: Option<&Matrix>,
+        bus: Option<BusId>,
     ) -> Result<(Voice, LiveIn, u32)> {
+        let to = self.dest(route.0, bus);
+        let route = (self.sound_output(route.0, to.bus), route.1);
         if self.is_elsewhere(route.0) {
             return Err(anyhow!(
                 "its sound output plays on other computers of the show network"
@@ -1487,6 +1736,7 @@ impl AudioOut {
             matrix: points,
             sr: sr as f32,
             maker: None,
+            to,
         });
         let live = LiveIn {
             producer,
@@ -2046,7 +2296,7 @@ pub fn is_muted() -> bool {
 
 fn open_stream(
     name: Option<&str>,
-    voices_rx: Receiver<MixVoice>,
+    mixer: Mixer,
     lost: Arc<Lost>,
     stats: Arc<Stats>,
     tap: TapSlot,
@@ -2071,7 +2321,7 @@ fn open_stream(
         cpal::SampleFormat::F32 => build::<f32>(
             &device,
             config,
-            voices_rx,
+            mixer,
             master,
             lost,
             stats,
@@ -2081,7 +2331,7 @@ fn open_stream(
         cpal::SampleFormat::I16 => build::<i16>(
             &device,
             config,
-            voices_rx,
+            mixer,
             master,
             lost,
             stats,
@@ -2091,7 +2341,7 @@ fn open_stream(
         cpal::SampleFormat::U16 => build::<u16>(
             &device,
             config,
-            voices_rx,
+            mixer,
             master,
             lost,
             stats,
@@ -2101,7 +2351,7 @@ fn open_stream(
         cpal::SampleFormat::I32 => build::<i32>(
             &device,
             config,
-            voices_rx,
+            mixer,
             master,
             lost,
             stats,
@@ -2121,7 +2371,7 @@ pub const READER_PANICKED: &str = "its reader stopped unexpectedly (a report was
 fn build<T>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
-    voices_rx: Receiver<MixVoice>,
+    mut mixer: Mixer,
     master: f32,
     lost: Arc<Lost>,
     stats: Arc<Stats>,
@@ -2135,35 +2385,24 @@ where
     let rate = config.sample_rate as f32;
     // The load is the worst of the last second or so: it falls slowly.
     let mut load = LoadMeter::default();
-    let mut voices: Vec<MixVoice> = Vec::with_capacity(64);
     // Room for a big buffer up front, so the callback never has to ask for more.
+    // (A finished voice holds a couple of seconds of buffer; freeing that is
+    // not something to do on the audio thread, so the mixer's janitor does it.)
     let mut mix: Vec<f32> = Vec::with_capacity(16_384 * channels);
-    // A finished voice holds a couple of seconds of buffer; freeing that is
-    // not something to do on the audio thread, so a thread of its own does it.
-    let (dead_tx, dead_rx) = crossbeam_channel::unbounded::<MixVoice>();
     let told = stats.clone();
     let sample_rate = config.sample_rate;
     let mut last_call: Option<std::time::Instant> = None;
-    let _ = std::thread::Builder::new()
-        .name("audio-janitor".into())
-        .spawn(move || while dead_rx.recv().is_ok() {});
     let stream = device.build_output_stream::<T, _, _>(
         config,
         move |out: &mut [T], _| {
             let began = std::time::Instant::now();
             let gap = last_call.map(|t| began.duration_since(t));
             last_call = Some(began);
-            while let Ok(v) = voices_rx.try_recv() {
-                voices.push(v);
-            }
             let channels = channels.max(1);
             let frames = out.len() / channels;
             mix.clear();
             mix.resize(frames * channels, 0.0);
-            mix_each(&mut voices, &mut mix, &dead_tx, |v, mix| {
-                crate::crash::test_panic("audio");
-                mix_voice(v, mix, frames, channels)
-            });
+            mixer.mix(&mut mix, frames, channels);
             let master = if is_muted() { 0.0 } else { master };
             for (s, m) in out.iter_mut().zip(&mix) {
                 // Something that isn't a number (an effect gone wrong) is silence.
@@ -2217,11 +2456,11 @@ where
 /// would silence the device for the rest of the show. The voice that panicked
 /// is dropped (its sound stops, its cue ends, and the report says why) and
 /// the others play on.
-fn mix_each(
+fn mix_each<C: mixer::Silence + ?Sized>(
     voices: &mut Vec<MixVoice>,
-    mix: &mut [f32],
-    dead: &crossbeam_channel::Sender<MixVoice>,
-    mut one: impl FnMut(&mut MixVoice, &mut [f32]) -> bool,
+    mix: &mut C,
+    dead: &crossbeam_channel::Sender<Garbage>,
+    mut one: impl FnMut(&mut MixVoice, &mut C) -> bool,
 ) {
     let mut i = 0;
     while i < voices.len() {
@@ -2231,16 +2470,16 @@ fn mix_each(
         match mixed {
             Ok(true) => i += 1,
             Ok(false) => {
-                let _ = dead.send(voices.swap_remove(i));
+                let _ = dead.send(Garbage::Voice(voices.swap_remove(i)));
             }
             Err(_) => {
                 // What it had put in the mix so far may be anything: this
                 // buffer is silent rather than a burst of noise.
-                mix.fill(0.0);
+                mix.silence();
                 let gone = voices.swap_remove(i);
                 gone.shared.stopped.store(true, Ordering::Relaxed);
                 gone.shared.eof.store(true, Ordering::Release);
-                let _ = dead.send(gone);
+                let _ = dead.send(Garbage::Voice(gone));
             }
         }
     }
@@ -2589,7 +2828,9 @@ mod tests {
     #[test]
     fn a_live_sound_is_kept_to_a_short_wait_and_drops_what_comes_while_paused() {
         let (out, mut mix) = AudioOut::with_manual_device();
-        let (voice, mut live, rate) = out.spawn_live_voice(1.0, (None, 0), &[], None).unwrap();
+        let (voice, mut live, rate) = out
+            .spawn_live_voice(1.0, (None, 0), &[], None, None)
+            .unwrap();
         assert_eq!(rate, 48_000);
         // Paused (as opened ahead of GO): all dropped, nothing waits.
         for _ in 0..4800 {
@@ -2633,7 +2874,9 @@ mod tests {
     #[test]
     fn a_live_sound_lets_go_of_what_waited_when_it_was_paused() {
         let (out, mut mix) = AudioOut::with_manual_device();
-        let (voice, mut live, _) = out.spawn_live_voice(1.0, (None, 0), &[], None).unwrap();
+        let (voice, mut live, _) = out
+            .spawn_live_voice(1.0, (None, 0), &[], None, None)
+            .unwrap();
         voice.set_paused(false);
         for _ in 0..1000 {
             live.push(0.3, -0.3);
@@ -2704,6 +2947,7 @@ mod tests {
             matrix: Vec::new(),
             sr: 48_000.0,
             maker: None,
+            to: Dest::default(),
         }
     }
 
@@ -2722,7 +2966,7 @@ mod tests {
             mix_voice(v, mix, 1, 2)
         };
         // (Told to the panic hook as expected, so the test leaves no report.)
-        crate::crash::catch_expected(|| mix_each(&mut voices, &mut mix, &dead_tx, mix_one))
+        crate::crash::catch_expected(|| mix_each(&mut voices, &mut mix[..], &dead_tx, mix_one))
             .expect("the panic stays inside");
         assert_eq!(voices.len(), 1, "the one that panicked is gone");
         assert!(Arc::ptr_eq(&voices[0].shared, &good_shared));
@@ -2830,6 +3074,7 @@ mod tests {
             delay_ms: 0,
             computers: Vec::new(),
             devices_on: Default::default(),
+            processing: Default::default(),
         }
     }
 
@@ -3059,6 +3304,7 @@ mod tests {
             matrix: vec![(0, 2, 1.0), (3, 2, 0.5), (2, 0, 1.0), (1, 9, 1.0)],
             sr: 48_000.0,
             maker: None,
+            to: Dest::default(),
         };
         let mut mix = vec![0.0; 3 * 3];
         assert!(mix_voice(&mut v, &mut mix, 3, 3));
@@ -3162,6 +3408,7 @@ mod tests {
                     len: 4.0,
                 }),
                 None,
+                None,
             )
             .unwrap();
         assert!(!voice.released() && voice.tail_begins().is_none());
@@ -3243,6 +3490,7 @@ mod tests {
                 None,
                 None,
                 Some(SpeedPlan { map, t0: 0.0 }),
+                None,
             )
             .unwrap();
         voice.set_paused(false);
@@ -3296,6 +3544,7 @@ mod tests {
                     map: std::sync::Arc::new(SpeedMap::new(&a)),
                     t0: 0.0,
                 }),
+                None,
             )
             .unwrap();
         voice.set_paused(false);
@@ -3357,6 +3606,7 @@ mod tests {
                 &[],
                 1.0,
                 Some(&matrix),
+                None,
                 None,
                 None,
             )
@@ -3519,15 +3769,22 @@ mod tests {
     fn golden_voices() -> Vec<MixVoice> {
         let mut a = voice(&noise(1, 6000), 0);
         a.gain = 0.0;
-        a.shared.gain_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+        a.shared
+            .gain_bits
+            .store(0.0f32.to_bits(), Ordering::Relaxed);
         let (mut producer, consumer) = rtrb::RingBuffer::new(4 * 3000);
         for s in noise(2, 4 * 3000) {
             producer.push(s).unwrap();
         }
         let shared = Arc::new(VoiceShared::default());
         shared.gain_bits.store(0.7f32.to_bits(), Ordering::Relaxed);
-        let matrix: Vec<(usize, usize, f32)> =
-            vec![(0, 1, 1.0), (1, 2, 0.5), (2, 3, 0.25), (3, 1, 0.8), (0, 0, 0.0)];
+        let matrix: Vec<(usize, usize, f32)> = vec![
+            (0, 1, 1.0),
+            (1, 2, 0.5),
+            (2, 3, 0.25),
+            (3, 1, 0.8),
+            (0, 0, 0.0),
+        ];
         for (i, p) in matrix.iter().enumerate() {
             shared.xp_target.0[i].store(p.2.to_bits(), Ordering::Relaxed);
             shared.xp_now.0[i].store(p.2.to_bits(), Ordering::Relaxed);
@@ -3543,6 +3800,7 @@ mod tests {
             matrix,
             sr: 48_000.0,
             maker: None,
+            to: Dest::default(),
         };
         let (mut producer, consumer) = rtrb::RingBuffer::new(2500);
         for s in noise(3, 2500) {
@@ -3567,6 +3825,7 @@ mod tests {
             matrix: vec![(0, 2, 1.0), (0, 3, 0.5)],
             sr: 48_000.0,
             maker: None,
+            to: Dest::default(),
         };
         let d = voice(&noise(4, 5000), 3);
         let e = voice(&noise(5, 7000), 1);
@@ -3577,17 +3836,31 @@ mod tests {
     /// Mixes `golden_voices` on a four-channel device in buffers of 256
     /// frames with `mix` (one device callback), moving levels and crosspoints
     /// between buffers as the engine does, and hashes every sample's bits.
-    fn golden_mix(mut mix: impl FnMut(&mut Vec<MixVoice>, &mut [f32], usize, usize)) -> u64 {
-        let mut voices = golden_voices();
+    fn golden_mix(strips: Option<Vec<Strip>>) -> u64 {
+        let voices = golden_voices();
         let shared: Vec<Arc<VoiceShared>> = voices.iter().map(|v| v.shared.clone()).collect();
+        let (voices_tx, voices_rx) = unbounded();
+        let (strips_tx, strips_rx) = unbounded();
+        for v in voices {
+            voices_tx.send(v).unwrap();
+        }
+        if let Some(s) = strips {
+            strips_tx.send(s).unwrap();
+        }
+        // The device's own mixer, as its callback runs it.
+        let mut mixer = Mixer::new(voices_rx, strips_rx, false);
         let (channels, frames) = (4, 256);
         let mut buf = vec![0.0f32; frames * channels];
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
         for n in 0..14 {
             match n {
-                2 => shared[0].gain_bits.store(0.5f32.to_bits(), Ordering::Relaxed),
+                2 => shared[0]
+                    .gain_bits
+                    .store(0.5f32.to_bits(), Ordering::Relaxed),
                 4 => {
-                    shared[0].gain_bits.store(1.0f32.to_bits(), Ordering::Relaxed);
+                    shared[0]
+                        .gain_bits
+                        .store(1.0f32.to_bits(), Ordering::Relaxed);
                     // Crosspoint 1 heads for a quarter at 40 a second (no `powf`).
                     shared[1].xp_target.0[1].store(0.25f32.to_bits(), Ordering::Relaxed);
                     shared[1].xp_rate.0[1].store(40.0f32.to_bits(), Ordering::Relaxed);
@@ -3601,7 +3874,7 @@ mod tests {
                 _ => {}
             }
             buf.fill(0.0);
-            mix(&mut voices, &mut buf, frames, channels);
+            mixer.mix(&mut buf, frames, channels);
             for s in &buf {
                 for b in s.to_bits().to_le_bytes() {
                     hash ^= u64::from(b);
@@ -3617,13 +3890,25 @@ mod tests {
     /// mixer as it was before buses (0.30.0).
     #[test]
     fn mixing_without_buses_is_the_same_sample_for_sample_as_before() {
-        let (dead_tx, _dead_rx) = crossbeam_channel::unbounded();
-        let hash = golden_mix(|voices, mix, frames, channels| {
-            mix_each(voices, mix, &dead_tx, |v, mix| {
-                mix_voice(v, mix, frames, channels)
-            })
-        });
+        let hash = golden_mix(None);
         assert_eq!(hash, 0x78fe_a7dd_ac98_96fa, "{hash:#x}");
+    }
+
+    /// A bus no cue sends to changes nothing in what the other cues play,
+    /// bit for bit.
+    #[test]
+    fn an_unused_bus_changes_no_sample_of_the_other_cues() {
+        let bus = Strip::new(
+            StripKey::Bus(BusId(77)),
+            2,
+            48_000,
+            &crate::show::Processing::default(),
+            Arc::new(StripShared::default()),
+            None,
+            vec![(0, 0, 1.0), (1, 1, 1.0)],
+        );
+        let with = golden_mix(Some(mixer::arrange(vec![(bus, None)], Vec::new())));
+        assert_eq!(with, golden_mix(None), "{with:#x}");
     }
 
     #[test]

@@ -243,10 +243,11 @@ mod tests {
 
     #[test]
     fn a_screen_cue_whose_settings_it_cant_read_is_kept_and_never_played() {
-        // As a later NewQ might write it: a curve this one doesn't know.
+        // As a later NewQ might write it: a time this one can't read. (A
+        // curve it doesn't know is kept and moves as an S-curve: `Curve::Other`.)
         let (show, a, ..) = show_with_cue();
         let mut v = serde_json::to_value(&show).unwrap();
-        v["cues"][0]["kind"]["Screen"]["curve"] = json!("Bounce");
+        v["cues"][0]["kind"]["Screen"]["duration"] = json!({"Beats": 4});
         let mut later: Show = serde_json::from_value(v.clone()).unwrap();
         let c = &later.cues[0];
         assert!(!c.kind.is_known());
@@ -358,10 +359,11 @@ mod tests {
         assert_eq!(s.screens.len(), 1, "the entry it can't read is left out");
         let m = &s.screens[0].moving;
         assert_eq!(m.len(), 2);
+        assert!(matches!(m[0].curve, Curve::Other(_)), "kept");
         assert_eq!(
-            m[0].curve,
-            Curve::SCurve,
-            "a later curve reads as the S-curve"
+            m[0].curve.apply(0.3),
+            Curve::SCurve.apply(0.3),
+            "a later curve moves as the S-curve"
         );
         // Older (a NewQ before round 3): no field, nothing moved.
         let old: PlayState = serde_json::from_value(plain).unwrap();

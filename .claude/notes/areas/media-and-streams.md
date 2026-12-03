@@ -175,3 +175,44 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   Tests: `video.rs` (`media::interlaced_clip`, MPEG-2 made in the test; `media::combing`), engine
   (`an_interlaced_file_is_deinterlaced_by_default…`, a progressive file's pictures the same Auto or
   Off). No incoming "stream" source exists in NewQ (streams are outgoing only).
+
+## Buses, speaker processing, more than eight channels (after 0.30)
+
+- Model: `src/show/buses.rs` (`AudioBus`, `BusId`, `Processing` with `EqBand`/`EqKind` (untagged
+  `Other(Kept)`: flat here), `Limiter`, `Duck`; `Show::audio_buses`, `AudioOutputConfig::processing`,
+  `MediaCue::audio_bus`, `FadeCue::bus`; all unwritten at their defaults). `Show::sound_output` is the
+  one resolver from a cue to the audio output it plays on (its bus's, else its own); the engine's
+  `is_elsewhere`/`audio_delay_ms` go through it (`AudioOut::sound_output` where the engine has no show).
+- Mixer: `src/media/audio/mixer.rs`. Every device's callback (and `AudioOut::silent`'s thread and the
+  tests' `ManualMix`) runs one `Mixer`. With no `Strip`s the voices are mixed exactly as before
+  (`mix_each` + `mix_voice` into the device buffer; `mixing_without_buses_is_the_same_sample_for_sample_as_before`
+  pins a hash taken from 0.30's mixer, with no `powf`/`sin` in it so it is the same on every system;
+  `an_unused_bus_changes_no_sample_of_the_other_cues`). With strips, a buffer is mixed in blocks of
+  `BLOCK` (1024) frames: each voice into its bus's strip, else its output's (`Dest`; LTC is `direct`),
+  else the device; then `run_strips`: every bus's EQ and level (and its loudness into
+  `StripShared::level`), then each bus's ducking, delay, limiter, meters and matrix into its output's
+  strip or the device; then each output strip's processing, added into the device buffer. A silent
+  sample is never added (`-0.0 + 0.0` changes bits).
+- Strips are made off the audio thread by `AudioOut::set_mixing(&MixPlan)` (`MixPlan::of(show)`,
+  given each tick by `Engine::buses_tick`; it compares and returns, and goes again after
+  `sync_placed` or a device reopened by `retry_failed`), sent over `Device::strips_tx`; the callback
+  swaps them in, carrying each strip's filter memory, delay line, limiter and duck state over from
+  the one it replaces (`Strip::adopt`, swaps only), and the old set goes to the janitor
+  (`Garbage`). Levels and mutes are atomics (`StripShared`, kept per bus in `AudioOut::bus_shared`
+  across plans, `set_bus`). Nothing in the callback allocates, locks or waits.
+- DSP (`src/media/audio/dsp.rs`, pure): `Biquad` (RBJ, in f64; `response_db` is its designed
+  response), `Eq`, `Delay` (whole samples, a ring of a power of two), `Limiter` (linked channels;
+  the gain each sample needs, a sliding minimum over `LOOKAHEAD` (1.5 ms) and a box average of it, so
+  the gain applied to a sample held back `len - 1` frames is never more than it needs: brickwall by
+  construction; release one-pole), `Ducker` (moves in dB, `amount/attack` per sample down while the
+  key bus's last buffer peaked over the threshold, `amount/release` back). A key bus on another
+  device is a buffer late (its atomic).
+- Tests: `src/media/audio/dsp_tests.rs`, `src/media/audio/bus_tests.rs` (tones made on the audio
+  thread by `AudioOut::spawn_made_voice`, test-only, through a show's buses on
+  `AudioOut::with_manual_device_of(n)`; EQ within 0.5 dB of `response_db`, delay to the sample,
+  limiter under threshold + 0.1 dB, ducking within 0.5 dB after the attack, a bus matrix exactly,
+  LTC untouched by processing, a 16-channel WAV's channel 13 on device channel 6).
+- More than eight channels: `MAX_SOURCE_CHANNELS` is 64 (the reader's and mixer's frame arrays, the
+  matrix, the inspector's grid). The crosspoint grid (`ui/audio_buses.rs::crosspoint_grid`) draws
+  only the rows in sight. FFmpeg's `pan=16c|…` and `-ac 16` decode them (`bus_tests`).
+- Not tried on real hardware: no speakers, interface or Dante network.

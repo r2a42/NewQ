@@ -121,3 +121,15 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   `frame` counts changes. `LayerSource::Shader`; `plays_shaders`. The compile error is told once
   as a message (`crate::shader::status`). Tests: `engine/pictures_tests.rs` (fixed ticks: time,
   speed, size, a fade halfway, a pause; a missing file), `show/pictures_tests.rs`.
+- Buses' levels (`src/engine/buses.rs`): `Engine::buses_tick` (after `screens_tick` in `tick`) gives
+  the mixer `MixPlan::of(show)` and each bus's level; a bus follows `AudioBus::level_db` until a fade
+  cue with `FadeCue::bus` moves it (`bus_fade`, from the `CueKind::Fade` branch; the fade cue keeps
+  its own time as any fade does). It then keeps that level through *Stop all* until another fade,
+  `reset_bus` (*Put back*) or `show_opened`. The ramp moves with the show's time (`dt`), not a
+  timeline's clock. Tests: `engine/buses_tests.rs`.
+- Fade curves: `Curve::EqualPower`, `Exponential`, `Logarithmic` and an untagged `Other(Kept)` (an
+  S-curve here). `Curve::ALL` (keyframes, screen moves) is still Linear and S-curve; `Curve::FADES`
+  is what a fade offers. `Curve::shape(t, rising)`: equal power is a sine rising and a cosine
+  falling. A sound's level is a `Param::level` (`volume` everywhere it is made): with a curve that
+  is `in_gain` (equal power) its ramp moves the gain, not the dB (`gain_to_db`), so a crossfade is
+  at -3 dB a side half way; Linear and S-curve still move the dB, as before.

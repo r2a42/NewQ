@@ -1,0 +1,150 @@
+use super::super::*;
+use crate::media::audio::{AudioOut, Generate};
+
+/// A fade cue that fades bus `bus` to `db` over `secs` with `curve`.
+fn bus_fade(show: &mut Show, bus: BusId, db: f32, secs: f64, curve: Curve) -> CueId {
+    let mut c = show.make_cue(CueType::Fade, None, show.cues.len());
+    if let CueKind::Fade(f) = &mut c.kind {
+        f.target = None;
+        f.bus = Some(bus);
+        f.volume_db = Some(db);
+        f.opacity = None;
+        f.stop_target = false;
+        f.duration = secs;
+        f.curve = curve;
+    }
+    let id = c.id;
+    show.cues.push(c);
+    id
+}
+
+struct Level(f32);
+impl Generate for Level {
+    fn next_sample(&mut self) -> f32 {
+        self.0
+    }
+}
+
+fn playing(e: &Engine, id: CueId) -> bool {
+    e.active.iter().any(|a| a.cue_id == id)
+}
+
+#[test]
+fn a_fade_cue_fades_a_buses_level_on_the_card_and_the_bus_keeps_it() {
+    let mut show = Show::default();
+    let out = show.add_audio_output();
+    let bus = show.add_bus();
+    let fade = bus_fade(&mut show, bus, -20.0, 1.0, Curve::Linear);
+    let (mut audio, mut card) = AudioOut::with_manual_device();
+    audio.sync(&show.audio_outputs);
+    let mut e = Engine::for_tests();
+    e.audio = audio;
+    e.tick(&show, 0.0);
+    let v = e
+        .audio
+        .spawn_made_voice(Box::new(Level(0.5)), 1.0, (Some(out), 0), Some(bus))
+        .unwrap();
+    v.set_paused(false);
+    card.mix(480);
+    assert!(card.channel(0).iter().all(|s| *s == 0.5));
+    e.fire(&show, fade);
+    // Half way through a linear fade (in dB): -10 dB.
+    for _ in 0..50 {
+        e.tick(&show, 0.01);
+    }
+    let level = e.bus_level(bus).unwrap();
+    assert!((level + 10.0).abs() < 0.01, "{level}");
+    for _ in 0..60 {
+        e.tick(&show, 0.01);
+    }
+    assert_eq!(e.bus_level(bus), Some(-20.0));
+    assert!(!playing(&e, fade), "the fade cue is over");
+    card.mix(480);
+    card.mix(480);
+    let want = 0.5 * crate::show::db_to_gain(-20.0);
+    assert!(card.channel(0).iter().all(|s| (*s - want).abs() < 1e-6));
+    // It keeps it through Stop all, and an edit of the bus's own level.
+    e.stop_all(0.0);
+    show.bus_mut(bus).unwrap().level_db = -3.0;
+    e.tick(&show, 0.01);
+    assert_eq!(e.bus_level(bus), Some(-20.0));
+    assert!(e.bus_faded(bus));
+    // Put back, it follows its own level again.
+    e.reset_bus(bus);
+    e.tick(&show, 0.01);
+    assert_eq!(e.bus_level(bus), Some(-3.0));
+    // A show opened again starts every bus at its own level.
+    e.fire(&show, fade);
+    e.tick(&show, 2.0);
+    assert_eq!(e.bus_level(bus), Some(-20.0));
+    e.show_opened();
+    e.tick(&show, 0.0);
+    assert_eq!(e.bus_level(bus), Some(-3.0));
+}
+
+#[test]
+fn a_bus_fade_with_no_such_bus_says_so_and_ends() {
+    let mut show = Show::default();
+    let fade = bus_fade(&mut show, BusId(999), -20.0, 0.5, Curve::Linear);
+    let mut e = Engine::for_tests();
+    e.fire(&show, fade);
+    for _ in 0..60 {
+        e.tick(&show, 0.01);
+    }
+    assert!(!playing(&e, fade));
+}
+
+/// A sound's level as a gain after `t` of a one-second fade from `from` to `to` dB.
+fn gain_at(curve: Curve, from: f32, to: f32, t: f64) -> f32 {
+    let mut p = Param::level(from);
+    p.ramp_to(to, 1.0, curve);
+    p.advance(t);
+    db_to_gain(p.value)
+}
+
+#[test]
+fn an_equal_power_crossfade_keeps_each_side_at_minus_three_db_half_way() {
+    let up = gain_at(Curve::EqualPower, MIN_DB, 0.0, 0.5);
+    let down = gain_at(Curve::EqualPower, 0.0, MIN_DB, 0.5);
+    for g in [up, down] {
+        assert!((20.0 * g.log10() + 3.01).abs() < 0.05, "{g}");
+    }
+    // The power of the two together stays the same all the way.
+    for t in [0.1, 0.25, 0.4, 0.6, 0.75, 0.9] {
+        let (a, b) = (
+            gain_at(Curve::EqualPower, MIN_DB, 0.0, t),
+            gain_at(Curve::EqualPower, 0.0, MIN_DB, t),
+        );
+        assert!((a * a + b * b - 1.0).abs() < 1e-3, "{t}: {a} {b}");
+    }
+    assert_eq!(gain_at(Curve::EqualPower, MIN_DB, 0.0, 1.0), 1.0);
+    assert_eq!(gain_at(Curve::EqualPower, 0.0, MIN_DB, 1.0), 0.0);
+}
+
+#[test]
+fn the_curves_a_fade_takes_go_their_own_ways_and_the_old_ones_are_as_they_were() {
+    // The two there were, sum for sum.
+    for t in [0.0, 0.1, 0.33, 0.5, 0.9, 1.0] {
+        assert_eq!(Curve::Linear.apply(t), t);
+        assert_eq!(Curve::SCurve.apply(t), t * t * (3.0 - 2.0 * t));
+        let mut p = Param::level(-40.0);
+        p.ramp_to(0.0, 1.0, Curve::SCurve);
+        p.advance(t);
+        let k = (t * t * (3.0 - 2.0 * t)) as f32;
+        assert_eq!(p.value, -40.0 + 40.0 * k, "an S-curve still moves the dB");
+    }
+    // Exponential is slow at first, logarithmic fast; both reach the end.
+    let (e, l) = (Curve::Exponential, Curve::Logarithmic);
+    assert!(e.apply(0.5) < 0.25 && l.apply(0.5) > 0.75);
+    for c in Curve::FADES {
+        assert_eq!(c.apply(0.0), 0.0, "{c:?}");
+        assert!((c.apply(1.0) - 1.0).abs() < 1e-12, "{c:?}");
+        // Never back on itself.
+        let xs: Vec<f64> = (0..=100).map(|i| c.apply(f64::from(i) / 100.0)).collect();
+        assert!(xs.windows(2).all(|w| w[1] >= w[0]), "{c:?}");
+    }
+    // Logarithmic is exponential's mirror.
+    for t in [0.1, 0.3, 0.7] {
+        assert!((l.apply(e.apply(t)) - t).abs() < 1e-9);
+    }
+}

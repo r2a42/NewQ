@@ -218,6 +218,8 @@ const fn section_of(page: SettingsPage, name: &'static str, this_computer: bool)
     }
 }
 
+/// The show's buses, on the audio outputs' page.
+pub const BUSES: Section = section_of(SettingsPage::Audio, "Buses", false);
 pub const NAME_AND_FILE: Section = section_of(SettingsPage::Show, "Name and file", false);
 pub const STOP_ALL: Section = section_of(SettingsPage::Show, "Stop All", false);
 pub const LAYERS: Section = section_of(SettingsPage::Show, "Layers", false);
@@ -263,7 +265,7 @@ pub const STAGE_DISPLAYS: Section = section_of(SettingsPage::Stage3d, "Displays"
 /// the presenter remote's is left out while it is switched off). A tab of
 /// the 3D stage page counts as drawn by its label, whichever tab is chosen.
 #[cfg(test)]
-pub const SECTIONS: [Section; 20] = [
+pub const SECTIONS: [Section; 21] = [
     NAME_AND_FILE,
     STOP_ALL,
     GO_GUARD,
@@ -279,6 +281,7 @@ pub const SECTIONS: [Section; 20] = [
     LTC_INPUT,
     RECOVERY_AND_LOGS,
     TIMECODE,
+    BUSES,
     STAGE_VENUE,
     STAGE_SCREENS,
     STAGE_PROJECTORS,

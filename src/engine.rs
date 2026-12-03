@@ -1,6 +1,7 @@
 //! Playback engine: fires cues, runs pre-waits, continues, fades and stops,
 //! and owns the decoders for everything that is playing.
 
+mod buses;
 mod cards;
 mod displays;
 mod net;
@@ -140,11 +141,25 @@ pub(super) type ClockSteps = HashMap<u64, ClockStep>;
 pub struct Param {
     pub value: f32,
     ramp: Option<Ramp>,
+    /// A sound's level in dB: a curve that is shaped in gain (equal power)
+    /// moves its gain, not its dB.
+    level: bool,
 }
 
 impl Param {
     pub fn new(value: f32) -> Param {
-        Param { value, ramp: None }
+        Param {
+            value,
+            ramp: None,
+            level: false,
+        }
+    }
+    /// A sound's level, `db` now (see `level`).
+    pub fn level(db: f32) -> Param {
+        Param {
+            level: true,
+            ..Param::new(db)
+        }
     }
     pub fn ramp_to(&mut self, to: f32, duration: f64, curve: Curve) {
         // A time that isn't one (a hand-edited file) would never run out,
@@ -200,8 +215,14 @@ impl Param {
     pub fn advance(&mut self, dt: f64) {
         if let Some(r) = &mut self.ramp {
             r.t += dt;
-            let k = r.curve.apply(r.t / r.duration) as f32;
-            self.value = r.from + (r.to - r.from) * k;
+            self.value = if self.level && r.curve.in_gain() {
+                let (a, b) = (db_to_gain(r.from), db_to_gain(r.to));
+                let k = r.curve.shape(r.t / r.duration, b >= a) as f32;
+                gain_to_db(a + (b - a) * k)
+            } else {
+                let k = r.curve.shape(r.t / r.duration, r.to >= r.from) as f32;
+                r.from + (r.to - r.from) * k
+            };
             if r.t >= r.duration {
                 self.value = r.to;
                 self.ramp = None;
@@ -232,6 +253,15 @@ impl Param {
         self.ramp
             .as_ref()
             .map_or(0.0, |r| (r.duration - r.t).max(0.0))
+    }
+}
+
+/// A gain as dB, silence (or less) at `MIN_DB`.
+pub fn gain_to_db(g: f32) -> f32 {
+    if g.is_finite() && g > 0.0 {
+        (20.0 * g.log10()).max(MIN_DB)
+    } else {
+        MIN_DB
     }
 }
 
@@ -1317,6 +1347,8 @@ pub struct Engine {
     transfer_cards: bool,
     /// Where the 3D stage's moved screens are (`engine/screens.rs`).
     screens: screens::Screens,
+    /// Each bus's level now (`engine/buses.rs`).
+    buses: buses::BusLevels,
 }
 
 /// Where the shared clock was at the last `Engine::tick_shared`.
@@ -1383,6 +1415,7 @@ impl Engine {
             media_finder: None,
             transfer_cards: true,
             screens: screens::Screens::default(),
+            buses: buses::BusLevels::default(),
         }
     }
 
@@ -1440,6 +1473,7 @@ impl Engine {
             media_finder: None,
             transfer_cards: true,
             screens: screens::Screens::default(),
+            buses: buses::BusLevels::default(),
         }
     }
 
@@ -2725,7 +2759,10 @@ impl Engine {
         };
         // Its sound plays on other computers of the show network: it keeps
         // its time here in silence.
-        if self.audio.is_elsewhere(m.audio_output) {
+        if self
+            .audio
+            .is_elsewhere(self.audio.sound_output(m.audio_output, m.audio_bus))
+        {
             return Ok(Prepared {
                 cue_id: cue.id,
                 pass_len: None,
@@ -2752,6 +2789,7 @@ impl Engine {
                 initial_gain,
                 (m.audio_output, m.audio_channel),
                 &m.sound_chain(),
+                m.audio_bus,
             )
             .map_err(|e| format!("{e:#}"))?;
         Ok(Prepared {
@@ -2894,7 +2932,11 @@ impl Engine {
         // In a show network, a sound whose output plays on other computers
         // only keeps its time here in silence (nothing is decoded, whether
         // or not the file is here).
-        if matches!(cue.kind, CueKind::Audio(_)) && self.audio.is_elsewhere(m.audio_output) {
+        if matches!(cue.kind, CueKind::Audio(_))
+            && self
+                .audio
+                .is_elsewhere(self.audio.sound_output(m.audio_output, m.audio_bus))
+        {
             return Ok(Prepared {
                 cue_id: cue.id,
                 pass_len,
@@ -2967,7 +3009,9 @@ impl Engine {
                 // without it, as it should be: nothing to warn about.)
                 let voice = if info.has_audio
                     && self.audio.available()
-                    && !self.audio.is_elsewhere(m.audio_output)
+                    && !self
+                        .audio
+                        .is_elsewhere(self.audio.sound_output(m.audio_output, m.audio_bus))
                 {
                     match self.audio.spawn_voice_routed(
                         ff,
@@ -2981,6 +3025,7 @@ impl Engine {
                         matrix.as_ref(),
                         None,
                         speed.clone(),
+                        m.audio_bus,
                     ) {
                         Ok(voice) => Some(voice),
                         Err(e) => {
@@ -3016,6 +3061,7 @@ impl Engine {
                         matrix.as_ref(),
                         play_on,
                         speed.clone(),
+                        m.audio_bus,
                     )
                     .map_err(|e| format!("{e:#}"))?;
                 PreparedKind::Audio(voice)
@@ -3176,7 +3222,7 @@ impl Engine {
             speed: None,
             live_transform: None,
             opacity,
-            volume: Param::new(0.0),
+            volume: Param::level(0.0),
             started: true,
             hold: false,
             stopping: false,
@@ -3277,7 +3323,7 @@ impl Engine {
             speed: None,
             live_transform: None,
             opacity: Param::new(1.0),
-            volume: Param::new(0.0),
+            volume: Param::level(0.0),
             started: true,
             hold: false,
             stopping: false,
@@ -3430,7 +3476,8 @@ impl Engine {
                         active.pass_len = p.pass_len;
                         active.speed = p.speed.clone();
                         active.started = false;
-                        active.audio_lead = show.audio_delay_ms(m.audio_output) as f64 / 1000.0;
+                        active.audio_lead =
+                            show.audio_delay_ms(show.sound_output(m)) as f64 / 1000.0;
                         active.video_lag = show.video_delay_ms(m.output) as f64 / 1000.0;
                         let carded = matches!(p.kind, PreparedKind::Card(_) | PreparedKind::Silent);
                         active.kind = match p.kind {
@@ -3615,7 +3662,7 @@ impl Engine {
                         active.opacity = Param::new(if fade_op > 0.0 { 0.0 } else { base });
                         active.opacity.ramp_to(m.opacity, fade_op, m.curve);
                         active.volume =
-                            Param::new(if fade_vol > 0.0 { MIN_DB } else { m.volume_db });
+                            Param::level(if fade_vol > 0.0 { MIN_DB } else { m.volume_db });
                         active.volume.ramp_to(m.volume_db, fade_vol, m.curve);
                         if let Some(ch) = &at.chase {
                             timeline::chase_levels(&mut active, m, ch);
@@ -3631,7 +3678,12 @@ impl Engine {
                 active.duration = Some(f.duration);
                 let mut hit = false;
                 // A group as target means its children.
-                let targets = f.target.map(|t| show.with_children(t)).unwrap_or_default();
+                // (A fade of a bus fades no cue.)
+                let targets = f
+                    .target
+                    .filter(|_| f.bus.is_none())
+                    .map(|t| show.with_children(t))
+                    .unwrap_or_default();
                 // A timeline's fade cue: what it ramps moves with the timeline's
                 // clock, waiting while it stands. One fired by hand always moves.
                 let clock = self.run_clock(at.run);
@@ -3639,6 +3691,10 @@ impl Engine {
                 // A timeline's clips waiting for this fade to raise them start now
                 // (from their in points), and it fades them up.
                 hit |= self.timeline_wake(show, f, &targets);
+                // A bus's level (`engine/buses.rs`), which keeps what it is faded to.
+                if let Some(b) = f.bus {
+                    hit |= self.bus_fade(show, b, f);
+                }
                 for t in &mut self.active {
                     if !targets.contains(&t.cue_id) || t.stopping {
                         continue;
@@ -3998,6 +4054,9 @@ impl Engine {
         self.tick_inner(show, dt);
         // Where the screens are, from the cues' times this tick.
         self.screens_tick(show, dt);
+        // The buses and speaker processing the mixer plays through, and the
+        // buses' levels now.
+        self.buses_tick(show, dt);
         self.leave();
     }
 
@@ -4687,7 +4746,7 @@ impl Engine {
                     a.relevel = false;
                     if !a.faded && !a.stopping {
                         a.opacity = Param::new(m.opacity);
-                        a.volume = Param::new(m.volume_db);
+                        a.volume = Param::level(m.volume_db);
                     }
                 }
                 if !a.faded && !a.stopping && !a.auto_faded {
@@ -5361,6 +5420,8 @@ impl Engine {
         // Every screen at home (a restart mid-show likewise: *Put at* puts
         // them where they were).
         self.screens_home();
+        // Every bus at its own level.
+        self.buses.clear();
     }
 
     /// Whether a cue has been started (or a timeline's picture put up) since
@@ -8091,7 +8152,9 @@ mod tests {
         assert_eq!(x.keys[1], (5, 2));
         let stereo = Engine::matrix_for(&m, 2).unwrap();
         assert_eq!((stereo.source_channels, stereo.points.len()), (2, 2));
-        assert!(Engine::matrix_for(&m, 12).unwrap().crop);
+        // Sixteen channels are all kept; past 64, the first 64.
+        assert!(!Engine::matrix_for(&m, 16).unwrap().crop);
+        assert!(Engine::matrix_for(&m, 70).unwrap().crop);
     }
 
     #[test]

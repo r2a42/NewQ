@@ -296,7 +296,9 @@ mod tests {
             }
         }
         let (out, _mix) = crate::media::audio::AudioOut::with_manual_device();
-        let (voice, mut live, _) = out.spawn_live_voice(1.0, (None, 0), &[], None).unwrap();
+        let (voice, mut live, _) = out
+            .spawn_live_voice(1.0, (None, 0), &[], None, None)
+            .unwrap();
         voice.set_paused(false);
         read_into(Hiccup(0), &mut live);
         assert_eq!(live.waiting(), 1, "the frame after the interruption");
@@ -307,7 +309,9 @@ mod tests {
     #[test]
     fn the_reader_waits_for_its_sender_while_the_voice_is_there() {
         let (out, _mix) = crate::media::audio::AudioOut::with_manual_device();
-        let (voice, live, _) = out.spawn_live_voice(1.0, (None, 0), &[], None).unwrap();
+        let (voice, live, _) = out
+            .spawn_live_voice(1.0, (None, 0), &[], None, None)
+            .unwrap();
         voice.set_paused(false);
         let (listener, port) = listen().unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -317,7 +321,9 @@ mod tests {
         let _s = TcpStream::connect(("127.0.0.1", port)).unwrap();
         assert!(waiter.join().unwrap());
         // No sender, and the voice goes: the wait ends.
-        let (voice2, live2, _) = out.spawn_live_voice(1.0, (None, 0), &[], None).unwrap();
+        let (voice2, live2, _) = out
+            .spawn_live_voice(1.0, (None, 0), &[], None, None)
+            .unwrap();
         let (listener2, _) = listen().unwrap();
         listener2.set_nonblocking(true).unwrap();
         let waiter = std::thread::spawn(move || accept(&listener2, &live2).is_some());

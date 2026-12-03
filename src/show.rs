@@ -19,8 +19,10 @@ pub mod screen;
 pub use screen::{ScreenCue, ScreenTarget};
 pub mod shader;
 pub use shader::{ParamValue, ShaderCue};
+pub mod buses;
 #[cfg(test)]
 mod pictures_tests;
+pub use buses::{AudioBus, BusId, Duck, EqBand, EqKind, Limiter, Processing};
 
 pub const SHOW_EXTENSION: &str = "newq";
 /// Volumes at or below this are treated as silence.
@@ -75,6 +77,10 @@ pub struct Show {
     /// for cues that don't choose.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub audio_outputs: Vec<AudioOutputConfig>,
+    /// Named buses between cues and the audio outputs (`show::buses`). None
+    /// in a show that doesn't use them: cues go straight to their outputs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_buses: Vec<AudioBus>,
     pub cues: Vec<Cue>,
     /// Cue lists besides the main one, each with a playhead of its own. The
     /// cues of a list are together in `cues`, the main list first.
@@ -199,6 +205,10 @@ pub struct AudioOutputConfig {
     /// system default (the primary uses `device`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub devices_on: BTreeMap<NodeId, String>,
+    /// EQ, a delay to line the speakers up, a limiter and ducking
+    /// (`show::buses`); all off unless set.
+    #[serde(default, skip_serializing_if = "Processing::is_default")]
+    pub processing: Processing,
 }
 
 impl AudioOutputConfig {
@@ -396,6 +406,7 @@ impl Default for Show {
             legacy_displays: Vec::new(),
             legacy_sub_displays: Vec::new(),
             audio_outputs: Vec::new(),
+            audio_buses: Vec::new(),
             lists: Vec::new(),
             main_list_name: None,
             cues: Vec::new(),
@@ -1523,26 +1534,72 @@ impl Fit {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[allow(clippy::enum_variant_names)]
 pub enum Curve {
     Linear,
     #[default]
     SCurve,
+    /// Equal power: a sound fading in rises as a sine and one fading out
+    /// falls as a cosine, in gain, so a crossfade keeps the loudness (each
+    /// side is at -3 dB half way). A picture or a position follows the same
+    /// shape.
+    EqualPower,
+    /// Slow at first, fast at the end.
+    Exponential,
+    /// Fast at first, slow at the end.
+    Logarithmic,
+    /// One a newer NewQ wrote, kept as it was written (`show::compat`). It is
+    /// an S-curve here.
+    #[serde(untagged)]
+    Other(Kept),
 }
 
+/// How steep `Curve::Exponential` and `Curve::Logarithmic` are.
+const CURVE_STEEP: f64 = 4.0;
+
 impl Curve {
+    /// The curves a keyframe or a screen's move takes.
     pub const ALL: [Curve; 2] = [Curve::Linear, Curve::SCurve];
+    /// The curves a fade takes (a fade cue's, a cue's own fade in and out).
+    pub const FADES: [Curve; 5] = [
+        Curve::SCurve,
+        Curve::Linear,
+        Curve::EqualPower,
+        Curve::Exponential,
+        Curve::Logarithmic,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             Curve::Linear => "Linear",
             Curve::SCurve => "S-curve",
+            Curve::EqualPower => "Equal power",
+            Curve::Exponential => "Exponential",
+            Curve::Logarithmic => "Logarithmic",
+            Curve::Other(_) => "A newer NewQ's (S-curve here)",
         }
     }
+    /// How far along (0 to 1) a change is at `t` (0 to 1) of its time.
     pub fn apply(self, t: f64) -> f64 {
+        self.shape(t, true)
+    }
+    /// `apply`, for a change that rises (`rising`) or falls: equal power is
+    /// a sine rising and a cosine falling (in what is changed, which for a
+    /// sound's level is its gain: `Param` does that).
+    pub fn shape(self, t: f64, rising: bool) -> f64 {
         let t = t.clamp(0.0, 1.0);
+        let half_pi = std::f64::consts::FRAC_PI_2;
         match self {
             Curve::Linear => t,
-            Curve::SCurve => t * t * (3.0 - 2.0 * t),
+            Curve::SCurve | Curve::Other(_) => t * t * (3.0 - 2.0 * t),
+            Curve::EqualPower if rising => (t * half_pi).sin(),
+            Curve::EqualPower => 1.0 - (t * half_pi).cos(),
+            Curve::Exponential => (CURVE_STEEP * t).exp_m1() / CURVE_STEEP.exp_m1(),
+            Curve::Logarithmic => (t * CURVE_STEEP.exp_m1()).ln_1p() / CURVE_STEEP,
         }
+    }
+    /// Whether a sound's level follows it in gain rather than in dB.
+    pub fn in_gain(self) -> bool {
+        matches!(self, Curve::EqualPower)
     }
 }
 
@@ -2535,6 +2592,11 @@ pub struct MediaCue {
     /// Where the sound goes (None = the show's first audio output).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_output: Option<AudioOutputId>,
+    /// The bus the sound goes to, in place of going straight to
+    /// `audio_output` (`show::buses`): `audio_channel` and `matrix` are then
+    /// the bus's channels. None = straight to the output, as before buses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_bus: Option<BusId>,
     /// The first device channel the sound goes to, counting from 0: the left
     /// channel plays there and the right on the next.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -2675,6 +2737,7 @@ impl MediaCue {
             curve: Curve::SCurve,
             opacity: 1.0,
             audio_output: None,
+            audio_bus: None,
             audio_channel: 0,
             matrix: Vec::new(),
             play_on: false,
@@ -2757,6 +2820,7 @@ impl MediaCue {
             && self.loop_count == other.loop_count
             && self.rate == other.rate
             && self.audio_output == other.audio_output
+            && self.audio_bus == other.audio_bus
             && self.audio_channel == other.audio_channel
             && self.matrix == other.matrix
             && self.play_on == other.play_on
@@ -2819,6 +2883,10 @@ pub struct FadeCue {
     /// a parameter not named is left where it is.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub shader: BTreeMap<String, ParamValue>,
+    /// A bus to fade (its level to `volume_db`) in place of a cue: `target`
+    /// is then not used. The bus keeps the level it is faded to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bus: Option<BusId>,
 }
 
 /// The position, scale and rotation a fade cue moves a picture to.
@@ -4380,6 +4448,7 @@ impl Show {
             delay_ms: 0,
             computers: Vec::new(),
             devices_on: BTreeMap::new(),
+            processing: Processing::default(),
         });
         id
     }
@@ -4392,6 +4461,11 @@ impl Show {
                 && m.audio_output == Some(id)
             {
                 m.audio_output = None;
+            }
+        }
+        for b in &mut self.audio_buses {
+            if b.output == Some(id) {
+                b.output = None;
             }
         }
     }
@@ -4442,6 +4516,7 @@ impl Show {
                     geometry: GeometryTarget::default(),
                     matrix: Vec::new(),
                     shader: BTreeMap::new(),
+                    bus: None,
                 }),
             ),
             CueType::Stop => (
@@ -5289,6 +5364,17 @@ impl Show {
                     {
                         m.audio_output = None;
                     }
+                    // A bus is this show's (another show's ids name other buses).
+                    if m.audio_bus
+                        .is_some_and(|b| !same_show || self.bus(b).is_none())
+                    {
+                        m.audio_bus = None;
+                    }
+                }
+                if let CueKind::Fade(f) = &mut c.kind
+                    && f.bus.is_some_and(|b| !same_show || self.bus(b).is_none())
+                {
+                    f.bus = None;
                 }
             }
             run.extend(block);
