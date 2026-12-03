@@ -7233,8 +7233,10 @@ mod tests {
         // A file from before it loads with it off.
         let back: Show = serde_json::from_str(&json).unwrap();
         assert_eq!(back.go_guard_ms, 0);
-        let mut on = Show::default();
-        on.go_guard_ms = 250;
+        let on = Show {
+            go_guard_ms: 250,
+            ..Show::default()
+        };
         let json = serde_json::to_string(&on).unwrap();
         assert!(json.contains("\"go_guard_ms\":250"), "{json}");
         assert_eq!(

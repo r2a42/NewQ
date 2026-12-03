@@ -102,7 +102,10 @@ impl Timecode {
     /// shows the two numbers it leaves out).
     pub fn possible(self, rate: Rate, drop: bool) -> bool {
         valid(self, rate)
-            && !(rate.drops(drop) && self.seconds == 0 && self.frames < 2 && self.minutes % 10 != 0)
+            && !(rate.drops(drop)
+                && self.seconds == 0
+                && self.frames < 2
+                && !self.minutes.is_multiple_of(10))
     }
 
     /// The position `n` frames later, at `fps`, within the day.
@@ -928,7 +931,7 @@ mod tests {
     fn drop_frame_leaves_out_two_numbers_a_minute_but_every_tenth() {
         let df = |t: Timecode| t.count(Rate::Fps2997, true);
         assert_eq!(df(tc(1, 0, 0, 0)), 107_892);
-        assert!((tc(1, 0, 0, 0).seconds(Rate::Fps2997, true) - 3599.996_4).abs() < 1e-3);
+        assert!((tc(1, 0, 0, 0).seconds(Rate::Fps2997, true) - 3_599.996_4).abs() < 1e-3);
         assert!((tc(1, 0, 0, 0).seconds(Rate::Fps2997, false) - 3603.6).abs() < 1e-9);
         assert!((tc(1, 0, 0, 0).seconds(Rate::Fps25, true) - 3600.0).abs() < 1e-9);
         // 00:00:59;29 is followed by 00:01:00;02, and 00:09:59;29 by 00:10:00;00.

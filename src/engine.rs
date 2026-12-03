@@ -4385,13 +4385,12 @@ impl Engine {
                     if let ActiveKind::Timecode(TimecodeOut {
                         mtc: Some(clock), ..
                     }) = &a.kind
+                        && let Some(e) = clock.take_error()
                     {
-                        if let Some(e) = clock.take_error() {
-                            messages.push(format!(
-                                "Cue {}: {e}",
-                                cue.map(|c| c.number.as_str()).unwrap_or("?")
-                            ));
-                        }
+                        messages.push(format!(
+                            "Cue {}: {e}",
+                            cue.map(|c| c.number.as_str()).unwrap_or("?")
+                        ));
                     }
                     if let Some(t) = pinned {
                         a.elapsed = t;
