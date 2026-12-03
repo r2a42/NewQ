@@ -271,6 +271,30 @@ pub struct PlayState {
         deserialize_with = "crate::show::compat::lenient_vec"
     )]
     pub buses: Vec<BusNow>,
+    /// Each playing cue whose sound a fade cue has moved in the room
+    /// (`engine/place.rs`): a computer that joins late has it moved too.
+    /// Left out when none is; read leniently.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::show::compat::lenient_vec"
+    )]
+    pub places: Vec<PlaceNow>,
+}
+
+/// A moved sound, as the heartbeat has it: where it is at the heartbeat's
+/// time (x, y, z, spread) and, while a move is under way, where it goes and
+/// how long it has left.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlaceNow {
+    pub cue: CueId,
+    pub at: [f32; 4],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<[f32; 4]>,
+    #[serde(default)]
+    pub left: f64,
+    #[serde(default, deserialize_with = "crate::show::compat::lenient")]
+    pub curve: Curve,
 }
 
 /// A faded bus, as the heartbeat has it: its level at the heartbeat's time

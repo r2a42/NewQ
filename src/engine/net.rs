@@ -496,6 +496,7 @@ impl Engine {
             started: self.started_since_show(),
             screens: self.screens_now(now),
             buses: self.buses_now(),
+            places: self.places_now(),
             ..Default::default()
         }
     }
@@ -805,6 +806,8 @@ impl Engine {
         done.extend(self.screens_correct(show, s, now, &mut doubts.screens));
         // The buses.
         done.extend(self.buses_correct(show, s, now));
+        // The sounds moved in the room.
+        done.extend(self.places_correct(show, s, now));
         // What no longer differs starts counting again; what has ended is
         // forgotten.
         doubts.steady.retain(|i, _| seen.contains(&Doubt::Off(*i)));

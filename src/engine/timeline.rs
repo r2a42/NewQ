@@ -595,6 +595,15 @@ pub(super) fn chase_levels(a: &mut ActiveCue, m: &MediaCue, ch: &Alive) {
         }
         a.live_transform = Some(lt);
     }
+    // Where fade cues moved its sound in the room (`engine/place.rs`).
+    if let Some(p) = ch.place {
+        a.live_place = Some(super::place::LivePlace::going(
+            p.now,
+            p.to.map(Some),
+            p.left,
+            p.curve,
+        ));
+    }
     // A picture on several displays: off the ones it was replaced on, fading
     // out of some alone.
     for s in &mut a.screens {
@@ -1282,6 +1291,7 @@ impl Engine {
         a.auto_faded = false;
         a.relevel = false;
         a.live_transform = None;
+        a.live_place = None;
         a.opacity = Param::new(m.motion.opacity_at(m.opacity, a.key_time()));
         a.volume = Param::level(m.volume_db);
         if a.is_visual() {

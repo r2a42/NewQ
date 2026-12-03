@@ -1,0 +1,411 @@
+//! Sound placed in the room as the show plays (`show::room`): each tick,
+//! every playing cue on a bus placed in the room is panned over its
+//! output's speakers by where it is (`media::audio::pan`, worked out here,
+//! off the audio thread, only when its place or the speakers change; the
+//! mixer glides to the new gains over a buffer).
+//!
+//! A cue is at its own place (`MediaCue::place`, followed as it is edited)
+//! until a fade cue moves it; then it keeps where it was moved to for as
+//! long as it plays. The move keeps to its fade cue's own time, as a bus's
+//! fade does (`engine/buses.rs`): it stands while the show is paused,
+//! follows a timeline's clock and a shared clock; a fade cue stopped part
+//! way (*Stop all*, *Panic*, a stop cue) leaves the sound where it had got
+//! to. A timeline's seek past a move puts the sound where the move would
+//! have (`timeline::chase_levels`), the rest of a move still under way
+//! going on with the run's clock. A computer that joins a show network late
+//! has the moves from the primary's heartbeat (`places_now`/`places_correct`).
+
+use super::{ActiveCue, Engine, Param};
+use crate::media::audio::pan::{Method, Panner};
+use crate::media::audio::PAN_CHANNELS;
+use crate::show::{BusId, CueId, Curve, FadeCue, Panning, Place, Placed, Show};
+use std::collections::HashMap;
+
+/// A cue's place once a fade cue has moved it.
+pub struct LivePlace {
+    /// x, y, z, spread (`Place::parts`).
+    parts: [Param; 4],
+    /// The fade cue (its instance) whose time the move keeps to, and where
+    /// that time was at the last tick.
+    owner: Option<(u64, f64)>,
+}
+
+impl LivePlace {
+    fn from(p: Place) -> LivePlace {
+        LivePlace {
+            parts: p.parts().map(Param::new),
+            owner: None,
+        }
+    }
+
+    pub fn now(&self) -> Place {
+        Place::from_parts([
+            self.parts[0].value,
+            self.parts[1].value,
+            self.parts[2].value,
+            self.parts[3].value,
+        ])
+    }
+
+    fn hold_here(&mut self) {
+        for p in &mut self.parts {
+            p.hold_here();
+        }
+    }
+
+    fn ramp_at(&mut self, t: f64) {
+        for p in &mut self.parts {
+            p.ramp_at(t);
+        }
+    }
+
+    /// How long its longest ramp under way lasts in all.
+    fn length(&self) -> f64 {
+        self.parts
+            .iter()
+            .filter_map(|p| p.ramp_parts().map(|r| r.2))
+            .fold(0.0, f64::max)
+    }
+
+    pub(super) fn ramping(&self) -> bool {
+        self.parts.iter().any(Param::ramping)
+    }
+
+    /// Its ramps under way are the timeline run's that `clock` names.
+    pub(super) fn follow(&mut self, clock: Option<(u64, f64)>) {
+        for p in &mut self.parts {
+            p.follow(clock);
+        }
+    }
+
+    /// Where it goes, how long it has left and how (for the heartbeat).
+    fn heading(&self) -> Option<([f32; 4], f64, Curve)> {
+        let mut to = [0.0; 4];
+        let mut moving = None;
+        for (k, p) in self.parts.iter().enumerate() {
+            to[k] = p.value;
+            if let Some(r) = p.ramp_parts() {
+                to[k] = r.1;
+                moving = Some((p.left(), r.3));
+            }
+        }
+        moving.map(|(left, curve)| (to, left, curve))
+    }
+
+    /// From `now` to `to` (each part given) over `left` seconds (a seek's, a
+    /// heartbeat's).
+    pub(super) fn going(now: [f32; 4], to: [Option<f32>; 4], left: f64, curve: Curve) -> Self {
+        let mut lp = LivePlace::from(Place::from_parts(now));
+        for (p, to) in lp.parts.iter_mut().zip(to) {
+            if let Some(to) = to.filter(|v| v.is_finite()) {
+                p.ramp_to(to, left, curve);
+            }
+        }
+        lp
+    }
+}
+
+/// The speakers of a placed bus, set out for panning (worked out again only
+/// when they, or how it pans, change).
+struct Layout {
+    key: (Placed, Vec<(u16, [f32; 3])>),
+    panner: Panner,
+    /// Each speaker's device channel, in the panner's order.
+    channels: Vec<usize>,
+    /// Counts its changes, so a cue's gains are worked out again.
+    generation: u64,
+}
+
+#[derive(Default)]
+pub(super) struct Rooms {
+    layouts: HashMap<BusId, Layout>,
+    generations: u64,
+}
+
+impl Rooms {
+    /// Bring each placed bus's layout up to date with the show.
+    fn sync(&mut self, show: &Show) {
+        self.layouts.retain(|id, _| show.room_of(*id).is_some());
+        for b in &show.audio_buses {
+            let Some((placed, speakers)) = show.room_of(b.id) else {
+                continue;
+            };
+            let key = (
+                placed.clone(),
+                speakers.iter().map(|s| (s.channel, s.at)).collect::<Vec<_>>(),
+            );
+            if self.layouts.get(&b.id).is_some_and(|l| same_key(&l.key, &key)) {
+                continue;
+            }
+            let method = match placed.panning {
+                Panning::Vbap => Method::Vbap,
+                Panning::Dbap | Panning::Other(_) => Method::Dbap {
+                    rolloff_db: placed.rolloff_db,
+                },
+            };
+            let at: Vec<[f32; 3]> = key.1.iter().map(|s| s.1).collect();
+            self.generations += 1;
+            self.layouts.insert(
+                b.id,
+                Layout {
+                    channels: key.1.iter().map(|s| usize::from(s.0)).collect(),
+                    panner: Panner::new(&at, method),
+                    key,
+                    generation: self.generations,
+                },
+            );
+        }
+    }
+}
+
+/// The same layout, a place that isn't a number included (NaN isn't equal
+/// to itself: compared by bits, so a hand-edited NaN doesn't rebuild every tick).
+fn same_key(a: &(Placed, Vec<(u16, [f32; 3])>), b: &(Placed, Vec<(u16, [f32; 3])>)) -> bool {
+    a.0.panning == b.0.panning
+        && a.0.rolloff_db.to_bits() == b.0.rolloff_db.to_bits()
+        && a.1.len() == b.1.len()
+        && a.1.iter().zip(&b.1).all(|(x, y)| {
+            x.0 == y.0 && x.1.iter().zip(y.1).all(|(p, q)| p.to_bits() == q.to_bits())
+        })
+}
+
+/// What a cue's voice was last panned with: its place (bits), its bus, the
+/// bus's layout generation and the voice (a seek's new decoders are a new one).
+pub(super) type PanSent = ([u32; 4], BusId, u64, usize);
+
+/// A fade cue moves `t` (a cue on a placed bus, playing) to what `f.place`
+/// says, from where it is now, keeping to the fade cue's (`instance`) time,
+/// which began at `from`.
+pub(super) fn fade(t: &mut ActiveCue, own: Option<Place>, f: &FadeCue, instance: u64, from: f64) {
+    let now = match &t.live_place {
+        Some(lp) => lp.now(),
+        None => own.unwrap_or_default(),
+    };
+    let lp = t.live_place.get_or_insert_with(|| LivePlace::from(now));
+    for (p, to) in lp.parts.iter_mut().zip(f.place.parts()) {
+        if let Some(to) = to.filter(|v| v.is_finite()) {
+            p.ramp_to(to, f.duration, f.curve);
+        }
+    }
+    if lp.ramping() {
+        let from = from.max(0.0);
+        lp.ramp_at(from);
+        lp.owner = Some((instance, from));
+    } else {
+        lp.owner = None;
+    }
+}
+
+impl Engine {
+    /// Move the sounds' places on and pan the placed cues' voices.
+    pub(super) fn places_tick(&mut self, show: &Show, dt: f64) {
+        self.rooms.sync(show);
+        let any_moved = self.active.iter().any(|a| a.live_place.is_some());
+        if self.rooms.layouts.is_empty() && !any_moved {
+            // Nothing is placed: a voice that was is let go of.
+            for a in &mut self.active {
+                if a.pan_sent.take().is_some()
+                    && let Some(v) = a.voice()
+                {
+                    v.set_pan(None);
+                }
+            }
+            return;
+        }
+        let dt = if dt.is_finite() && !self.paused {
+            dt.max(0.0)
+        } else {
+            0.0
+        };
+        let steps = self.buses.steps.clone();
+        let owners: HashMap<u64, (f64, bool)> = self
+            .active
+            .iter()
+            .map(|a| (a.instance, (a.elapsed, a.stopping)))
+            .collect();
+        for a in &mut self.active {
+            if let Some(lp) = &mut a.live_place {
+                match lp.owner {
+                    Some((instance, last)) => match owners.get(&instance) {
+                        // Stopping (a fade-out of it, *Stop all*): it stays here.
+                        Some((_, true)) => {
+                            lp.hold_here();
+                            lp.owner = None;
+                        }
+                        Some((t, false)) => {
+                            lp.ramp_at(*t);
+                            lp.owner = Some((instance, *t));
+                        }
+                        // Gone: at its end if it got there, else where it was.
+                        None => {
+                            let len = lp.length();
+                            if last + 2.0 * dt.max(1.0 / 30.0) >= len {
+                                lp.ramp_at(len);
+                            } else {
+                                lp.hold_here();
+                            }
+                            lp.owner = None;
+                        }
+                    },
+                    // A move a seek left: with its run's clock.
+                    None => {
+                        if a.started {
+                            for p in &mut lp.parts {
+                                p.step(dt, &steps);
+                            }
+                        }
+                    }
+                }
+            }
+            let m = show.cue(a.cue_id).and_then(|c| c.kind.media());
+            let layout = m
+                .and_then(|m| m.audio_bus)
+                .and_then(|b| self.rooms.layouts.get(&b).map(|l| (b, l)));
+            let Some(v) = a.voice() else { continue };
+            let (Some(m), Some((bus, layout))) = (m, layout) else {
+                if v.is_panned() {
+                    v.set_pan(None);
+                }
+                a.pan_sent = None;
+                continue;
+            };
+            let place = match &a.live_place {
+                Some(lp) => lp.now(),
+                None => m.place.unwrap_or_default(),
+            };
+            let key = (
+                place.parts().map(f32::to_bits),
+                bus,
+                layout.generation,
+                v.id(),
+            );
+            if a.pan_sent == Some(key) {
+                continue;
+            }
+            let mut by_speaker = [0.0f32; PAN_CHANNELS];
+            let n = layout.panner.len().min(PAN_CHANNELS);
+            layout
+                .panner
+                .gains(place.at, place.spread, &mut by_speaker[..n]);
+            let mut by_channel = [0.0f32; PAN_CHANNELS];
+            let mut width = 0;
+            for (g, c) in by_speaker[..n].iter().zip(&layout.channels) {
+                if *c < PAN_CHANNELS {
+                    by_channel[*c] = *g;
+                    width = width.max(c + 1);
+                }
+            }
+            v.set_pan(Some(&by_channel[..width]));
+            a.pan_sent = Some(key);
+        }
+    }
+
+    /// Where a playing cue's sound is in the room now (its own place, or
+    /// where a fade moved it), if it is on a bus placed in the room.
+    pub fn place_now(&self, show: &Show, cue: CueId) -> Option<Place> {
+        let a = self
+            .active
+            .iter()
+            .filter(|a| a.cue_id == cue && a.voice().is_some())
+            .last()?;
+        let m = show.cue(cue)?.kind.media()?;
+        show.place_of(m)?;
+        Some(match &a.live_place {
+            Some(lp) => lp.now(),
+            None => m.place.unwrap_or_default(),
+        })
+    }
+
+    /// Every playing cue's sound in the room on bus `bus`: (cue, where).
+    pub fn places_on(&self, show: &Show, bus: BusId) -> Vec<(CueId, Place)> {
+        let mut v = Vec::new();
+        for a in &self.active {
+            if a.stopping && a.volume.value <= crate::show::MIN_DB {
+                continue;
+            }
+            let Some(m) = show.cue(a.cue_id).and_then(|c| c.kind.media()) else {
+                continue;
+            };
+            if m.audio_bus != Some(bus) || a.voice().is_none() {
+                continue;
+            }
+            let at = match &a.live_place {
+                Some(lp) => lp.now(),
+                None => m.place.unwrap_or_default(),
+            };
+            v.push((a.cue_id, at));
+        }
+        v
+    }
+
+    /// The moved places for the heartbeat: each cue a fade has moved.
+    pub(super) fn places_now(&self) -> Vec<crate::net::play::PlaceNow> {
+        let mut v: Vec<_> = self
+            .active
+            .iter()
+            .filter(|a| a.run.is_none() && a.outgoing_of.is_none())
+            .filter_map(|a| {
+                let lp = a.live_place.as_ref()?;
+                let heading = lp.heading();
+                Some(crate::net::play::PlaceNow {
+                    cue: a.cue_id,
+                    at: lp.now().parts(),
+                    to: heading.map(|h| h.0),
+                    left: heading.map_or(0.0, |h| h.1),
+                    curve: heading.map_or(Curve::Linear, |h| h.2),
+                })
+            })
+            .collect();
+        v.sort_by_key(|p| p.cue);
+        v.dedup_by_key(|p| p.cue);
+        v
+    }
+
+    /// Put the cues' places as the primary's heartbeat `s` (at shared time
+    /// `now`) has them, where they differ and no fade here is moving them: a
+    /// computer that joined after a move has the sound moved too.
+    pub(super) fn places_correct(
+        &mut self,
+        show: &Show,
+        s: &crate::net::play::PlayState,
+        now: f64,
+    ) -> Vec<String> {
+        let mut done = Vec::new();
+        for p in &s.places {
+            if !p.at.iter().all(|v| v.is_finite()) {
+                continue;
+            }
+            let left = (p.left - (now - s.time).max(0.0)).max(0.0);
+            for a in &mut self.active {
+                if a.cue_id != p.cue || a.stopping || a.run.is_some() {
+                    continue;
+                }
+                if a.live_place.as_ref().is_some_and(|lp| lp.owner.is_some()) {
+                    continue;
+                }
+                let close = a.live_place.as_ref().is_some_and(|lp| {
+                    let here = lp.now().parts();
+                    here.iter().zip(p.at).all(|(h, t)| (h - t).abs() < 0.05)
+                        && lp.heading().map(|h| h.0) == p.to
+                });
+                if close {
+                    continue;
+                }
+                let to = p.to.map_or([None; 4], |t| t.map(Some));
+                a.live_place = Some(LivePlace::going(p.at, to, left, p.curve));
+                let name = show
+                    .cue(p.cue)
+                    .map_or_else(|| "?".to_string(), |c| c.number.clone());
+                done.push(format!(
+                    "cue {name}'s sound at {:.1}, {:.1}, {:.1}",
+                    p.at[0], p.at[1], p.at[2]
+                ));
+            }
+        }
+        done
+    }
+}
+
+#[cfg(test)]
+#[path = "place_tests.rs"]
+mod tests;

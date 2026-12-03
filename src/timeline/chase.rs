@@ -60,6 +60,16 @@ pub struct GeometryRamp {
     pub curve: Curve,
 }
 
+/// A sound's place in the room (x, y, z, spread) at the chased time, and
+/// where a move under way takes it, with the time it has left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlaceRamp {
+    pub now: [f32; 4],
+    pub to: [f32; 4],
+    pub left: f64,
+    pub curve: Curve,
+}
+
 /// A clip alive at the chased time, and how to start it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Alive {
@@ -83,6 +93,8 @@ pub struct Alive {
     pub faded: bool,
     /// Where fade cues have moved (or are moving) its picture.
     pub geometry: Option<GeometryRamp>,
+    /// Where fade cues have moved (or are moving) its sound in the room.
+    pub place: Option<PlaceRamp>,
     /// A fade-and-stop (a crossfade out, a fade cue that stops) in progress: it
     /// is gone this many seconds from now.
     pub stop_after: Option<f64>,
@@ -206,6 +218,8 @@ struct Clip<'a> {
     volume: Option<Track>,
     faded: bool,
     geometry: [Option<Track>; 5],
+    /// Its place in the room (x, y, z, spread), once a fade moved it.
+    place: [Option<Track>; 4],
     frozen_since: Option<f64>,
     frozen_for: f64,
     detached: bool,
@@ -581,6 +595,7 @@ pub fn chase(show: &Show, key: TimelineKey, pos: f64, dur: Dur) -> Chase {
             volume: None,
             faded: false,
             geometry: [None; 5],
+            place: [None; 4],
             frozen_since: None,
             frozen_for: 0.0,
             detached: false,
@@ -665,6 +680,22 @@ pub fn chase(show: &Show, key: TimelineKey, pos: f64, dur: Dur) -> Chase {
                         if let Some(to) = to.filter(|v| v.is_finite()) {
                             let from = c.geometry[k].map_or(base[k], |g| g.at(t));
                             c.geometry[k] = Some(Track::new(from, to, t, f.duration, f.curve));
+                        }
+                    }
+                    // Its sound in the room: from where it is (its own place,
+                    // all four parts, as `engine/place.rs` takes it).
+                    if f.place.parts().iter().any(|v| v.is_some_and(f32::is_finite)) {
+                        let own = c.m.place.unwrap_or_default().parts();
+                        if c.place.iter().all(Option::is_none) {
+                            for (k, p) in c.place.iter_mut().enumerate() {
+                                *p = Some(Track::new(own[k], own[k], t, 0.0, f.curve));
+                            }
+                        }
+                        for (k, to) in f.place.parts().into_iter().enumerate() {
+                            if let Some(to) = to.filter(|v| v.is_finite()) {
+                                let from = c.place[k].map_or(own[k], |p| p.at(t));
+                                c.place[k] = Some(Track::new(from, to, t, f.duration, f.curve));
+                            }
                         }
                     }
                     if f.stop_target {
@@ -756,6 +787,20 @@ pub fn chase(show: &Show, key: TimelineKey, pos: f64, dur: Dur) -> Chase {
                 curve: last.map_or(Curve::Linear, |g| g.curve),
             }
         });
+        let place = c.place.iter().all(Option::is_some).then(|| {
+            let last = c
+                .place
+                .iter()
+                .flatten()
+                .max_by(|a, b| (a.t0 + a.dur).total_cmp(&(b.t0 + b.dur)))
+                .copied();
+            PlaceRamp {
+                now: c.place.map(|p| p.map_or(0.0, |p| p.at(pos))),
+                to: c.place.map(|p| p.map_or(0.0, |p| p.to)),
+                left: last.map_or(0.0, |g| g.left(pos)),
+                curve: last.map_or(Curve::Linear, |g| g.curve),
+            }
+        });
         out.alive.push(Alive {
             id: c.cue.id,
             from,
@@ -767,6 +812,7 @@ pub fn chase(show: &Show, key: TimelineKey, pos: f64, dur: Dur) -> Chase {
             volume_db,
             faded: c.faded,
             geometry,
+            place,
             stop_after: c.gone.map(|g| g - pos),
             off: c
                 .screens
