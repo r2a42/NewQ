@@ -182,3 +182,29 @@ mixer's load, `media-and-streams.md`'s area).
   show; `ResetBus` (*Put back*) is live. The Patch view (`modern.rs`) has a node per bus; a cue
   dropped on it sets `audio_bus`, on an audio output clears it. Controls are noted by name
   (`audio_buses::control`) for `audio_buses_tests.rs` (both interfaces, by mouse).
+
+## Image sequences in the control window
+
+  `src/ui/sequence_ui.rs`: *Cue ▸ Add ▸ Image sequence…* (`DialogFor::AddSequence`, one picture)
+  and *Image sequence from a folder…* (`AddSequenceFolder`) -> `Action::AddSequenceFrom`; the
+  dialog's thread reads the folder (`look_beside` into `UiState::seq_offer`, taken by the action
+  with `take_offer`; read there only when no dialog did, as in tests that apply the action). A
+  picture picked by *Image…* (or a video's dialog) that is a frame of a sequence asks
+  (`SeqQuestion`, an `egui::Modal`, buttons that never take the keyboard, Esc cancels):
+  `Action::AddSequence` or `AddCueFileAsIs`; a picture with no numbered fellows is added at once
+  as before. `add_sequence` adds a video cue as `add_cue` does (a timeline list's clip too) and
+  names it `shot_####.png`. The video cue's page: `sequence_ui::inspector` above the media rows
+  (summary, *Frame rate* with 24/25/30/50/60, the folder read every 3 s on a thread by `Scans`:
+  gaps, *Use them* when the folder's run differs), and *Play its N frames as a sequence* for a
+  pattern an older NewQ left. `Action::SetCueFile` on a sequence's cue takes the sequence of the
+  new frame (or makes it a film). Media manager (`media_window`): a sequence is one row (its
+  cue's) with `sequence_row_words` (frames and size, or how many are missing, from
+  `UiState::seq_disk`); `relink::handle` (the first frame) is what is missing, suggested and
+  relinked; `refresh_missing` checks sequences through `UiState::seq_listing` (one listing per
+  folder, again when it changes) on its thread. `relink::apply` re-detects a sequence from the
+  new frame; `relink::collect_sequences` copies each whole into `dest/<prefix>` (`_2`… when taken
+  by something else). Convert to Hap and the waveform are not offered for a sequence. Tests:
+  `ui/sequence_ui_tests.rs` (both interfaces by mouse: the menu items, the question both ways, a
+  lone picture, the rate, an older NewQ's pattern), `relink.rs` (`a_sequence_is_missing_…`,
+  `a_moved_sequence_is_found_…`, `copying_the_media_together_copies_a_sequence_whole_…`, a show
+  without sequences as before), `bulk_edit.rs`.

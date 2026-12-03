@@ -142,3 +142,16 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   way into a fade from silence); Linear and S-curve still move the dB, as before. `Curve::value`
   is the one sum, used by `Param::advance` and the timeline's chase (`Track::level_db`); a fall is
   the rise played backwards.
+
+## Image sequences (gaps plan)
+
+  `MediaCue::sequence` (`media/sequence.rs`, notes in `media-and-streams.md`); `files_used` (the
+  file, or every frame), `probe_file` (the first frame), `as_read` (a probe of it made the
+  sequence's). In `decodes_like`. The engine never probes the pattern: every probe of a cue's
+  media goes through `probe_file` + `as_read` (`prepare_from`'s callers, `seek`, `start_with`'s
+  reading, preloads, the timeline's jumps and rounds, `cards::take_up`, `Engine::media_probe` for
+  the inspector), and `cue_duration` takes a sequence's length from it alone. `cards.rs::
+  local_media` is where a cue's media is on this computer: `local_file`, or for a sequence
+  `net::media::frames_here` kept per (pattern, start, count) by the finder's generation
+  (`SeqFrames`, at most `SEQ_FRAMES_KEPT`) and `settle`d (see `network.md`); `tend_cards` uses it
+  for a sequence's card. `bulk_edit`: `sequence` is in `OWN_WHOLE_IN_KIND` (never spread).

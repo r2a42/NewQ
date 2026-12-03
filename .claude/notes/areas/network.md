@@ -394,3 +394,27 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
   lenient; left out when none is faded): `Engine::buses_correct` puts a bus as the primary has it
   where no fade cue here is moving it (a late joiner, *Put back* on the primary). Ducking by a bus
   that plays on another computer never ducks (its level is not sent).
+## Image sequences on the show network
+
+  A sequence travels as its frames. `manifest::media_paths` lists every frame (`MediaCue::
+  files_used`); the manager's `Sources` takes `media_paths_lean` (no frames) and `sequences`
+  (pattern, sequence), and `build` lists the frames on the hashing thread, so the main loop never
+  makes thousands of paths (`Manager::sources` hashes pattern, start and count for its
+  signature). `LaterFrames` (from the patterns, never a list of frames) keeps every frame but the
+  first out of `add_facts` and out of `lacks_facts` (else the list was made again for ever).
+  `order::push_cue` pushes each frame in order. A follower: `net::media::frames_here(finder,
+  pattern, seq)` asks the finder frame by frame (from memory): any `NotFound` is not found, any
+  frame on its way makes the whole `Transferring` (bytes summed, the frames here counted at the
+  average size of those coming); all `Here` → `settle`: frames that are the show's paths
+  themselves (a primary that took control) are read where they are, else `linked` puts the
+  store's verified objects (only `Store::resolve`'s, R20) together as hard links (a copy where a
+  link can't be made) under the frames' own names in `Finder::sequence_dir()` (`<store>/
+  sequences/<hash of the objects>/`; the temporary folder for a finder without one) on a thread
+  (`sequence-links`), built under a `.part` name and renamed whole; until then `Transferring`
+  (99 %). `LINKED` remembers what was made, in memory. Old folders there are never cleared (hard
+  links cost no space; copies would). `MediaView::lacks_sequence` (the cue list's mark) matches
+  the lacking paths by the pattern. A rewrite of every frame on the primary rehashes each file
+  on a thread of its own (`Primary::changed`), as for any file. Tests: `net/media/tests.rs`
+  (`an_image_sequence_reaches_a_follower_whole_…` over loopback hubs, the order, `LaterFrames`,
+  a show without sequences listed and ordered as before), `engine/sequence_tests.rs` (a fake
+  finder: the card stays until the last frame comes).

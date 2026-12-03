@@ -181,6 +181,28 @@ stays on the computer until you send it yourself.
   ordinary video cue's file row has **Convert to Hap**, which makes a copy beside
   the original (`name_hap.mov`, sizes made a whole number of blocks) in the
   background and then plays that. Set `NEWQ_NO_HAP=1` to turn the fast path off.
+- **Image sequences.** Numbered pictures (a render's frames: `shot_0001.png`
+  to `shot_2400.png`, in PNG, TIFF, JPEG, DPX, TGA or BMP) play as a video,
+  at the frame rate you choose (25 to start with: 24, 25, 30, 50 and 60 are a
+  click away on the cue's page, or type any from 1 to 240). Add one with
+  *Cue ▸ Add ▸ Image sequence…* (pick any one of its pictures) or *Image
+  sequence from a folder…*; picking a numbered picture with *Cue ▸ Add ▸ Image…* asks
+  whether to use the whole sequence. A sequence is one unbroken run of
+  numbers, with or without leading zeros, and only pictures named exactly
+  alike (the same start and the same ending, `.png` with `.png`) belong to it;
+  where numbers are missing, NewQ says which and plays the run you picked.
+  It plays like any video cue: in and out points, loops, speed (keyframed
+  too), timelines, fades and jumps. PNG and TIFF with transparency keep it.
+  The cue's page shows its pictures (`shot_####.png`), how many, the rate,
+  and the gaps if any. In the Media manager a sequence is one row with its
+  number of frames and their size; it is found again by its first picture's
+  name, *Locate…* takes any one of its pictures, and *Copy all media into a
+  folder…* copies it whole into a folder of its own. On a show network each
+  picture travels like a file, and a computer plays the sequence only once
+  every picture has arrived (until then it shows the *Media transferring*
+  card). A show saved with a sequence and opened in an older NewQ shows the
+  cue's file as missing; if that NewQ saves it, open it here again and the
+  cue's page offers to play its pictures as a sequence once more.
 - **Benchmark.** `newq --bench-video clip.mp4 --layers 4 --seconds 10 [--gpu]
   [--size 3840x2160] [--no-hap]` plays a file on several layers for a while and
   reports frames per second, dropped 60 Hz ticks, processor used (NewQ and the
@@ -1980,7 +2002,8 @@ never copy media by hand, and nothing waits for it.
   tells the others how long each file is), so cue lists and timelines keep
   their timing. When the file arrives while the cue is still up, it takes over
   at the right moment of the cue. A file isn't played until all of it is there
-  and checked. A sound on its way is silent until it arrives.
+  and checked; an image sequence isn't played until every one of its pictures
+  is. A sound on its way is silent until it arrives.
 - **Media not found.** A file the primary itself hasn't (it was moved, a disk
   isn't mounted) can't reach anyone: its displays say *Media not found* and the
   primary's media manager lists it (*Tools ▸ Media manager…*), where it is found as ever.

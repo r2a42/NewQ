@@ -226,3 +226,39 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   matrix, the inspector's grid). The crosspoint grid (`ui/audio_buses.rs::crosspoint_grid`) draws
   only the rows in sight. FFmpeg's `pan=16c|…` and `-ac 16` decode them (`bus_tests`).
 - Not tried on real hardware: no speakers, interface or Dante network.
+## Image sequences (gaps plan, "later": image sequences)
+
+  `src/media/sequence.rs`: numbered stills played as video through FFmpeg's `image2`. A video
+  cue's `MediaCue::sequence: Option<ImageSequence { start, count, fps }>` (show.rs; unwritten when
+  None; `safe()` caps `count` at `MAX_FRAMES`, keeps `start + count` in `u32`, a rate that isn't
+  finite and positive is `DEFAULT_FPS` 25, else within `MIN_FPS..=MAX_FPS`) with `file` the
+  pattern in FFmpeg's form (`shot_%04d.png`, `%d` unpadded, `%%` a `%` in the name; the folder is
+  as it is, `ffmpeg_path` doubles its `%` for FFmpeg). An older NewQ reads the cue as a video of a
+  file that isn't there (the missing-media path) and drops `sequence` on saving; the cue's page
+  then offers *Play its N frames as a sequence* (`sequence_ui::inspector`, `looks_like_pattern`).
+  An unreadable `sequence` value makes the cue `CueKind::Unknown` (kept, never played).
+  Pure: `Pattern` (`parse`, `name`, `frame_name`, `number_of`: padded names have exactly the
+  width or more digits without a leading zero; unpadded none), `detect_among` (the last run of
+  digits in the file name, the folder's numbers ignored; padding from the picked name or its
+  fellows with leading zeros; the unbroken run holding the pick, at least 2), `detect_in_folder_among`
+  (the pattern with most frames, its longest run), `rescan`, `Found::gaps`/`gap_words`/`left_out`,
+  `frame_paths`, `input_args` (`-f image2 -pattern_type sequence -framerate R -start_number N
+  -start_number_range 1`: without the range FFmpeg looks a few numbers on and plays another frame),
+  `info` (a sequence from FFprobe of its first frame only: `MediaCue::probe_file`, `as_read`;
+  length `count / fps`, never a still, no sound), `Listing` (one `read_dir` per folder, again only
+  when the folder's modified time changes; `all_there`, `on_disk` frames and bytes; a frame
+  rewritten in place is not seen by it, the show network's watch sees it), `summary`, `fps_words`.
+  `video.rs::spawn_decoding`: `VideoInfo::sequence` puts `input_args` before `-i`, no
+  `hw_input_args`, and an opaque sequence's scale says `out_color_matrix` (the matrix the
+  compositor turns it back with: a 1280×720 RGB still is otherwise made YUV as BT.601 and shown
+  as BT.709). PNG/TIFF with alpha come as RGBA like ProRes 4444. A jump to the middle of a frame
+  lands on the next frame, as for any video (`-ss`). A frame that goes missing while it plays
+  ends the picture there (`image2` stops at a gap; `count` is the unbroken run for that reason).
+  No EXR (FFmpeg reads it, but linear HDR values would look wrong in an 8-bit composite).
+  Tests: `media/sequence/tests.rs` (detection, padding, gaps, extensions, a single file, numbers
+  in the folder, `%`, safe values, the listing), `show/sequence_tests.rs` (round trip, unwritten
+  at None, older files, a newer field, an unreadable value), `engine/sequence_tests.rs` (real
+  FFmpeg, frames made in the test with a colour each: in order on the test's clock with zero
+  tolerance, transparency, the end, a jump, a loop, an opaque sequence's colours at 320×180 and
+  1280×720 within 4 levels, frames gone, a follower that waits for every frame). No GPU test of
+  its own: the RGBA and YUV pictures are the ones every video gives the compositor.
