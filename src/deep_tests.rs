@@ -1567,7 +1567,7 @@ fn an_output_window_presents_at_8_and_16_bits() {
         thread.submit_mapped(
             (320, 180),
             groups.clone(),
-            blend,
+            blend.clone(),
             Precision::Sixteen,
             Hdr {
                 range,
