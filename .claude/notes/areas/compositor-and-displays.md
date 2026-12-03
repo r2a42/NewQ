@@ -263,3 +263,61 @@ restart and `adapters::look_every`.
   `src/shader_tests.rs` (lavapipe: drawn and composited, its time and parameters in the pixels;
   three broken shaders told in words, nothing drawn, the thread going on). A shader that loops
   for ever can't be stopped (the driver's reset does).
+
+## Picture precision: 16-bit displays (`src/deep.rs`, `deep_tests.rs`)
+
+  `OutputConfig::precision` (`show::Precision`: `Eight` default and unwritten, `Sixteen`, a newer
+  NewQ's kept in `Other(Kept)` and drawn at 8; `show/precision_tests.rs`). `Show::precision_of` (a
+  sub display's is its display's); `Show::decodes_deep(id)` (pure): the display (or a sub
+  display's display) is 16-bit, a display showing part of it is, or it has no monitor of its own
+  (a canvas, a preview) and any display is. Show-wide was considered and not taken: the setting
+  belongs where the edge blend is (a projector's), and a show with one LED wall and blended
+  projectors pays only for the projectors.
+  **The window** (`render.rs::output_loop`): `deep::WindowKit` replaces the compositor pipeline
+  and `BlendPass` the loop made; `OutputJob::Frame::precision` (from `app.rs::screen_precision`,
+  the screen's display's; `ScreenWindow::precision` is a redraw like `blend`; `Shot::precision`).
+  At 8 bits `WindowKit::draw` records exactly the 0.33 commands (one composite straight into the
+  surface: `at_8_bits_a_window_draws_exactly_what_it_drew_before`, byte for byte against the raw
+  calls and, on the lavapipe it was written on, the 6ad6a4c bytes' hash). At 16 bits a `DeepKit`
+  (made at the first 16-bit frame, again for a new surface format) composites into its own
+  `Rgba16Float` picture (`deep::DEEP`, kept, made again at a new size) with a 16-bit compositor
+  pipeline and `BlendPass` (fades, lift, mesh, pin: the same shaders), then `PRESENT_SHADER`
+  draws it on the surface: `floor(v * L + t) / L` with `L` the surface's levels
+  (`dither_levels`: 255, 1023 for `Rgb10a2Unorm`, 0 = none for float or sRGB surfaces) and `t` an
+  8 × 8 Bayer threshold squeezed into [`DEAD`, 1 - `DEAD`] (0.1): static (no shimmer on
+  projectors, a still picture's frames identical), exact black and white, an 8-bit picture
+  through f16 unchanged. `surface_format` (pure): `Rgb10a2Unorm` when 16-bit and the window offers
+  it (only the first format at 8); output_loop reconfigures through `Ready::configure` and, if the
+  10-bit configure is refused, goes back to the first format, dithered. Rgba16Float rather than
+  Rgba16Unorm: core in WebGPU (renderable, blendable, filterable everywhere; premultiplied
+  blending needs blendable), finest in the dark. Cost: 8 bytes a pixel and one more pass.
+  **Deep layers** (`gpu.rs`): `features_for` asks the device for `TEXTURE_FORMAT_16BIT_NORM`
+  beside BC where offered (`Gpu::reads_deep`, `video::set_deep_supported`). `LayerTexture::deep`:
+  `new_yuv_deep` (R16Unorm planes of yuv420p10le; `yuv_rows_10`: Y' = (code - 64)/876, C =
+  (code - 512)/896 from a sample of code/65535), `new_rgba_deep` (Rgba16Unorm, rgba64le),
+  `new_target_deep` (Rgba16Float, drawn into); `upload_yuv`/`upload_rgba` take two bytes a sample
+  for a deep texture; `target_format`. `app.rs::video_texture` picks by `VideoPlayer::{rgba,deep}`
+  and `picture_layers`' `fits` compares `is_deep`. **Mapped/MPCDI**: `mapped::Drawer` keeps a
+  second `Kit` and `LiveKit` for `DEEP` targets (`deep_kit`, `deep_live`, made at the first deep
+  frame; `FrameKit::deep` starts a frame's canvases and bind group again when its precision
+  changes); `app.rs::lens_maps` makes a `MapUse::Window` target deep for a 16-bit display (a
+  stream's and a 3D view's light stay 8), `mpcdi_targets_at` the same. **3D stage**:
+  `StageLive::output_layer_at(.., deep)` (deep when `decodes_deep(source)`), `stage_render` draws
+  the view at its target's format (`Renderer` keeps pipelines per format); its feeds and throws
+  stay 8-bit (`stage3d.md`). **Streams** composite their own Rgba8 picture from the layers (16-bit
+  ones sampled down: `a_16_bit_displays_layers_stream_at_8_bits`). Previews stay 8-bit (the
+  control window's format; the governor unchanged).
+  Tests (lavapipe): `deep_tests.rs` (8-bit byte for byte; the edge blend's ramp at 16 within a
+  10-bit step of `blend::drawn` with > 900 levels over 1024 px, 8-bit ≤ 256 and off by > 0.3
+  level; the dither: Bayer a permutation, black/white/8-bit levels kept, a tile's mean within
+  `DEAD`, the present pass pixel for pixel `dithered`, an 8 × 8 patch's mean moving within 4 px
+  along a dark ramp where 8 bits holds 12+, the mean within half a level; a 10-bit FFV1 ramp made
+  by FFmpeg: > 600 levels across, each within 1.5 10-bit steps of its code, 8-bit decode ≤ 256; a
+  dark 10-bit ramp dithered on an 8-bit window; ProRes 4444 as rgba64le; naga HLSL/MSL of the
+  present shader), `mapped_tests.rs::a_16_bit_displays_mapped_picture_is_drawn_at_16_bits`,
+  `stage_live_tests.rs::a_16_bit_display_that_shows_the_stage_is_drawn_at_16_bits`,
+  `ui/projection_tests.rs::picture_precision_is_set_to_16_bit_and_back_by_mouse`. Lavapipe offers
+  Rgba16Float/R16Unorm/Rgba16Unorm/Rgb10a2Unorm as render targets, blendable and filterable, but
+  its Xvfb surface offers only Bgra8: the 10-bit surface path never ran. Lavapipe filters 8-bit
+  textures in 8 bits (a stretched 8-bit texture is no ramp source there). No real 10-bit monitor,
+  projector or card. HDR: parked (`gaps-plan.md`).

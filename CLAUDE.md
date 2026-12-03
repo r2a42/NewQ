@@ -62,7 +62,7 @@ One line per area: the files, and the area file to read before working there.
 | 3D stage | `stage3d/` (projectors, light, samples), `stage_render.rs`, `stage_live.rs`, `stage_counts.rs`, `render3d/`, `ui/stage_*.rs` | `areas/stage3d.md` |
 | Test Mode | `testmode/` (with `selftest.rs`), `net/measure*.rs`, `stats.rs`, `soak.rs` (Test Mode's network load, `net/load.rs`, is in `network.md`) | `areas/testmode.md` |
 | Previews and UI | `app.rs`, `ui.rs`, `ui/` (menus, keys, settings, modern, preview), `dock.rs`, `preview_pace.rs`, `multiview.rs`, `history.rs`, `export.rs` | `areas/previews-and-ui.md` |
-| Compositor and displays | `gpu.rs`, `render.rs`, `upload.rs`, `adapters.rs`, `mesh.rs`, `blend.rs`, `pattern.rs`, `color.rs`, `monitor.rs`, display slots | `areas/compositor-and-displays.md` |
+| Compositor and displays | `gpu.rs`, `render.rs`, `deep.rs`, `upload.rs`, `adapters.rs`, `mesh.rs`, `blend.rs`, `pattern.rs`, `color.rs`, `monitor.rs`, display slots | `areas/compositor-and-displays.md` |
 | Media and streams | `media/` (ffmpeg, video, audio, hap, camera, waveform), `ndi.rs`, `pdf.rs`, `pptx.rs`, `slides_export.rs`, `stream.rs`, `mediamtx.rs`, `streamlink.rs`, `relink.rs`, `recovery.rs` | `areas/media-and-streams.md` |
 | Remote control | `remote.rs`, `feedback.rs`, `timecode.rs`, `ltc.rs`, `output.rs`, `projector.rs` (PJLink), `clock.rs`, `web.rs`, `web_page.html`, `clicker.rs` | `areas/remote.md` |
 | Platform | `awake.rs`, `splash.rs`, `macwin.rs`, `freeze.rs`, `power.rs`, `crash.rs`, `reaper.rs`, `logging.rs`, `crumbs.rs`, display loss | `areas/platform.md` |

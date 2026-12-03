@@ -228,3 +228,7 @@ mixer's load, `media-and-streams.md`'s area).
   the governor lets the plan draw (else the last answer), repainted at its pace while moving, at
   4 a second while standing, never while paused; neither asks when nothing is placed, nor a closed plan (`plan_open`). Tests
   `room_audio_tests.rs` (both interfaces, by mouse).
+  *Picture precision* (`ui.rs::precision_row`, a display's card below its edge blend, not on a
+  sub display): 8-bit / 16-bit as selectable labels, noted as "Displays ▸ {name} ▸ Picture
+  precision ▸ {label}"; a newer NewQ's value is named beside them. Previews stay 8-bit whatever it
+  says (the governor is unchanged). Test: `ui/projection_tests.rs` (both interfaces by mouse).
