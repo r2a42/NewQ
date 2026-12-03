@@ -369,3 +369,14 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
   Media: `manager::sends` (pure), `served`: the port never goes before the order. Release: a tagged build
   without `mac_unsigned` needs all five Mac secrets (`signing` step fails) and sets
   `NEWQ_REQUIRE_NOTARISED` (package_release.sh refuses ad-hoc or un-notarised).
+
+- Timecode (0.30): only the primary reads it (`net_follows`: a follower opens no LTC input, its
+  `Runs::chases` are cleared, its MIDI page says its own is ignored). A timeline following
+  timecode is started, jumped, stopped (code before its 0) and paused (code lost) from inside the
+  tick through `Engine::as_input` (depth set to 0 for the call, so a primary's gate catches it as
+  `TimelineRunFrom`/`TimelineStop`/`TimelinePause`), at the code plus `net_lead` (the lead
+  `play_primary` last used, `net_set_lead`). The primary then slews its clock (anchor moved); a
+  follower's `RunFix::Nudge` for such a timeline is eased (`Runs::ease_to`/`ease`, at most
+  `MAX_SLEW` fast or slow) instead of placed, R21; other timelines are nudged as before. Tested in
+  `engine/timeline/tests/follow.rs` (the gate's command and its lead; the follower's ease), not
+  through `World`/two computers.

@@ -373,7 +373,7 @@ stays on the computer until you send it yourself.
     to fade, the guard against a second GO, layers; *Media*: whether every file can be found, and the folders
     every computer keeps; *Show network*), **Picture and sound** (*Displays*,
     *Sub displays*, *3D stage*, *Audio outputs* and *Sync*) and **Remote
-    control** (*OSC*, *MIDI* with MIDI Time Code, and the *Web remote*).
+    control** (*OSC*, *MIDI* with MIDI Time Code and LTC, and the *Web remote*).
   - Kept on this computer, whatever show is open: **This computer**
     (*Interface*: where a timeline opens and how its view follows, the classic or
     the new interface, the previews; *This computer*: keeping it awake, hardware
@@ -417,11 +417,14 @@ stays on the computer until you send it yourself.
   whenever you fade the cue out by hand (the *Fade out* buttons in the inspector,
   the Active panel and the right-click menu). New Stop cues default to fading
   everything out with each cue's own fade-out.
-- **Timecode cue.** Makes MIDI Time Code on a MIDI output from a start position at
-  24, 25, 29.97 or 30 fps, for as long as you say (or until stopped); stopping the cue
-  stops the clock and pausing the show holds it. For desks and recorders that chase
-  timecode. (Tested against our own MTC reader and a timing test; not with real
-  hardware here.)
+- **Timecode cue.** Makes timecode from a start position at 24, 25, 29.97 (drop
+  frame or not) or 30 fps, for as long as you say (or until stopped): MIDI Time Code
+  on a MIDI output, LTC (the time as sound) on one channel of an audio output at a
+  level you set (*Sends*: MIDI Time Code, LTC or Both), or both at once from the same
+  start. Stopping the cue stops the clock and pausing the show holds it. For desks
+  and recorders that chase timecode. LTC is made sample by sample, so it keeps to the
+  sound card's clock. (Tested against our own MTC and LTC readers and a timing test;
+  not with real hardware here.)
 - **Program (script) cues.** A Send cue's *Program* tab runs a program with arguments
   when it fires (no shell, so name a script for pipes; quotes keep words together),
   stopped after 60 seconds, with failures in the log. Because a show can come from
@@ -1117,9 +1120,33 @@ stays on the computer until you send it yourself.
   clock in place doesn't fire anything twice. Playing from a position fires a
   cue set for that very frame. Disarmed cues are skipped. The current time
   shows in the status bar while it runs. A group's children measure their
-  pre-waits from when the group fires. Only MIDI Time Code is read, not LTC
-  (audio) timecode. 29.97 drop-frame times are compared by their numbers on
-  the clock, which is how MIDI Time Code counts them.
+  pre-waits from when the group fires. 29.97 drop-frame times are compared by
+  their numbers on the clock, which is how MIDI Time Code counts them.
+- **LTC triggers:** timecode can also come in as LTC, the time as sound, on a
+  channel of an audio input: turn on *Follow LTC* in *Settings ▸ MIDI ▸ Timecode*
+  and choose the input and channel under *LTC input (this computer)* (kept on this
+  computer, not in the show). It reads 24, 25, 29.97 drop and non-drop and 30
+  fps, either polarity, and a tape running up to 10% fast or slow. With both MTC
+  and LTC followed, whichever is running is used, and the other is ignored until
+  it has been quiet for half a second. LTC fires the same cues and shows in the
+  status bar as MTC does. In a show network only the primary reads timecode; a
+  follower says its own is ignored. (Tried with LTC made by NewQ's own encoder,
+  not with a real source.)
+- **A timeline that follows timecode:** tick *Follows timecode* in a timeline
+  group's inspector. Its clock is then the incoming code (MTC or LTC, as the show
+  follows), counted from *Code at its start* (01:00:00 means the code 01:00:00:00
+  is the timeline's 0; before it, the timeline waits). The code starting starts
+  it; a jump in the code (a locate) jumps it once; a code running a little fast
+  or slow is followed by running the timeline up to 15% faster or slower, so
+  jitter and drift never make the picture jump. When the code stops, the timeline
+  runs on by itself for the *Freewheel* (2 s unless changed), then, as *Then*
+  says, pauses with the picture held, or carries on as if started by GO; the code
+  coming back takes it again from where the code is. A timeline stopped by hand
+  stays stopped until the code stops and starts again or jumps. In a show network
+  only the primary reads the code; the other computers follow its timeline as
+  they follow any. A sound clip keeps up with a timeline running fast by skipping
+  ahead a little at a time, but one running slow lets its sound run ahead.
+  (Tried in simulation only: no real LTC source or desk.)
 - **Undo and redo:** Ctrl+Z and Ctrl+Y (or the Edit menu) step back and
   forward through edits to the show: cues, their order and groups, outputs,
   audio and remote settings. Dragging a slider or typing a name is one step
@@ -2976,7 +3003,10 @@ space like a hardware video mixer.
 - Video with an alpha channel plays (ProRes 4444, Hap Alpha, QuickTime
   Animation: see *Video with transparency* above), but a WebM's VP8/VP9 alpha
   doesn't: FFmpeg's own VP9 decoder leaves it out, so such a clip plays opaque.
-- Timecode triggers follow MIDI Time Code only (no LTC audio timecode yet).
+- A timeline that follows timecode slower than real time (a tape running
+  slow) lets the sound of its clips run ahead of the picture: sound is only
+  skipped forward, not slowed. Only a timeline group can be set to follow
+  timecode from the inspector (a timeline list has no place for it yet).
 - Very large files (4K60) push a lot of raw video through a pipe; NewQ
   decodes at the output window's resolution to keep this down.
 - Fullscreen output on a second display has had little testing on Windows

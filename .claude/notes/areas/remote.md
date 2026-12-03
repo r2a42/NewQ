@@ -35,7 +35,25 @@ is a piece of a longer entry that covered several areas.
 
 ## Part of the `src/remote.rs` entry (a run of other files' notes): timecode, sends, PJLink
 
-  `src/timecode.rs`: MIDI Time Code decoding and the trigger follower.
+  `src/timecode.rs`: MIDI Time Code decoding and the trigger follower; drop-frame counting
+  (`Timecode::count`/`from_count`/`seconds`, `Rate::drops`); `Source` (Mtc/Ltc) and `Incoming`,
+  the code followed: with both followed (`RemoteSettings::mtc`/`ltc`, *Settings ▸ MIDI ▸ Timecode*,
+  `settings::TIMECODE`) the one heard first is kept until silent `SOURCE_SILENCE` (0.5 s);
+  `Engine::on_code(source, …)` is the one way in for MTC (`on_timecode`) and LTC (`Command::Ltc`),
+  so triggers, the status line and timelines that follow timecode (`timeline.md`) read the same
+  code; a code heard since the last tick is half a tick old (`Incoming::fresh`).
+  `src/ltc.rs` (with `ltc/tests.rs`): LTC, pure. `Encoder` (biphase mark, transitions placed
+  sub-sample, a `Generate` for the audio thread) and `Decoder` (any sample rate, either polarity,
+  level changes, noise, ±10% speed, dropouts, jumps; 29.97 non-drop and 30 told apart by frame
+  length; a frame read is reported as the frame now starting). Tests synthesise samples at
+  44.1/48/96 kHz with the encoder. LTC in is `media/ltc_in.rs` (`media-and-streams.md`); LTC out is
+  the timecode cue's `TimecodeSends` (`Mtc`/`Ltc`/`Both`, lenient: any other value is `Mtc`),
+  `ltc_output`, `ltc_channel`, `ltc_db` (`LTC_DB` -12), `drop_frame`: `Engine::start_ltc` spawns a
+  generated voice (`AudioOut::spawn_generated_voice`), paused and let go with the show; the
+  round trip through the fake device and the decoder is
+  `engine::tests::a_timecode_cue_sends_ltc_on_its_channel_at_its_rate_and_pause_holds_it`. The
+  inspector's LTC rows and *Follows timecode* are driven by the mouse in `ui/follow_timecode_tests.rs`
+  (1280×760, both interfaces). Only tried in simulation: no real LTC source, desk or recorder.
   `src/output.rs`: send cues' OSC and MIDI messages and the sender thread.
   `src/projector.rs`: PJLink (commands, MD5 digest, the conversation; tested
   against a fake projector on loopback). Projector and TCP sends run on a

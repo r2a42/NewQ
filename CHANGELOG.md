@@ -6,6 +6,23 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+- **LTC in.** Timecode can come in as LTC (the time as sound) on a channel of an audio input, as
+  well as MIDI Time Code: *Settings ▸ MIDI ▸ Timecode* follows MTC, LTC or either (with both, the one
+  running is kept). The input and channel are this computer's (*LTC input*). Every rate (24, 25,
+  29.97 drop and non-drop, 30), either polarity, a tape running up to 10% fast or slow. Cues with a
+  timecode fire from it and the status bar shows it, as for MTC. Tried only in simulation (no real
+  LTC source or desk).
+- **LTC out.** A timecode cue can send LTC on one channel of an audio output, instead of MIDI Time
+  Code or as well, from the same start, at the same rate, with a level; at 29.97 it can count drop
+  frame. Tried only in simulation (no real LTC source or desk).
+- **A timeline that follows timecode.** A timeline group's inspector has *Follows timecode*: its
+  clock is the incoming code, from the code at its start (01:00:00 is usual). The code starting
+  starts it, a jump in the code jumps it, a code running a little fast or slow is followed
+  smoothly (the picture never jumps for that), and when the code stops it runs on for the
+  *Freewheel* (2 s), then pauses or carries on, as you choose. In a show network only the primary
+  reads timecode; the other computers follow its timeline. Tried only in simulation (no real LTC
+  source or desk).
+
 - A second GO that comes too soon after the first can be ignored: *Settings ▸ Show ▸ GO*. It
   covers the GO key, the GO button and GO from a remote (OSC, MIDI, the web remote) alike. Off
   unless you turn it on (300 ms when you do), and saved in the show.
