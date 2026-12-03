@@ -28,6 +28,8 @@ pub use buses::{AudioBus, BusId, Duck, EqBand, EqKind, Limiter, Processing};
 #[cfg(test)]
 mod precision_tests;
 #[cfg(test)]
+mod range_tests;
+#[cfg(test)]
 mod sequence_tests;
 
 pub const SHOW_EXTENSION: &str = "newq";
@@ -858,6 +860,19 @@ pub struct OutputConfig {
     /// black-level lift. A sub display is drawn at its display's.
     #[serde(default, skip_serializing_if = "Precision::is_default")]
     pub precision: Precision,
+    /// Display: SDR as always (the default, unwritten), or HDR in PQ or HLG
+    /// where its monitor's computer offers it (`deep.rs`); only at 16 bits
+    /// (`Show::range_of`). A sub display is drawn at its display's.
+    #[serde(default, skip_serializing_if = "DynamicRange::is_default")]
+    pub range: DynamicRange,
+    /// Display, in HDR: how bright the SDR picture's white is, in nits
+    /// (`SDR_WHITE`, BT.2408's 203, the default, unwritten). Read through
+    /// `sdr_white_nits`: a file's value out of range is kept within it.
+    #[serde(
+        default = "sdr_white_default",
+        skip_serializing_if = "is_sdr_white_default"
+    )]
+    pub sdr_white: f32,
     /// What a later NewQ wrote that this one doesn't know: kept as it was
     /// (from 0.29; an older NewQ drops them when it saves).
     #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
@@ -901,6 +916,8 @@ impl OutputConfig {
             source: None,
             layout: Default::default(),
             precision: Precision::default(),
+            range: DynamicRange::default(),
+            sdr_white: SDR_WHITE,
             extra: Default::default(),
             placement: None,
             display: None,
@@ -1538,6 +1555,74 @@ impl Precision {
     }
     pub fn is_default(&self) -> bool {
         *self == Precision::Eight
+    }
+}
+
+/// A display's dynamic range (`OutputConfig::range`, `deep.rs`): what its
+/// window sends the monitor at 16 bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DynamicRange {
+    /// Standard dynamic range: the picture as NewQ has always sent it.
+    #[default]
+    Sdr,
+    /// HDR, BT.2100 PQ (SMPTE ST 2084, "HDR10"): absolute, the SDR white at
+    /// `OutputConfig::sdr_white` nits.
+    HdrPq,
+    /// HDR, BT.2100 HLG: relative to the monitor's peak, the SDR white at
+    /// 75% of the signal at BT.2408's 203 nits.
+    HdrHlg,
+    /// One a newer NewQ wrote, kept as it was written (`show::compat`). It
+    /// is sent as SDR here.
+    #[serde(untagged)]
+    Other(Kept),
+}
+
+impl DynamicRange {
+    pub const ALL: [DynamicRange; 3] =
+        [DynamicRange::Sdr, DynamicRange::HdrPq, DynamicRange::HdrHlg];
+    pub fn label(self) -> &'static str {
+        match self {
+            DynamicRange::Sdr => "SDR",
+            DynamicRange::HdrPq => "HDR (PQ)",
+            DynamicRange::HdrHlg => "HDR (HLG)",
+            DynamicRange::Other(_) => "A newer NewQ's (SDR here)",
+        }
+    }
+    /// Whether it asks for HDR here (one this NewQ doesn't know is SDR).
+    pub fn is_hdr(self) -> bool {
+        matches!(self, DynamicRange::HdrPq | DynamicRange::HdrHlg)
+    }
+    pub fn is_default(&self) -> bool {
+        *self == DynamicRange::Sdr
+    }
+}
+
+/// The SDR white an HDR display places the picture's white at, in nits:
+/// ITU-R BT.2408's reference ("graphics white").
+pub const SDR_WHITE: f32 = 203.0;
+/// The SDR white's range, in nits.
+pub const SDR_WHITE_RANGE: (f32, f32) = (80.0, 1000.0);
+
+fn sdr_white_default() -> f32 {
+    SDR_WHITE
+}
+
+fn is_sdr_white_default(v: &f32) -> bool {
+    *v == SDR_WHITE
+}
+
+/// A white level from a file, in nits, within `SDR_WHITE_RANGE` (pure; no
+/// `clamp`: a value that is no number is `SDR_WHITE`).
+pub fn sdr_white_nits(v: f32) -> f32 {
+    let (lo, hi) = SDR_WHITE_RANGE;
+    if !v.is_finite() {
+        SDR_WHITE
+    } else if v < lo {
+        lo
+    } else if v > hi {
+        hi
+    } else {
+        v
     }
 }
 
@@ -4335,6 +4420,31 @@ impl Show {
             Some(parent) => parent.precision,
             None => o.precision,
         }
+    }
+
+    /// The dynamic range display `id`'s window sends (`deep.rs`): its own,
+    /// or for a sub display its display's; HDR only at 16 bits, a newer
+    /// NewQ's value as SDR.
+    pub fn range_of(&self, id: OutputId) -> DynamicRange {
+        let Some(o) = self.output(id) else {
+            return DynamicRange::Sdr;
+        };
+        let o = o.within.and_then(|w| self.output(w)).unwrap_or(o);
+        if o.precision.is_deep() && o.range.is_hdr() {
+            o.range
+        } else {
+            DynamicRange::Sdr
+        }
+    }
+
+    /// The SDR white display `id` is sent at in HDR, in nits (its display's,
+    /// for a sub display), within `SDR_WHITE_RANGE`.
+    pub fn sdr_white_of(&self, id: OutputId) -> f32 {
+        let Some(o) = self.output(id) else {
+            return SDR_WHITE;
+        };
+        let o = o.within.and_then(|w| self.output(w)).unwrap_or(o);
+        sdr_white_nits(o.sdr_white)
     }
 
     /// Whether what is sent to display `id` is composited by a 16-bit
