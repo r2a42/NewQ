@@ -1084,15 +1084,15 @@ fn an_image_sequence_reaches_a_follower_whole_and_is_here_only_once_every_frame_
     assert_eq!(listed.len(), 21);
     assert_eq!(&listed[1..], &frames[..]);
     let mut was_coming = false;
-    until(&mut [&mut p, &mut a], "the sequence on the follower", |n| {
+    until(&mut [&mut p, &mut a], "every frame on the follower", |n| {
         let f = n[1].mgr.finder().unwrap();
         let here = frames.iter().filter(|fr| f.local(fr).is_here()).count();
+        if here == frames.len() {
+            return true;
+        }
+        // Until then, never here.
         match local_sequence(&*f, &pattern, &seq) {
-            Local::Here(at) => {
-                assert_eq!(here, frames.len(), "here with {here} frames of 20");
-                assert_eq!(at.file_name().unwrap(), "f_%03d.png");
-                true
-            }
+            Local::Here(_) => panic!("here with {here} frames of 20"),
             Local::Transferring(t) => {
                 was_coming = true;
                 assert!(t.percent() < 100.0);
@@ -1102,10 +1102,21 @@ fn an_image_sequence_reaches_a_follower_whole_and_is_here_only_once_every_frame_
         }
     });
     assert!(was_coming, "it was seen on its way");
+    // The follower puts it together by itself, ahead of its cue (no one
+    // asks here): once done, asking answers at once.
+    let links = a.mgr.store().unwrap().links();
+    until(&mut [&mut p, &mut a], "the sequence put together", |_| {
+        links.busy() == 0
+            && std::fs::read_dir(links.root()).is_ok_and(|rd| {
+                rd.flatten()
+                    .any(|e| !e.file_name().to_string_lossy().starts_with('.'))
+            })
+    });
     let f = a.mgr.finder().unwrap();
     let Local::Here(at) = local_sequence(&*f, &pattern, &seq) else {
-        panic!("gone again")
+        panic!("not ready at once")
     };
+    assert_eq!(at.file_name().unwrap(), "f_%03d.png");
     // In the follower's store, every frame under its own name, whole.
     let dir = at.parent().unwrap();
     assert!(

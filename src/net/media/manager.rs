@@ -470,8 +470,14 @@ impl Manager {
             SideState::Primary(p) => p.update(&self.cfg, f, &mut out, &mut view),
             SideState::Follower(fo) => {
                 let primary = f.net.following.as_ref().map(|x| x.id);
-                fo.sequences = manifest::LaterFrames::of(&manifest::sequences(f.show));
+                let list = manifest::sequences(f.show);
+                fo.sequences = manifest::LaterFrames::of(&list);
+                if fo.sequence_list != list {
+                    fo.sequence_list = list;
+                    fo.readied = None;
+                }
                 fo.update(&self.cfg, primary, &mut view);
+                fo.ready_sequences();
             }
         }
         // The cue marks, worked out again only when the reports changed.
@@ -1277,6 +1283,12 @@ struct FollowerSide {
     primary: Option<NodeId>,
     /// The show's image sequences (their frames are reported as one lack).
     sequences: manifest::LaterFrames,
+    /// The same, to put together ahead of their cues (`ready_sequences`).
+    sequence_list: Vec<(PathBuf, crate::show::ImageSequence)>,
+    /// The store's generation they were last got ready at, and the thread
+    /// doing it.
+    readied: Option<u64>,
+    readying: Option<std::thread::JoinHandle<()>>,
 }
 
 impl FollowerSide {
@@ -1308,7 +1320,38 @@ impl FollowerSide {
             report: None,
             primary: None,
             sequences: manifest::LaterFrames::default(),
+            sequence_list: Vec::new(),
+            readied: None,
+            readying: None,
         }
+    }
+
+    /// The show's image sequences whose frames are all here are put together
+    /// (or their folders made before a restart checked) on a thread, ahead of
+    /// their cues, whenever the store has changed: the first GO after a
+    /// restart, or after the last frame came, finds them ready.
+    fn ready_sequences(&mut self) {
+        if self.sequence_list.is_empty() || self.readying.as_ref().is_some_and(|h| !h.is_finished())
+        {
+            return;
+        }
+        let Some(store) = &self.store else {
+            return;
+        };
+        let g = store.generation();
+        if self.readied == Some(g) {
+            return;
+        }
+        self.readied = Some(g);
+        let (finder, list) = (self.finder.clone(), self.sequence_list.clone());
+        self.readying = std::thread::Builder::new()
+            .name("media-sequences".into())
+            .spawn(move || {
+                for (file, seq) in &list {
+                    let _ = super::local_sequence(&*finder, file, seq);
+                }
+            })
+            .ok();
     }
 
     fn start_verify(&mut self) {
