@@ -6,6 +6,11 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+## 0.32.0
+
+**Audio buses and speaker processing.** Tried only in simulation: no real speakers, interface or
+Dante network has been used with it yet.
+
 - **Buses.** *Settings ▸ Audio outputs ▸ Buses*: named buses, each with its channels, level, mute
   and a matrix to its audio output's channels. A cue can send its sound to a bus instead of
   straight to an audio output (its inspector, or the Patch view), and a fade cue can fade a bus,
