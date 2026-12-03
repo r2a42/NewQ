@@ -261,7 +261,7 @@ fn a_sixteen_channel_grid_is_scrolled_and_clicked_by_mouse() {
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
-            egui::CentralPanel::default().show_inside(ui, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 super::crosspoint_grid(ui, "Cue matrix", points, 16, 8, "In");
             });
         });
