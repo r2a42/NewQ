@@ -204,8 +204,9 @@ impl Panner {
             // No speaker has a place: silence (nowhere to put it).
             g.fill(0.0);
         }
+        // (A share under 1e-7 is nothing: -140 dB.)
         for (o, v) in out.iter_mut().zip(g.iter()) {
-            *o = *v as f32;
+            *o = if *v < 1e-7 { 0.0 } else { *v as f32 };
         }
     }
 
@@ -378,6 +379,10 @@ fn vbap_shape(valid: &[(usize, V)], centre: V, radius: f64) -> Shape {
         .filter_map(|(i, p)| unit(sub(*p, centre)).map(|d| (*i, d)))
         .collect();
     let mut faces = Vec::new();
+    // The triangles kept, with their planes: where four or more speakers
+    // share a face of the hull (a box's side), one triangulation of it is
+    // kept, never two that overlap (the sound would jump between them).
+    let mut kept: Vec<([V; 3], V)> = Vec::new();
     let m = dirs.len();
     for a in 0..m {
         for b in a + 1..m {
@@ -392,13 +397,70 @@ fn vbap_shape(valid: &[(usize, V)], centre: V, radius: f64) -> Shape {
                 if above && below {
                     continue;
                 }
-                if let Some(inv) = inverse3([pa, pb, pc]) {
+                let tri = [pa, pb, pc];
+                if kept.iter().any(|(k, kn)| overlap(&tri, n, k, *kn)) {
+                    continue;
+                }
+                if let Some(inv) = inverse3(tri) {
                     faces.push(([dirs[a].0, dirs[b].0, dirs[c].0], inv));
+                    kept.push((tri, n));
                 }
             }
         }
     }
     Shape::Solid(faces)
+}
+
+/// Whether two triangles of the hull (`n`, `kn` their normals) lie in one
+/// plane and overlap there (more than an edge or a corner in common).
+fn overlap(t: &[V; 3], n: V, k: &[V; 3], kn: V) -> bool {
+    let same_plane = dot(n, kn).abs() > 1.0 - 1e-9 && dot(n, sub(k[0], t[0])).abs() < 1e-7;
+    if !same_plane {
+        return false;
+    }
+    let Some(u) = unit(sub(t[1], t[0])) else {
+        return false;
+    };
+    let w = cross(n, u);
+    let flat = |p: V| [dot(sub(p, t[0]), u), dot(sub(p, t[0]), w)];
+    let a = t.map(flat);
+    let b = k.map(flat);
+    // An edge of one crossing an edge of the other.
+    let cross2 = |o: [f64; 2], p: [f64; 2], q: [f64; 2]| {
+        (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0])
+    };
+    let eps = 1e-9;
+    for i in 0..3 {
+        let (p1, p2) = (a[i], a[(i + 1) % 3]);
+        for j in 0..3 {
+            let (q1, q2) = (b[j], b[(j + 1) % 3]);
+            let d1 = cross2(q1, q2, p1);
+            let d2 = cross2(q1, q2, p2);
+            let d3 = cross2(p1, p2, q1);
+            let d4 = cross2(p1, p2, q2);
+            if ((d1 > eps && d2 < -eps) || (d1 < -eps && d2 > eps))
+                && ((d3 > eps && d4 < -eps) || (d3 < -eps && d4 > eps))
+            {
+                return true;
+            }
+        }
+    }
+    // Or one's middle inside the other.
+    let inside = |p: [f64; 2], tri: &[[f64; 2]; 3]| {
+        let s = [
+            cross2(tri[0], tri[1], p),
+            cross2(tri[1], tri[2], p),
+            cross2(tri[2], tri[0], p),
+        ];
+        s.iter().all(|v| *v > eps) || s.iter().all(|v| *v < -eps)
+    };
+    let mid = |tri: &[[f64; 2]; 3]| {
+        [
+            (tri[0][0] + tri[1][0] + tri[2][0]) / 3.0,
+            (tri[0][1] + tri[1][1] + tri[2][1]) / 3.0,
+        ]
+    };
+    inside(mid(&a), &b) || inside(mid(&b), &a)
 }
 
 /// Between the two neighbours along the line (equal power), or the end one.

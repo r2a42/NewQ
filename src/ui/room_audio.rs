@@ -301,6 +301,7 @@ pub(super) fn speakers_editor(
                     let r = ui.add(egui::DragValue::new(&mut ch).range(1..=top));
                     note_control(ui, &format!("{tag} ▸ speaker {n} ▸ Channel"), &r);
                     s.channel = ch.saturating_sub(1);
+                    let missing = usize::from(s.channel) >= channels;
                     let r = ui.add(egui::TextEdit::singleline(&mut s.name).desired_width(70.0));
                     note_control(ui, &format!("{tag} ▸ speaker {n} ▸ Name"), &r);
                     for (k, axis) in ["x", "y", "z"].iter().enumerate() {
@@ -320,11 +321,26 @@ pub(super) fn speakers_editor(
                             s.at[k] = v;
                         }
                     }
-                    let r = ui.small_button("Remove");
-                    note_control(ui, &format!("{tag} ▸ speaker {n} ▸ Remove"), &r);
-                    if r.clicked() {
-                        remove = Some(i);
-                    }
+                    ui.horizontal(|ui| {
+                        let r = ui.small_button("Remove");
+                        note_control(ui, &format!("{tag} ▸ speaker {n} ▸ Remove"), &r);
+                        if r.clicked() {
+                            remove = Some(i);
+                        }
+                        if missing {
+                            let r = ui
+                                .label(
+                                    RichText::new(format!("⚠ the device has {channels}"))
+                                        .color(Color32::from_rgb(230, 180, 90))
+                                        .small(),
+                                )
+                                .on_hover_text(
+                                    "This speaker's channel isn't on the device: it plays \
+                                     nothing, and is left out of the panning",
+                                );
+                            note_control(ui, &format!("{tag} ▸ speaker {n} ▸ missing"), &r);
+                        }
+                    });
                     ui.end_row();
                 }
             });

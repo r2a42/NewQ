@@ -534,3 +534,38 @@ fn a_playing_cue_is_panned_by_the_bus_its_sound_is_in_not_the_one_edited_in() {
     }
     assert!(!panned(&e, sound), "its sound is in the plain bus's strip");
 }
+
+/// A speaker on a channel the device hasn't (6, on a card of 2) is left out
+/// of the panning: a sound between it and the one that is there plays on
+/// that one at its whole level, none of it lost to a channel that isn't.
+#[test]
+fn a_speaker_on_a_channel_the_device_lacks_takes_no_share_of_the_sound() {
+    let Some((mut show, ff, sound, _, _)) = room(1.0) else {
+        return;
+    };
+    show.audio_outputs[0].speakers[1].channel = 5;
+    let m = show.cue_mut(sound).unwrap().kind.media_mut().unwrap();
+    m.place = Some(Place {
+        at: [0.0, 2.0, 0.0],
+        spread: 0.0,
+    });
+    let (mut e, mut card) = start(&show, ff, sound);
+    for _ in 0..30 {
+        e.tick(&show, 0.01);
+        card.mix(480);
+    }
+    let between = power(&card.channel(0));
+    // At the speaker itself (a live edit, followed): the same.
+    let m = show.cue_mut(sound).unwrap().kind.media_mut().unwrap();
+    m.place = Some(Place {
+        at: [-3.0, 2.0, 0.0],
+        spread: 0.0,
+    });
+    for _ in 0..30 {
+        e.tick(&show, 0.01);
+        card.mix(480);
+    }
+    let at = power(&card.channel(0));
+    let db = 10.0 * (between / at).log10();
+    assert!(db.abs() < 0.1, "between the two: {db} dB");
+}

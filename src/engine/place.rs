@@ -18,8 +18,10 @@
 use super::{ActiveCue, Engine, Param};
 use crate::media::audio::PAN_CHANNELS;
 use crate::media::audio::pan::{Method, Panner};
+use crate::show::AudioOutputId;
 use crate::show::{BusId, CueId, FadeCue, Panning, PartMove, Place, Placed, Show};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 /// A cue's place once a fade cue has moved it.
 pub struct LivePlace {
@@ -100,7 +102,14 @@ struct Layout {
     channels: Vec<usize>,
     /// Counts its changes, so a cue's gains are worked out again.
     generation: u64,
+    /// When it was worked out (VBAP's hull is worked out again at most
+    /// every `REBUILD_EVERY` while a speaker is being dragged).
+    built: Instant,
 }
+
+/// The least time between two workings-out of a VBAP layout (its hull is
+/// the costly part; a speaker dragged changes it every frame).
+const REBUILD_EVERY: Duration = Duration::from_millis(200);
 
 #[derive(Default)]
 pub(super) struct Rooms {
@@ -110,24 +119,31 @@ pub(super) struct Rooms {
 
 impl Rooms {
     /// Bring each placed bus's layout up to date with the show.
-    fn sync(&mut self, show: &Show) {
+    /// `channels`: how many channels the device of each audio output has
+    /// here (None: not known); a speaker on a channel past them is left out
+    /// (its sound would go nowhere, and its share of the power with it).
+    fn sync(&mut self, show: &Show, channels: impl Fn(Option<AudioOutputId>) -> Option<usize>) {
         self.layouts.retain(|id, _| show.room_of(*id).is_some());
+        let first = show.audio_outputs.first().map(|o| o.id);
         for b in &show.audio_buses {
             let Some((placed, speakers)) = show.room_of(b.id) else {
                 continue;
             };
+            let output = b
+                .output
+                .filter(|o| show.audio_outputs.iter().any(|x| x.id == *o))
+                .or(first);
+            let most = channels(output).unwrap_or(usize::MAX);
             let key = (
                 placed.clone(),
                 speakers
                     .iter()
+                    .filter(|s| usize::from(s.channel) < most)
                     .map(|s| (s.channel, s.at))
                     .collect::<Vec<_>>(),
             );
-            if self
-                .layouts
-                .get(&b.id)
-                .is_some_and(|l| same_key(&l.key, &key))
-            {
+            let old = self.layouts.get(&b.id);
+            if old.is_some_and(|l| same_key(&l.key, &key)) {
                 continue;
             }
             let method = match placed.panning {
@@ -136,6 +152,13 @@ impl Rooms {
                     rolloff_db: placed.rolloff_db,
                 },
             };
+            // (Asked again next tick, until it may be.)
+            if method == Method::Vbap
+                && key.1.len() > 3
+                && old.is_some_and(|l| l.built.elapsed() < REBUILD_EVERY)
+            {
+                continue;
+            }
             let at: Vec<[f32; 3]> = key.1.iter().map(|s| s.1).collect();
             self.generations += 1;
             self.layouts.insert(
@@ -145,6 +168,7 @@ impl Rooms {
                     panner: Panner::new(&at, method),
                     key,
                     generation: self.generations,
+                    built: Instant::now(),
                 },
             );
         }
@@ -255,7 +279,13 @@ pub(super) fn pan_one(rooms: &Rooms, show: &Show, a: &mut ActiveCue) {
 impl Engine {
     /// Move the sounds' places on and pan the placed cues' voices.
     pub(super) fn places_tick(&mut self, show: &Show, dt: f64) {
-        self.rooms.sync(show);
+        let audio = &self.audio;
+        self.rooms.sync(show, |o| {
+            audio
+                .device_status(o)
+                .filter(|d| d.error.is_none())
+                .map(|d| usize::from(d.channels))
+        });
         let any_moved = self.active.iter().any(|a| a.live_place.is_some());
         if self.rooms.layouts.is_empty() && !any_moved {
             // Nothing is placed: a voice that was is let go of.
