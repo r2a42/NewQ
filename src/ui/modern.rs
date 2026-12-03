@@ -574,6 +574,7 @@ fn routes_picture(k: &CueKind) -> bool {
             | CueKind::Image(_)
             | CueKind::Text(_)
             | CueKind::Shape(_)
+            | CueKind::Shader(_)
             | CueKind::Camera(_)
     )
 }
@@ -582,7 +583,7 @@ fn routes_sound(k: &CueKind) -> bool {
     matches!(
         k,
         CueKind::Video(_) | CueKind::Audio(_) | CueKind::LiveAudio(_)
-    )
+    ) || matches!(k, CueKind::Camera(c) if c.sound)
 }
 
 /// Where something ends up, for the right-hand column of the patch view.

@@ -333,6 +333,7 @@ fn is_picture(kind: &CueKind) -> bool {
             | CueKind::Image(_)
             | CueKind::Text(_)
             | CueKind::Shape(_)
+            | CueKind::Shader(_)
             | CueKind::Camera(_)
     )
 }
