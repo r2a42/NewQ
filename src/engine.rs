@@ -10,6 +10,8 @@ pub use screens::length as screen_cue_length;
 mod live;
 #[cfg(test)]
 mod pictures_tests;
+#[cfg(test)]
+mod sequence_tests;
 pub mod shader;
 mod timeline;
 
@@ -1331,6 +1333,9 @@ pub struct Engine {
     /// A media finder of its own (tests); else the app's, if this computer
     /// takes its media from a show network's primary (`net::media`).
     media_finder: Option<std::sync::Arc<dyn crate::net::media::Finder>>,
+    /// Image sequences' frames as the finder last said, by the finder's
+    /// generation (`cards::local_media`): not asked frame by frame each tick.
+    seq_frames: cards::SeqFrames,
     /// The show's "transfer cards" setting, as of the last tick (off: black).
     transfer_cards: bool,
     /// Where the 3D stage's moved screens are (`engine/screens.rs`).
@@ -1401,6 +1406,7 @@ impl Engine {
             net_ended: HashMap::new(),
             net: net::NetGate::default(),
             media_finder: None,
+            seq_frames: Default::default(),
             transfer_cards: true,
             screens: screens::Screens::default(),
             buses: buses::BusLevels::default(),
@@ -1459,6 +1465,7 @@ impl Engine {
             net_ended: HashMap::new(),
             net: net::NetGate::default(),
             media_finder: None,
+            seq_frames: Default::default(),
             transfer_cards: true,
             screens: screens::Screens::default(),
             buses: buses::BusLevels::default(),
@@ -1669,6 +1676,19 @@ impl Engine {
         self.probe.get(self.ff.as_ref(), path)
     }
 
+    /// What is known of a cue's media: `probe_state` of its file, or of an
+    /// image sequence's first frame with the sequence's length and rate put
+    /// in (`MediaCue::as_read`).
+    pub fn media_probe(&mut self, m: &MediaCue) -> ProbeState {
+        if m.sequence.is_none() {
+            return self.probe_state(&m.file).clone();
+        }
+        match self.probe.get(self.ff.as_ref(), &m.probe_file()) {
+            ProbeState::Ready(info) => ProbeState::Ready(m.as_read(info)),
+            other => other.clone(),
+        }
+    }
+
     /// `MediaCue::speed_map`, kept while the cue's keyframes don't change.
     fn speed_map_cached(
         &mut self,
@@ -1700,9 +1720,13 @@ impl Engine {
     pub fn cue_duration(&mut self, show: &Show, cue: &Cue) -> Option<Option<f64>> {
         match &cue.kind {
             CueKind::Video(m) | CueKind::Audio(m) => {
-                let total = match self.probe_state(&m.file) {
-                    ProbeState::Ready(info) => info.duration,
-                    _ => None,
+                // (An image sequence's length is its own: no file to read.)
+                let total = match &m.sequence {
+                    Some(seq) => Some(seq.duration()),
+                    None => match self.probe_state(&m.file) {
+                        ProbeState::Ready(info) => info.duration,
+                        _ => None,
+                    },
                 };
                 let rate = m.speed();
                 // File seconds to the cue's own, at a steady speed or along
@@ -2493,10 +2517,10 @@ impl Engine {
         let (player, voice) = if is_image {
             (None, None)
         } else {
-            let file = cue.kind.file_media().ok_or("not a file cue")?.file.clone();
+            let m = cue.kind.file_media().ok_or("not a file cue")?;
             // It is playing, so it has been read.
-            let info = match self.probe.get(self.ff.as_ref(), &file) {
-                ProbeState::Ready(info) => info.clone(),
+            let info = match self.probe.get(self.ff.as_ref(), &m.probe_file()) {
+                ProbeState::Ready(info) => m.as_read(info),
                 ProbeState::Failed(e) => return Err(e.clone()),
                 ProbeState::Pending => return Err("still reading the file".into()),
             };
@@ -2943,7 +2967,7 @@ impl Engine {
         }
         // In a show network, a file not on this computer yet: a card (or
         // silence) in its place, with the cue's length (R13).
-        let file = match self.local_file(&m.file) {
+        let file = match self.local_media(m) {
             crate::net::media::Local::Here(f) => f,
             other => {
                 let kind = match &cue.kind {
@@ -3411,8 +3435,9 @@ impl Engine {
                             let ff = ff.clone();
                             // Not read yet: don't make the whole show wait for
                             // ffprobe. The cue starts when the answer is in.
-                            let known = match self.probe.get_urgent(Some(&ff), &m.file) {
-                                ProbeState::Ready(info) => Ok(info.clone()),
+                            let read = m.probe_file();
+                            let known = match self.probe.get_urgent(Some(&ff), &read) {
+                                ProbeState::Ready(info) => Ok(m.as_read(info)),
                                 ProbeState::Failed(e) => Err(e.clone()),
                                 ProbeState::Pending => {
                                     self.pending.push(PendingCue {
@@ -3420,7 +3445,7 @@ impl Engine {
                                         remaining: 0.0,
                                         total: 1.0,
                                         reading: Some(Reading {
-                                            file: m.file.clone(),
+                                            file: read,
                                             since: Instant::now(),
                                             reveal,
                                             shared: self.sync.map(|s| s.now),
@@ -5334,11 +5359,11 @@ impl Engine {
                 continue;
             };
             // (A file still on its way to this computer is got ready once here.)
-            if !self.local_file(&m.file).is_here() {
+            if !self.local_media(m).is_here() {
                 continue;
             }
-            let info = match self.probe.get_urgent(self.ff.as_ref(), &m.file) {
-                ProbeState::Ready(info) => info.clone(),
+            let info = match self.probe.get_urgent(self.ff.as_ref(), &m.probe_file()) {
+                ProbeState::Ready(info) => m.as_read(info),
                 _ => continue,
             };
             // A timeline's clip that waits for its fade-in, with a keyframed
@@ -5377,11 +5402,11 @@ impl Engine {
                 continue;
             };
             // (A file still on its way to this computer is got ready once here.)
-            if !self.local_file(&m.file).is_here() {
+            if !self.local_media(m).is_here() {
                 continue;
             }
-            let info = match self.probe.get_urgent(self.ff.as_ref(), &m.file) {
-                ProbeState::Ready(info) => info.clone(),
+            let info = match self.probe.get_urgent(self.ff.as_ref(), &m.probe_file()) {
+                ProbeState::Ready(info) => m.as_read(info),
                 _ => continue,
             };
             match self.prepare_from(cue, &info, from, lead) {

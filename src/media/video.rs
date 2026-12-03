@@ -300,10 +300,19 @@ impl VideoPlayer {
             ColorMatrix::Bt709 => "bt709",
             ColorMatrix::Bt2020 => "bt2020",
         };
+        // An image sequence is given to FFmpeg's `image2` (`media::sequence`):
+        // its stills are RGB, so the matrix they are made YUV with is said,
+        // to be the one the compositor turns them back with.
+        let sequence = info.sequence;
         let (scale_tail, pix_fmt) = if alpha {
             (
                 format!("in_color_matrix={matrix_name}:out_range=pc,format=rgba"),
                 "rgba",
+            )
+        } else if sequence.is_some() {
+            (
+                format!("out_color_matrix={matrix_name}:out_range=tv,format=yuv420p"),
+                "yuv420p",
             )
         } else {
             ("out_range=tv,format=yuv420p".to_string(), "yuv420p")
@@ -315,17 +324,28 @@ impl VideoPlayer {
         };
         let make = {
             let (ff, path) = (ff.clone(), path.to_path_buf());
+            let path = match &sequence {
+                Some(_) => super::sequence::ffmpeg_path(&path),
+                None => path,
+            };
             // The first pass of a jump into a loop starts part way in.
             let calls = std::sync::atomic::AtomicUsize::new(0);
             move || {
                 let first = calls.fetch_add(1, Ordering::Relaxed) == 0;
                 let mut cmd = ff.command();
+                if let Some(seq) = &sequence {
+                    cmd.args(super::sequence::input_args(seq));
+                }
                 cmd.args(if first {
                     playback.first_input_args(start)
                 } else {
                     playback.input_args(start)
                 });
-                cmd.args(hw_input_args(HW_DECODE.load(Ordering::Relaxed)));
+                // (Stills are decoded on the processor: there is nothing for
+                // a hardware video decoder in a PNG.)
+                if sequence.is_none() {
+                    cmd.args(hw_input_args(HW_DECODE.load(Ordering::Relaxed)));
+                }
                 cmd.arg("-i").arg(&path);
                 cmd.args(if first {
                     playback.first_limit_args_at(rate)

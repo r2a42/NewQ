@@ -13,6 +13,7 @@
 //! run of numbers (`image2` ends at the first number that isn't there), so
 //! numbers past a gap are not part of it, and the words say so.
 
+use crate::media::ffmpeg::{MediaInfo, VideoInfo};
 use crate::show::ImageSequence;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -203,6 +204,25 @@ pub fn ffmpeg_path(file: &Path) -> PathBuf {
             }
         }
         _ => PathBuf::from(name),
+    }
+}
+
+/// What a sequence is, from what FFprobe read of its first frame: a video
+/// of `count` frames at its rate (the first frame's size and transparency),
+/// never a still. FFprobe never reads the other frames.
+pub fn info(first: &MediaInfo, seq: &ImageSequence) -> MediaInfo {
+    let s = seq.safe();
+    MediaInfo {
+        duration: Some(s.duration()),
+        video: first.video.as_ref().map(|v| VideoInfo {
+            fps: s.fps,
+            interlaced: false,
+            sequence: Some(s),
+            ..v.clone()
+        }),
+        has_audio: false,
+        audio_channels: 0,
+        is_still: false,
     }
 }
 

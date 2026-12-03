@@ -1223,8 +1223,8 @@ impl Engine {
         let Some(m) = played.kind.file_media() else {
             return false;
         };
-        let info = match self.probe.get(self.ff.as_ref(), &m.file) {
-            crate::media::ProbeState::Ready(info) => info.clone(),
+        let info = match self.probe.get(self.ff.as_ref(), &m.probe_file()) {
+            crate::media::ProbeState::Ready(info) => m.as_read(info),
             _ => return false,
         };
         let p = match self.take_prepared(&played, x.from, x.lead) {
@@ -1669,14 +1669,14 @@ impl Engine {
         let Some(cue) = show.cue(id).cloned() else {
             return;
         };
-        let Some(file) = cue.kind.file_media().map(|m| m.file.clone()) else {
+        let Some(m) = cue.kind.file_media().cloned() else {
             return;
         };
         let p = match self.take_prepared(&cue, lead, lead) {
             Some(p) => p,
             None => {
-                let info = match self.probe.get(self.ff.as_ref(), &file) {
-                    crate::media::ProbeState::Ready(info) => info.clone(),
+                let info = match self.probe.get(self.ff.as_ref(), &m.probe_file()) {
+                    crate::media::ProbeState::Ready(info) => m.as_read(info),
                     _ => return,
                 };
                 match self.prepare_from(&cue, &info, lead, lead) {

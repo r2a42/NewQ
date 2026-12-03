@@ -1,0 +1,341 @@
+//! Image sequences played as video (`media::sequence`), with real FFmpeg and
+//! frames made here: each frame a colour of its own, so the picture on the
+//! display says which frame it is. The cue's time is a clock the test owns
+//! (`tick_shared`); the test holds it in the middle of a frame and waits for
+//! the decoders to have that frame, so no tolerance of a frame is needed.
+
+use super::*;
+use crate::media::ffmpeg::Ffmpeg;
+use crate::show::{CueType, ImageSequence, Show};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// FFmpeg, or None (the test skips) unless `NEWQ_REQUIRE_MEDIA` is set.
+pub(super) fn ffmpeg() -> Option<Ffmpeg> {
+    let ff = Ffmpeg::locate();
+    if ff.is_none() && std::env::var_os("NEWQ_REQUIRE_MEDIA").is_some() {
+        panic!("NEWQ_REQUIRE_MEDIA is set but FFmpeg wasn't found");
+    }
+    ff
+}
+
+/// Frame `i`'s colour (and its transparency, for the frames that have one).
+pub(super) fn colour(i: u32) -> [u8; 4] {
+    [
+        (10 + 20 * (i % 12)) as u8,
+        (230 - 17 * (i % 12)) as u8,
+        ((i * 37 + 5) % 250) as u8,
+        (60 + 15 * (i % 12)) as u8,
+    ]
+}
+
+/// A folder of its own for a test.
+pub(super) fn folder(name: &str) -> PathBuf {
+    let n = format!("{:?}", std::thread::current().id()).replace(['(', ')'], "");
+    let d = std::env::temp_dir().join(format!(
+        "newq_seq_{name}_{}_{n}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// `count` PNG frames from number `first`, `w` x `h`, each of `colour(i)`
+/// (with its transparency when `alpha`): `shot_%04d.png` in `dir`.
+pub(super) fn make_frames(dir: &Path, first: u32, count: u32, alpha: bool, w: u32, h: u32) -> PathBuf {
+    for i in 0..count {
+        let c = colour(i);
+        let name = dir.join(format!("shot_{:04}.png", first + i));
+        if alpha {
+            image::RgbaImage::from_pixel(w, h, image::Rgba(c))
+                .save(&name)
+                .unwrap();
+        } else {
+            image::RgbImage::from_pixel(w, h, image::Rgb([c[0], c[1], c[2]]))
+                .save(&name)
+                .unwrap();
+        }
+    }
+    dir.join("shot_%04d.png")
+}
+
+fn sequence_cue(show: &mut Show, file: &Path, seq: ImageSequence) -> CueId {
+    let mut c = show.make_cue(CueType::Video, Some(file.to_path_buf()), show.cues.len());
+    let m = c.kind.media_mut().unwrap();
+    m.transition = crate::show::Transition::Cut;
+    m.fade_in = 0.0;
+    m.fade_out = 0.0;
+    m.sequence = Some(seq);
+    let id = c.id;
+    show.cues.push(c);
+    id
+}
+
+/// The picture a cue shows on `out`: (is RGBA, its matrix, the first pixel's
+/// bytes as the pipe carries them, the frame's time).
+fn shown(e: &Engine, out: OutputId) -> Option<(bool, ColorMatrix, Vec<u8>, f64)> {
+    match e.layers(out).first().map(|l| &l.source) {
+        Some(LayerSource::Video(p)) => p.current().map(|f| {
+            let first = if p.rgba {
+                f.data[..4].to_vec()
+            } else {
+                // Y, then U and V of the first pixel (planar 4:2:0).
+                let (w, h) = (p.width as usize, p.height as usize);
+                vec![f.data[0], f.data[w * h], f.data[w * h + w * h / 4]]
+            };
+            (p.rgba, p.matrix, first, f.pts)
+        }),
+        _ => None,
+    }
+}
+
+fn close(a: &[u8], b: &[u8], by: u8) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.abs_diff(*y) <= by)
+}
+
+/// Hold the test's clock at `now` and tick (in real time, the decoders run
+/// on threads) until the picture is frame `want`. While waiting it may be
+/// any of `allowed` (the frame before it, not yet replaced); any other
+/// frame fails at once.
+fn wait_for_frame(
+    e: &mut Engine,
+    show: &Show,
+    out: OutputId,
+    now: f64,
+    want: u32,
+    allowed: &[u32],
+) {
+    let t0 = Instant::now();
+    loop {
+        e.tick_shared(show, now);
+        if let Some((rgba, _, px, pts)) = shown(e, out) {
+            assert!(rgba, "a picture with transparency comes as RGBA");
+            let is = |i: u32| close(&px, &colour(i), 1);
+            if is(want) {
+                return;
+            }
+            assert!(
+                allowed.iter().any(|&i| is(i)),
+                "at {now}: the picture {px:?} (time {pts}) is neither frame {want} nor one of \
+                 {allowed:?}"
+            );
+        }
+        assert!(
+            t0.elapsed() < Duration::from_secs(30),
+            "frame {want} never came at {now}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn engine_on(ff: Ffmpeg, show: &Show, size: (u32, u32)) -> (Engine, OutputId) {
+    let mut e = Engine::for_tests();
+    e.ff = Some(ff);
+    let out = show.outputs[0].id;
+    e.output_sizes.insert(out, size);
+    (e, out)
+}
+
+#[test]
+fn a_sequence_plays_its_frames_in_order_at_its_rate_with_their_transparency() {
+    let Some(ff) = ffmpeg() else { return };
+    let dir = folder("order");
+    let file = make_frames(&dir, 7, 12, true, 320, 180);
+    let mut show = Show::default();
+    let fps = 10.0;
+    let id = sequence_cue(
+        &mut show,
+        &file,
+        ImageSequence {
+            start: 7,
+            count: 12,
+            fps,
+        },
+    );
+    let (mut e, out) = engine_on(ff, &show, (320, 180));
+    assert_eq!(e.cue_duration(&show, show.cue(id).unwrap()), Some(Some(1.2)));
+    let base = 50.0;
+    e.tick_shared(&show, base);
+    e.playhead = Some(id);
+    e.go(&show);
+    for k in 0..12u32 {
+        let now = base + (f64::from(k) + 0.5) / fps;
+        let before: Vec<u32> = k.checked_sub(1).into_iter().collect();
+        wait_for_frame(&mut e, &show, out, now, k, &before);
+        let (_, _, _, pts) = shown(&e, out).unwrap();
+        assert!(
+            (pts - f64::from(k) / fps).abs() < 1e-6,
+            "frame {k} is at {pts} s"
+        );
+    }
+    let a = e.active.iter().find(|a| a.cue_id == id).unwrap();
+    assert_eq!(a.duration, Some(1.2));
+    // Past its last frame it ends (it doesn't hold, and there is no 13th).
+    let t0 = Instant::now();
+    let mut now = base + 1.25;
+    while e.active.iter().any(|a| a.cue_id == id) {
+        e.tick_shared(&show, now);
+        if let Some((_, _, px, _)) = shown(&e, out) {
+            assert!(close(&px, &colour(11), 1), "only the last frame: {px:?}");
+        }
+        assert!(t0.elapsed() < Duration::from_secs(30), "it never ended");
+        now += 0.01;
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_jump_lands_on_its_frame_and_a_loop_goes_round_to_the_first() {
+    let Some(ff) = ffmpeg() else { return };
+    let dir = folder("seek_loop");
+    let file = make_frames(&dir, 1, 10, true, 320, 180);
+    let fps = 10.0;
+    // A jump into the middle.
+    let mut show = Show::default();
+    let id = sequence_cue(
+        &mut show,
+        &file,
+        ImageSequence {
+            start: 1,
+            count: 10,
+            fps,
+        },
+    );
+    let (mut e, out) = engine_on(ff.clone(), &show, (320, 180));
+    let mut now = 10.0;
+    e.tick_shared(&show, now);
+    e.playhead = Some(id);
+    e.go(&show);
+    now += 0.05;
+    wait_for_frame(&mut e, &show, out, now, 0, &[]);
+    let instance = e.active.iter().find(|a| a.cue_id == id).unwrap().instance;
+    // To 0.7 s: frame 7 (0.7 to 0.8 s). (A jump to the middle of a frame
+    // lands on the next one, as in any video: FFmpeg's `-ss` lets go of a
+    // frame that begins before it.)
+    e.seek(&show, instance, 0.7).unwrap();
+    wait_for_frame(&mut e, &show, out, now, 7, &[0]);
+    now += 0.15;
+    wait_for_frame(&mut e, &show, out, now, 8, &[7]);
+    e.stop_all(0.0);
+
+    // A loop of 4 frames goes round and round.
+    let mut show = Show::default();
+    let id = sequence_cue(
+        &mut show,
+        &file,
+        ImageSequence {
+            start: 3,
+            count: 4,
+            fps,
+        },
+    );
+    show.cues[0].kind.media_mut().unwrap().loop_media = true;
+    let (mut e, out) = engine_on(ff, &show, (320, 180));
+    let base = 20.0;
+    e.tick_shared(&show, base);
+    e.playhead = Some(id);
+    e.go(&show);
+    // Frame numbers 3..=6 are the made frames 2..=5.
+    for k in 0..11u32 {
+        let now = base + (f64::from(k) + 0.5) / fps;
+        let want = 2 + k % 4;
+        let before: Vec<u32> = k.checked_sub(1).map(|p| 2 + p % 4).into_iter().collect();
+        wait_for_frame(&mut e, &show, out, now, want, &before);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_opaque_sequence_keeps_its_colours() {
+    let Some(ff) = ffmpeg() else { return };
+    // A picture of 720 lines and more is taken to be BT.709, a smaller one
+    // BT.601: both sizes, so the matrix the stills are made YUV with is the
+    // one the compositor turns them back with.
+    for (w, h) in [(320, 180), (1280, 720)] {
+        let dir = folder(&format!("opaque_{h}"));
+        let file = make_frames(&dir, 1, 3, false, w, h);
+        let mut show = Show::default();
+        let id = sequence_cue(
+            &mut show,
+            &file,
+            ImageSequence {
+                start: 1,
+                count: 3,
+                fps: 25.0,
+            },
+        );
+        let (mut e, out) = engine_on(ff.clone(), &show, (w, h));
+        e.tick_shared(&show, 5.0);
+        e.playhead = Some(id);
+        e.go(&show);
+        let t0 = Instant::now();
+        let (rgba, matrix, px) = loop {
+            e.tick_shared(&show, 5.01);
+            if let Some((rgba, m, px, _)) = shown(&e, out) {
+                break (rgba, m, px);
+            }
+            assert!(t0.elapsed() < Duration::from_secs(30), "no picture");
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert!(!rgba, "an opaque sequence comes as YUV");
+        assert_eq!(
+            matrix,
+            if h >= 720 {
+                ColorMatrix::Bt709
+            } else {
+                ColorMatrix::Bt601
+            }
+        );
+        // Back to RGB as the compositor does (limited range).
+        let (kr, kb) = match matrix {
+            ColorMatrix::Bt709 => (0.2126, 0.0722),
+            ColorMatrix::Bt2020 => (0.2627, 0.0593),
+            ColorMatrix::Bt601 => (0.299, 0.114),
+        };
+        let kg = 1.0 - kr - kb;
+        let y = (f64::from(px[0]) - 16.0) / 219.0;
+        let u = (f64::from(px[1]) - 128.0) / 224.0;
+        let v = (f64::from(px[2]) - 128.0) / 224.0;
+        let r = y + 2.0 * (1.0 - kr) * v;
+        let b = y + 2.0 * (1.0 - kb) * u;
+        let g = (y - kr * r - kb * b) / kg;
+        let got = [r, g, b].map(|c| (c * 255.0).round().clamp(0.0, 255.0) as u8);
+        let want = colour(0);
+        assert!(
+            close(&got, &want[..3], 4),
+            "{w}x{h}: {got:?} for {:?} (YUV {px:?})",
+            &want[..3]
+        );
+        e.stop_all(0.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_sequence_whose_frames_are_gone_says_so_and_does_not_play() {
+    let Some(ff) = ffmpeg() else { return };
+    let dir = folder("gone");
+    let mut show = Show::default();
+    let id = sequence_cue(
+        &mut show,
+        &dir.join("shot_%04d.png"),
+        ImageSequence {
+            start: 1,
+            count: 10,
+            fps: 25.0,
+        },
+    );
+    let (mut e, out) = engine_on(ff, &show, (320, 180));
+    e.playhead = Some(id);
+    e.go(&show);
+    let t0 = Instant::now();
+    while !e.messages.iter().any(|(_, m)| m.contains("not found")) {
+        e.tick(&show, 0.01);
+        assert!(t0.elapsed() < Duration::from_secs(30), "{:?}", e.messages);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(e.layers(out).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
