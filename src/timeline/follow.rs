@@ -535,7 +535,10 @@ mod tests {
             r.run(4.0);
             assert_eq!(jumps(&r.said), 2, "lead {lead}, cueing {cue}: {:?}", r.said);
             let off = r.clock.unwrap() - r.code;
-            assert!(off.abs() < 0.02, "{off} off after lead {lead}, cueing {cue}");
+            assert!(
+                off.abs() < 0.02,
+                "{off} off after lead {lead}, cueing {cue}"
+            );
             // Then every step is within the slew.
             let mut before = r.clock.unwrap();
             for _ in 0..120 {

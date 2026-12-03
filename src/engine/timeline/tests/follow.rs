@@ -4,12 +4,12 @@
 //! a second (by `tick`, or by `tick_shared` as a show network's computers do).
 
 use super::*;
+use crate::engine::NetMode;
 use crate::net::play::Command as NetCommand;
 use crate::timecode::{Rate, Source, Timecode};
+use crate::timeline::CodeStops;
 use crate::timeline::FollowTimecode;
 use crate::timeline::follow::MAX_SLEW;
-use crate::timeline::CodeStops;
-use crate::engine::NetMode;
 
 const DT: f64 = 1.0 / 60.0;
 
@@ -243,7 +243,11 @@ fn by_a_shared_clock_the_anchor_follows_the_code() {
         .unwrap();
     let anchor = anchor.expect("anchored");
     let shared = desk.shared.unwrap();
-    assert!((shared - anchor - pos).abs() < 1e-6, "{} vs {pos}", shared - anchor);
+    assert!(
+        (shared - anchor - pos).abs() < 1e-6,
+        "{} vs {pos}",
+        shared - anchor
+    );
 }
 
 #[test]
@@ -320,11 +324,13 @@ fn a_clip_on_a_slewed_clock_keeps_to_the_clock() {
     }
     let pos = view(&mut e, &show, key(g)).pos;
     let el = elapsed(&e, clip);
-    assert!((el - pos).abs() < 0.02, "the clip at {el}, its clock at {pos}");
+    assert!(
+        (el - pos).abs() < 0.02,
+        "the clip at {el}, its clock at {pos}"
+    );
     let off = off_by(&mut e, &show, g, &desk, 0.0);
     assert!(off.abs() < 0.04, "{off}");
 }
-
 
 #[test]
 fn a_follower_eases_its_clock_to_the_primarys_rather_than_jumping() {

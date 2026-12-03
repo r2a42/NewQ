@@ -601,7 +601,12 @@ pub fn clock_text(secs: f64) -> String {
 /// "01:00:00", "1:00:00.5", "59:30" (minutes and seconds) or plain seconds.
 pub fn parse_clock(text: &str) -> Option<f64> {
     let parts: Vec<&str> = text.trim().split(':').collect();
-    let num = |p: &str| p.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0);
+    let num = |p: &str| {
+        p.trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v >= 0.0)
+    };
     let secs = match parts[..] {
         [s] => num(s)?,
         [m, s] => num(m)? * 60.0 + num(s)?,
