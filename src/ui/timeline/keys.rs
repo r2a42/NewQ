@@ -165,6 +165,7 @@ pub(super) fn fitting_track(ctx: &Ctx, ty: CueType, track: TrackId) -> TrackId {
             | CueType::Image
             | CueType::Text
             | CueType::Shape
+            | CueType::Shader
             | CueType::Camera
             | CueType::Clock
             | CueType::Timer

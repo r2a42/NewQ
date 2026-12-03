@@ -700,7 +700,12 @@ pub fn add_clip(
     set_track(&mut cue, track);
     if matches!(
         ty,
-        CueType::Image | CueType::Text | CueType::Shape | CueType::Clock | CueType::Timer
+        CueType::Image
+            | CueType::Text
+            | CueType::Shape
+            | CueType::Shader
+            | CueType::Clock
+            | CueType::Timer
     ) && let Some(m) = cue.kind.media_mut()
         && m.end.is_none()
     {
