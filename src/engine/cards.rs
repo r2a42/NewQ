@@ -295,7 +295,8 @@ impl Engine {
             PreparedKind::Card(_)
             | PreparedKind::Silent
             | PreparedKind::Elsewhere
-            | PreparedKind::Text(_) => {}
+            | PreparedKind::Text(_)
+            | PreparedKind::Shader(_) => {}
         }
         true
     }

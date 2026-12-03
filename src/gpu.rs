@@ -1670,6 +1670,12 @@ impl LayerTexture {
         }
     }
 
+    /// Made by `new_target`: drawn into, not uploaded to.
+    pub fn is_target(&self) -> bool {
+        matches!(&self.planes, Planes::Rgba(t)
+            if t.usage().contains(wgpu::TextureUsages::RENDER_ATTACHMENT))
+    }
+
     /// A picture has been drawn into it (`new_target`).
     pub fn mark_drawn(&self) {
         self.mark_filled();

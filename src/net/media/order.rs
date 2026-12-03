@@ -40,7 +40,7 @@ impl Ranked {
         let Some(c) = show.cue(id) else {
             return;
         };
-        let Some(m) = c.kind.file_media() else {
+        let Some(m) = c.kind.linked_media() else {
             return;
         };
         if m.file.as_os_str().is_empty() {

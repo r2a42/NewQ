@@ -62,6 +62,7 @@ mod relink;
 mod remote;
 mod render;
 mod render3d;
+mod shader;
 mod shape;
 mod show;
 mod slides_export;

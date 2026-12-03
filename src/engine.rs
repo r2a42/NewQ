@@ -9,6 +9,7 @@ pub use screens::length as screen_cue_length;
 mod live;
 #[cfg(test)]
 mod pictures_tests;
+pub mod shader;
 mod timeline;
 
 pub use net::{NetCorrection, NetMode};
@@ -324,6 +325,9 @@ pub struct ImageState {
     redraw: Option<Redraw>,
     /// Set for a clock or timer: the picture is redrawn as the time changes.
     live: Option<LiveText>,
+    /// Set for a shader cue: its picture is drawn by its shader
+    /// (`LayerSource::Shader`), not `image`.
+    pub shader: Option<Box<shader::ShaderPlay>>,
 }
 
 /// A shape or text picture kept in step with its cue while it is on screen.
@@ -1066,7 +1070,11 @@ fn crossfade_into_next(show: &Show, cue: &Cue) -> Option<(CueId, f64)> {
 fn holds(kind: &CueKind) -> bool {
     matches!(
         kind,
-        CueKind::Image(_) | CueKind::Text(_) | CueKind::Shape(_) | CueKind::Camera(_)
+        CueKind::Image(_)
+            | CueKind::Text(_)
+            | CueKind::Shape(_)
+            | CueKind::Camera(_)
+            | CueKind::Shader(_)
     )
 }
 
@@ -1123,6 +1131,8 @@ enum PreparedKind {
     Card(Receiver<Result<RgbaImage, String>>),
     /// The same for a sound: silence that keeps its time.
     Silent,
+    /// A shader cue's file being read (`engine::shader`).
+    Shader(Receiver<Result<crate::shader::ShaderSource, String>>),
     /// In a show network, a sound whose output plays on other computers only:
     /// it keeps its time here in silence, so it is playing here as on the
     /// primary (not missing, nor started again and again by `net_correct`).
@@ -1196,6 +1206,8 @@ pub struct LayerRef<'a> {
 
 pub enum LayerSource<'a> {
     Video(&'a VideoPlayer),
+    /// A shader cue's picture, drawn by its shader (`crate::shader`).
+    Shader(&'a shader::ShaderPlay),
     /// The picture and its version (see `ImageState::version`).
     Image(&'a Arc<RgbaImage>, u64),
     Solid([u8; 4]),
@@ -1684,6 +1696,7 @@ impl Engine {
             CueKind::Image(m) => Some(m.end.filter(|d| *d > 0.0)),
             CueKind::Text(t) => Some(t.media.end.filter(|d| *d > 0.0)),
             CueKind::Shape(s) => Some(s.media.end.filter(|d| *d > 0.0)),
+            CueKind::Shader(s) => Some(s.media.end.filter(|d| *d > 0.0)),
             CueKind::Camera(c) => Some(c.media.end.filter(|d| *d > 0.0)),
             CueKind::LiveAudio(c) => Some(c.media.end.filter(|d| *d > 0.0)),
             CueKind::Fade(f) => Some(Some(f.duration)),
@@ -3223,6 +3236,7 @@ impl Engine {
             CueKind::Video(m) | CueKind::Image(m) => Some(m),
             CueKind::Text(t) => Some(&t.media),
             CueKind::Shape(s) => Some(&s.media),
+            CueKind::Shader(s) => Some(&s.media),
             CueKind::Camera(c) => Some(&c.media),
             _ => None,
         };
@@ -3327,6 +3341,7 @@ impl Engine {
             | CueKind::Audio(_)
             | CueKind::Text(_)
             | CueKind::Shape(_)
+            | CueKind::Shader(_)
             | CueKind::Camera(_)
             | CueKind::LiveAudio(_) => {
                 let m = cue.kind.media().expect("these cues have playback settings");
@@ -3340,6 +3355,7 @@ impl Engine {
                     None => match (&cue.kind, &self.ff) {
                         (CueKind::Text(t), _) => Ok(self.prepare_text(&cue, t)),
                         (CueKind::Shape(s), _) => Ok(self.prepare_shape(&cue, s)),
+                        (CueKind::Shader(s), _) => self.prepare_shader(&cue, s),
                         (CueKind::LiveAudio(c), _) => self.prepare_live_audio(&cue, c),
                         (_, None) => Err("ffmpeg not found".to_string()),
                         (CueKind::Camera(c), Some(_)) => self.prepare_camera(&cue, c),
@@ -3418,6 +3434,7 @@ impl Engine {
                                 fx: VideoFx::at(&m.effects, 0.0),
                                 redraw: None,
                                 live: None,
+                                shader: None,
                             }),
                             PreparedKind::Silent | PreparedKind::Elsewhere => ActiveKind::Wait,
                             PreparedKind::Video { player, voice } => {
@@ -3446,8 +3463,24 @@ impl Engine {
                                 fx: VideoFx::at(&m.effects, 0.0),
                                 redraw: None,
                                 live: None,
+                                shader: None,
                             }),
                             PreparedKind::Audio(voice) => ActiveKind::Audio(voice),
+                            // Drawn at its display's size by its shader.
+                            PreparedKind::Shader(loader) => ActiveKind::Image(ImageState {
+                                image: None,
+                                version: 0,
+                                loader: None,
+                                output: m.output,
+                                layer: m.layer,
+                                fit: m.fit,
+                                transform: m.transform,
+                                color: m.color,
+                                fx: VideoFx::at(&m.effects, 0.0),
+                                redraw: None,
+                                live: None,
+                                shader: Some(Box::new(shader::ShaderPlay::new(loader))),
+                            }),
                             // Text is drawn at the output's size, so it is never fitted.
                             PreparedKind::Text(loader) => ActiveKind::Image(ImageState {
                                 image: None,
@@ -3478,6 +3511,7 @@ impl Engine {
                                     }
                                     _ => None,
                                 },
+                                shader: None,
                             }),
                         };
                         if matches!(active.kind, ActiveKind::Wait) && !carded {
@@ -3631,6 +3665,13 @@ impl Engine {
                                 param.follow(clock);
                             }
                         }
+                    }
+                    if !f.shader.is_empty()
+                        && let ActiveKind::Image(i) = &mut t.kind
+                        && let Some(sh) = &mut i.shader
+                        && let Some(CueKind::Shader(s)) = show.cue(t.cue_id).map(|c| &c.kind)
+                    {
+                        sh.fade(&f.shader, &s.params, f.duration, f.curve, clock);
                     }
                     if let Some(v) = t.voice() {
                         for c in &f.matrix {
@@ -4306,11 +4347,53 @@ impl Engine {
                             }
                         }
                     }
-                    a.started = img.image.is_some();
+                    // A shader cue's file, once read: it is up from then.
+                    if let Some(sh) = &mut img.shader
+                        && let Err(e) = sh.poll()
+                    {
+                        messages.push(format!(
+                            "Cue {}: its shader can't be played: {e}",
+                            cue.map(|c| c.number.as_str()).unwrap_or("?")
+                        ));
+                        return false;
+                    }
+                    a.started = img.image.is_some()
+                        || img.shader.as_ref().is_some_and(|s| s.source.is_some());
                     if let (true, Some(t)) = (a.started, pinned) {
                         a.elapsed = t;
                     } else if a.started && !paused {
                         a.elapsed += dt;
+                    }
+                    // Its uniforms: the cue's time at its speed, its display's
+                    // size, its parameters (a fade's where one has taken over).
+                    if a.started
+                        && let (Some(sh), Some(CueKind::Shader(s))) =
+                            (&mut img.shader, cue.map(|c| &c.kind))
+                    {
+                        if !paused {
+                            sh.step(dt, &steps);
+                        }
+                        let m = &s.media;
+                        let t = a.elapsed - a.lead;
+                        let (time, speed) = match &a.speed {
+                            Some(map) => (map.media_at(t), f64::from(m.rate.at(t))),
+                            None => (t * m.speed(), m.speed()),
+                        };
+                        let size = m
+                            .output
+                            .and_then(|o| sizes.get(&o).copied())
+                            .unwrap_or(DEFAULT_OUTPUT_SIZE);
+                        sh.set(time, speed, size, &s.params);
+                        if !sh.told
+                            && let Some(src) = &sh.source
+                            && let Some(Err(e)) = crate::shader::status(src.id)
+                        {
+                            sh.told = true;
+                            messages.push(format!(
+                                "Cue {}: its shader doesn't compile: {e}",
+                                cue.map(|c| c.number.as_str()).unwrap_or("?")
+                            ));
+                        }
                     }
                     // A shape or typed text whose settings were changed is drawn again.
                     if img.loader.is_none()
@@ -5293,6 +5376,14 @@ impl Engine {
             .sum()
     }
 
+    /// Whether a shader cue is playing (the app starts the thread that draws
+    /// them only then).
+    pub fn plays_shaders(&self) -> bool {
+        self.active
+            .iter()
+            .any(|a| matches!(&a.kind, ActiveKind::Image(i) if i.shader.is_some()))
+    }
+
     /// Visual layers on an output, bottom to top. A cue on several displays is
     /// on each of them with its one instance, at its level on that display.
     pub fn layers(&self, output: OutputId) -> Vec<LayerRef<'_>> {
@@ -5316,8 +5407,16 @@ impl Engine {
                     v.fx,
                     LayerSource::Video(&v.player),
                 ),
-                ActiveKind::Image(i) => match &i.image {
-                    Some(img) => (
+                ActiveKind::Image(i) => match (&i.shader, &i.image) {
+                    (Some(s), _) if s.source.is_some() => (
+                        i.layer,
+                        i.fit.here(),
+                        i.transform,
+                        i.color,
+                        i.fx,
+                        LayerSource::Shader(s),
+                    ),
+                    (None, Some(img)) => (
                         i.layer,
                         i.fit.here(),
                         i.transform,
@@ -5325,7 +5424,7 @@ impl Engine {
                         i.fx,
                         LayerSource::Image(img, i.version),
                     ),
-                    None => continue,
+                    _ => continue,
                 },
                 // Mattes cover everything on the output.
                 ActiveKind::Matte(m) => (

@@ -37,7 +37,7 @@ pub fn missing(show: &Show) -> Vec<(CueId, PathBuf)> {
     show.cues
         .iter()
         .filter_map(|c| {
-            let file = &c.kind.file_media()?.file;
+            let file = &c.kind.linked_media()?.file;
             (!file.as_os_str().is_empty() && !file.is_file()).then(|| (c.id, file.clone()))
         })
         .collect()
@@ -49,7 +49,7 @@ pub fn missing_among(show: &Show, gone: &HashSet<PathBuf>) -> Vec<(CueId, PathBu
     show.cues
         .iter()
         .filter_map(|c| {
-            let file = &c.kind.file_media()?.file;
+            let file = &c.kind.linked_media()?.file;
             gone.contains(file).then(|| (c.id, file.clone()))
         })
         .collect()
