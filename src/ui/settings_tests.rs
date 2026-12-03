@@ -346,3 +346,21 @@ fn a_prefs_file_and_a_show_from_0_26_are_read_and_written_byte_for_byte() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_go_guard_is_turned_on_and_off_on_the_show_page_with_the_mouse() {
+    for modern in [false, true] {
+        let dir = scratch(&format!("go_guard_{modern}"));
+        let (mut w, mut show, mut st) = window(modern, Prefs::default(), &dir);
+        w.go_to(&mut show, &mut st, SettingsPage::Show);
+        assert!(w.find("go_guard_ms").is_none(), "no time while it is off");
+        w.press(&mut show, &mut st, "go_guard");
+        assert_eq!(show.go_guard_ms, settings::GO_GUARD_DEFAULT_MS);
+        assert!(w.find("go_guard_ms").is_some(), "its time is drawn while it is on");
+        w.press(&mut show, &mut st, "go_guard");
+        assert_eq!(show.go_guard_ms, 0, "modern {modern}");
+        // The show's setting: nothing kept on this computer.
+        assert!(!dir.join("prefs.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

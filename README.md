@@ -370,7 +370,7 @@ stays on the computer until you send it yourself.
   while the show runs; *Close settings* returns. A sidebar groups the pages, and
   says which are kept where:
   - Saved in the show file: **Show** (*Show*: its name, how long Stop All takes
-    to fade, layers; *Media*: whether every file can be found, and the folders
+    to fade, the guard against a second GO, layers; *Media*: whether every file can be found, and the folders
     every computer keeps; *Show network*), **Picture and sound** (*Displays*,
     *Sub displays*, *3D stage*, *Audio outputs* and *Sync*) and **Remote
     control** (*OSC*, *MIDI* with MIDI Time Code, and the *Web remote*).
@@ -446,6 +446,11 @@ stays on the computer until you send it yourself.
 - **Fade cues** are still available for dimming or ramping another cue's
   opacity and volume mid-cue.
 - **Stop All / Panic** (Esc) fades everything out; press it again to stop instantly.
+- **A second GO that comes too soon** can be ignored: *Settings ▸ Show ▸ GO*,
+  *Ignore a second GO that comes too soon*, within 300 ms unless changed (50 ms to
+  2 s). It covers the GO key, the GO button and GO from OSC, MIDI or the web remote
+  alike, for a button that bounces or a finger that presses twice. Off unless
+  turned on; it is saved in the show.
 - **Displays and sub displays:** cues are sent to a **display** (*Display 1*,
   a name you choose such as *Stage TV*) or to a **sub display**, an area of
   one. Each display is assigned by hand to a monitor on the *Displays* page of the settings,
@@ -2968,8 +2973,9 @@ space like a hardware video mixer.
 
 ## Known limitations / roadmap
 
-- Video alpha channels (ProRes 4444, VP9 alpha) aren't supported yet; images
-  with alpha are.
+- Video with an alpha channel plays (ProRes 4444, Hap Alpha, QuickTime
+  Animation: see *Video with transparency* above), but a WebM's VP8/VP9 alpha
+  doesn't: FFmpeg's own VP9 decoder leaves it out, so such a clip plays opaque.
 - Timecode triggers follow MIDI Time Code only (no LTC audio timecode yet).
 - Very large files (4K60) push a lot of raw video through a pipe; NewQ
   decodes at the output window's resolution to keep this down.

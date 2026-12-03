@@ -83,6 +83,11 @@ pub struct Show {
     /// Fade time used by the Panic / Stop All button.
     #[serde(default = "default_panic_fade")]
     pub panic_fade: f64,
+    /// A second GO this many milliseconds or less after one is ignored (a
+    /// bouncing button, a nervous finger): the GO key, the GO button and a
+    /// remote's GO alike. 0 is off, as shows from before it have it.
+    #[serde(default, skip_serializing_if = "no_delay")]
+    pub go_guard_ms: u32,
     /// A picture that cuts or crossfades in replaces only what is on its own
     /// layer of its display, and the cues a "start all together" group starts
     /// share the display. Off for shows from before this was so (a file without
@@ -374,6 +379,7 @@ impl Default for Show {
             cues: Vec::new(),
             next_id: 1,
             panic_fade: default_panic_fade(),
+            go_guard_ms: 0,
             own_layers: true,
             sync: SyncSettings::default(),
             remote: RemoteSettings::default(),
@@ -7054,6 +7060,25 @@ mod tests {
         // Fields left out take their defaults.
         let bare: TimecodeCue = serde_json::from_str(r#"{"port":null}"#).unwrap();
         assert_eq!((bare.duration, bare.start), (0.0, Timecode::default()));
+    }
+
+    #[test]
+    fn the_go_guard_is_off_and_left_out_of_files_unless_set() {
+        let show = Show::default();
+        assert_eq!(show.go_guard_ms, 0);
+        let json = serde_json::to_string(&show).unwrap();
+        assert!(!json.contains("go_guard"), "{json}");
+        // A file from before it loads with it off.
+        let back: Show = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.go_guard_ms, 0);
+        let mut on = Show::default();
+        on.go_guard_ms = 250;
+        let json = serde_json::to_string(&on).unwrap();
+        assert!(json.contains("\"go_guard_ms\":250"), "{json}");
+        assert_eq!(
+            serde_json::from_str::<Show>(&json).unwrap().go_guard_ms,
+            250
+        );
     }
 
     #[test]
