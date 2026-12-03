@@ -212,3 +212,88 @@ fn a_target_is_drawn_at_most_once_a_refresh() {
     // A clock that seems to go back never panics, and waits.
     assert!(!due(Some(at(40)), t, every));
 }
+
+#[test]
+fn a_program_slower_than_a_refresh_is_asked_for_less_often() {
+    let every = Duration::from_millis(16);
+    assert_eq!(interval(every, None), every);
+    assert_eq!(interval(every, Some(Duration::from_millis(4))), every);
+    assert_eq!(
+        interval(every, Some(Duration::from_millis(40))),
+        Duration::from_millis(50)
+    );
+}
+
+/// Each batch is waited for on the card before the next, and its time kept
+/// for its program: a draw's cost is known once it has been drawn.
+#[test]
+fn a_batch_is_done_on_the_card_before_the_next_and_its_cost_kept() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let runner = ShaderRunner::spawn(gpu.clone()).unwrap();
+    let src = Arc::new(ShaderSource::from_text(LEVEL));
+    let target = Arc::new(LayerTexture::new_target(&gpu, 64, 36));
+    runner.draw(src.clone(), target.clone(), [0u8; UNIFORM_BYTES]);
+    wait_for("the picture", || runner.drawn() >= 1);
+    assert!(runner.shared.costs.lock().contains_key(&src.id));
+}
+
+/// A program drawing when the card was lost is marked as having stopped it,
+/// and neither compiled nor drawn again (on this device or a new one).
+#[test]
+fn a_shader_that_stopped_the_card_is_not_drawn_again() {
+    let src = Arc::new(ShaderSource::from_text(
+        "fn shade(uv: vec2<f32>) -> vec4<f32> { return vec4<f32>(uv.x, 0.25, 0.5, 1.0); }\n",
+    ));
+    assert!(
+        !after_batch(false, true, &[src.id]),
+        "a batch that was done"
+    );
+    assert!(after_batch(true, true, &[src.id]));
+    assert_eq!(status(src.id), Some(Err(STOPPED_THE_CARD.into())));
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let runner = ShaderRunner::spawn(gpu.clone()).unwrap();
+    let stopped = Arc::new(LayerTexture::new_target(&gpu, 16, 16));
+    runner.draw(src.clone(), stopped.clone(), [0u8; UNIFORM_BYTES]);
+    // A good one after it is drawn; by then the other was taken up.
+    let good = Arc::new(LayerTexture::new_target(&gpu, 16, 16));
+    runner.draw(
+        Arc::new(ShaderSource::from_text(LEVEL)),
+        good.clone(),
+        [0u8; UNIFORM_BYTES],
+    );
+    wait_for("the good one", || good.is_filled());
+    assert!(!stopped.is_filled(), "never drawn again");
+    assert_eq!(status(src.id), Some(Err(STOPPED_THE_CARD.into())));
+}
+
+#[test]
+fn a_runner_whose_thread_has_gone_says_so_and_draws_nothing() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let runner = ShaderRunner::without_thread();
+    assert!(!runner.is_dead());
+    let target = Arc::new(LayerTexture::new_target(&gpu, 16, 16));
+    let src = Arc::new(ShaderSource::from_text(LEVEL));
+    assert!(!runner.draw(src.clone(), target.clone(), [0u8; UNIFORM_BYTES]));
+    assert!(runner.is_dead(), "the app starts another");
+    assert!(!runner.draw(src, target, [0u8; UNIFORM_BYTES]));
+}
+
+#[test]
+fn a_shader_file_over_a_megabyte_is_refused_in_words() {
+    let dir = std::env::temp_dir().join(format!("newq_test_big_shader_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let big = dir.join("big.wgsl");
+    std::fs::write(&big, vec![b'/'; (MAX_FILE + 10) as usize]).unwrap();
+    let err = ShaderSource::read(&big).expect_err("refused");
+    assert!(err.contains("over 1 MB"), "{err}");
+    let small = dir.join("small.wgsl");
+    std::fs::write(&small, LEVEL).unwrap();
+    assert!(ShaderSource::read(&small).is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
+}

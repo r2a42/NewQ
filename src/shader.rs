@@ -57,12 +57,47 @@ impl ShaderSource {
         }
     }
 
-    /// Read a shader file (on a thread: it may be on a share that hangs).
+    /// Read a shader file (on a thread: it may be on a share that hangs). A
+    /// file over `MAX_FILE` is refused, read no further.
     pub fn read(path: &std::path::Path) -> Result<ShaderSource, String> {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| format!("can't read {}: {e}", path.display()))?;
+        use std::io::Read;
+        let can_t = |e: std::io::Error| format!("can't read {}: {e}", path.display());
+        let mut text = String::new();
+        std::fs::File::open(path)
+            .map_err(can_t)?
+            .take(MAX_FILE + 1)
+            .read_to_string(&mut text)
+            .map_err(can_t)?;
+        if text.len() as u64 > MAX_FILE {
+            return Err(format!(
+                "{} is over 1 MB: a shader is a short text file (is it the right file?)",
+                path.display()
+            ));
+        }
         Ok(ShaderSource::from_text(&text))
     }
+}
+
+/// The largest shader file read (1 MB).
+pub const MAX_FILE: u64 = 1 << 20;
+
+/// What a program that was drawing when the graphics card was lost is said
+/// to have done. It isn't compiled or drawn again in this run (`compile`),
+/// so a shader that hangs the card can't take it down over and over.
+pub const STOPPED_THE_CARD: &str = "it stopped the graphics card (the card was lost while it drew), so it isn't drawn again \
+     until NewQ is started again";
+
+/// After a batch of draws: if the card was lost (`lost`) or never finished
+/// it (`finished` false), every program in it is marked as having stopped
+/// the card. True if they were.
+fn after_batch(lost: bool, finished: bool, ids: &[u64]) -> bool {
+    if lost || !finished {
+        for id in ids {
+            set_status(*id, Err(STOPPED_THE_CARD.into()));
+        }
+        return true;
+    }
+    false
 }
 
 /// What is known of each program by its id: compiled and drawing (`Ok`), or
@@ -131,9 +166,28 @@ struct Job {
     uniforms: [u8; UNIFORM_BYTES],
 }
 
+/// What the thread and its owner share.
+#[derive(Default)]
+struct Shared {
+    /// How long each program's last batch took on the card, by its id: one
+    /// slower than a refresh is drawn no more often than it can be
+    /// (`interval`).
+    costs: Mutex<HashMap<u64, Duration>>,
+    /// The thread has stopped (a panic): the app starts another.
+    dead: std::sync::atomic::AtomicBool,
+}
+
+/// How often a program that took `cost` to draw may be drawn, at most once
+/// a refresh (`every`): a quarter longer than it takes, so the card is never
+/// given more than it can do and the displays keep their share.
+pub fn interval(every: Duration, cost: Option<Duration>) -> Duration {
+    every.max(cost.map_or(Duration::ZERO, |c| c.mul_f32(1.25)))
+}
+
 /// The thread that compiles and draws shader cues' pictures.
 pub struct ShaderRunner {
     tx: Sender<Job>,
+    shared: Arc<Shared>,
     #[cfg_attr(not(test), allow(dead_code))]
     drawn: Arc<AtomicU64>,
     /// At most one picture a refresh of the fastest monitor (nanoseconds).
@@ -157,16 +211,21 @@ impl ShaderRunner {
         let (tx, rx) = unbounded();
         let drawn = Arc::new(AtomicU64::new(0));
         let d = drawn.clone();
+        let shared = Arc::new(Shared::default());
+        let s = shared.clone();
         std::thread::Builder::new()
             .name("shaders".into())
             .spawn(move || {
-                let _said = crate::crash::OnPanic(|| {
+                let dead = s.clone();
+                let _said = crate::crash::OnPanic(move || {
                     log::warn!("the shaders' drawing thread stopped unexpectedly");
+                    dead.dead.store(true, Ordering::Release);
                 });
-                run(gpu, rx, d)
+                run(gpu, rx, d, &s)
             })?;
         Ok(ShaderRunner {
             tx,
+            shared,
             drawn,
             every: AtomicU64::new((1e9 / f64::from(DEFAULT_HZ)) as u64),
             last: Mutex::new(HashMap::new()),
@@ -192,9 +251,15 @@ impl ShaderRunner {
         target: Arc<LayerTexture>,
         uniforms: [u8; UNIFORM_BYTES],
     ) -> bool {
+        if self.is_dead() {
+            return false;
+        }
         let key = Arc::as_ptr(&target) as usize;
         let now = Instant::now();
-        let every = Duration::from_nanos(self.every.load(Ordering::Relaxed));
+        let every = interval(
+            Duration::from_nanos(self.every.load(Ordering::Relaxed)),
+            self.shared.costs.lock().get(&source.id).copied(),
+        );
         {
             let mut last = self.last.lock();
             // (Only the texture it was for: another made since at the same
@@ -215,12 +280,38 @@ impl ShaderRunner {
                 });
             }
         }
-        let _ = self.tx.send(Job {
-            source,
-            target,
-            uniforms,
-        });
+        if self
+            .tx
+            .send(Job {
+                source,
+                target,
+                uniforms,
+            })
+            .is_err()
+        {
+            // The thread has gone: the app starts another (`is_dead`).
+            self.shared.dead.store(true, Ordering::Release);
+            return false;
+        }
         true
+    }
+
+    /// One whose thread has already gone, for tests.
+    #[cfg(test)]
+    fn without_thread() -> ShaderRunner {
+        let (tx, _) = unbounded();
+        ShaderRunner {
+            tx,
+            shared: Arc::default(),
+            drawn: Arc::default(),
+            every: AtomicU64::new(0),
+            last: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The thread has stopped; draw nothing more through this one.
+    pub fn is_dead(&self) -> bool {
+        self.shared.dead.load(Ordering::Acquire)
     }
 
     /// Pictures drawn so far.
@@ -245,7 +336,26 @@ struct Binding {
 /// Programs kept compiled at most.
 const KEPT_PIPES: usize = 16;
 
-fn run(gpu: Gpu, rx: Receiver<Job>, drawn: Arc<AtomicU64>) {
+/// Wait for submission `idx` to be done on the card. False if the card was
+/// lost meanwhile (or never finished: lost).
+fn wait_done(gpu: &Gpu, idx: wgpu::SubmissionIndex) -> bool {
+    loop {
+        match gpu.device.poll(wgpu::PollType::Wait {
+            submission_index: Some(idx.clone()),
+            timeout: Some(Duration::from_secs(1)),
+        }) {
+            Ok(_) => return gpu.lost.why().is_none(),
+            Err(wgpu::PollError::Timeout) if gpu.lost.why().is_none() => continue,
+            Err(wgpu::PollError::Timeout) => return false,
+            Err(e) => {
+                log::warn!("waiting for a shader cue's picture: {e}");
+                return gpu.lost.why().is_none();
+            }
+        }
+    }
+}
+
+fn run(gpu: Gpu, rx: Receiver<Job>, drawn: Arc<AtomicU64>, shared: &Shared) {
     let device = &gpu.device;
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("shader cue uniforms"),
@@ -283,6 +393,7 @@ fn run(gpu: Gpu, rx: Receiver<Job>, drawn: Arc<AtomicU64>) {
         bindings.retain(|_, b| b.target.strong_count() > 0);
         let mut cmds = Vec::new();
         let mut done = Vec::new();
+        let mut ids: Vec<u64> = Vec::new();
         for job in jobs {
             uses += 1;
             let entry = pipes
@@ -344,9 +455,31 @@ fn run(gpu: Gpu, rx: Receiver<Job>, drawn: Arc<AtomicU64>) {
             }
             cmds.push(enc.finish());
             done.push(job.target);
+            if !ids.contains(&job.source.id) {
+                ids.push(job.source.id);
+            }
         }
         if !cmds.is_empty() {
-            gpu.submit(cmds);
+            // Done on the card before the next batch is given it: a shader
+            // slower than a refresh never piles work up in front of the
+            // displays (and is asked for less often: `interval`).
+            let began = Instant::now();
+            let idx = gpu.submit(cmds);
+            let finished = wait_done(&gpu, idx);
+            if after_batch(gpu.lost.why().is_some(), finished, &ids) {
+                log::error!(
+                    "the graphics card was lost while a shader cue drew: its shader isn't drawn again"
+                );
+                continue;
+            }
+            let took = began.elapsed();
+            {
+                let mut costs = shared.costs.lock();
+                for id in &ids {
+                    costs.insert(*id, took);
+                }
+                costs.retain(|id, _| pipes.contains_key(id));
+            }
             for t in done {
                 t.mark_drawn();
                 drawn.fetch_add(1, Ordering::Relaxed);
@@ -361,7 +494,10 @@ fn run(gpu: Gpu, rx: Receiver<Job>, drawn: Arc<AtomicU64>) {
                 // What it was found to be goes with it: the map stays as
                 // small as the programs kept (a shader played again is
                 // compiled, and told, again).
-                if let Some(s) = STATUS.lock().as_mut() {
+                // (Not one that stopped the card: that is kept for the run.)
+                if let Some(s) = STATUS.lock().as_mut()
+                    && !matches!(s.get(id), Some(Err(e)) if e == STOPPED_THE_CARD)
+                {
                     s.remove(id);
                 }
             }
@@ -372,6 +508,10 @@ fn run(gpu: Gpu, rx: Receiver<Job>, drawn: Arc<AtomicU64>) {
 /// Compile a program: checked by naga first, then made in error scopes. Its
 /// status is set either way.
 fn compile(gpu: &Gpu, layout: &wgpu::PipelineLayout, src: &ShaderSource) -> Option<Pipe> {
+    // One that stopped the card (before a new device was made) stays out.
+    if matches!(status(src.id), Some(Err(e)) if e == STOPPED_THE_CARD) {
+        return None;
+    }
     if let Err(e) = check(src) {
         set_status(src.id, Err(e));
         return None;

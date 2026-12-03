@@ -362,6 +362,8 @@ pub struct App {
     /// The thread that draws shader cues' pictures, started when one first
     /// plays (none for a show without them), and again on a new device.
     shaders: Option<crate::shader::ShaderRunner>,
+    /// When the shaders' thread was last found stopped (`upload_restart_due`).
+    shaders_restarted: Option<Instant>,
     /// The size each output was last shown at, kept while its display is away.
     last_sizes: HashMap<OutputId, (u32, u32)>,
     /// Test-pattern textures per output.
@@ -670,6 +672,7 @@ impl App {
             last_layout_save: Instant::now(),
             textures: HashMap::new(),
             shaders: None,
+            shaders_restarted: None,
             last_sizes: HashMap::new(),
             patterns: HashMap::new(),
             streams: HashMap::new(),
@@ -2610,7 +2613,17 @@ impl App {
             };
         }
         let was_waiting = std::mem::take(&mut self.uploads_waiting);
-        if self.shaders.is_none() && self.engine.plays_shaders() {
+        // The shaders' thread stopped: another is started (as the uploads'
+        // is, no more often than `UPLOADS_RESTART_EVERY`).
+        if self.shaders.as_ref().is_some_and(|r| r.is_dead()) {
+            log::warn!("the thread that draws shader cues stopped; starting another");
+            self.shaders = None;
+            self.shaders_restarted = Some(Instant::now());
+        }
+        if self.shaders.is_none()
+            && self.engine.plays_shaders()
+            && upload_restart_due(self.shaders_restarted, Instant::now())
+        {
             match crate::shader::ShaderRunner::spawn(gpu.clone()) {
                 Ok(r) => self.shaders = Some(r),
                 Err(e) => log::warn!("shader cues can't be drawn: {e}"),
