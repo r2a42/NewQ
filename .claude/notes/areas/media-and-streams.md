@@ -119,3 +119,13 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   shipping one; `CameraCue::mode_code` is the `-format_code`). Automatic names the format the device offers (`resolve_format`), never waiting: `modes_known` answers from its cache and asks on a thread, the answer used from the next preload (it is in the camera's `PrepSig`). None of it has met a real capture card. A display's Send out can also go to a Blackmagic device (`StreamKind::DeckLink`: `-pix_fmt uyvy422 [-s WxH] [-r N000/1001] -f decklink <device>`, devices from `camera::list_decklink_outputs`; same FFmpeg-build limit, also untried on hardware). A display's Send out can record to a file (`StreamKind::Record`: `record_path`, `crop_filter`, `hevc_args`; H.265 encoder found by `hevc_encoder`; closing the file gets the Custom-sized `finish_patience`, and `App::exiting` stops every stream so a quit closes it; the file is made first by `reserve_record_file`, so names never collide; inputs are stamped with `-use_wallclock_as_timestamps` and the output is `-fps_mode cfr`). Its sound is a tap on an audio device (`AudioOut::tap`: `TapSlot` is try-locked in the audio callback, never blocking it; each tap has an id so a recording ending cannot clear its replacement, and a device that comes back at the same rate keeps it) that `stream::AudioPump` hands to FFmpeg over a local TCP socket as f32le (FFmpeg connects), encoded to AAC; silence fills a quiet device so FFmpeg never waits. `src/media/waveform.rs`: peaks for the
   inspector's waveform.
   The `NewQ test pattern` device stands in for a camera in tests.
+
+- LTC in: `src/media/ltc_in.rs` (`LtcIn`): the input callback copies one channel into an `rtrb` ring
+  (no allocation or lock on the audio thread; a full ring drops), a thread decodes it
+  (`ltc::Decoder`) and sends `Command::Ltc` on the remote's channel with a wake. Opened by
+  `app.rs::sync_ltc` from `Prefs::ltc_device`/`ltc_channel` (this computer's, *LTC input (this
+  computer)*, `settings::LTC_INPUT`) only while the show follows LTC and not on a show network's
+  follower; one that fails is tried again every few seconds. LTC out: `audio.rs`'s `Generate`
+  trait and `spawn_generated_voice` (a voice that makes its samples on the audio thread into a
+  queue made beforehand; one channel routed to one device channel). Tested with the ring fed by
+  hand and the fake device; no real input or interface tried.

@@ -130,3 +130,26 @@ is a piece of a longer entry that covered several areas.
   display. Tests drive it with the mouse (`TimelineRects`, `Draw::Full` for the whole window and undo,
   the list tab's `Win`; cfg(test) notes such as `timeline_clip_text` and `timeline_state`); tried
   headless under xvfb in both interfaces.
+
+- A timeline that follows timecode (0.30): `TimelineSettings::timecode: Option<FollowTimecode>`
+  (`offset` = -the code at its 0, `freewheel` 2 s, `then: CodeStops` Stop/CarryOn, lenient: any
+  other value is Stop; all unwritten at defaults). `src/timeline/follow.rs`, pure, on the engine's
+  own time (`Chase`, one per following timeline in `Runs::chases`): the code now is the
+  least-delayed frame of the last `WINDOW` run on at speed 1; `steer` says `Start`, `Jump` (off by
+  more than `JUMP` 0.5 s, then none for `JUMP_HOLD`), `Rate` (a PI slew within `MAX_SLEW` 15%,
+  no windup while at the limit; the first tick after a start or jump (the run's `placed` mark
+  changed) catches up at once by what the code ran on while it cued, `CATCH_UP` at most),
+  `Before` (the code went before its 0: stopped, started again at 0) or `Lost` (silent past the
+  freewheel). A Stop by hand stays until the code stops and starts again or jumps. Engine side:
+  `Engine::timeline_follow` in `timeline_tick` (not on a show network's follower); starts, jumps,
+  `Before`'s stop and `Lost`'s pause go through `as_input` (a primary's gate, timed ahead by
+  `net_lead`, `network.md`); `Run::chasing` runs step by `dt × rate` (by a shared clock the anchor
+  moves by `(rate − 1) × dt`), `Runs::locked` keeps their clips on the clock (`ActiveCue::pinned`)
+  with sound kept by `Voice::keep_to` (forward only: a clock slower than 1 lets sound run ahead);
+  `Runs::steps` lets a chasing run's ramps move up to `1 + MAX_SLEW` of dt. Inspector:
+  `control.rs::follow_fields` (*Follows timecode*, *Code at its start* as hh:mm:ss
+  `clock_text`/`parse_clock`, *Freewheel*, *Then*), groups only (a list has no settings UI). Tests:
+  `timeline/follow.rs` (the `Rig`: jitter, varispeed, jumps with lead and cueing, freewheel, pre-roll,
+  locate), `engine/timeline/tests/follow.rs` (LTC frames through `on_code`, `tick`/`tick_shared` at
+  60 Hz, `ALWAYS_CUED` so cueing takes one tick; a real video clip on a slewed clock),
+  `ui/follow_timecode_tests.rs`. Only tried in simulation.
