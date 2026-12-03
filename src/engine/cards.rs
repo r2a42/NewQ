@@ -23,11 +23,12 @@ use std::time::{Duration, Instant};
 /// first number, count) -> (generation, the frames' objects or what stands
 /// in the way).
 #[derive(Default)]
-pub(super) struct SeqFrames(
-    pub parking_lot::Mutex<std::collections::HashMap<(PathBuf, u32, u32), (u64, SeqAnswer)>>,
-);
+pub(super) struct SeqFrames(pub parking_lot::Mutex<std::collections::HashMap<SeqKey, SeqKept>>);
 
-type SeqAnswer = Result<Vec<PathBuf>, Local>;
+/// (pattern, first number, count).
+type SeqKey = (PathBuf, u32, u32);
+/// (the finder's generation, the frames' objects or what stands in the way).
+type SeqKept = (u64, Result<Vec<PathBuf>, Local>);
 
 /// How many sequences' answers are kept (more are forgotten all at once).
 const SEQ_FRAMES_KEPT: usize = 64;
