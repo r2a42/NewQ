@@ -6,13 +6,16 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+## 0.33.0
+
 - **Image sequences**: numbered pictures (a render's `shot_0001.png` to `shot_2400.png`; PNG,
   TIFF, JPEG, DPX, TGA or BMP) play as a video at the frame rate you choose, with their
   transparency, in loops, at any speed and on timelines (*Cue ▸ Add ▸ Image sequence…*, or pick
   one numbered picture with *Image…* and say yes to the whole sequence). Missing numbers are
   named. The Media manager lists a sequence as one row, finds it again and copies it whole; on a
   show network a computer plays it once every picture has arrived. An older NewQ sees the cue's
-  file as missing. Shows without sequences play exactly as before.
+  file as missing. Shows without sequences play exactly as before. Only PNG sequences have been
+  tried; the other formats are read by FFmpeg the same way.
 
 ## 0.32.0
 
