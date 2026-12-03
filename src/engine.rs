@@ -1521,9 +1521,22 @@ impl Engine {
     }
 
     /// MIDI Time Code reached `tc`: fire the cues set for the time it has just
-    /// passed. (MTC's 29.97 is drop frame.)
+    /// passed. MTC's 29.97 says nothing of how its frames are numbered: drop
+    /// frame if the show says so (*29.97 is drop frame*), else non-drop, as
+    /// NewQ's own timecode cue sends it unless asked.
     pub fn on_timecode(&mut self, show: &Show, tc: Timecode, rate: Rate) {
-        self.on_code(show, Source::Mtc, tc, rate, true);
+        let drop = rate.drops(show.remote.mtc_drop);
+        // The quarter frames say the frame two before; two on was counted
+        // without leaving numbers out. A drop-frame clock leaves 00 and 01
+        // out at most minutes: counted again as it counts.
+        let tc = if drop {
+            let day = 24 * 3600 * u64::from(rate.nominal());
+            let said = Timecode::from_count(tc.count(rate, false) + day - 2, rate, false);
+            said.later(2, rate, true)
+        } else {
+            tc
+        };
+        self.on_code(show, Source::Mtc, tc, rate, drop);
     }
 
     /// The MIDI Time Code source located to `tc` (a full frame message).
@@ -7365,6 +7378,70 @@ mod tests {
         assert!(playing(&e, b));
         assert!(idle(&e, untimed), "cues with no timecode are left alone");
         assert_eq!(e.playhead, Some(untimed), "the playhead doesn't move");
+    }
+
+    #[test]
+    fn mtc_at_2997_from_a_default_timecode_cue_is_counted_without_a_step_each_minute() {
+        use crate::timecode::{Generator, QuarterFrames};
+        let mut show = Show::default();
+        let cue = show.make_cue(CueType::Timecode, None, 0);
+        let CueKind::Timecode(t) = &cue.kind else {
+            panic!()
+        };
+        let follow = crate::timeline::FollowTimecode::default();
+        // Another NewQ's timecode cue at 29.97, as it is made (and as
+        // `Engine::start` sends it), across two minutes, the second a tenth.
+        for (start, mtc_drop) in [(at(0, 0, 58, 0), false), (at(0, 9, 58, 0), false)] {
+            show.remote.mtc_drop = mtc_drop;
+            let mut g = Generator::with_drop(start, Rate::Fps2997, t.drop_frame);
+            let mut q = QuarterFrames::default();
+            let mut e = engine_without_media();
+            let mut said = Vec::new();
+            for _ in 0..4 * 30 * 5 {
+                let [_, byte] = g.next_quarter();
+                if let Some((tc, rate)) = q.push(byte) {
+                    e.on_timecode(&show, tc, rate);
+                    let (code, _) = e.incoming.last().unwrap();
+                    said.push(follow.clock_at(code.tc, code.rate, code.drop));
+                }
+            }
+            assert!(said.len() > 60);
+            // Every position two frames of real time after the last.
+            for w in said.windows(2) {
+                let step = (w[1] - w[0]) / Rate::Fps2997.frame_seconds();
+                assert!(
+                    (step - 2.0).abs() < 1e-6,
+                    "a step of {step} frames from {start}"
+                );
+            }
+        }
+        // Drop frame, when the show says MTC's 29.97 is: a drop-frame
+        // sender's minute is counted as it counts.
+        show.remote.mtc_drop = true;
+        let mut g = Generator::with_drop(at(0, 0, 58, 0), Rate::Fps2997, true);
+        let mut q = QuarterFrames::default();
+        let mut e = engine_without_media();
+        let mut said = Vec::new();
+        for _ in 0..4 * 30 * 5 {
+            let [_, byte] = g.next_quarter();
+            if let Some((tc, rate)) = q.push(byte) {
+                e.on_timecode(&show, tc, rate);
+                let (code, _) = e.incoming.last().unwrap();
+                assert!(
+                    code.drop && code.tc.possible(Rate::Fps2997, true),
+                    "{}",
+                    code.tc
+                );
+                said.push(follow.clock_at(code.tc, code.rate, code.drop));
+            }
+        }
+        for w in said.windows(2) {
+            let step = (w[1] - w[0]) / Rate::Fps2997.frame_seconds();
+            assert!(
+                (step - 2.0).abs() < 1e-6,
+                "a step of {step} frames, drop frame"
+            );
+        }
     }
 
     #[test]

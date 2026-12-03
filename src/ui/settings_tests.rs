@@ -431,3 +431,22 @@ fn ltc_is_followed_from_the_midi_page_and_its_input_is_this_computers() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[test]
+fn mtc_at_2997_is_counted_as_drop_frame_when_the_show_says_so() {
+    for modern in [false, true] {
+        let dir = scratch(&format!("mtc_drop_{modern}"));
+        let (mut w, mut show, mut st) = window(modern, Prefs::default(), &dir);
+        w.go_to(&mut show, &mut st, SettingsPage::Midi);
+        assert!(w.find("mtc_drop").is_none(), "only while MTC is followed");
+        w.press(&mut show, &mut st, "follow_mtc");
+        assert!(!show.remote.mtc_drop, "non-drop unless asked");
+        w.press(&mut show, &mut st, "mtc_drop");
+        assert!(show.remote.mtc_drop, "modern {modern}");
+        // The show's: nothing kept on this computer.
+        assert!(!dir.join("prefs.json").exists());
+        w.press(&mut show, &mut st, "mtc_drop");
+        assert!(!show.remote.mtc_drop);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

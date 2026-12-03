@@ -1562,6 +1562,9 @@ fn midi_page(ui: &mut Ui, show: &mut Show, st: &mut UiState, engine: &Engine) {
     ltc_input_section(ui, st, r.ltc);
 }
 
+/// The words of the MIDI page's drop-frame choice for incoming MTC.
+pub const MTC_DROP: &str = "MTC at 29.97 is drop frame";
+
 /// What timecode the show follows: MIDI Time Code, LTC, or either.
 fn timecode_section(ui: &mut Ui, r: &mut RemoteSettings, engine: &Engine) {
     section(ui, &TIMECODE.heading(), |ui| {
@@ -1579,6 +1582,17 @@ fn timecode_section(ui: &mut Ui, r: &mut RemoteSettings, engine: &Engine) {
                 ui,
                 "MIDI Time Code comes in on the MIDI input: turn it on above.",
             );
+        }
+        if r.mtc {
+            let d = ui.checkbox(&mut r.mtc_drop, MTC_DROP).on_hover_text(
+                "MIDI Time Code says 29.97 but not how its frames are numbered. Tick this \
+                     for a sender that numbers them drop frame (leaving 00 and 01 out at most \
+                     minutes); leave it for non-drop, as NewQ's own timecode cues send unless \
+                     set to drop frame. LTC says which it is itself.",
+            );
+            #[cfg(test)]
+            note_rect(ui, "mtc_drop", d.rect);
+            let _ = d;
         }
         let l = ui
             .checkbox(&mut r.ltc, "Follow LTC (from an audio input)")
