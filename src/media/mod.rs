@@ -413,23 +413,25 @@ pub fn interlaced_clip(ff: &crate::media::ffmpeg::Ffmpeg) -> Option<PathBuf> {
                 "-f",
                 "lavfi",
                 "-i",
-                "testsrc2=size=320x120:rate=50,weave=first_field=top",
+                "testsrc2=size=320x120:rate=50,weave=first_field=top,setfield=tff",
                 "-t",
                 "1",
                 "-c:v",
                 "mpeg2video",
                 "-flags",
                 "+ildct+ilme",
-                "-top",
-                "1",
                 "-q:v",
                 "2",
             ])
             .arg(&clip)
-            .status()
-            .is_ok_and(|s| s.success());
+            .output();
+        let why = match &made {
+            Ok(o) => String::from_utf8_lossy(&o.stderr).into_owned(),
+            Err(e) => e.to_string(),
+        };
+        let made = made.is_ok_and(|o| o.status.success());
         if !made && std::env::var_os("NEWQ_REQUIRE_MEDIA").is_some() {
-            panic!("NEWQ_REQUIRE_MEDIA is set but the interlaced clip could not be made");
+            panic!("NEWQ_REQUIRE_MEDIA is set but the interlaced clip could not be made: {why}");
         }
         made.then_some(clip)
     })
