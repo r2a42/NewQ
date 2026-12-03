@@ -353,7 +353,15 @@ pub fn cue_mark(show: &Show, st: &UiState, c: &Cue) -> Option<(bool, String)> {
     if m.file.as_os_str().is_empty() {
         return None;
     }
-    let lacks: &Vec<CueLack> = st.media.lacks(&m.file)?;
+    // An image sequence: who lacks any of its frames.
+    let of_frames;
+    let lacks: &Vec<CueLack> = match &m.sequence {
+        Some(seq) => {
+            of_frames = st.media.lacks_sequence(&m.file, seq);
+            &of_frames
+        }
+        None => st.media.lacks(&m.file)?,
+    };
     if lacks.is_empty() {
         return None;
     }

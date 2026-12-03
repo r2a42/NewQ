@@ -510,24 +510,66 @@ pub fn missing_among(file: &Path, seq: &ImageSequence, names: &[String], limit: 
 /// frames is not looked at frame by frame each time.
 #[derive(Default)]
 pub struct Listing {
-    folders: HashMap<PathBuf, (Option<std::time::SystemTime>, std::sync::Arc<Vec<String>>)>,
+    folders: HashMap<PathBuf, Listed>,
+}
+
+/// One folder as last listed: its time then, its stills' names and sizes.
+struct Listed {
+    stood: Option<std::time::SystemTime>,
+    names: std::sync::Arc<Vec<String>>,
+    sizes: std::sync::Arc<HashMap<String, u64>>,
+}
+
+/// What a sequence's frames come to on the disk.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OnDisk {
+    /// Frames there (of `count`).
+    pub frames: u32,
+    pub bytes: u64,
 }
 
 impl Listing {
+    fn listed(&mut self, dir: &Path) -> &Listed {
+        let stood = std::fs::metadata(dir).ok().and_then(|m| m.modified().ok());
+        let fresh = self
+            .folders
+            .get(dir)
+            .is_some_and(|l| l.stood == stood && stood.is_some());
+        if !fresh {
+            let mut sizes = HashMap::new();
+            let mut names = Vec::new();
+            if let Ok(rd) = std::fs::read_dir(dir) {
+                for e in rd.flatten() {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if name.starts_with('.') || !is_still(Path::new(&name)) {
+                        continue;
+                    }
+                    // (Follows a link, as FFmpeg will.)
+                    if let Ok(m) = std::fs::metadata(e.path())
+                        && m.is_file()
+                    {
+                        sizes.insert(name.clone(), m.len());
+                        names.push(name);
+                    }
+                }
+            }
+            names.sort();
+            self.folders.insert(
+                dir.to_path_buf(),
+                Listed {
+                    stood,
+                    names: std::sync::Arc::new(names),
+                    sizes: std::sync::Arc::new(sizes),
+                },
+            );
+        }
+        &self.folders[dir]
+    }
+
     /// The still names in `dir`, from the last listing while the folder's
     /// time is the same.
     pub fn names(&mut self, dir: &Path) -> std::sync::Arc<Vec<String>> {
-        let stood = std::fs::metadata(dir).ok().and_then(|m| m.modified().ok());
-        if let Some((t, names)) = self.folders.get(dir)
-            && *t == stood
-            && stood.is_some()
-        {
-            return names.clone();
-        }
-        let names = std::sync::Arc::new(still_names(dir));
-        self.folders
-            .insert(dir.to_path_buf(), (stood, names.clone()));
-        names
+        self.listed(dir).names.clone()
     }
 
     /// Whether all of a sequence's frames are there.
@@ -537,6 +579,26 @@ impl Listing {
         };
         let names = self.names(dir);
         missing_among(file, seq, &names, 1).is_empty()
+    }
+
+    /// How many of a sequence's frames are there, and their size in all.
+    pub fn on_disk(&mut self, file: &Path, seq: &ImageSequence) -> OnDisk {
+        let (Some(dir), Some(p)) = (file.parent(), pattern_of(file)) else {
+            return OnDisk::default();
+        };
+        let s = seq.safe();
+        let sizes = self.listed(dir).sizes.clone();
+        let mut out = OnDisk::default();
+        for (name, size) in sizes.iter() {
+            if let Some(n) = p.number_of(name)
+                && n >= s.start
+                && n - s.start < s.count
+            {
+                out.frames += 1;
+                out.bytes += size;
+            }
+        }
+        out
     }
 
     /// Forget the folders not in `keep` (sequences no cue names now).

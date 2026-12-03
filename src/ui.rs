@@ -536,6 +536,11 @@ pub struct UiState {
     missing: HashSet<PathBuf>,
     missing_asked: Option<f64>,
     missing_check: Option<std::sync::mpsc::Receiver<MissingChecked>>,
+    /// Image sequences' folders as the check last listed them (listed
+    /// again only when a folder changes), and each sequence's frames on
+    /// the disk then, by its first frame (`relink::handle`).
+    seq_listing: std::sync::Arc<parking_lot::Mutex<crate::media::sequence::Listing>>,
+    seq_disk: HashMap<PathBuf, crate::media::sequence::OnDisk>,
     /// The files the venue model reads beside it, as the check last listed
     /// them (listed again only when the model changes).
     venue_side: relink::VenueSide,
@@ -2901,7 +2906,7 @@ fn cue_list(
                 }
                 let weak = v.weak_text_color();
                 let missing = c.kind.media().is_some_and(|m| {
-                    !m.file.as_os_str().is_empty() && st.missing.contains(&m.file)
+                    !m.file.as_os_str().is_empty() && st.missing.contains(&relink::handle(m))
                 });
                 // In a show network: not on every computer yet.
                 let lack = net_media::cue_mark(show, st, c);
@@ -3235,7 +3240,12 @@ const MISSING_EVERY: f64 = 1.0;
 /// What the check of the media files found (`refresh_missing`): the files
 /// that aren't there, and what the venue's and the model screens' models
 /// read beside them, as listed then.
-type MissingChecked = (HashSet<PathBuf>, relink::VenueSide, relink::ScreenSides);
+type MissingChecked = (
+    HashSet<PathBuf>,
+    relink::VenueSide,
+    relink::ScreenSides,
+    HashMap<PathBuf, crate::media::sequence::OnDisk>,
+);
 
 /// Keep `st.missing` up to date: take the answer of the check being made, and
 /// start another once it is time. The check runs on a thread of its own.
@@ -3243,10 +3253,11 @@ fn refresh_missing(ctx: &egui::Context, show: &Show, st: &mut UiState) {
     let now = ctx.input(|i| i.time);
     if let Some(check) = &st.missing_check {
         match check.try_recv() {
-            Ok((missing, side, sides)) => {
+            Ok((missing, side, sides, disk)) => {
                 st.missing = missing;
                 st.venue_side = side;
                 st.screen_sides = sides;
+                st.seq_disk = disk;
                 st.missing_check = None;
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -3264,9 +3275,20 @@ fn refresh_missing(ctx: &egui::Context, show: &Show, st: &mut UiState) {
         .cues
         .iter()
         .filter_map(|c| c.kind.media())
+        .filter(|m| m.sequence.is_none())
         .map(|m| m.file.clone())
         .filter(|f| !f.as_os_str().is_empty())
         .collect();
+    // Image sequences: each by its first frame, all its frames looked at
+    // from one listing of its folder (listed again only when it changes).
+    let seqs: Vec<(PathBuf, PathBuf, crate::show::ImageSequence)> = show
+        .cues
+        .iter()
+        .filter_map(|c| c.kind.linked_media())
+        .filter(|m| !m.file.as_os_str().is_empty())
+        .filter_map(|m| Some((relink::handle(m), m.file.clone(), m.sequence?)))
+        .collect();
+    let listing = st.seq_listing.clone();
     // The venue model, and (listed there, from the model) what it reads.
     let model = relink::venue_model(show).map(Path::to_path_buf);
     let side = st.venue_side.clone();
@@ -3291,8 +3313,22 @@ fn refresh_missing(ctx: &egui::Context, show: &Show, st: &mut UiState) {
             let sides = relink::ScreenSides::for_models(sides, &screen_models);
             files.extend(screen_models);
             files.extend(sides.files());
-            let gone = files.into_iter().filter(|f| !f.is_file()).collect();
-            let _ = tx.send((gone, side, sides));
+            let mut gone: HashSet<PathBuf> = files.into_iter().filter(|f| !f.is_file()).collect();
+            let mut disk = HashMap::new();
+            let mut listing = listing.lock();
+            for (first, file, seq) in &seqs {
+                let on = listing.on_disk(file, seq);
+                if on.frames < seq.safe().count {
+                    gone.insert(first.clone());
+                }
+                disk.insert(first.clone(), on);
+            }
+            let folders: HashSet<PathBuf> = seqs
+                .iter()
+                .filter_map(|(_, f, _)| f.parent().map(Path::to_path_buf))
+                .collect();
+            listing.retain(&folders);
+            let _ = tx.send((gone, side, sides, disk));
         });
     if spawned.is_ok() {
         st.missing_check = Some(rx);
@@ -3716,6 +3752,26 @@ fn about_window(ctx: &egui::Context, st: &mut UiState) {
 }
 
 /// The window for lining sound up with picture: how long to hold each back.
+/// What the Media manager says of an image sequence under its path: "2400
+/// frames · 1.2 GB", or how many of them are missing.
+fn sequence_row_words(
+    seq: &crate::show::ImageSequence,
+    disk: Option<&crate::media::sequence::OnDisk>,
+) -> String {
+    let count = seq.safe().count;
+    match disk {
+        None => format!("Image sequence of {count} frames"),
+        Some(d) if d.frames >= count => format!(
+            "Image sequence of {count} frames · {}",
+            crate::net::store::space::words(d.bytes)
+        ),
+        Some(d) => format!(
+            "Image sequence: {} of its {count} frames are missing",
+            count - d.frames
+        ),
+    }
+}
+
 fn media_window(ctx: &egui::Context, show: &Show, st: &mut UiState, actions: &mut Vec<Action>) {
     if !st.show_media {
         return;
@@ -3905,7 +3961,8 @@ fn media_window(ctx: &egui::Context, show: &Show, st: &mut UiState, actions: &mu
                             // What the background check last found: asking the
                             // disk here, for every file every frame, would hold
                             // the show up on a slow or unplugged drive.
-                            let gone = st.missing.contains(&m.file);
+                            let handle = relink::handle(m);
+                            let gone = st.missing.contains(&handle);
                             ui.label(if gone {
                                 RichText::new("⚠").color(STOP_RED)
                             } else {
@@ -3930,9 +3987,24 @@ fn media_window(ctx: &egui::Context, show: &Show, st: &mut UiState, actions: &mu
                                     )
                                     .truncate(),
                                 );
+                                // An image sequence is one row: its frames
+                                // and their size, not a row for each.
+                                if let Some(seq) = &m.sequence {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(sequence_row_words(
+                                                seq,
+                                                st.seq_disk.get(&handle),
+                                            ))
+                                            .small()
+                                            .color(path_color),
+                                        )
+                                        .truncate(),
+                                    );
+                                }
                                 if gone
                                     && let Some(best) =
-                                        suggested.get(&m.file).and_then(|o| o.first())
+                                        suggested.get(&handle).and_then(|o| o.first())
                                 {
                                     ui.add(
                                         egui::Label::new(
@@ -3945,7 +4017,7 @@ fn media_window(ctx: &egui::Context, show: &Show, st: &mut UiState, actions: &mu
                                 }
                             });
                             ui.horizontal(|ui| {
-                                if gone && let Some(options) = suggested.get(&m.file) {
+                                if gone && let Some(options) = suggested.get(&handle) {
                                     if let Some(best) = options.first()
                                         && ui
                                             .button("Use suggestion")
@@ -11861,6 +11933,10 @@ fn waveform_trim(ui: &mut Ui, m: &mut MediaCue, engine: &mut Engine) {
         ui.label(RichText::new("Choose a file").weak());
         return;
     }
+    if m.sequence.is_some() {
+        ui.label(RichText::new("An image sequence has no sound.").weak().small());
+        return;
+    }
     let hint = match engine.probe_state(&m.file) {
         ProbeState::Ready(i) => i.duration,
         _ => None,
@@ -13389,7 +13465,7 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
             let old = show
                 .cue(id)
                 .and_then(|c| c.kind.linked_media())
-                .map(|m| m.file.clone());
+                .map(relink::handle);
             if let Some(old) = old {
                 let n = relink::apply(show, &HashMap::from([(old, new.clone())]));
                 st.media_note = format!(
@@ -13406,9 +13482,12 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
                     .cues
                     .iter()
                     .filter_map(|c| c.kind.linked_media())
+                    .filter(|m| m.sequence.is_none())
                     .map(|m| m.file.clone())
                     .filter(|f| !f.as_os_str().is_empty())
                     .collect();
+                // Image sequences go whole, each into a folder of its own.
+                let seqs = crate::net::store::manifest::sequences(show);
                 // The displays' MPCDI files go as a cue's file does.
                 files.extend(show.mpcdi_paths());
                 files.sort();
@@ -13428,12 +13507,19 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
                 }
                 let progress = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
                 let (tx, done) = std::sync::mpsc::channel();
-                let total = files.len() + models.iter().map(|(_, s)| 1 + s.len()).sum::<usize>();
+                let total = files.len()
+                    + models.iter().map(|(_, s)| 1 + s.len()).sum::<usize>()
+                    + seqs
+                        .iter()
+                        .map(|(_, s)| s.safe().count as usize)
+                        .sum::<usize>();
                 let (p, d) = (progress.clone(), dest.clone());
                 let _ = std::thread::Builder::new()
                     .name("collect-media".into())
                     .spawn(move || {
-                        let _ = tx.send(relink::collect_with_models(&d, &files, &models, &p));
+                        let mut out = relink::collect_with_models(&d, &files, &models, &p);
+                        relink::collect_sequences(&mut out, &d, &seqs, &p);
+                        let _ = tx.send(out);
                     });
                 st.collect_job = Some(CollectJob {
                     done,
