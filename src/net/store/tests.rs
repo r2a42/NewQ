@@ -1621,7 +1621,11 @@ fn a_displays_mpcdi_file_reaches_a_computer_and_is_read_from_its_store() {
     let Local::Here(copy) = local_in(&p, &file) else {
         panic!("not here");
     };
-    assert!(copy.starts_with(s.root().join("objects")), "{}", copy.display());
+    assert!(
+        copy.starts_with(s.root().join("objects")),
+        "{}",
+        copy.display()
+    );
     let (layout, regions) = crate::mpcdi::read_regions(&copy, ["proj1"]).unwrap();
     assert_eq!(layout.regions[0].resolution, (64, 36));
     assert!(regions["proj1"].is_ok());

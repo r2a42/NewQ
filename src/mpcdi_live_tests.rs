@@ -179,7 +179,10 @@ fn a_file_changed_on_disk_or_put_back_is_read_again_and_a_new_size_baked_again()
     until(&mut live, &show, &big, "read again", |l| {
         matches!(
             l.status.get(&id),
-            Some(Status::Read { resolution: (128, 72), .. })
+            Some(Status::Read {
+                resolution: (128, 72),
+                ..
+            })
         ) && l.bakes[&id].done.as_ref().unwrap().0.1 > first.1
     });
     // Taken away: its own warp, and said; put back: read again.

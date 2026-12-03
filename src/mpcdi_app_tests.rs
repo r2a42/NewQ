@@ -60,7 +60,10 @@ fn ready(gpu: &Gpu, live: &mut MpcdiLive, show: &Show, id: OutputId) -> MpcdiMap
 }
 
 /// The display's own picture, as `update_outputs` puts it in `pictures`.
-fn pictures_of(id: OutputId, tex: &Arc<LayerTexture>) -> HashMap<OutputId, crate::stage_live::PictureLayers> {
+fn pictures_of(
+    id: OutputId,
+    tex: &Arc<LayerTexture>,
+) -> HashMap<OutputId, crate::stage_live::PictureLayers> {
     HashMap::from([(
         id,
         crate::stage_live::PictureLayers {
@@ -98,7 +101,14 @@ fn a_known_warp_moves_known_pixels_and_shows_nothing_past_the_picture() {
     live.locate = here;
     live.watch_every = Duration::ZERO;
     let maps = ready(&gpu, &mut live, &show, id);
-    assert!(matches!(live.status[&id], Status::Read { blend: false, black: false, .. }));
+    assert!(matches!(
+        live.status[&id],
+        Status::Read {
+            blend: false,
+            black: false,
+            ..
+        }
+    ));
     let a = picture(90);
     let pics = pictures_of(id, &layer(&gpu, &a));
     let frames = mpcdi_frames(&show, &maps, &pics);
@@ -153,7 +163,14 @@ fn the_files_blend_and_black_level_are_applied() {
     live.locate = here;
     live.watch_every = Duration::ZERO;
     let maps = ready(&gpu, &mut live, &show, id);
-    assert!(matches!(live.status[&id], Status::Read { blend: true, black: true, .. }));
+    assert!(matches!(
+        live.status[&id],
+        Status::Read {
+            blend: true,
+            black: true,
+            ..
+        }
+    ));
     let b = f32::from(beta) / 255.0;
     for (what, value) in [("white", 255u8), ("black", 0u8)] {
         let tex = layer(&gpu, &[value, value, value, 255].repeat((W * H) as usize));
@@ -166,7 +183,12 @@ fn the_files_blend_and_black_level_are_applied() {
                 let alpha = f32::from(ramp[(y * W + x) as usize]) / 255.0;
                 let signal = f32::from(value) / 255.0 * alpha.powf(1.0 / 2.2);
                 let v = ((b + (1.0 - b) * signal) * 255.0).round() as u8;
-                near(pixel(&out, x, y), [v, v, v, 255], 2, &format!("{what} ({x},{y})"));
+                near(
+                    pixel(&out, x, y),
+                    [v, v, v, 255],
+                    2,
+                    &format!("{what} ({x},{y})"),
+                );
             }
         }
     }

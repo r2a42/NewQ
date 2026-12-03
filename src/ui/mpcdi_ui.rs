@@ -10,7 +10,7 @@
 //! a show since closed sets nothing.
 
 use super::stage_edit::note;
-use super::{Action, DialogFor, UiState, STOP_RED};
+use super::{Action, DialogFor, STOP_RED, UiState};
 use crate::mpcdi_live::Status;
 use crate::show::{MpcdiRef, OutputConfig, OutputId};
 use egui::{RichText, Ui};
@@ -44,7 +44,11 @@ pub fn control(display: &str, what: &str) -> String {
 pub const USE: &str = "Use an MPCDI file…";
 
 /// Read the layout of `path`, chosen for `display`, on a thread.
-pub(super) fn start_import(st: &mut UiState, display: OutputId, path: PathBuf) -> Result<(), String> {
+pub(super) fn start_import(
+    st: &mut UiState,
+    display: OutputId,
+    path: PathBuf,
+) -> Result<(), String> {
     let (tx, rx) = std::sync::mpsc::channel();
     let at = path.clone();
     std::thread::Builder::new()
@@ -57,7 +61,10 @@ pub(super) fn start_import(st: &mut UiState, display: OutputId, path: PathBuf) -
             let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 crate::mpcdi::read_layout(&at).map(|l| {
                     let one = l.one_buffer();
-                    l.regions.iter().map(|r| (r.id.clone(), r.label(one))).collect()
+                    l.regions
+                        .iter()
+                        .map(|r| (r.id.clone(), r.label(one)))
+                        .collect()
                 })
             }))
             .unwrap_or_else(|_| Err("it looks damaged: it couldn't be read".into()));
@@ -123,11 +130,14 @@ pub(super) fn editor(ui: &mut Ui, d: &mut OutputConfig, st: &UiState, actions: &
     ui.horizontal(|ui| {
         ui.label("MPCDI");
         let r = ui
-            .add_enabled(!reading, egui::Button::new(if d.mpcdi.is_some() {
-                "Another file…"
-            } else {
-                USE
-            }))
+            .add_enabled(
+                !reading,
+                egui::Button::new(if d.mpcdi.is_some() {
+                    "Another file…"
+                } else {
+                    USE
+                }),
+            )
             .on_hover_text(
                 "Use the warp and blend another system's camera line-up made for this \
                  projector (an .mpcdi file, version 2: VIOSO, Scalable and others write it). \
@@ -149,9 +159,9 @@ pub(super) fn editor(ui: &mut Ui, d: &mut OutputConfig, st: &UiState, actions: &
         return;
     };
     ui.horizontal(|ui| {
-        let r = ui.checkbox(&mut m.on, "On").on_hover_text(
-            "Off: the display's own corner pin, mesh and edge blend, as they were.",
-        );
+        let r = ui
+            .checkbox(&mut m.on, "On")
+            .on_hover_text("Off: the display's own corner pin, mesh and edge blend, as they were.");
         note(ui, &control(&name, "On"), &r);
         ui.label(
             RichText::new(crate::mpcdi_live::file_name(&m.path))

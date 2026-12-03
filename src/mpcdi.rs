@@ -680,7 +680,8 @@ pub fn seen_from(p: [f32; 3], f: &Frustum, frame: &Frame) -> Option<[f32; 2]> {
     let b = [a[0], a[1] * cp - a[2] * sp, a[1] * sp + a[2] * cp];
     // Undo roll (about forward).
     let c = [b[0] * cr + b[1] * sr, -b[0] * sr + b[1] * cr, b[2]];
-    if !(c[2] > 0.0) {
+    // In front only (a NaN is not).
+    if c[2].is_nan() || c[2] <= 0.0 {
         return None;
     }
     let right = c[0].atan2(c[2]).to_degrees();
