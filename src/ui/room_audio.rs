@@ -268,7 +268,8 @@ pub(super) fn speakers_editor(
                 for (i, s) in speakers.iter_mut().enumerate() {
                     let n = i + 1;
                     let mut ch = s.channel.saturating_add(1);
-                    let r = ui.add(egui::DragValue::new(&mut ch).range(1..=most.max(ch)));
+                    let top = most.max(ch);
+                    let r = ui.add(egui::DragValue::new(&mut ch).range(1..=top));
                     note_control(ui, &format!("{tag} ▸ speaker {n} ▸ Channel"), &r);
                     s.channel = ch.saturating_sub(1);
                     let r = ui.add(egui::TextEdit::singleline(&mut s.name).desired_width(70.0));

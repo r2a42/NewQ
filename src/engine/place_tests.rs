@@ -90,7 +90,7 @@ fn power(xs: &[f32]) -> f64 {
 
 #[test]
 fn a_fade_cue_moves_a_sound_across_the_speakers_on_the_card() {
-    let Some((show, ff, sound, fade, _)) = room(2.0) else {
+    let Some((show, ff, sound, fade, _)) = room(1.0) else {
         return;
     };
     let (mut e, mut card) = start(&show, ff, sound);
@@ -102,20 +102,24 @@ fn a_fade_cue_moves_a_sound_across_the_speakers_on_the_card() {
     let (l, r) = (power(&card.channel(0)), power(&card.channel(1)));
     assert!(l > 1e-4 && r < l * 1e-6, "{l} {r}");
     e.fire(&show, fade);
+    // (A second and a third of sound in all, inside what the decoder has
+    // queued: the card here is mixed far faster than real time.)
     let mut half = None;
-    for k in 0..250 {
+    for k in 0..120 {
         e.tick(&show, 0.01);
         card.mix(480);
-        if k == 99 {
-            half = Some((power(&card.channel(0)), power(&card.channel(1))));
-            // (Within a tick or two of the middle: 3 cm a tick.)
-            assert!((x(&e, &show, sound)).abs() < 0.1, "half way across");
+        if k == 49 {
+            let at = x(&e, &show, sound);
+            assert!(at.abs() < 0.15, "half way across: {at}");
+            half = Some((at, power(&card.channel(0)), power(&card.channel(1))));
         }
     }
-    // Half way: in the middle, alike on both within 0.5 dB.
-    let (l, r) = half.unwrap();
+    // Half way: each speaker as DBAP designs it for where the sound is
+    // (6 dB a doubling: power by the square of the distances), within 0.5 dB.
+    let (at, l, r) = half.unwrap();
+    let want = 20.0 * f64::from((3.0 - at) / (at + 3.0)).log10();
     let db = 10.0 * (l / r).log10();
-    assert!(db.abs() < 0.5, "half way {db} dB");
+    assert!((db - want).abs() < 0.5, "half way {db} dB, designed {want} dB");
     // At the end: on the right, and it stays there.
     assert_eq!(x(&e, &show, sound), 3.0);
     let (l, r) = (power(&card.channel(0)), power(&card.channel(1)));
@@ -189,7 +193,7 @@ fn a_move_on_a_timeline_keeps_to_its_clock_and_is_chased_on_a_seek() {
     e.fire(&show, g);
     // Cued (the tone read ahead), then running to its pause at 3 s.
     let began = std::time::Instant::now();
-    while clock(&e, g).0 != RunState::Paused {
+    while !(matches!(clock(&e, g).0, RunState::Paused { .. }) && clock(&e, g).1 > 2.9) {
         assert!(began.elapsed().as_secs() < 60, "never paused: {:?}", clock(&e, g));
         e.tick(&show, 0.05);
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -232,12 +236,21 @@ fn a_move_on_a_timeline_keeps_to_its_clock_and_is_chased_on_a_seek() {
     let at = x(&e, &show, sound);
     let want = -3.0 + 6.0 * ((pos - 2.0) / 2.0) as f32;
     assert!((at - want).abs() < 0.1, "at {pos}: {at}, not {want}");
-    for _ in 0..40 {
-        e.tick(&show, 0.1);
-        // (Past its pause cue at 3 s.)
-        if clock(&e, g).0 == RunState::Paused {
+    // On to the end of the move (past the pause cue at 3 s), as the clock goes.
+    let began = std::time::Instant::now();
+    while clock(&e, g).1 < 4.5 {
+        assert!(began.elapsed().as_secs() < 60, "never got there: {:?}", clock(&e, g));
+        let (state, pos) = clock(&e, g);
+        let at = x(&e, &show, sound);
+        if pos > 2.0 && pos < 3.9 {
+            let want = -3.0 + 6.0 * ((pos - 2.0) / 2.0) as f32;
+            assert!((at - want).abs() < 0.2, "at {pos} ({state:?}): {at}, not {want}");
+        }
+        if matches!(state, RunState::Paused { .. }) {
             e.go(&show);
         }
+        e.tick(&show, 0.05);
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
     assert_eq!(x(&e, &show, sound), 3.0);
 }

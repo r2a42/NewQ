@@ -171,12 +171,8 @@ impl Panner {
     }
 
     /// How many speakers it has (as given, those left out too).
-    pub fn len(&self) -> usize {
+    pub fn speakers(&self) -> usize {
         self.at.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.at.is_empty()
     }
 
     /// Each speaker's gain for a source at `source`, `spread` metres wide,

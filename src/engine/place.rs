@@ -284,7 +284,7 @@ impl Engine {
                 continue;
             }
             let mut by_speaker = [0.0f32; PAN_CHANNELS];
-            let n = layout.panner.len().min(PAN_CHANNELS);
+            let n = layout.panner.speakers().min(PAN_CHANNELS);
             layout
                 .panner
                 .gains(place.at, place.spread, &mut by_speaker[..n]);
