@@ -1129,6 +1129,71 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// vec4s of a blend map's shares in the map fade's uniform
+/// (`blend::MAP_MOST` / 4).
+const MAP_VECS: usize = crate::blend::MAP_MOST / 4;
+
+/// The fade with a blend map (`blend::BlendMap`): the edges' fade times the
+/// map's share, bilinear in light between its points, as a signal for the
+/// projector's gamma. Its own module, so the edges' fade is exactly as it was;
+/// drawn only while the display's blend has a map.
+const MAP_BLEND_SHADER: &str = r#"
+struct Blend {
+    // Left, right, top and bottom, as fractions of the display; then gamma.
+    edges: vec4<f32>,
+    gamma: vec4<f32>,
+    // The map's columns and rows.
+    size: vec4<f32>,
+    shares: array<vec4<f32>, 960>,
+};
+@group(0) @binding(0) var<uniform> b: Blend;
+
+struct VOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> VOut {
+    var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+    var o: VOut;
+    o.pos = vec4<f32>(p[i], 0.0, 1.0);
+    o.uv = vec2<f32>((p[i].x + 1.0) * 0.5, (1.0 - p[i].y) * 0.5);
+    return o;
+}
+
+fn edge(pos: f32, width: f32) -> f32 {
+    if (width <= 0.0) {
+        return 1.0;
+    }
+    let t = clamp(pos / width, 0.0, 1.0);
+    return pow(t * t * (3.0 - 2.0 * t), 1.0 / max(b.gamma.x, 1.0));
+}
+
+fn share(k: u32) -> f32 {
+    return b.shares[k / 4u][k % 4u];
+}
+
+@fragment
+fn fs(in: VOut) -> @location(0) vec4<f32> {
+    let m = edge(in.uv.x, b.edges.x) * edge(1.0 - in.uv.x, b.edges.y)
+        * edge(in.uv.y, b.edges.z) * edge(1.0 - in.uv.y, b.edges.w);
+    let cols = u32(b.size.x);
+    let rows = u32(b.size.y);
+    let fx = clamp(in.uv.x, 0.0, 1.0) * f32(cols - 1u);
+    let fy = clamp(in.uv.y, 0.0, 1.0) * f32(rows - 1u);
+    let i = min(u32(floor(fx)), cols - 2u);
+    let j = min(u32(floor(fy)), rows - 2u);
+    let tx = fx - f32(i);
+    let ty = fy - f32(j);
+    let top = mix(share(j * cols + i), share(j * cols + i + 1u), tx);
+    let bottom = mix(share((j + 1u) * cols + i), share((j + 1u) * cols + i + 1u), tx);
+    let s = max(mix(top, bottom, ty), 0.0);
+    let k = m * pow(s, 1.0 / max(b.gamma.x, 1.0));
+    return vec4<f32>(k, k, k, 1.0);
+}
+"#;
+
 /// The black-level lift (`blend.rs`): a pass that reads the composited,
 /// faded picture (drawn into `BlendPass`'s own texture) and writes it to the
 /// target, outside every faded edge lifted in light:
@@ -1204,6 +1269,11 @@ pub struct BlendPass {
     scratch: std::sync::Mutex<Option<Arc<LiftScratch>>>,
     buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    /// The fade with a blend map (drawn only while `mapping`).
+    map_pipeline: wgpu::RenderPipeline,
+    map_buffer: wgpu::Buffer,
+    map_bind_group: wgpu::BindGroup,
+    mapping: std::sync::atomic::AtomicBool,
 }
 
 impl BlendPass {
@@ -1271,6 +1341,51 @@ impl BlendPass {
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(multiply),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        // The fade with a blend map: its own shader and uniform, the same
+        // layout and blend.
+        let map_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("blend map"),
+            source: wgpu::ShaderSource::Wgsl(MAP_BLEND_SHADER.into()),
+        });
+        let map_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("blend map"),
+            size: (48 + MAP_VECS * 16) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let map_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("blend map"),
+            layout: &layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: map_buffer.as_entire_binding(),
+            }],
+        });
+        let map_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("blend map"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &map_shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &map_shader,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
@@ -1351,6 +1466,10 @@ impl BlendPass {
             scratch: std::sync::Mutex::new(None),
             buffer,
             bind_group,
+            map_pipeline,
+            map_buffer,
+            map_bind_group,
+            mapping: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -1366,7 +1485,22 @@ impl BlendPass {
             0.0
         };
         let data = [b.left, b.right, b.top, b.bottom, b.gamma, l, 0.0, 0.0];
-        queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&data));
+        // With a blend map, its own uniform (the edges' as above, then the
+        // map); without one, exactly the bytes and commands of before.
+        match &b.map {
+            Some(map) => {
+                let mut all = Vec::with_capacity(12 + map.cols() * map.rows());
+                all.extend_from_slice(&data);
+                all.extend_from_slice(&[map.cols() as f32, map.rows() as f32, 0.0, 0.0]);
+                all.extend(map.values());
+                // Whole vec4s.
+                all.resize(all.len().div_ceil(4) * 4, 0.0);
+                queue.write_buffer(&self.map_buffer, 0, bytemuck::cast_slice(&all));
+            }
+            None => queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&data)),
+        }
+        self.mapping
+            .store(b.map.is_some(), std::sync::atomic::Ordering::Relaxed);
         self.lifting
             .store(lifts, std::sync::atomic::Ordering::Relaxed);
     }
@@ -1378,8 +1512,13 @@ impl BlendPass {
     /// Record the fade into `pass` (with a lift, the lift pass follows: see
     /// `composite`).
     fn record(&self, pass: &mut wgpu::RenderPass<'_>) {
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bind_group, &[]);
+        if self.mapping.load(std::sync::atomic::Ordering::Relaxed) {
+            pass.set_pipeline(&self.map_pipeline);
+            pass.set_bind_group(0, &self.map_bind_group, &[]);
+        } else {
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.bind_group, &[]);
+        }
         pass.draw(0..3, 0..1);
     }
 
@@ -3054,8 +3193,15 @@ mod tests {
             bottom: 0.0,
             gamma: 2.2,
             black: 0.0,
+            map: None,
         };
-        let out = render_faded(&gpu, &white, SIZE, identity_geometry(SIZE), Some(blend));
+        let out = render_faded(
+            &gpu,
+            &white,
+            SIZE,
+            identity_geometry(SIZE),
+            Some(blend.clone()),
+        );
         let at = |x: u32, y: u32| out[((y * SIZE + x) * 4) as usize];
         for (x, y) in [
             (0, 32),
@@ -3085,6 +3231,77 @@ mod tests {
         assert_eq!(out[3], 255);
         let plain = render_faded(&gpu, &white, SIZE, identity_geometry(SIZE), None);
         assert!(plain.iter().all(|&b| b == 255));
+    }
+
+    /// A blend map (camera alignment's, `blend::BlendMap`): the shader's
+    /// fade is the reference's (bilinear in light between the map's points,
+    /// then the gamma, times the edges' fade) at every pixel; a pass set
+    /// again without one draws the edges' fade alone, with the 0.35 shader.
+    #[test]
+    fn a_blend_map_fades_as_the_reference_says() {
+        let Some(gpu) = test_gpu() else {
+            eprintln!("no GPU adapter here; skipping the blend map test");
+            return;
+        };
+        const SIZE: u32 = 64;
+        let white = vec![255u8; (SIZE * SIZE * 4) as usize];
+        // A ramp across, steeper further down, with a dip.
+        let (cols, rows) = (9usize, 5usize);
+        let values: Vec<f32> = (0..rows)
+            .flat_map(|j| {
+                (0..cols).map(move |i| {
+                    let ramp = i as f32 / (cols - 1) as f32 * (0.7 + 0.15 * j as f32);
+                    if (i, j) == (4, 2) { 0.2 } else { ramp.min(1.0) }
+                })
+            })
+            .collect();
+        let map = Arc::new(crate::blend::BlendMap::new(cols, rows, &values).unwrap());
+        let blend = EdgeBlend {
+            top: 0.1,
+            gamma: 2.2,
+            map: Some(map),
+            ..EdgeBlend::default()
+        };
+        let out = render_faded(
+            &gpu,
+            &white,
+            SIZE,
+            identity_geometry(SIZE),
+            Some(blend.clone()),
+        );
+        let mut worst = 0.0f32;
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let want = crate::blend::mask(
+                    &blend,
+                    (x as f32 + 0.5) / SIZE as f32,
+                    (y as f32 + 0.5) / SIZE as f32,
+                ) * 255.0;
+                let got = f32::from(out[((y * SIZE + x) * 4) as usize]);
+                worst = worst.max((got - want).abs());
+            }
+        }
+        assert!(worst <= 2.0, "a pixel is {worst} steps from the reference");
+        assert_eq!(out[3], 255);
+        // Set again without the map: the edges' pass, as before.
+        let fade = BlendPass::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        fade.set(&gpu.queue, &blend);
+        assert!(fade.mapping.load(std::sync::atomic::Ordering::Relaxed));
+        let edges = EdgeBlend {
+            map: None,
+            ..blend.clone()
+        };
+        fade.set(&gpu.queue, &edges);
+        assert!(!fade.mapping.load(std::sync::atomic::Ordering::Relaxed));
+        let a = render_faded(&gpu, &white, SIZE, identity_geometry(SIZE), Some(edges));
+        for y in 0..SIZE {
+            let want = crate::blend::signal(((y as f32 + 0.5) / SIZE as f32) / 0.1, 2.2);
+            let got = f32::from(a[((y * SIZE + 32) * 4) as usize]) / 255.0;
+            assert!(
+                (got - want).abs() <= 2.0 / 255.0,
+                "row {y}: {got} but {want}"
+            );
+        }
     }
 
     /// A shader goes through naga's HLSL and MSL writers, as wgpu does on
@@ -3118,6 +3335,7 @@ mod tests {
     #[test]
     fn the_fade_and_the_lift_shaders_are_written_for_direct3d_and_metal() {
         written_for_direct3d_and_metal(BLEND_SHADER, "the fade");
+        written_for_direct3d_and_metal(MAP_BLEND_SHADER, "the fade with a blend map");
         written_for_direct3d_and_metal(LIFT_SHADER, "the black-level lift");
         written_for_direct3d_and_metal(SHADER, "the compositor");
     }
@@ -3145,15 +3363,22 @@ mod tests {
             bottom: 0.0,
             gamma: 2.2,
             black: 0.0,
+            map: None,
         };
         let draw =
             |b: EdgeBlend| render_faded(&gpu, &pixels, SIZE, identity_geometry(SIZE), Some(b));
         // Off, every way a show can say it, draws the same bytes: no level,
         // a level that isn't a number, below none; and a level with no fade
         // to match draws what no blend draws.
-        let off = draw(blend);
+        let off = draw(blend.clone());
         for black in [f32::NAN, -0.5, f32::NEG_INFINITY] {
-            assert!(draw(EdgeBlend { black, ..blend }) == off, "black {black}");
+            assert!(
+                draw(EdgeBlend {
+                    black,
+                    ..blend.clone()
+                }) == off,
+                "black {black}"
+            );
         }
         let none = render_faded(&gpu, &pixels, SIZE, identity_geometry(SIZE), None);
         let lift_alone = EdgeBlend {
@@ -3180,7 +3405,7 @@ mod tests {
             black: 0.01,
             ..blend
         };
-        let on = draw(lifted);
+        let on = draw(lifted.clone());
         let k = crate::blend::drawn(&lifted, 0.5, 0.5, 0.0);
         assert!(k > 0.1, "a 1% black lifts the floor to {k}");
         let mut raised = 0;
@@ -3229,7 +3454,13 @@ mod tests {
             black: 0.03,
             ..EdgeBlend::default()
         };
-        let on = render_faded(&gpu, &pixels, SIZE, identity_geometry(SIZE), Some(blend));
+        let on = render_faded(
+            &gpu,
+            &pixels,
+            SIZE,
+            identity_geometry(SIZE),
+            Some(blend.clone()),
+        );
         let off = render_faded(
             &gpu,
             &pixels,

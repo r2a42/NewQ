@@ -3278,7 +3278,7 @@ impl App {
             {
                 screen.needs_redraw = false;
                 screen.sent = sent;
-                screen.blend = blend;
+                screen.blend = blend.clone();
                 screen.precision = precision;
                 screen.hdr = hdr;
                 screen.maps_sent = maps_sent;
