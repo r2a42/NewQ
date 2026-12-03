@@ -1680,7 +1680,8 @@ fn ltc_input_section(ui: &mut Ui, st: &mut UiState, followed: bool) {
                 let _ = c;
                 ui.end_row();
                 ui.label("Channel");
-                let mut n = p.ltc_channel + 1;
+                // (A channel from a hand-edited file may be anything.)
+                let mut n = p.ltc_channel.saturating_add(1);
                 let r = ui.add(egui::DragValue::new(&mut n).range(1..=64).speed(0.1));
                 #[cfg(test)]
                 note_rect(ui, "ltc_channel", r.rect);
