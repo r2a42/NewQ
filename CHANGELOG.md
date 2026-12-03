@@ -6,6 +6,8 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+## 0.37.0
+
 - **Align projectors with a camera.** *Settings ▸ Displays ▸ Align projectors with a camera…*:
   a camera that sees the whole projection surface watches each projector show stripes in turn, and NewQ
   works out each one's warp and the blend between them, for a flat, curved or uneven surface.
