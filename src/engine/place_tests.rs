@@ -352,3 +352,122 @@ fn a_fade_of_one_part_leaves_another_fades_move_of_another_going() {
     let p = e.place_now(&show, sound).unwrap();
     assert_eq!((p.at[0], p.at[2]), (3.0, 5.0));
 }
+
+/// A fade cue of the spread alone: to `spread` over `secs` (linear).
+fn spread_fade(show: &mut Show, sound: CueId, spread: f32, secs: f64) -> CueId {
+    let mut f = show.make_cue(CueType::Fade, None, show.cues.len());
+    let id = f.id;
+    if let CueKind::Fade(x) = &mut f.kind {
+        x.target = Some(sound);
+        x.opacity = None;
+        x.volume_db = None;
+        x.stop_target = false;
+        x.duration = secs;
+        x.curve = Curve::Linear;
+        x.place.spread = Some(spread);
+    }
+    show.cues.push(f);
+    id
+}
+
+/// x with 7.5 s of its move left and the spread with 1 s of its own: a
+/// computer that joins then has each arrive on its own time.
+#[test]
+fn a_late_joiner_has_each_part_arrive_on_its_own_time() {
+    let Some((mut show, ff, sound, fade, _)) = room(10.0) else {
+        return;
+    };
+    let wide = spread_fade(&mut show, sound, 2.0, 1.5);
+    let (mut primary, _c) = start(&show, ff.clone(), sound);
+    primary.fire(&show, fade);
+    for _ in 0..200 {
+        primary.tick(&show, 0.01);
+    }
+    primary.fire(&show, wide);
+    for _ in 0..50 {
+        primary.tick(&show, 0.01);
+    }
+    let beat = primary.net_state(2.5);
+    let back: crate::net::play::PlayState =
+        serde_json::from_str(&serde_json::to_string(&beat).unwrap()).unwrap();
+    let (mut late, _c2) = start(&show, ff, sound);
+    let mut doubts = net::NetCorrection::default();
+    late.net_correct(&show, &back, 2.5, &mut doubts);
+    let p = late.place_now(&show, sound).unwrap();
+    assert!((p.at[0] - (-3.0 + 6.0 * 0.25)).abs() < 0.05, "{p:?}");
+    assert!((p.spread - 2.0 / 3.0).abs() < 0.05, "{p:?}");
+    for _ in 0..100 {
+        late.tick(&show, 0.01);
+    }
+    let p = late.place_now(&show, sound).unwrap();
+    assert_eq!(p.spread, 2.0, "the spread is there after its 1 s");
+    assert!(
+        (p.at[0] - (-3.0 + 6.0 * 0.35)).abs() < 0.05,
+        "x still on its way: {p:?}"
+    );
+    for _ in 0..700 {
+        late.tick(&show, 0.01);
+    }
+    assert!(
+        (x(&late, &show, sound) - 3.0).abs() < 0.03,
+        "x nearly there"
+    );
+    for _ in 0..60 {
+        late.tick(&show, 0.01);
+    }
+    assert_eq!(x(&late, &show, sound), 3.0, "and x after its 7.5 s");
+}
+
+/// On a timeline: x moves from 2 s to 10 s, the spread from 6 s to 8 s. Run
+/// from 7 s, each goes on with its own time left (x 3 s, the spread 1 s).
+#[test]
+fn a_seek_into_two_moves_has_each_part_arrive_on_its_own_time() {
+    let Some((mut show, ff, sound, fade, _)) = room(8.0) else {
+        return;
+    };
+    let wide = spread_fade(&mut show, sound, 2.0, 2.0);
+    let mut g = show.make_cue(CueType::Group, None, 0);
+    if let CueKind::Group(gc) = &mut g.kind {
+        gc.mode = GroupMode::Timeline;
+    }
+    let gid = g.id;
+    show.cues.insert(0, g);
+    show.cue_mut(sound).unwrap().parent = Some(gid);
+    let f = show.cue_mut(fade).unwrap();
+    f.parent = Some(gid);
+    f.pre_wait = 2.0;
+    let w = show.cue_mut(wide).unwrap();
+    w.parent = Some(gid);
+    w.pre_wait = 6.0;
+    let (mut e, _c) = on_card(&show, ff);
+    e.timeline_run_from(&show, TimelineKey::Group(gid), 7.0);
+    let began = std::time::Instant::now();
+    let mut seen_half = false;
+    loop {
+        assert!(
+            began.elapsed().as_secs() < 60,
+            "never got there: {:?}",
+            clock(&e, gid)
+        );
+        let (_, pos) = clock(&e, gid);
+        if let Some(p) = e.place_now(&show, sound) {
+            if pos > 7.2 && pos < 7.9 {
+                let want = 2.0 * ((pos - 6.0) / 2.0) as f32;
+                assert!((p.spread - want).abs() < 0.1, "at {pos}: {p:?}");
+                seen_half = true;
+            }
+            if (8.05..9.9).contains(&pos) {
+                assert_eq!(p.spread, 2.0, "at {pos}: {p:?}");
+                let want = -3.0 + 6.0 * ((pos - 2.0) / 8.0) as f32;
+                assert!((p.at[0] - want).abs() < 0.1, "at {pos}: {p:?}");
+            }
+            if pos >= 10.05 {
+                assert_eq!(p.at[0], 3.0, "at {pos}: {p:?}");
+                break;
+            }
+        }
+        e.tick(&show, 0.05);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(seen_half, "the spread was seen on its way");
+}

@@ -597,12 +597,7 @@ pub(super) fn chase_levels(a: &mut ActiveCue, m: &MediaCue, ch: &Alive) {
     }
     // Where fade cues moved its sound in the room (`engine/place.rs`).
     if let Some(p) = ch.place {
-        a.live_place = Some(super::place::LivePlace::going(
-            p.now,
-            p.to.map(Some),
-            p.left,
-            p.curve,
-        ));
+        a.live_place = Some(super::place::LivePlace::moving(p.parts));
     }
     // A picture on several displays: off the ones it was replaced on, fading
     // out of some alone.
