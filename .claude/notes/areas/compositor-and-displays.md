@@ -213,7 +213,7 @@ restart and `adapters::look_every`.
   display is drawn by the unchanged code, with its own corner pin, mesh and blend: the follower's
   rule chosen here. Tests: `mpcdi_tests.rs` (reader, every error's words, bake), `mpcdi_live_tests.rs`
   (follower arriving late, broken/missing/no region on the row, changed on disk and put back, a
-  new size, off), `app/mpcdi_app_tests.rs` on lavapipe (a known warp within 1 step, blend and
+  new size, off), `mpcdi_app_tests.rs` (a module of `app`) on lavapipe (a known warp within 1 step, blend and
   black level within 2, off wants and makes nothing, a part's feed is the whole picture),
   `net/store/tests.rs` (travels, read from the store's copy), `show.rs` (compat). Not done: the
   window thread itself isn't driven by a test (`update_outputs` needs windows); tried only in
