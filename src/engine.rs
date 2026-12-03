@@ -1537,7 +1537,21 @@ impl Engine {
     /// both followed, the one running), fire the cues set for the time it has
     /// just passed, and timelines that follow timecode follow it.
     pub fn on_code(&mut self, show: &Show, from: Source, tc: Timecode, rate: Rate, drop: bool) {
-        if !self.incoming.arrived(from, tc, rate, drop) {
+        self.on_code_late(show, from, tc, rate, drop, 0.0);
+    }
+
+    /// `on_code`, for a position the source was at `late` seconds ago (LTC:
+    /// the input's samples read since its frame ended).
+    pub fn on_code_late(
+        &mut self,
+        show: &Show,
+        from: Source,
+        tc: Timecode,
+        rate: Rate,
+        drop: bool,
+        late: f64,
+    ) {
+        if !self.incoming.arrived(from, tc, rate, drop, late) {
             return;
         }
         let triggers: Vec<(CueId, Timecode)> = show

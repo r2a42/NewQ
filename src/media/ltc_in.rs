@@ -122,10 +122,17 @@ impl LtcIn {
                         buf[a.len()..a.len() + b.len()].copy_from_slice(b);
                         chunk.commit_all();
                     }
+                    let mut reads = Vec::new();
+                    decoder.feed(&buf[..n], &mut |r| reads.push(r));
+                    // How long ago each frame ended: the samples read since,
+                    // and those still waiting in the ring behind them (the
+                    // newest came with the input's last buffer, just now).
+                    let newest = decoder.samples_seen() as f64 + consumer.slots() as f64;
                     let mut sent = false;
-                    decoder.feed(&buf[..n], &mut |r| {
-                        sent |= tx.send(Command::Ltc(r.now(), r.rate, r.drop)).is_ok();
-                    });
+                    for r in reads {
+                        let late = ((newest - r.end) / f64::from(rate.max(1))).max(0.0);
+                        sent |= tx.send(Command::Ltc(r.now(), r.rate, r.drop, late)).is_ok();
+                    }
                     if sent {
                         wake();
                     }
@@ -230,7 +237,11 @@ mod tests {
         let mut got = Vec::new();
         while got.len() < 55 {
             match rx.recv_timeout(Duration::from_secs(30)) {
-                Ok(Command::Ltc(tc, r, drop)) => got.push((tc, r, drop)),
+                Ok(Command::Ltc(tc, r, drop, late)) => {
+                    // At most what was fed in one go, and the ring's second.
+                    assert!((0.0..=1.2).contains(&late), "{late}");
+                    got.push((tc, r, drop))
+                }
                 other => panic!("{other:?}"),
             }
         }

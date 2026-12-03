@@ -12173,8 +12173,8 @@ pub fn run_remote(cmd: Command, show: &mut Show, engine: &mut Engine, st: &mut U
         }
         Command::Timecode(tc, rate) => engine.on_timecode(show, tc, rate),
         Command::TimecodeLocate(tc, rate) => engine.on_timecode_locate(tc, rate),
-        Command::Ltc(tc, rate, drop) => {
-            engine.on_code(show, crate::timecode::Source::Ltc, tc, rate, drop)
+        Command::Ltc(tc, rate, drop, late) => {
+            engine.on_code_late(show, crate::timecode::Source::Ltc, tc, rate, drop, late)
         }
         Command::Timeline { timeline, does } => {
             crate::remote::run_timeline(show, engine, &timeline, &does)
