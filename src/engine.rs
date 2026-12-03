@@ -4656,7 +4656,7 @@ impl Engine {
                         i.output = m.output;
                         displays::sync(&mut a.screens, &m.displays(show));
                         // Text and shapes are drawn at the display's size, never fitted.
-                        if matches!(cue.map(|c| &c.kind), Some(CueKind::Image(_))) {
+                        if matches!(cue.map(|c| &c.kind), Some(CueKind::Image(_) | CueKind::Shader(_))) {
                             i.fit = m.fit;
                         }
                         // The time a picture is held, changed while it is up.
