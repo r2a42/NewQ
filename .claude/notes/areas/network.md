@@ -385,3 +385,10 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
   clock is never caught up by moving its anchor at once (`follow::Clock::anchored`). Tested in
   `engine/timeline/tests/follow.rs` (the gate's command and its lead; the follower's ease), not
   through `World`/two computers.
+
+- Buses (after 0.31, `show::buses`): every computer runs the show's buses through its own engine
+  (`Engine::buses_tick`); a bus is built only where its audio output plays (`AudioOut::set_mixing`
+  leaves out one `is_elsewhere`), and a cue on it is `Elsewhere` on the others (`AudioOut::sound_output`).
+  A bus fade travels as its fade cue does. Not sent: *Put back* (`Action::ResetBus` ->
+  `Engine::reset_bus`) acts on the computer it is clicked on; ducking by a bus that plays on another
+  computer never ducks (its level is not sent).
