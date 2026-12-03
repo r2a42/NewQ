@@ -125,8 +125,11 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   the mixer `MixPlan::of(show)` and each bus's level; a bus follows `AudioBus::level_db` until a fade
   cue with `FadeCue::bus` moves it (`bus_fade`, from the `CueKind::Fade` branch; the fade cue keeps
   its own time as any fade does). It then keeps that level through *Stop all* until another fade,
-  `reset_bus` (*Put back*) or `show_opened`. The ramp moves with the show's time (`dt`), not a
-  timeline's clock. Tests: `engine/buses_tests.rs`.
+  `reset_bus` (*Put back*) or `show_opened`. The ramp moves with the show's time (`dt`; it stands
+  while `Engine::paused`), not a timeline's clock, and isn't chased on a seek. `sync_mixing` (the
+  plan to the mixer) runs at the top of `tick`, in `load_ahead` and in `fire`, so a voice is made
+  for its bus from the first (a bus new to the mixer starts at the show's level and mute,
+  `BusPlan::start`). Tests: `engine/buses_tests.rs`.
 - Fade curves: `Curve::EqualPower`, `Exponential`, `Logarithmic` and an untagged `Other(Kept)` (an
   S-curve here). `Curve::ALL` (keyframes, screen moves) is still Linear and S-curve; `Curve::FADES`
   is what a fade offers. `Curve::shape(t, rising)`: equal power is a sine rising and a cosine

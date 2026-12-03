@@ -1193,8 +1193,11 @@ stays on the computer until you send it yourself.
   then the bus's. A **fade cue** can fade a bus (*Fades: A bus*, a level, a time,
   a curve); the bus keeps the level it was faded to, after the fade cue and
   through *Stop all*, until another fade moves it, *Put back* on its row, or the
-  show is opened again. A show with no buses plays exactly as before. LTC from
-  a timecode cue never goes through a bus.
+  show is opened again; a paused show holds a bus's fade. A show with no buses
+  plays exactly as before. LTC from a timecode cue never goes through a bus. In a
+  show network a bus plays on the computers its audio output is given to; *Put
+  back* puts it back on this computer only, and a bus can be ducked only by a bus
+  that plays on the same computer.
 - **Speaker processing.** Each audio output and each bus has *Processing*: up to
   eight bands of **EQ** (high-pass, low shelf, peak, high shelf, low-pass), a
   **delay** to line the speakers up (up to 500 ms, to the sample; not the same
