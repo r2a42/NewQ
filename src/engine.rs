@@ -4379,8 +4379,20 @@ impl Engine {
                     }
                 }
                 ActiveKind::Fade | ActiveKind::Wait | ActiveKind::Timecode(_) => {
-                    if let ActiveKind::Timecode(out) = &a.kind {
+                    if let ActiveKind::Timecode(out) = &mut a.kind {
                         out.set_paused(paused);
+                        // Its LTC's device gone (an interface unplugged):
+                        // said once, in words, and let go (an audio cue on a
+                        // lost device ends; the cue goes on for its MTC and
+                        // its time). A device that comes back doesn't bring
+                        // it back, as it doesn't an audio cue.
+                        if let Some(why) = out.ltc.as_ref().and_then(|v| v.device_lost()) {
+                            out.ltc = None;
+                            messages.push(format!(
+                                "Cue {}: its LTC stopped: the audio device was lost ({why})",
+                                cue.map(|c| c.number.as_str()).unwrap_or("?")
+                            ));
+                        }
                     }
                     if let ActiveKind::Timecode(TimecodeOut {
                         mtc: Some(clock), ..
@@ -7500,6 +7512,50 @@ mod tests {
         assert!(playing(&e, forever_id));
         e.stop_all(0.0);
         assert!(idle(&e, forever_id));
+    }
+
+    #[test]
+    fn a_timecode_cues_ltc_whose_device_is_lost_is_said_in_words_once() {
+        use crate::media::audio::AudioOut;
+        use crate::show::TimecodeSends;
+        let mut show = Show::default();
+        let mut c = show.make_cue(CueType::Timecode, None, 0);
+        if let CueKind::Timecode(t) = &mut c.kind {
+            t.sends = TimecodeSends::Ltc;
+        }
+        let id = c.id;
+        show.cues.push(c);
+        let (audio, lost) = AudioOut::with_working_device();
+        let mut e = engine_without_media();
+        e.audio = audio;
+        e.playhead = Some(id);
+        e.go(&show);
+        e.tick(&show, 0.01);
+        let ltc = |e: &Engine| {
+            e.active.iter().any(|a| {
+                matches!(
+                    &a.kind,
+                    ActiveKind::Timecode(TimecodeOut { ltc: Some(_), .. })
+                )
+            })
+        };
+        assert!(ltc(&e), "its LTC is made");
+        let said = |e: &Engine| {
+            e.messages
+                .iter()
+                .filter(|(_, m)| m.contains("its LTC stopped: the audio device was lost"))
+                .count()
+        };
+        assert_eq!(said(&e), 0);
+        // The interface is unplugged.
+        lost.set("The audio device is not available".into());
+        for _ in 0..10 {
+            e.tick(&show, 0.01);
+        }
+        assert_eq!(said(&e), 1, "{:?}", e.messages);
+        assert!(!ltc(&e), "its dead voice is let go");
+        // The cue itself goes on (its time, and MTC if it sends that too).
+        assert!(playing(&e, id));
     }
 
     #[test]
