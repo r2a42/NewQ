@@ -409,6 +409,9 @@ impl Runs {
                 *a += by;
             }
         }
+        for a in self.easing.values_mut() {
+            *a += by;
+        }
         if let Some(s) = &mut self.stepping_at {
             *s += by;
         }
@@ -419,6 +422,7 @@ impl Runs {
         for r in self.map.values_mut() {
             r.anchor = None;
         }
+        self.easing.clear();
         self.stepping_at = None;
     }
 
@@ -1896,7 +1900,15 @@ impl Engine {
                 // will be then).
                 Steer::Start(at) | Steer::Jump(at) => {
                     let at = (at + self.net_lead()).max(FIRST_FRAME);
-                    self.as_input(|e| e.timeline_run_from(show, key, at));
+                    let clips = model::clips(show, key, &mut |c| self.cue_duration(show, c));
+                    if model::length(&clips).is_none_or(|l| at < l) {
+                        self.as_input(|e| e.timeline_run_from(show, key, at));
+                    } else if clock.is_some() {
+                        // Past its end: over, as it would be had it run there
+                        // (a locate back into it starts it again).
+                        self.log("The timecode is past the timeline's end: it is stopped");
+                        self.as_input(|e| e.timeline_stop(show, key, 0.0));
+                    }
                 }
                 Steer::Before => {
                     // Stopped (cut): nothing up, as before it ran; the code
