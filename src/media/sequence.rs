@@ -22,10 +22,12 @@ use std::path::{Path, PathBuf};
 /// build NewQ ships: the Mac's is built with all its decoders and zlib).
 pub const EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "tif", "tiff", "dpx", "tga", "bmp"];
 
-/// The most frames a sequence is taken to have (a day at 25 frames a
-/// second, and more): a larger count in a file is cut to this before anything
-/// lists the frames.
-pub const MAX_FRAMES: u32 = 2_500_000;
+/// The most frames a sequence is taken to have (more than an hour at 25
+/// frames a second): a larger count in a file is cut to this before anything
+/// lists the frames. Every frame is a line of the show network's list of
+/// media and of its fetching order, which must stay well inside a message
+/// (`net::proto::MAX_FRAME`, 64 MB: 100,000 paths are about 10 MB).
+pub const MAX_FRAMES: u32 = 100_000;
 
 /// The frame rate a new sequence plays at.
 pub const DEFAULT_FPS: f64 = 25.0;

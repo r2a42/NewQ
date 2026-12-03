@@ -121,7 +121,7 @@ pub trait Finder: Send + Sync {
 /// to be of their average size).
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn local_sequence(f: &dyn Finder, file: &Path, seq: &crate::show::ImageSequence) -> Local {
-    settle(f, file, seq, frames_here(f, file, seq))
+    settle(f, file, seq, &frames_here(f, file, seq))
 }
 
 /// `local_sequence` from what `frames_here` said (which the engine keeps
@@ -130,7 +130,7 @@ pub fn settle(
     f: &dyn Finder,
     file: &Path,
     seq: &crate::show::ImageSequence,
-    frames: Result<Vec<PathBuf>, Local>,
+    frames: &Result<Vec<PathBuf>, Local>,
 ) -> Local {
     match frames {
         // Every frame where the show says (a primary that took control, for
@@ -142,8 +142,8 @@ pub fn settle(
         {
             Local::Here(file.to_path_buf())
         }
-        Ok(objects) => linked(f.sequence_dir(), file, seq, &objects),
-        Err(other) => other,
+        Ok(objects) => linked(f.sequence_dir(), file, seq, objects),
+        Err(other) => other.clone(),
     }
 }
 

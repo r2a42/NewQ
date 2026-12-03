@@ -289,6 +289,33 @@ fn a_picked_picture_that_is_a_frame_of_a_sequence_asks_and_a_lone_one_does_not()
 }
 
 #[test]
+fn locating_or_changing_a_sequences_file_asks_for_one_of_its_pictures() {
+    let mut show = Show::default();
+    let film = show.make_cue(CueType::Video, Some("/m/a.mp4".into()), 0);
+    let mut seq = show.make_cue(CueType::Video, Some("/m/shot_%04d.png".into()), 1);
+    seq.kind.media_mut().unwrap().sequence = Some(crate::show::ImageSequence {
+        start: 1,
+        count: 3,
+        fps: 25.0,
+    });
+    let (f, s) = (film.id, seq.id);
+    show.cues.push(film);
+    show.cues.push(seq);
+    use crate::ui::picks_a_frame;
+    for (id, want) in [(f, false), (s, true)] {
+        assert_eq!(
+            picks_a_frame(&show, &DialogFor::LocateFile(id, CueType::Video)),
+            want
+        );
+        assert_eq!(
+            picks_a_frame(&show, &DialogFor::BrowseFile(id, CueType::Video)),
+            want
+        );
+    }
+    assert!(!picks_a_frame(&show, &DialogFor::AddCue(CueType::Video)));
+}
+
+#[test]
 fn a_pattern_an_older_newq_left_can_be_played_as_a_sequence_again() {
     let d = frames("older");
     let mut show = Show::default();

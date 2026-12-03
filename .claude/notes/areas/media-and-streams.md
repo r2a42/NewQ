@@ -230,7 +230,7 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
 
   `src/media/sequence.rs`: numbered stills played as video through FFmpeg's `image2`. A video
   cue's `MediaCue::sequence: Option<ImageSequence { start, count, fps }>` (show.rs; unwritten when
-  None; `safe()` caps `count` at `MAX_FRAMES`, keeps `start + count` in `u32`, a rate that isn't
+  None; `safe()` caps `count` at `MAX_FRAMES` (100,000: every frame is a line of the network's manifest and `MediaOrder`, inside `MAX_FRAME`), keeps `start + count` in `u32`, a rate that isn't
   finite and positive is `DEFAULT_FPS` 25, else within `MIN_FPS..=MAX_FPS`) with `file` the
   pattern in FFmpeg's form (`shot_%04d.png`, `%d` unpadded, `%%` a `%` in the name; the folder is
   as it is, `ffmpeg_path` doubles its `%` for FFmpeg). An older NewQ reads the cue as a video of a
