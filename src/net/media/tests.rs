@@ -1037,3 +1037,161 @@ fn after_taking_control_the_media_is_served_from_the_store() {
     );
     assert!(b.local(&files[1]).is_here(), "the display keeps it");
 }
+
+// ------------------------------------------------------------ sequences
+
+/// An image sequence (`media::sequence`) travels as its frames: each one
+/// hashed and fetched as a file is, and on the follower it is not here until
+/// every frame is (R20: never a partial set); then the store's verified
+/// objects are put together under the frames' own names, which FFmpeg's
+/// `image2` reads.
+#[test]
+fn an_image_sequence_reaches_a_follower_whole_and_is_here_only_once_every_frame_is() {
+    let mut rig = Rig::new();
+    let media = scratch("seq-media");
+    rig.dirs.push(media.clone());
+    let frames: Vec<PathBuf> = (1..=20)
+        .map(|i| {
+            let f = media.join(format!("f_{i:03}.png"));
+            std::fs::write(&f, bytes(4_000, 500 + i)).unwrap();
+            f
+        })
+        .collect();
+    // A film the show uses before it, and a file in the folder that looks
+    // like a frame but is no part of the sequence.
+    let film = media.join("film.mp4");
+    std::fs::write(&film, bytes(8_000, 9)).unwrap();
+    std::fs::write(media.join("f_099.png"), bytes(100, 99)).unwrap();
+    // 40 KB/s, one file at a time: the sequence is seen on its way.
+    let mut p = rig.node("Booth", Some(40_000), 1);
+    let mut a = rig.node("Left", None, 1);
+    network(&mut p, &mut [&mut a]);
+    same_show(&mut [&mut p, &mut a], std::slice::from_ref(&film), &[]);
+    let pattern = media.join("f_%03d.png");
+    let seq = crate::show::ImageSequence {
+        start: 1,
+        count: 20,
+        fps: 25.0,
+    };
+    for n in [&mut p, &mut a] {
+        let at = n.show.cues.len();
+        let mut c = n.show.make_cue(CueType::Video, Some(pattern.clone()), at);
+        c.kind.media_mut().unwrap().sequence = Some(seq);
+        n.show.cues.push(c);
+    }
+    // Every frame is one of the show's files; the pattern itself is none.
+    let listed = crate::net::store::manifest::media_paths(&p.show);
+    assert_eq!(listed.len(), 21);
+    assert_eq!(&listed[1..], &frames[..]);
+    let mut was_coming = false;
+    until(&mut [&mut p, &mut a], "the sequence on the follower", |n| {
+        let f = n[1].mgr.finder().unwrap();
+        let here = frames.iter().filter(|fr| f.local(fr).is_here()).count();
+        match local_sequence(&*f, &pattern, &seq) {
+            Local::Here(at) => {
+                assert_eq!(here, frames.len(), "here with {here} frames of 20");
+                assert_eq!(at.file_name().unwrap(), "f_%03d.png");
+                true
+            }
+            Local::Transferring(t) => {
+                was_coming = true;
+                assert!(t.percent() < 100.0);
+                false
+            }
+            Local::NotFound => panic!("a frame no computer has"),
+        }
+    });
+    assert!(was_coming, "it was seen on its way");
+    let f = a.mgr.finder().unwrap();
+    let Local::Here(at) = local_sequence(&*f, &pattern, &seq) else {
+        panic!("gone again")
+    };
+    // In the follower's store, every frame under its own name, whole.
+    let dir = at.parent().unwrap();
+    assert!(
+        dir.starts_with(a.mgr.store().unwrap().root()),
+        "{}",
+        dir.display()
+    );
+    for (i, fr) in frames.iter().enumerate() {
+        let name = format!("f_{:03}.png", i + 1);
+        assert_eq!(
+            std::fs::read(dir.join(&name)).unwrap(),
+            std::fs::read(fr).unwrap(),
+            "{name}"
+        );
+    }
+    assert!(!dir.join("f_099.png").exists(), "no frame that isn't its");
+    // Asked again, the same folder (made once).
+    assert_eq!(local_sequence(&*f, &pattern, &seq), Local::Here(at));
+}
+
+#[test]
+fn only_a_sequences_first_frame_is_read_for_its_facts() {
+    let seqs = vec![(
+        PathBuf::from("/m/shot_%04d.png"),
+        crate::show::ImageSequence {
+            start: 5,
+            count: 3,
+            fps: 25.0,
+        },
+    )];
+    let later = crate::net::store::manifest::LaterFrames::of(&seqs);
+    assert!(!later.contains(Path::new("/m/shot_0005.png")));
+    assert!(later.contains(Path::new("/m/shot_0006.png")));
+    assert!(later.contains(Path::new("/m/shot_0007.png")));
+    assert!(!later.contains(Path::new("/m/other_0006.png")));
+    assert!(!later.contains(Path::new("/elsewhere/shot_0006.png")));
+    assert!(
+        !crate::net::store::manifest::LaterFrames::default().contains(Path::new("/m/a.png"))
+    );
+}
+
+#[test]
+fn a_show_without_sequences_lists_and_orders_its_files_as_before() {
+    let mut show = Show::default();
+    show.cues.clear();
+    let a = file_cue(&mut show, 0, "a.mp4");
+    let _b = file_cue(&mut show, 0, "b.wav");
+    let listed = crate::net::store::manifest::media_paths(&show);
+    let lean = crate::net::store::manifest::media_paths_lean(&show);
+    assert_eq!(listed, lean);
+    // What it was: each cue's file, once, in the show's order.
+    let before: Vec<PathBuf> = show
+        .cues
+        .iter()
+        .filter_map(|c| c.kind.linked_media())
+        .map(|m| m.file.clone())
+        .collect();
+    assert_eq!(listed, before);
+    assert!(crate::net::store::manifest::sequences(&show).is_empty());
+    let at = Positions {
+        playhead: Some(a),
+        ..Positions::default()
+    };
+    assert_eq!(names(&order(&show, &at, &mut no_len)), ["a.mp4", "b.wav"]);
+}
+
+#[test]
+fn a_sequences_frames_are_fetched_in_their_order_where_its_cue_stands() {
+    let mut show = Show::default();
+    show.cues.clear();
+    let a = file_cue(&mut show, 0, "a.mp4");
+    let at = show.list_end(0);
+    let mut c = show.make_cue(CueType::Video, Some(PathBuf::from("/media/s_%02d.png")), at);
+    c.kind.media_mut().unwrap().sequence = Some(crate::show::ImageSequence {
+        start: 8,
+        count: 3,
+        fps: 25.0,
+    });
+    show.cues.insert(at, c);
+    let _b = file_cue(&mut show, 0, "b.wav");
+    let at = Positions {
+        playhead: Some(a),
+        ..Positions::default()
+    };
+    assert_eq!(
+        names(&order(&show, &at, &mut no_len)),
+        ["a.mp4", "s_08.png", "s_09.png", "s_10.png", "b.wav"]
+    );
+}

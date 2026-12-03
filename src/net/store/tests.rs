@@ -89,6 +89,7 @@ impl Main {
             library: library.to_vec(),
             library_folders: Vec::new(),
             show_dir: show_dir.map(Path::to_path_buf),
+            sequences: Vec::new(),
         };
         let m = manifest::build(
             &src,
