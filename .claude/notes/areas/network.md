@@ -445,8 +445,10 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
   stays until the last frame comes; frames never looked at one by one on the main thread).
 
 
-- Object audio: `PlayState::places` (`PlaceNow`: cue, at [x,y,z,spread], to, left, curve; lenient,
-  unwritten when empty) lists the playing cues (not a timeline's clips, which the chase covers) a
+- Object audio: `PlayState::places` (`PlaceNow`: cue, at [x,y,z,spread], and while moving each
+  part's `show::PartMove` (from, to, dur, t, curve); lenient, unwritten when empty) lists the
+  playing cues (`place::listed`: not a timeline's clips, which the chase covers, nor stopping ones) a
   fade cue has moved: `Engine::places_correct` gives a late joiner the move where no fade here is
-  moving it. Each computer pans its own sound by the show's speakers (R21: nothing waits for the
+  moving it, each part arriving on its own time, and puts a cue moved here back at its own place
+  when the primary has no entry for it (as buses go back). Each computer pans its own sound by the show's speakers (R21: nothing waits for the
   primary).
