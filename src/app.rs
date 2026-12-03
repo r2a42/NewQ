@@ -5527,6 +5527,10 @@ pub(crate) fn throw_picture(
 }
 
 #[cfg(test)]
+#[path = "mpcdi_app_tests.rs"]
+mod mpcdi_app_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::show::{DisplayRef, NodeId};
