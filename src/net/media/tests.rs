@@ -1236,3 +1236,48 @@ fn a_sequence_half_from_the_store_and_half_from_this_disk_is_not_played() {
     // Two from the store, two from this disk: not played.
     assert_eq!(local_sequence(&Mixed(2), file, &seq), Local::NotFound);
 }
+
+#[test]
+fn a_sequences_frames_on_their_way_are_one_lack_and_overlapping_firsts_get_facts() {
+    use crate::net::store::manifest::LaterFrames;
+    let seqs = LaterFrames::of(&[
+        (
+            PathBuf::from("/m/s_%04d.png"),
+            crate::show::ImageSequence {
+                start: 1,
+                count: 3000,
+                fps: 25.0,
+            },
+        ),
+        // A second sequence of the same frames, from frame 10.
+        (
+            PathBuf::from("/m/s_%04d.png"),
+            crate::show::ImageSequence {
+                start: 10,
+                count: 5,
+                fps: 25.0,
+            },
+        ),
+    ]);
+    // 3000 frames on their way and a film: two lacks, not 2000 frames.
+    let on_way = (1..=3000)
+        .map(|n| (format!("/m/s_{n:04}.png"), 10, 100))
+        .chain(std::iter::once(("/m/film.mp4".to_string(), 0, 50)));
+    let lacks = super::manager::lacks_of(on_way, &seqs);
+    assert_eq!(
+        lacks.len(),
+        2,
+        "{:?}",
+        lacks.iter().map(|l| &l.path).collect::<Vec<_>>()
+    );
+    assert_eq!(lacks[0].path, "/m/film.mp4");
+    assert_eq!(
+        (lacks[1].path.as_str(), lacks[1].done, lacks[1].total),
+        ("/m/s_0001.png", 30_000, 300_000)
+    );
+    // Frame 10 is the second sequence's first: read for its facts.
+    assert!(!seqs.contains(Path::new("/m/s_0010.png")));
+    assert!(seqs.contains(Path::new("/m/s_0011.png")));
+    // Past the sequences' frames: none of theirs.
+    assert!(!seqs.contains(Path::new("/m/s_3001.png")));
+}

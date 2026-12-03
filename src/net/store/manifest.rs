@@ -379,7 +379,7 @@ pub fn sequences(show: &Show) -> Vec<(PathBuf, crate::show::ImageSequence)> {
 /// facts is not a reason to make the list again. Worked out from the
 /// patterns, never by listing the frames.
 #[derive(Clone, Debug, Default)]
-pub struct LaterFrames(Vec<(PathBuf, crate::media::sequence::Pattern, u32)>);
+pub struct LaterFrames(Vec<(PathBuf, crate::media::sequence::Pattern, u32, u32)>);
 
 impl LaterFrames {
     pub fn of(seqs: &[(PathBuf, crate::show::ImageSequence)]) -> LaterFrames {
@@ -387,25 +387,56 @@ impl LaterFrames {
             seqs.iter()
                 .filter_map(|(f, s)| {
                     let p = crate::media::sequence::pattern_of(f)?;
-                    Some((f.parent()?.to_path_buf(), p, s.safe().start))
+                    let s = s.safe();
+                    Some((f.parent()?.to_path_buf(), p, s.start, s.count))
                 })
                 .collect(),
         )
     }
 
-    /// Whether `path` (as the show names it) is a frame of one of the
-    /// sequences, and not its first.
+    /// The sequences `path` (as the show names it) is a frame of: each one's
+    /// first number, and `path`'s.
+    fn of_path<'a>(&'a self, path: &Path) -> impl Iterator<Item = (usize, u32, u32)> + 'a {
+        let parts = path
+            .parent()
+            .zip(path.file_name().map(|n| n.to_string_lossy().into_owned()));
+        self.0
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, (d, p, start, count))| {
+                let (dir, name) = parts.as_ref()?;
+                if d != dir {
+                    return None;
+                }
+                let n = p.number_of(name)?;
+                (n >= *start && n - start < *count).then_some((i, *start, n))
+            })
+    }
+
+    /// Whether `path` is a frame of one of the sequences and the first of
+    /// none (two sequences of one folder may overlap: a frame that is one's
+    /// first is read for its facts).
     pub fn contains(&self, path: &Path) -> bool {
         if self.0.is_empty() {
             return false;
         }
-        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
-            return false;
-        };
-        let name = name.to_string_lossy();
-        self.0
-            .iter()
-            .any(|(d, p, start)| d == dir && p.number_of(&name).is_some_and(|n| n != *start))
+        let mut any = false;
+        for (_, start, n) in self.of_path(path) {
+            if n == start {
+                return false;
+            }
+            any = true;
+        }
+        any
+    }
+
+    /// The first frame of the sequence `path` is a frame of (itself, for a
+    /// first frame), as the show names it: what a sequence's frames are
+    /// reported under, as one.
+    pub fn first_of(&self, path: &Path) -> Option<PathBuf> {
+        let (i, start, _) = self.of_path(path).next()?;
+        let (d, p, _, _) = &self.0[i];
+        Some(d.join(p.frame_name(start)))
     }
 }
 

@@ -114,11 +114,55 @@ pub struct MediaReport {
     pub problem: Option<String>,
     /// Room left on the store's disk.
     pub store_free: Option<u64>,
+    /// Bytes of image sequences' frames that had to be copied (not linked)
+    /// beside the store: disk the store's objects don't account for.
+    #[serde(skip_serializing_if = "is_zero_u64")]
+    pub sequence_copies: u64,
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }
 
 /// At most this many lacking files are reported (the rest still count in the
 /// percentages).
 const MAX_LACKS: usize = 2000;
+
+/// The files on their way, as reported: each one, but an image sequence's
+/// frames as one lack under its first frame (their bytes added up), so one
+/// sequence doesn't use up the report; at most `MAX_LACKS`.
+pub fn lacks_of(
+    on_way: impl Iterator<Item = (String, u64, u64)>,
+    sequences: &manifest::LaterFrames,
+) -> Vec<Lack> {
+    let mut out: Vec<Lack> = Vec::new();
+    let mut seqs: Vec<Lack> = Vec::new();
+    for (path, done, total) in on_way {
+        if let Some(first) = sequences.first_of(Path::new(&path)) {
+            let first = crate::net::store::paths::path_text(&first);
+            match seqs.iter_mut().find(|s| s.path == first) {
+                Some(s) => {
+                    s.done += done;
+                    s.total += total;
+                }
+                None => seqs.push(Lack {
+                    path: first,
+                    done,
+                    total,
+                }),
+            }
+        } else if out.len() < MAX_LACKS {
+            out.push(Lack { path, done, total });
+        }
+    }
+    for s in seqs {
+        if out.len() >= MAX_LACKS {
+            break;
+        }
+        out.push(s);
+    }
+    out
+}
 
 const POLICY_FILE: &str = "media-policy.json";
 const HASH_FILE: &str = "media-hashes.json";
@@ -410,6 +454,7 @@ impl Manager {
             SideState::Primary(p) => p.update(&self.cfg, f, &mut out, &mut view),
             SideState::Follower(fo) => {
                 let primary = f.net.following.as_ref().map(|x| x.id);
+                fo.sequences = manifest::LaterFrames::of(&manifest::sequences(f.show));
                 fo.update(&self.cfg, primary, &mut view);
             }
         }
@@ -1204,6 +1249,8 @@ struct FollowerSide {
     last_report: Option<Instant>,
     report: Option<MediaReport>,
     primary: Option<NodeId>,
+    /// The show's image sequences (their frames are reported as one lack).
+    sequences: manifest::LaterFrames,
 }
 
 impl FollowerSide {
@@ -1234,6 +1281,7 @@ impl FollowerSide {
             last_report: None,
             report: None,
             primary: None,
+            sequences: manifest::LaterFrames::default(),
         }
     }
 
@@ -1394,23 +1442,20 @@ impl FollowerSide {
             r.problem = snap.problem.clone();
         }
         if let Some(m) = p.store().current() {
-            for e in m.entries.iter().filter(|e| !e.library && !e.missing) {
-                if r.lacking.len() >= MAX_LACKS {
-                    break;
-                }
-                match p.availability(&e.path) {
-                    crate::net::store::Availability::Here
-                    | crate::net::store::Availability::NotFound
-                    | crate::net::store::Availability::NotInShow => {}
+            let on_way = m
+                .entries
+                .iter()
+                .filter(|e| !e.library && !e.missing)
+                .filter_map(|e| match p.availability(&e.path) {
                     crate::net::store::Availability::Transferring { done, total } => {
-                        r.lacking.push(Lack {
-                            path: e.path.clone(),
-                            done,
-                            total,
-                        })
+                        Some((e.path.clone(), done, total))
                     }
-                }
-            }
+                    _ => None,
+                });
+            r.lacking = lacks_of(on_way, &self.sequences);
+        }
+        if let Some(store) = &self.store {
+            r.sequence_copies = store.links().copied_bytes();
         }
         r
     }
