@@ -56,6 +56,10 @@ struct OutputSetup {
     picture: Option<(u32, u32)>,
     /// A mapped projector's display: it shows its mapped picture.
     mapped: bool,
+    /// What its MPCDI file's picture is drawn into, once its map is ready:
+    /// then it shows that, and its own corner pin, mesh and blend aren't
+    /// used (`mpcdi_live.rs`).
+    mpcdi: Option<Arc<LayerTexture>>,
 }
 
 /// The control UI only needs to animate progress bars while cues run...
@@ -340,6 +344,11 @@ pub struct App {
     /// What each mapped display's mapped picture is drawn into, for its
     /// window and for its stream (made again only at a new size).
     mapped_targets: HashMap<(OutputId, crate::mapped::MapUse), Arc<LayerTexture>>,
+    /// The displays' MPCDI files, read and baked (`mpcdi_live.rs`).
+    mpcdi: crate::mpcdi_live::MpcdiLive,
+    /// What each display's MPCDI picture is drawn into, by display (made
+    /// again only at a new size).
+    mpcdi_targets: HashMap<OutputId, Arc<LayerTexture>>,
     /// The pieces of the movable screens the mapped pictures draw live
     /// (`mapped::live::movable_pieces`), made again only with the scene or
     /// a change in which screens are movable.
@@ -647,6 +656,8 @@ impl App {
             screens: HashMap::new(),
             targets: HashMap::new(),
             mapped_targets: HashMap::new(),
+            mpcdi: Default::default(),
+            mpcdi_targets: HashMap::new(),
             movable: MovablePieces::default(),
             line_up: Default::default(),
             closing: Vec::new(),
@@ -1496,6 +1507,8 @@ impl App {
             self.stop_streams();
             self.forget_pictures();
             self.mapped_targets.clear();
+            self.mpcdi.forget_gpu();
+            self.mpcdi_targets.clear();
             self.uploader = None;
         }
         let Some(rec) = &mut self.recovery else {
@@ -2178,6 +2191,7 @@ impl App {
         &mut self,
         groups: &HashMap<OutputId, OutputGroup>,
         mapped: &HashMap<(OutputId, crate::mapped::MapUse), crate::mapped::MappedFrame>,
+        mpcdi_content: &HashMap<OutputId, Vec<OutputLayer>>,
     ) {
         let plan = self.update_hosting();
         let Some(gpu) = self.gpu.clone() else { return };
@@ -2358,6 +2372,10 @@ impl App {
             }
             let Some(g) = groups.get(id) else { continue };
             let mut clean = g.clone();
+            // A display showing its MPCDI picture: its picture before it.
+            if let Some(content) = mpcdi_content.get(id) {
+                clean.layers = content.clone();
+            }
             clean.geometry = Geometry {
                 canvas: self.picture_size(*id),
                 warp: gpu::IDENTITY,
@@ -2628,6 +2646,21 @@ impl App {
                 p.window.request_redraw();
             }
         }
+        // The displays' MPCDI files: read for every display naming one (its
+        // row), baked for the windows here; a display shows its own warp
+        // until its map is ready.
+        let mpcdi_wants = mpcdi_wants(&self.show, self.ui.net.me.id, &|id| self.window_size(id));
+        if self.mpcdi.look_after(&self.show, &mpcdi_wants) {
+            for s in self.screens.values_mut() {
+                s.needs_redraw = true;
+            }
+        }
+        for m in self.mpcdi.said.drain(..) {
+            self.engine.problem(m);
+        }
+        self.ui.mpcdi.status = self.mpcdi.status.clone();
+        self.ui.mpcdi.regions = self.mpcdi.regions.clone();
+        let mpcdi_maps = mpcdi_targets(gpu, self.mpcdi.maps(gpu), &mut self.mpcdi_targets);
         let stage_bounds = self.ui.stage.bounds.map(|b| (b.min, b.max));
         let mut stage_outputs: Vec<crate::stage_live::StageOutput> = Vec::new();
         let mut pictures: HashMap<OutputId, crate::stage_live::PictureLayers> = HashMap::new();
@@ -2680,6 +2713,7 @@ impl App {
                     part,
                     picture,
                     mapped: mapped.is_some(),
+                    mpcdi: mpcdi_maps.get(&o.id).map(|(t, ..)| t.clone()),
                 }
             })
             .collect();
@@ -2703,6 +2737,9 @@ impl App {
                 .map(|(_, (_, m, _))| m.as_ref()),
         );
         let mut groups: HashMap<OutputId, OutputGroup> = HashMap::new();
+        // The pictures of the displays showing their MPCDI picture, as they
+        // would be without it (their streams').
+        let mut mpcdi_content: HashMap<OutputId, Vec<OutputLayer>> = HashMap::new();
         for setup in configs {
             let OutputSetup {
                 id,
@@ -2715,6 +2752,7 @@ impl App {
                 part,
                 picture,
                 mapped,
+                mpcdi,
             } = setup;
             let target = self.targets.get(&id).copied();
             let screen = target.and_then(|t| Some((t, self.screens.get(&t.monitor)?.size)));
@@ -2746,7 +2784,10 @@ impl App {
                 }
                 None => (gpu::IDENTITY, Geometry::WHOLE),
             };
-            let (pin, slice) = if mesh.is_some() {
+            let (pin, slice) = if mpcdi.is_some() {
+                // Its MPCDI picture is already warped, at its window's size.
+                (gpu::IDENTITY, Geometry::WHOLE)
+            } else if mesh.is_some() {
                 (gpu::IDENTITY, slice)
             } else {
                 (
@@ -2969,6 +3010,18 @@ impl App {
                     },
                 );
             }
+            // A display whose MPCDI picture is ready shows that, at its
+            // window's size, with no corner pin or mesh of its own; what it
+            // would have shown is its map's feed (above, in `pictures`), and
+            // what its stream sends.
+            let (canvas, mesh) = match &mpcdi {
+                Some(target) => {
+                    mpcdi_content.insert(id, layers.clone());
+                    layers = vec![whole_layer(target.clone())];
+                    (own_canvas, None)
+                }
+                None => (canvas, mesh),
+            };
             groups.insert(
                 id,
                 OutputGroup {
@@ -2985,8 +3038,8 @@ impl App {
             // The preview is the shape of what the display shows: the part of
             // the picture, not all of it.
             let preview_canvas = match part {
-                Some(p) => ui::part_shape(canvas, p.area),
-                None => canvas,
+                Some(p) if mpcdi.is_none() => ui::part_shape(canvas, p.area),
+                _ => canvas,
             };
             self.ui.previews.push(PreviewOutput {
                 id,
@@ -3007,12 +3060,14 @@ impl App {
         if !maps.is_empty() {
             self.movable.refresh(&self.show, &self.ui.stage);
         }
-        let frames = mapped_frames(&self.show, &maps, &pictures, &self.movable.pieces, &places);
-        self.update_streams(&groups, &frames);
+        let mut frames =
+            mapped_frames(&self.show, &maps, &pictures, &self.movable.pieces, &places);
+        frames.extend(mpcdi_frames(&self.show, &mpcdi_maps, &pictures));
+        self.update_streams(&groups, &frames, &mpcdi_content);
         // The projectors in the 3D stage, for the views with their light on:
         // each one's shape and what its display sends.
         let projectors = if light_asked {
-            projector_throws(&self.show, &self.ui, &groups, &frames)
+            projector_throws(&self.show, &self.ui, &groups, &frames, &mpcdi_content)
         } else {
             Vec::new()
         };
@@ -3086,9 +3141,17 @@ impl App {
             if crosses_changed.contains(m) {
                 screen.needs_redraw = true;
             }
+            // (A sub display of a display showing its MPCDI picture is in that
+            // picture already.)
             let mut list: Vec<OutputGroup> = screen
                 .outputs
                 .iter()
+                .filter(|id| {
+                    self.show
+                        .output(**id)
+                        .and_then(|o| o.within)
+                        .is_none_or(|w| !mpcdi_content.contains_key(&w))
+                })
                 .filter_map(|id| groups.get(id).cloned())
                 .collect();
             match cards.remove(m).flatten() {
@@ -3137,6 +3200,8 @@ impl App {
                 .iter()
                 .filter_map(|id| self.show.output(*id))
                 .find(|o| !o.is_sub_display())
+                // Its MPCDI picture has its blend in it.
+                .filter(|o| !mpcdi_content.contains_key(&o.id))
                 .map(|o| o.blend.clamped())
                 .unwrap_or_default();
             // A line-up's crosses: in raw monitor pixels, last, the edge blend
@@ -4423,6 +4488,11 @@ impl App {
         if let Some(t) = self.stage.wake_at() {
             next = next.min(t.max(now + TICK_WHILE_PLAYING));
         }
+        // A display's MPCDI file being read or baked, or looked at for a
+        // change.
+        if let Some(t) = self.mpcdi.wake_at(now) {
+            next = next.min(t.max(now + TICK_WHILE_PLAYING));
+        }
         // An output window waiting to be shown is looked at again soon.
         if self.screens.values().any(|s| !s.shown) {
             next = next.min(now + TICK_WHILE_PLAYING);
@@ -5025,6 +5095,109 @@ fn mapped_frames(
         .collect()
 }
 
+/// The windows here that would show their display's MPCDI picture
+/// (`Show::mpcdi_of`): a display on this computer with a monitor and a
+/// window, at the window's size, with its edge blend's gamma (the
+/// projector's) and the picture it shows through the warp: its own, or the
+/// whole picture it shows part of (then the file's places are in that).
+fn mpcdi_wants(
+    show: &Show,
+    me: crate::show::NodeId,
+    window: &dyn Fn(OutputId) -> Option<(u32, u32)>,
+) -> Vec<crate::mpcdi_live::Want> {
+    show.outputs
+        .iter()
+        .filter(|o| o.enabled && o.is_on(me) && o.monitor.is_some())
+        .filter(|o| show.mpcdi_of(o.id).is_some())
+        .filter_map(|o| {
+            let size = window(o.id)?;
+            let part = show.part_of(o.id);
+            Some(crate::mpcdi_live::Want {
+                display: o.id,
+                size,
+                gamma: o.blend.clamped().gamma,
+                content: if part.is_some() {
+                    crate::mpcdi::Content::Buffer
+                } else {
+                    crate::mpcdi::Content::Region
+                },
+                feed: part.map_or(o.id, |p| p.display),
+            })
+        })
+        .collect()
+}
+
+/// The displays' MPCDI maps that are ready, each with the target it is
+/// drawn into (the map's size; made again only when that changes) and
+/// whether it has a black level. Targets no longer drawn are let go.
+type MpcdiMaps = HashMap<OutputId, (Arc<LayerTexture>, Arc<crate::mapped::LensMap>, bool)>;
+
+fn mpcdi_targets(
+    gpu: &Gpu,
+    maps: HashMap<OutputId, (Arc<crate::mapped::LensMap>, bool)>,
+    targets: &mut HashMap<OutputId, Arc<LayerTexture>>,
+) -> MpcdiMaps {
+    let mut out = HashMap::new();
+    for (id, (map, black)) in maps {
+        let target = match targets.get(&id) {
+            Some(t) if (t.width, t.height) == map.size => t.clone(),
+            _ => {
+                let t = Arc::new(LayerTexture::new_target(gpu, map.size.0, map.size.1));
+                targets.insert(id, t.clone());
+                t
+            }
+        };
+        out.insert(id, (target, map, black));
+    }
+    targets.retain(|k, _| out.contains_key(k));
+    out
+}
+
+/// The MPCDI frames for `maps`: each display's feed (its own picture, or
+/// the whole one it shows part of) from `pictures`, through its map, with
+/// its blend (already in the projector's signal) and black level; no lens,
+/// no moving screens.
+fn mpcdi_frames(
+    show: &Show,
+    maps: &MpcdiMaps,
+    pictures: &HashMap<OutputId, crate::stage_live::PictureLayers>,
+) -> HashMap<(OutputId, crate::mapped::MapUse), crate::mapped::MappedFrame> {
+    maps.iter()
+        .map(|(id, (target, map, black))| {
+            let feeds = map
+                .feeds
+                .iter()
+                .map(
+                    |o| match crate::stage_live::feed_groups(show, *o, pictures) {
+                        Some((groups, canvas)) => crate::mapped::FeedFrame {
+                            output: *o,
+                            groups,
+                            canvas,
+                        },
+                        None => crate::mapped::FeedFrame {
+                            output: *o,
+                            groups: Vec::new(),
+                            canvas: (16, 16),
+                        },
+                    },
+                )
+                .collect();
+            let frame = crate::mapped::MappedFrame {
+                target: target.clone(),
+                map: map.clone(),
+                feeds,
+                moving: Vec::new(),
+                lens: crate::render3d::maths::IDENTITY,
+                // The blend is in `how.b` already, as the projector's signal.
+                shares: false,
+                gamma: 2.2,
+                beta: *black,
+            };
+            ((*id, crate::mapped::MapUse::Window), frame)
+        })
+        .collect()
+}
+
 /// Whether a display's pictures are preview work: shown only by the
 /// previews here (no window, no stream) and wanted by nothing that is
 /// output work (a display that shows the stage, a mapped projector drawn
@@ -5247,6 +5420,7 @@ fn projector_throws(
     ui: &UiState,
     groups: &HashMap<OutputId, OutputGroup>,
     frames: &HashMap<(OutputId, crate::mapped::MapUse), crate::mapped::MappedFrame>,
+    mpcdi_content: &HashMap<OutputId, Vec<OutputLayer>>,
 ) -> Vec<crate::stage_live::ProjectorThrow> {
     show.stage3d
         .projectors
@@ -5256,7 +5430,13 @@ fn projector_throws(
         .map(|(i, p)| {
             let (pixels, aspect) = crate::ui::stage_projectors::shape_of(show, ui, p);
             let picture = p.display.and_then(|d| {
-                let pic = throw_picture(show, d, groups)?;
+                let mut pic = throw_picture(show, d, groups)?;
+                if mpcdi_content.contains_key(&d) {
+                    // What its window sends: its MPCDI picture, whose blend
+                    // and sub displays are in it.
+                    pic.blend = EdgeBlend::default();
+                    pic.groups.truncate(1);
+                }
                 if show.mapped_projector(d).is_none() {
                     return Some(pic);
                 }
