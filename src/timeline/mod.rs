@@ -261,6 +261,19 @@ impl CodeStops {
             CodeStops::CarryOn => "Carry on",
         }
     }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            CodeStops::Stop => {
+                "It pauses where it is, the picture held; the code coming back runs it on from \
+                 where the code is"
+            }
+            CodeStops::CarryOn => {
+                "It carries on by itself, as if started by GO; the code coming back takes it \
+                 again"
+            }
+        }
+    }
 }
 
 impl TimelineSettings {

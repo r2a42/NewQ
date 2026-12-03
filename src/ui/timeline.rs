@@ -23,6 +23,8 @@ mod tracks;
 pub mod workspace;
 
 pub use control::{clip_fields, control_fields, describe_control, settings_fields};
+#[cfg(test)]
+pub use control::{CODE_AT_START, FOLLOWS_TIMECODE, clock_text, parse_clock};
 
 use super::{Action, Pane, UiState, cue_label, fmt_time};
 use crate::engine::{Engine, RunState, RunView};
