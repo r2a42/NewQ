@@ -195,6 +195,13 @@ pub(super) fn fade(t: &mut ActiveCue, own: Option<Place>, f: &FadeCue, instance:
     }
 }
 
+/// Whether a playing cue's place goes in the heartbeat (and is put as the
+/// primary's says): a cue playing by itself, not stopping (a timeline's
+/// clips are the chase's).
+fn listed(a: &ActiveCue) -> bool {
+    a.run.is_none() && a.outgoing_of.is_none() && !a.stopping
+}
+
 /// Pan one cue's voice by where its sound is now, over the speakers of the
 /// bus the voice was made for (`Voice::bus`: a cue's bus edited while it
 /// plays doesn't move its sound to another strip, so it pans by the one it
@@ -350,7 +357,7 @@ impl Engine {
         let mut v: Vec<_> = self
             .active
             .iter()
-            .filter(|a| a.run.is_none() && a.outgoing_of.is_none())
+            .filter(|a| listed(a))
             .filter_map(|a| {
                 let lp = a.live_place.as_ref()?;
                 let moves = lp.moves();
@@ -391,7 +398,7 @@ impl Engine {
                 },
             );
             for a in &mut self.active {
-                if a.cue_id != p.cue || a.stopping || a.run.is_some() {
+                if a.cue_id != p.cue || !listed(a) {
                     continue;
                 }
                 if a.live_place.as_ref().is_some_and(LivePlace::owned) {
@@ -414,6 +421,21 @@ impl Engine {
                     p.at[0], p.at[1], p.at[2]
                 ));
             }
+        }
+        // Moved here, but the primary has it at its own place (put back, or
+        // played again): back to its own place, as a bus goes back to its level.
+        for a in &mut self.active {
+            if !listed(a)
+                || s.places.iter().any(|p| p.cue == a.cue_id)
+                || a.live_place.as_ref().is_none_or(LivePlace::owned)
+            {
+                continue;
+            }
+            a.live_place = None;
+            let name = show
+                .cue(a.cue_id)
+                .map_or_else(|| "?".to_string(), |c| c.number.clone());
+            done.push(format!("cue {name}'s sound back at its own place"));
         }
         done
     }
