@@ -13,6 +13,13 @@
 //! Until a display's map is ready (the file arriving, read, baked; or it
 //! can't be used) the display shows its own corner pin, mesh and edge
 //! blend: `map` is None and the app draws it as if it had no MPCDI file.
+//! Once a file has been read whole, that read (and its pictures) is kept
+//! while the file is missing, can't be used as it now is, or a new copy is
+//! on its way (`Kept`, said on the row); it is read again when it changes.
+//! Only removing the file or switching it off gives the display's own warp
+//! back. A read or bake whose thread wouldn't start, or stopped before it
+//! knew how the file stood, is tried again after `RETRY_FIRST` (doubling to
+//! `RETRY_MOST`) and said once.
 
 use crate::mapped::{CpuMap, LensMap};
 use crate::mpcdi::{Content, Layout, RegionMaps};
@@ -49,17 +56,47 @@ pub fn stood(path: &Path, locate: fn(&Path) -> Found) -> Stood {
     }
 }
 
-/// What a read hands back: how the file stood, and what was read of it.
-type Read = (Stood, Result<(Arc<Layout>, Regions), String>);
+/// What a read hands back: how the file stood (None: the thread stopped
+/// before it knew), and what was read of it.
+type Read = (Option<Stood>, Result<(Arc<Layout>, Regions), String>);
 type Regions = BTreeMap<String, Result<Arc<RegionMaps>, String>>;
+
+/// The first wait before a read or bake that couldn't be done for a reason
+/// not of the file's (a thread that wouldn't start, or stopped before it
+/// knew how the file stood) is tried again; it doubles up to `RETRY_MOST`.
+pub const RETRY_FIRST: Duration = Duration::from_secs(2);
+pub const RETRY_MOST: Duration = Duration::from_secs(60);
+
+/// When to try again after `tries` such failures in a row, from `now`.
+fn retry_after(now: Instant, tries: u32) -> Instant {
+    let wait = RETRY_FIRST
+        .checked_mul(1 << tries.saturating_sub(1).min(5))
+        .unwrap_or(RETRY_MOST)
+        .min(RETRY_MOST);
+    now.checked_add(wait).unwrap_or(now)
+}
+
+/// Why a file as it stands now isn't what a display uses: the last whole
+/// read of it is kept meanwhile (a blip never drops a display to its own
+/// warp mid-show), and it is read again when it changes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kept {
+    /// The file can't be found now.
+    Missing,
+    /// The file as it is now can't be used, and why.
+    Unreadable(String),
+}
 
 /// One file, and the regions the displays want of it.
 #[derive(Default)]
 struct FileEntry {
     ids: BTreeSet<String>,
-    /// How it stood when last read (or tried), and what was read.
+    /// How it stood when last read (or tried).
     stood: Option<Stood>,
+    /// The read in use: the last whole one, or (none ever was) the failure.
     read: Option<Result<(Arc<Layout>, Regions), String>>,
+    /// Set while `read` is a whole read kept though the file now isn't.
+    kept: Option<Kept>,
     /// Counts reads, for the bakes' keys.
     serial: u64,
     loading: Option<(BTreeSet<String>, Receiver<Read>)>,
@@ -67,6 +104,22 @@ struct FileEntry {
     /// reads it again).
     changed: Option<Stood>,
     stale: bool,
+    /// A read that couldn't be done for a reason not of the file's is tried
+    /// again at this time (`retries` in a row so far).
+    retry_at: Option<Instant>,
+    retries: u32,
+    /// What was last said of this file, so a failure is said once.
+    said: Option<String>,
+}
+
+impl FileEntry {
+    /// Say `line` unless it was the last thing said of this file.
+    fn say(&mut self, line: String, out: &mut Vec<String>) {
+        if self.said.as_ref() != Some(&line) {
+            self.said = Some(line.clone());
+            out.push(line);
+        }
+    }
 }
 
 /// What a bake was made from: the read, the region, the size, the
@@ -81,6 +134,21 @@ struct BakeEntry {
     gpu: Option<Arc<LensMap>>,
     baking: Option<(BakeKey, bool, Receiver<Option<CpuMap>>)>,
     failed: Option<BakeKey>,
+    /// Its thread wouldn't start: tried again at this time (`retries` in a
+    /// row so far).
+    retry_at: Option<Instant>,
+    retries: u32,
+}
+
+/// Starts a thread called `name` running `f`; false if it couldn't (a
+/// test's stand-in says so on purpose).
+pub type Spawn = fn(&'static str, Box<dyn FnOnce() + Send>) -> bool;
+
+fn spawn(name: &'static str, f: Box<dyn FnOnce() + Send>) -> bool {
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(f)
+        .is_ok()
 }
 
 /// A display's window here wants its region's map at this size.
@@ -99,17 +167,21 @@ pub struct Want {
 /// How a display's MPCDI file stands, for its row.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
+    /// It names no file.
+    NoFile,
     Reading,
     Arriving,
     Missing,
     /// It can't be used, and why (a sentence's end).
     Failed(String),
-    /// Read: its region's facts.
+    /// Read: its region's facts; `kept` if the file now isn't as read
+    /// (that read is used meanwhile).
     Read {
         profile: crate::mpcdi::Profile,
         resolution: (u32, u32),
         blend: bool,
         black: bool,
+        kept: Option<Kept>,
     },
 }
 
@@ -118,6 +190,22 @@ impl Status {
     pub fn words(&self, name: &str, region: &str) -> String {
         const OWN: &str = "the display's own corner pin, mesh and edge blend are used meanwhile";
         match self {
+            Status::NoFile => format!(
+                "No MPCDI file is chosen: {}.",
+                OWN.replace(" meanwhile", "")
+            ),
+            Status::Read {
+                kept: Some(kept), ..
+            } => match kept {
+                Kept::Missing => format!(
+                    "{name} is missing; using the last line-up read from it. Find it again in \
+                     the Media manager."
+                ),
+                Kept::Unreadable(why) => format!(
+                    "{name} can't be used as it is now ({why}); using the last line-up read \
+                     from it."
+                ),
+            },
             Status::Reading => format!("Reading {name}…"),
             Status::Arriving => format!("{name} is still on its way from the primary: {OWN}."),
             Status::Missing => {
@@ -129,6 +217,7 @@ impl Status {
                 resolution,
                 blend,
                 black,
+                kept: None,
             } => {
                 let has = match (blend, black) {
                     (true, true) => ", with a blend and a black level",
@@ -146,8 +235,15 @@ impl Status {
         }
     }
 
+    /// Something is wrong (said in red), whether or not a last read is used.
     pub fn is_failure(&self) -> bool {
-        matches!(self, Status::Failed(_) | Status::Missing)
+        matches!(
+            self,
+            Status::Failed(_)
+                | Status::Missing
+                | Status::NoFile
+                | Status::Read { kept: Some(_), .. }
+        )
     }
 }
 
@@ -164,6 +260,8 @@ pub struct MpcdiLive {
     pub locate: fn(&Path) -> Found,
     /// How often a file read is looked at for a change (a test's 0).
     pub watch_every: Duration,
+    /// How its threads are started (a test's stand-in that fails).
+    pub spawn: Spawn,
     files: BTreeMap<PathBuf, FileEntry>,
     bakes: HashMap<OutputId, BakeEntry>,
     look: Option<Receiver<Vec<(PathBuf, Stood)>>>,
@@ -181,6 +279,7 @@ impl Default for MpcdiLive {
         MpcdiLive {
             locate: crate::stage_live::locate,
             watch_every: WATCH_EVERY,
+            spawn,
             files: BTreeMap::new(),
             bakes: HashMap::new(),
             look: None,
@@ -205,14 +304,24 @@ impl MpcdiLive {
         if self.busy() || self.look.is_some() {
             return Some(now + Duration::from_millis(50));
         }
-        self.next_look
+        // (And for a retry.)
+        let retries = self
+            .files
+            .values()
+            .filter_map(|f| f.retry_at)
+            .chain(self.bakes.values().filter_map(|b| b.retry_at));
+        self.next_look.into_iter().chain(retries).min()
     }
 
     /// One pass: take reads and bakes that finished, start those due, and
     /// watch the files. `wants`: the windows here that would show their
     /// display's region. True when a display's map changed (a redraw).
     pub fn look_after(&mut self, show: &Show, wants: &[Want]) -> bool {
-        let now = Instant::now();
+        self.look_after_at(show, wants, Instant::now())
+    }
+
+    /// The same at `now` (a test's own clock for the retries).
+    pub fn look_after_at(&mut self, show: &Show, wants: &[Want], now: Instant) -> bool {
         // Every display with a file wants it read (its row says how it
         // stands, its regions are offered), on or off; only `wants` bake.
         let mut wanted: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
@@ -230,20 +339,31 @@ impl MpcdiLive {
         for (path, ids) in wanted {
             let e = self.files.entry(path.clone()).or_default();
             e.ids = ids;
-            self.said.extend(take_read(e, &path));
+            take_read(e, &path, now, &mut self.said);
             let has_all = match &e.read {
                 Some(Ok((_, regions))) => e.ids.iter().all(|id| regions.contains_key(id)),
                 Some(Err(_)) => true,
                 None => false,
             };
+            // Gone, or failed as it stands (a last read kept): read again
+            // only once it changes (`watch`), never every pass.
             let gone = matches!(e.stood, Some(Stood::Arriving | Stood::Missing));
-            let due = e.loading.is_none() && (e.stale || (!has_all && !gone) || e.stood.is_none());
+            let as_it_stands = e.kept.is_some();
+            let retry = e.retry_at;
+            let due = e.loading.is_none()
+                && match retry {
+                    // (Failed for a reason not of the file's: again in a while.)
+                    Some(t) => now >= t,
+                    None => {
+                        e.stale || (!has_all && !gone && !as_it_stands) || e.stood.is_none()
+                    }
+                };
             if due {
-                start_read(e, &path, self.locate);
+                start_read(e, &path, self.locate, self.spawn, now, &mut self.said);
             }
         }
         self.watch(now);
-        let changed = self.bake(show, wants);
+        let changed = self.bake(show, wants, now);
         self.statuses(show);
         changed
     }
@@ -266,11 +386,15 @@ impl MpcdiLive {
         }
         for o in &show.outputs {
             let Some(m) = &o.mpcdi else { continue };
+            if m.path.as_os_str().is_empty() {
+                self.status.insert(o.id, Status::NoFile);
+                continue;
+            }
             let Some(e) = self.files.get(&m.path) else {
                 continue;
             };
             let status = match (&e.read, &e.stood) {
-                (_, Some(Stood::Missing)) => Status::Missing,
+                (None, Some(Stood::Missing)) => Status::Missing,
                 (None, Some(Stood::Arriving)) => Status::Arriving,
                 (None, _) => Status::Reading,
                 (Some(Err(why)), _) => Status::Failed(why.clone()),
@@ -282,7 +406,13 @@ impl MpcdiLive {
                         ))
                     } else {
                         match regions.get(&m.region) {
-                            None => Status::Reading,
+                            // (A region the kept read didn't read: the file
+                            // as it stands is the trouble.)
+                            None => match &e.kept {
+                                Some(Kept::Missing) => Status::Missing,
+                                Some(Kept::Unreadable(why)) => Status::Failed(why.clone()),
+                                None => Status::Reading,
+                            },
                             Some(Err(why)) => Status::Failed(why.clone()),
                             Some(Ok(r)) => match self.bakes.get(&o.id) {
                                 Some(b) if b.failed.is_some() && b.done.is_none() => {
@@ -293,6 +423,7 @@ impl MpcdiLive {
                                     resolution: r.region.resolution,
                                     blend: r.alpha.is_some(),
                                     black: r.beta.is_some(),
+                                    kept: e.kept.clone(),
                                 },
                             },
                         }
@@ -307,9 +438,8 @@ impl MpcdiLive {
     fn region_of(&self, show: &Show, display: OutputId) -> Option<(PathBuf, u64, Arc<RegionMaps>)> {
         let m = show.mpcdi_of(display)?;
         let e = self.files.get(&m.path)?;
-        if matches!(e.stood, Some(Stood::Missing)) {
-            return None;
-        }
+        // (A whole read kept while the file is missing or unreadable is
+        // used: `FileEntry::kept`.)
         let Some(Ok((_, regions))) = &e.read else {
             return None;
         };
@@ -319,7 +449,7 @@ impl MpcdiLive {
 
     /// Take bakes that finished and start those due. True when a map
     /// changed.
-    fn bake(&mut self, show: &Show, wants: &[Want]) -> bool {
+    fn bake(&mut self, show: &Show, wants: &[Want], now: Instant) -> bool {
         let before = self.bakes.len();
         self.bakes
             .retain(|id, _| wants.iter().any(|w| w.display == *id));
@@ -364,25 +494,38 @@ impl MpcdiLive {
             let current = b.done.as_ref().is_some_and(|(k, ..)| *k == key);
             let under_way = b.baking.as_ref().is_some_and(|(k, ..)| *k == key);
             let failed = b.failed.as_ref() == Some(&key);
-            if !current && !under_way && !failed && b.baking.is_none() {
+            let waiting = b.retry_at.is_some_and(|t| now < t);
+            if !current && !under_way && !failed && !waiting && b.baking.is_none() {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let (size, content, feed) = (w.size, w.content, w.feed);
                 let black = maps.beta.is_some();
-                let spawned =
-                    std::thread::Builder::new()
-                        .name("mpcdi-bake".into())
-                        .spawn(move || {
-                            let said = tx.clone();
-                            let _said = crate::crash::OnPanic(move || {
-                                let _ = said.send(None);
-                            });
-                            let mut map = crate::mpcdi::bake(&maps, size, gamma, content);
-                            map.feeds = vec![feed];
-                            let _ = tx.send(Some(map));
+                let spawned = (self.spawn)(
+                    "mpcdi-bake",
+                    Box::new(move || {
+                        let said = tx.clone();
+                        let _said = crate::crash::OnPanic(move || {
+                            let _ = said.send(None);
                         });
-                match spawned {
-                    Ok(_) => b.baking = Some((key, black, rx)),
-                    Err(_) => b.failed = Some(key),
+                        let mut map = crate::mpcdi::bake(&maps, size, gamma, content);
+                        map.feeds = vec![feed];
+                        let _ = tx.send(Some(map));
+                    }),
+                );
+                if spawned {
+                    b.baking = Some((key, black, rx));
+                    b.retry_at = None;
+                    b.retries = 0;
+                } else {
+                    // Not the file's fault: tried again in a while, said once.
+                    if b.retries == 0 {
+                        self.said.push(format!(
+                            "A display's MPCDI picture couldn't be started ({}); it is tried \
+                             again",
+                            key.2
+                        ));
+                    }
+                    b.retries = b.retries.saturating_add(1);
+                    b.retry_at = Some(retry_after(now, b.retries));
                 }
             }
         }
@@ -488,77 +631,148 @@ impl MpcdiLive {
     }
 }
 
-/// A finished read of `e` taken in: what to say of it.
-fn take_read(e: &mut FileEntry, path: &Path) -> Vec<String> {
+/// A finished read of `e` taken in (at `now`); what to say of it goes in
+/// `said`, once.
+fn take_read(e: &mut FileEntry, path: &Path, now: Instant, said: &mut Vec<String>) {
     let Some((_, rx)) = &e.loading else {
-        return Vec::new();
+        return;
     };
     let name = file_name(path);
     let (stood, read) = match rx.try_recv() {
         Ok(done) => done,
-        Err(TryRecvError::Empty) => return Vec::new(),
-        // (Said as a failure of the file, read again once it changes.)
-        Err(TryRecvError::Disconnected) => (
-            Stood::Here(PathBuf::new(), 0, None),
-            Err("reading it stopped unexpectedly".to_string()),
-        ),
+        Err(TryRecvError::Empty) => return,
+        // (Its thread went without a word: as one that stopped before it
+        // knew how the file stood.)
+        Err(TryRecvError::Disconnected) => (None, Err("reading it stopped unexpectedly".into())),
     };
     e.loading = None;
     e.changed = None;
-    e.serial += 1;
-    let mut said = Vec::new();
-    match &read {
-        Err(why) if matches!(stood, Stood::Here(..)) => {
-            said.push(format!("The MPCDI file {name} can't be used: {why}"));
-        }
-        Ok((_, regions)) => {
-            for (id, r) in regions {
+    let Some(stood) = stood else {
+        // Not the file's fault (as far as is known): tried again in a
+        // while, the last read kept, said once.
+        let why = read.err().unwrap_or_default();
+        stopped(e, &name, why, now, said);
+        return;
+    };
+    e.retry_at = None;
+    e.retries = 0;
+    let had_whole = matches!(e.read, Some(Ok(_)));
+    match (&stood, read) {
+        // Here and read: what is used from now on.
+        (Stood::Here(..), Ok(read)) => {
+            for (id, r) in &read.1 {
                 if let Err(why) = r {
-                    said.push(format!(
-                        "The MPCDI file {name}'s region {id} can't be used: {why}"
-                    ));
+                    e.say(
+                        format!("The MPCDI file {name}'s region {id} can't be used: {why}"),
+                        said,
+                    );
                 }
             }
+            if e.kept.is_some() {
+                e.say(format!("The MPCDI file {name} is read again"), said);
+            }
+            e.read = Some(Ok(read));
+            e.kept = None;
+            e.serial += 1;
         }
-        Err(_) => {}
+        // Here but can't be used as it is now: a whole read before is kept
+        // (a display never drops to its own warp mid-show for a bad copy),
+        // and the file read again once it changes.
+        (Stood::Here(..), Err(why)) => {
+            if had_whole {
+                e.say(
+                    format!(
+                        "The MPCDI file {name} can't be used as it is now ({why}): the last \
+                         line-up read from it is used"
+                    ),
+                    said,
+                );
+                e.kept = Some(Kept::Unreadable(why));
+            } else {
+                e.say(format!("The MPCDI file {name} can't be used: {why}"), said);
+                e.read = Some(Err(why));
+                e.serial += 1;
+            }
+        }
+        // A new copy still on its way to a follower (the file replaced on
+        // the primary): the last whole read is kept meanwhile; read again
+        // once the copy is whole.
+        (Stood::Arriving, _) => {
+            if !had_whole {
+                e.read = None;
+            }
+            e.kept = None;
+        }
+        // Gone: a whole read before is kept (said on the row), read again
+        // when it is back; none, its own warp.
+        (Stood::Missing, _) => {
+            if had_whole {
+                e.say(
+                    format!(
+                        "The MPCDI file {name} is missing: the last line-up read from it is used"
+                    ),
+                    said,
+                );
+                e.kept = Some(Kept::Missing);
+            } else {
+                e.read = None;
+            }
+        }
     }
-    // Here: what was read. A new copy still on its way to a follower (the
-    // file replaced on the primary): the last whole read is kept meanwhile,
-    // so a display doesn't drop to its own warp mid-show; it is read again
-    // once the copy is whole. Gone: nothing (its own warp).
-    e.read = match &stood {
-        Stood::Here(..) => Some(read),
-        Stood::Arriving => e.read.take().filter(|r| r.is_ok()),
-        Stood::Missing => None,
-    };
     e.stood = Some(stood);
-    said
 }
 
-/// Read `path`'s regions `e.ids` on a thread.
-fn start_read(e: &mut FileEntry, path: &Path, locate: fn(&Path) -> Found) {
-    let (tx, rx) = std::sync::mpsc::channel();
+/// A read that couldn't be done for a reason not of the file's (its thread
+/// wouldn't start, or stopped before it knew how the file stood): tried
+/// again in a while, what was read before kept, said once.
+fn stopped(e: &mut FileEntry, name: &str, why: String, now: Instant, said: &mut Vec<String>) {
+    e.retries = e.retries.saturating_add(1);
+    e.retry_at = Some(retry_after(now, e.retries));
+    e.stale = false;
+    if e.read.is_none() {
+        e.read = Some(Err(why.clone()));
+    }
+    e.say(
+        format!("The MPCDI file {name} couldn't be read ({why}); it is tried again"),
+        said,
+    );
+}
+
+/// Read `path`'s regions `e.ids` on a thread (started by `spawn`).
+fn start_read(
+    e: &mut FileEntry,
+    path: &Path,
+    locate: fn(&Path) -> Found,
+    spawn: Spawn,
+    now: Instant,
+    said: &mut Vec<String>,
+) {
+    let (tx, rx) = std::sync::mpsc::channel::<Read>();
     let ids = e.ids.clone();
     let path = path.to_path_buf();
+    let name = file_name(&path);
     let wanted = ids.clone();
-    let spawned = std::thread::Builder::new()
-        .name("mpcdi-read".into())
-        .spawn(move || {
+    let spawned = spawn(
+        "mpcdi-read",
+        Box::new(move || {
+            // Said if it panics: how the file stood if that was known by
+            // then (a failure of the file as it stood: read again only once
+            // it changes), else nothing known (tried again in a while).
+            let known: Arc<std::sync::Mutex<Option<Stood>>> = Arc::default();
+            let said = tx.clone();
+            let as_it_stood = known.clone();
+            let _said = crate::crash::OnPanic(move || {
+                let stood = as_it_stood.lock().ok().and_then(|s| s.clone());
+                let _ = said.send((stood, Err("reading it stopped unexpectedly".into())));
+            });
             // How it stands just before it is read: a change while reading
             // is seen by a later look.
             let now = stood(&path, locate);
-            // A panic reading it is a failure of the file as it stands: read
-            // again only once it changes.
-            let said = tx.clone();
-            let as_it_stands = now.clone();
-            let _said = crate::crash::OnPanic(move || {
-                let _ = said.send((
-                    as_it_stands.clone(),
-                    Err("reading it stopped unexpectedly".into()),
-                ));
-            });
+            if let Ok(mut k) = known.lock() {
+                *k = Some(now.clone());
+            }
             let Stood::Here(at, ..) = &now else {
-                let _ = tx.send((now, Err(String::new())));
+                let _ = tx.send((Some(now), Err(String::new())));
                 return;
             };
             // (A damaged file must never take the program down.)
@@ -574,19 +788,16 @@ fn start_read(e: &mut FileEntry, path: &Path, locate: fn(&Path) -> Found) {
                 )
             }))
             .unwrap_or_else(|_| Err("it looks damaged: it couldn't be read".into()));
-            let _ = tx.send((now, read));
-        });
-    match spawned {
-        Ok(_) => {
-            e.loading = Some((ids, rx));
-            e.stale = false;
-            e.changed = None;
-        }
-        Err(err) => {
-            e.stood = Some(Stood::Here(PathBuf::new(), 0, None));
-            e.read = Some(Err(err.to_string()));
-            e.stale = false;
-        }
+            let _ = tx.send((Some(now), read));
+        }),
+    );
+    if spawned {
+        e.loading = Some((ids, rx));
+        e.stale = false;
+        e.changed = None;
+        e.retry_at = None;
+    } else {
+        stopped(e, &name, "its thread wouldn't start".into(), now, said);
     }
 }
 
