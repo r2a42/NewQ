@@ -1408,7 +1408,7 @@ impl StageLive {
                 jobs.push(ThrowJob {
                     layer,
                     groups: pic.groups.clone(),
-                    blend: pic.blend,
+                    blend: pic.blend.clone(),
                     mapped: pic.mapped.clone(),
                 });
             }

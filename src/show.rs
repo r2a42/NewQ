@@ -12,6 +12,7 @@ pub use crate::timeline::Marker;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub mod compat;
 pub use compat::{Kept, THIS_NEWQ};
@@ -1253,7 +1254,7 @@ impl Default for StreamKind {
 /// fractions of the display's width (left and right) and height (top and
 /// bottom), so that where two projectors overlap their light adds up to one
 /// even picture.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EdgeBlend {
     pub left: f32,
     pub right: f32,
@@ -1269,6 +1270,16 @@ pub struct EdgeBlend {
     /// set.
     #[serde(default, skip_serializing_if = "is_zero_f32")]
     pub black: f32,
+    /// A blend map (`blend::BlendMap`): the share of its light over the
+    /// display, made by camera alignment where the overlap isn't a straight
+    /// band; it multiplies with the edges' fades. None, and unwritten, as
+    /// before; one this NewQ can't read reads as none.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::blend::map_serde"
+    )]
+    pub map: Option<Arc<crate::blend::BlendMap>>,
 }
 
 fn is_zero_f32(v: &f32) -> bool {
@@ -1292,13 +1303,19 @@ impl Default for EdgeBlend {
             bottom: 0.0,
             gamma: default_blend_gamma(),
             black: 0.0,
+            map: None,
         }
     }
 }
 
 impl EdgeBlend {
-    /// No edge fades.
+    /// No fade at all: no faded edges and no blend map.
     pub fn is_off(&self) -> bool {
+        self.edges_off() && self.map.is_none()
+    }
+
+    /// No faded edges (a blend map may still fade it).
+    pub fn edges_off(&self) -> bool {
         self.left <= 0.0 && self.right <= 0.0 && self.top <= 0.0 && self.bottom <= 0.0
     }
 
@@ -1308,11 +1325,12 @@ impl EdgeBlend {
         self.is_off() && self.black == 0.0
     }
 
-    /// Whether the black-level lift is drawn: a level, and a fade for it to
-    /// match (outside the fades is where it goes).
+    /// Whether the black-level lift is drawn: a level, and faded edges for it
+    /// to match (outside the fades is where it goes). Not with a blend map:
+    /// its overlap isn't a band the lift could stay out of.
     pub fn lifts(&self) -> bool {
         let b = self.clamped();
-        !b.is_off() && b.black > 0.0
+        !b.edges_off() && b.black > 0.0 && b.map.is_none()
     }
 
     /// The same with every width kept in range (0 to half the display) and
@@ -1340,6 +1358,7 @@ impl EdgeBlend {
             } else {
                 0.0
             },
+            map: self.map.clone().filter(|m| m.is_valid()),
         }
     }
 }
@@ -6381,6 +6400,7 @@ mod tests {
             bottom: 0.2,
             gamma: 99.0,
             black: 9.0,
+            map: None,
         };
         right_o.picture = Some((0, 100_000));
         let path = dir.join("bad.newq");
@@ -6392,7 +6412,7 @@ mod tests {
         assert!(o(left).part_of.is_none());
         // Right showed part of wide, which was part of itself at the time of
         // the check, so that's gone too; the numbers are in range regardless.
-        let b = o(right).blend;
+        let b = o(right).blend.clone();
         assert_eq!(
             (b.left, b.right, b.top, b.bottom, b.gamma, b.black),
             (0.5, 0.5, 0.0, 0.2, 4.0, crate::show::MOST_BLACK)
@@ -6429,6 +6449,57 @@ mod tests {
         assert!(kept.contains("\"black\":0.004"), "{kept}");
         show.outputs[0].blend.black = 0.0;
         assert!(!serde_json::to_string(&show).unwrap().contains("\"blend\""));
+    }
+
+    /// A blend map (camera alignment): unwritten when none (a 0.35 show is
+    /// written byte for byte as it was), written alone when it is the only
+    /// fade, round-trips, and one this NewQ can't read (a later NewQ's, or
+    /// broken) loads as none instead of refusing the show.
+    #[test]
+    fn a_blend_map_is_written_only_when_set_and_one_not_understood_loads_as_none() {
+        let mut show = Show::default();
+        show.outputs[0].blend.left = 0.1;
+        let plain = serde_json::to_string(&show).unwrap();
+        assert!(!plain.contains("\"map\""), "{plain}");
+        let back: Show = serde_json::from_str(&plain).unwrap();
+        assert_eq!(back.outputs[0].blend.map, None);
+        assert_eq!(serde_json::to_string(&back).unwrap(), plain);
+        // A map alone is a blend that is written.
+        let map = crate::blend::BlendMap::new(3, 2, &[0.0, 0.5, 1.0, 1.0, 0.25, 0.0]).unwrap();
+        show.outputs[0].blend = EdgeBlend {
+            map: Some(Arc::new(map.clone())),
+            gamma: 2.4,
+            ..EdgeBlend::default()
+        };
+        assert!(!show.outputs[0].blend.is_off() && !show.outputs[0].blend.is_unset());
+        assert!(!show.outputs[0].blend.lifts());
+        let set = serde_json::to_string(&show).unwrap();
+        assert!(
+            set.contains("\"map\":{\"cols\":3,\"rows\":2,\"shares\":\""),
+            "{set}"
+        );
+        let back: Show = serde_json::from_str(&set).unwrap();
+        assert_eq!(back.outputs[0].blend.map.as_deref(), Some(&map));
+        assert_eq!(serde_json::to_string(&back).unwrap(), set);
+        // Not understood: the show loads, the display's map is none, and
+        // its other blend settings are kept.
+        for odd in [
+            r#"{"cols":3,"rows":2,"shares":"not base64!"}"#,
+            r#"{"cols":300,"rows":200,"shares":""}"#,
+            r#"{"cols":3,"rows":2,"shares":"AAAA"}"#,
+            r#"{"kind":"per-pixel","file":"x.exr"}"#,
+            r#"42"#,
+        ] {
+            let text = set.replacen(
+                &set[set.find("\"map\":").unwrap()..set.find("}}").unwrap() + 1],
+                &format!("\"map\":{odd}"),
+                1,
+            );
+            let back: Show = serde_json::from_str(&text)
+                .unwrap_or_else(|e| panic!("{odd} stopped the show loading: {e}\n{text}"));
+            assert_eq!(back.outputs[0].blend.map, None, "{odd}");
+            assert_eq!(back.outputs[0].blend.gamma, 2.4, "{odd}");
+        }
     }
 
     #[test]

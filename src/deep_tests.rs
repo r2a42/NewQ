@@ -88,6 +88,7 @@ pub(crate) fn scene(gpu: &Gpu) -> Scene {
             bottom: 0.1,
             gamma: 2.2,
             black: 0.02,
+            map: None,
         },
     }
 }
@@ -1530,7 +1531,7 @@ fn an_output_window_presents_at_8_and_16_bits() {
         thread.submit_mapped(
             (320, 180),
             groups.clone(),
-            blend,
+            blend.clone(),
             precision,
             Hdr::default(),
             Vec::new(),

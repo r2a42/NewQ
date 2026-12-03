@@ -785,7 +785,7 @@ fn output_loop(
         let shot = Shot {
             precision,
             encode: crate::deep::Encode::of(config.color_space, hdr.white),
-            ..Shot::of(size, &groups, blend, &mapped)
+            ..Shot::of(size, &groups, blend.clone(), &mapped)
         };
         let fresh = is_new_picture(last_shot.as_ref(), &shot);
         let draw: Vec<DrawGroup> = groups.iter().map(OutputGroup::draw).collect();
@@ -2197,7 +2197,7 @@ mod pace_tests {
         let Some(gpu) = gpu() else { return };
         let tex = solid(&gpu, [255, 0, 0, 255]);
         let blend = EdgeBlend::default();
-        let shot = |groups: &[OutputGroup]| Shot::of(SIZE, groups, blend, &[]);
+        let shot = |groups: &[OutputGroup]| Shot::of(SIZE, groups, blend.clone(), &[]);
         let first = shot(&[group(&tex, crate::gpu::IDENTITY)]);
         // The first frame can't be told: it counts.
         assert!(is_new_picture(None, &first));
@@ -2602,7 +2602,7 @@ mod pace_tests {
         // Drawn as a window draws it: the mapped pictures, then the shot.
         let mut frame = |f: &crate::mapped::MappedFrame| {
             let _ = m::window(&gpu, &mut drawer, 0, &groups, std::slice::from_ref(f));
-            Shot::of(SIZE, &groups, blend, std::slice::from_ref(f))
+            Shot::of(SIZE, &groups, blend.clone(), std::slice::from_ref(f))
         };
         let first = frame(&f);
         let again = frame(&f);
@@ -2627,7 +2627,7 @@ mod pace_tests {
         // A frame without its mapped picture is another picture.
         assert!(is_new_picture(
             Some(&last),
-            &Shot::of(SIZE, &groups, blend, &[])
+            &Shot::of(SIZE, &groups, blend.clone(), &[])
         ));
         // A moving screen: the same place twice is not new; moved, it is.
         let mesh = crate::stage3d::scene::Mesh {

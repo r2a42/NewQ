@@ -30,6 +30,174 @@
 //! matches the two-projector bands.
 
 use crate::show::EdgeBlend;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// The most values a blend map holds: what the fade shader's uniform has room
+/// for (`gpu.rs`, `MAP_VECS` vec4s: 15 KB, under the 16 KB downlevel limit).
+pub const MAP_MOST: usize = 3840;
+/// The fewest lines of a blend map either way (its edges).
+pub const MAP_FEWEST: usize = 2;
+
+/// A blend map: the share of its light a projector gives, on a grid over its
+/// display (`cols × rows` points from the top left corner to the bottom
+/// right, row by row), for an overlap that isn't a straight band (a curved
+/// screen, projectors at angles: camera alignment, `align/`). Between points
+/// the share is bilinear, in light; the signal is the share raised to
+/// `1 / gamma`, as the edges' fade is, and multiplies with the edges' fades.
+/// Kept as 16-bit numbers, written as base64 in the show file (80 × 45 is
+/// about 10 KB).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BlendMap {
+    cols: u16,
+    rows: u16,
+    /// Each point's share, 0 to 65535 for 0 to 1.
+    shares: Vec<u16>,
+}
+
+impl BlendMap {
+    /// A map of `cols × rows` shares (0 to 1, row by row), or None if the
+    /// sizes are out of range or the count doesn't match.
+    pub fn new(cols: usize, rows: usize, shares: &[f32]) -> Option<BlendMap> {
+        let ok = cols >= MAP_FEWEST
+            && rows >= MAP_FEWEST
+            && cols * rows <= MAP_MOST
+            && shares.len() == cols * rows;
+        ok.then(|| BlendMap {
+            cols: cols as u16,
+            rows: rows as u16,
+            shares: shares
+                .iter()
+                .map(|s| {
+                    let s = if s.is_finite() {
+                        s.clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    (s * 65535.0).round() as u16
+                })
+                .collect(),
+        })
+    }
+
+    pub fn cols(&self) -> usize {
+        self.cols as usize
+    }
+
+    pub fn rows(&self) -> usize {
+        self.rows as usize
+    }
+
+    /// Whether the numbers hang together (a show file may hold anything).
+    pub fn is_valid(&self) -> bool {
+        let (c, r) = (self.cols(), self.rows());
+        c >= MAP_FEWEST && r >= MAP_FEWEST && c * r <= MAP_MOST && self.shares.len() == c * r
+    }
+
+    /// The share at grid point (`col`, `row`).
+    pub fn share(&self, col: usize, row: usize) -> f32 {
+        self.shares[row * self.cols() + col] as f32 / 65535.0
+    }
+
+    /// The share of its light at `(x, y)` of the display (0 to 1 across and
+    /// down; past an edge, the edge's), bilinear between the grid's points:
+    /// what the shader does.
+    pub fn share_at(&self, x: f32, y: f32) -> f32 {
+        let (c, r) = (self.cols(), self.rows());
+        let place = |v: f32, n: usize| {
+            let v = if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let f = v * (n - 1) as f32;
+            let i = (f.floor() as usize).min(n - 2);
+            (i, f - i as f32)
+        };
+        let (i, fx) = place(x, c);
+        let (j, fy) = place(y, r);
+        let top = self.share(i, j) * (1.0 - fx) + self.share(i + 1, j) * fx;
+        let bottom = self.share(i, j + 1) * (1.0 - fx) + self.share(i + 1, j + 1) * fx;
+        top * (1.0 - fy) + bottom * fy
+    }
+
+    /// The shares as the shader reads them (0 to 1, row by row).
+    pub fn values(&self) -> Vec<f32> {
+        self.shares.iter().map(|&s| s as f32 / 65535.0).collect()
+    }
+}
+
+/// How a blend map is written: its size, and its shares as base64 of
+/// little-endian 16-bit numbers.
+#[derive(Serialize, Deserialize)]
+struct Written {
+    cols: u16,
+    rows: u16,
+    shares: String,
+}
+
+impl Serialize for BlendMap {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use base64::Engine as _;
+        let bytes: Vec<u8> = self.shares.iter().flat_map(|v| v.to_le_bytes()).collect();
+        Written {
+            cols: self.cols,
+            rows: self.rows,
+            shares: base64::engine::general_purpose::STANDARD.encode(bytes),
+        }
+        .serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for BlendMap {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<BlendMap, D::Error> {
+        use base64::Engine as _;
+        let w = Written::deserialize(d)?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(w.shares.trim())
+            .map_err(serde::de::Error::custom)?;
+        let map = BlendMap {
+            cols: w.cols,
+            rows: w.rows,
+            shares: bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| u16::from_le_bytes(*b))
+                .collect(),
+        };
+        if map.is_valid() && bytes.len() % 2 == 0 {
+            Ok(map)
+        } else {
+            Err(serde::de::Error::custom(
+                "a blend map whose sizes don't hang together",
+            ))
+        }
+    }
+}
+
+/// `EdgeBlend::map` in the show file: written as the map; one this NewQ
+/// can't read (a later NewQ's, or broken) reads as none, so it never stops a
+/// show from loading.
+pub mod map_serde {
+    use super::BlendMap;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::sync::Arc;
+
+    pub fn serialize<S: Serializer>(m: &Option<Arc<BlendMap>>, s: S) -> Result<S::Ok, S::Error> {
+        m.as_deref().serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Arc<BlendMap>>, D::Error> {
+        let v = serde_json::Value::deserialize(d)?;
+        Ok(match Option::<BlendMap>::deserialize(&v) {
+            Ok(m) => m.map(Arc::new),
+            Err(e) => {
+                log::warn!("show: a display's blend map isn't readable here ({e}); none is used");
+                None
+            }
+        })
+    }
+}
 
 /// The share of its light a projector gives at `t` of the way through a fade
 /// that goes from nothing (0) to everything (1).
@@ -52,7 +220,11 @@ pub fn mask(b: &EdgeBlend, x: f32, y: f32) -> f32 {
             signal(pos / width, b.gamma)
         }
     };
-    edge(x, b.left) * edge(1.0 - x, b.right) * edge(y, b.top) * edge(1.0 - y, b.bottom)
+    let edges = edge(x, b.left) * edge(1.0 - x, b.right) * edge(y, b.top) * edge(1.0 - y, b.bottom);
+    match &b.map {
+        None => edges,
+        Some(m) => edges * m.share_at(x, y).powf(1.0 / b.gamma.max(1.0)),
+    }
 }
 
 /// The lift's light for a projector whose black is `black` of its white:
@@ -69,10 +241,10 @@ pub fn lift_light(black: f32) -> f32 {
 /// The light `l` the lift adds at a point `(x, y)` of the display (see
 /// `lifted`). 0 inside any faded edge, and with no lift.
 pub fn lift(b: &EdgeBlend, x: f32, y: f32) -> f32 {
-    let b = b.clamped();
-    if b.is_off() || b.black <= 0.0 {
+    if !b.lifts() {
         return 0.0;
     }
+    let b = b.clamped();
     let inside = |pos: f32, width: f32| width > 0.0 && pos < width;
     if inside(x, b.left)
         || inside(1.0 - x, b.right)
@@ -131,7 +303,7 @@ mod tests {
             let floor = |lifted: bool| -> Vec<f32> {
                 let pick = |blend: &EdgeBlend| EdgeBlend {
                     black: if lifted { blend.black } else { 0.0 },
-                    ..*blend
+                    ..blend.clone()
                 };
                 (0..1800)
                     .map(|px| {
@@ -215,7 +387,17 @@ mod tests {
         // Inside the fade, none.
         assert_eq!(lift(&b, 0.05, 0.5), 0.0);
         // Off: no level, or no fade to match.
-        assert_eq!(lift(&EdgeBlend { black: 0.0, ..b }, 0.5, 0.5), 0.0);
+        assert_eq!(
+            lift(
+                &EdgeBlend {
+                    black: 0.0,
+                    ..b.clone()
+                },
+                0.5,
+                0.5
+            ),
+            0.0
+        );
         let no_fade = EdgeBlend {
             black: 0.02,
             ..EdgeBlend::default()
@@ -227,15 +409,34 @@ mod tests {
             lift(
                 &EdgeBlend {
                     black: f32::NAN,
-                    ..b
+                    ..b.clone()
                 },
                 0.5,
                 0.5
             ),
             0.0
         );
-        assert_eq!(lift(&EdgeBlend { black: -1.0, ..b }, 0.5, 0.5), 0.0);
-        assert!(lift(&EdgeBlend { black: 50.0, ..b }, 0.5, 0.5) < 1.0);
+        assert_eq!(
+            lift(
+                &EdgeBlend {
+                    black: -1.0,
+                    ..b.clone()
+                },
+                0.5,
+                0.5
+            ),
+            0.0
+        );
+        assert!(
+            lift(
+                &EdgeBlend {
+                    black: 50.0,
+                    ..b.clone()
+                },
+                0.5,
+                0.5
+            ) < 1.0
+        );
     }
 
     #[test]
@@ -280,5 +481,53 @@ mod tests {
         // No blend at all changes nothing anywhere.
         let off = EdgeBlend::default();
         assert_eq!(mask(&off, 0.0, 0.0), 1.0);
+    }
+
+    #[test]
+    fn a_blend_map_is_its_points_at_its_points_and_bilinear_between() {
+        let m = BlendMap::new(3, 2, &[0.0, 0.5, 1.0, 1.0, 0.25, 0.0]).unwrap();
+        assert!(m.is_valid());
+        for (i, j, v) in [
+            (0, 0, 0.0),
+            (1, 0, 0.5),
+            (2, 0, 1.0),
+            (0, 1, 1.0),
+            (2, 1, 0.0),
+        ] {
+            let got = m.share_at(i as f32 / 2.0, j as f32);
+            assert!((got - v).abs() < 1e-4, "({i},{j}): {got}");
+        }
+        // Halfway between the top's first two, and the middle of all.
+        assert!((m.share_at(0.25, 0.0) - 0.25).abs() < 1e-4);
+        assert!((m.share_at(0.5, 0.5) - 0.375).abs() < 1e-4);
+        // Past an edge, the edge's; nonsense is the first point's.
+        assert!((m.share_at(-3.0, 0.0) - 0.0).abs() < 1e-4);
+        assert!((m.share_at(9.0, 0.0) - 1.0).abs() < 1e-4);
+        assert!(m.share_at(f32::NAN, f32::NAN).is_finite());
+        // Sizes out of range or not matching make none.
+        assert!(BlendMap::new(1, 2, &[0.0, 0.0]).is_none());
+        assert!(BlendMap::new(3, 2, &[0.0; 5]).is_none());
+        assert!(BlendMap::new(80, 49, &vec![0.0; 80 * 49]).is_none());
+        assert!(BlendMap::new(80, 48, &vec![0.0; 80 * 48]).is_some());
+        // Shares out of range are kept in it.
+        let odd = BlendMap::new(2, 2, &[-1.0, 2.0, f32::NAN, 0.5]).unwrap();
+        for (got, want) in odd.values().iter().zip([0.0, 1.0, 0.0, 0.5]) {
+            assert!((got - want).abs() < 1e-4, "{:?}", odd.values());
+        }
+        // The fade is the share as a signal (gamma), times the edges'.
+        let b = EdgeBlend {
+            left: 0.2,
+            gamma: 2.0,
+            map: Some(std::sync::Arc::new(m.clone())),
+            ..EdgeBlend::default()
+        };
+        let x = 0.75;
+        let want = m.share_at(x, 0.5).sqrt();
+        assert!((mask(&b, x, 0.5) - want).abs() < 1e-5);
+        assert!((mask(&b, 0.1, 0.5) - signal(0.5, 2.0) * m.share_at(0.1, 0.5).sqrt()).abs() < 1e-5);
+        // A map has no black-level lift (its overlap isn't a band).
+        let lifted = EdgeBlend { black: 0.01, ..b };
+        assert!(!lifted.lifts());
+        assert_eq!(lift(&lifted, 0.5, 0.5), 0.0);
     }
 }
