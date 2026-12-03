@@ -1821,7 +1821,10 @@ mod tests {
         assert_eq!(linked.words(), "2 displays' MPCDI files");
         let new = d.join("new/wall.mpcdi");
         assert_eq!(show.mpcdi_paths(), vec![new.clone()]);
-        assert_eq!(show.output(second).unwrap().mpcdi.as_ref().unwrap().region, "R");
+        assert_eq!(
+            show.output(second).unwrap().mpcdi.as_ref().unwrap().region,
+            "R"
+        );
         assert!(missing_files(&show).is_empty());
         // Collected as a cue's file is.
         let progress = Arc::new(AtomicUsize::new(0));

@@ -3060,8 +3060,7 @@ impl App {
         if !maps.is_empty() {
             self.movable.refresh(&self.show, &self.ui.stage);
         }
-        let mut frames =
-            mapped_frames(&self.show, &maps, &pictures, &self.movable.pieces, &places);
+        let mut frames = mapped_frames(&self.show, &maps, &pictures, &self.movable.pieces, &places);
         frames.extend(mpcdi_frames(&self.show, &mpcdi_maps, &pictures));
         self.update_streams(&groups, &frames, &mpcdi_content);
         // The projectors in the 3D stage, for the views with their light on:

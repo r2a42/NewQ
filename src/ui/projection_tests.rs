@@ -275,7 +275,13 @@ fn a_33_by_33_mesh_point_is_picked_nudged_and_dragged_by_mouse() {
 }
 
 /// Frames until `done` (an import read on its thread has been taken).
-fn until(w: &mut Win, show: &mut Show, st: &mut UiState, what: &str, done: impl Fn(&Show, &UiState) -> bool) {
+fn until(
+    w: &mut Win,
+    show: &mut Show,
+    st: &mut UiState,
+    what: &str,
+    done: impl Fn(&Show, &UiState) -> bool,
+) {
     let start = std::time::Instant::now();
     while !done(show, st) {
         assert!(
@@ -309,7 +315,11 @@ fn an_mpcdi_file_is_chosen_its_region_picked_turned_off_and_removed_by_mouse() {
         st.dialogs_asked = Some(Vec::new());
         let mut w = Win::new();
         w.settle(&mut show, &mut st);
-        w.press(&mut show, &mut st, "Displays ▸ Left ▸ MPCDI ▸ Use an MPCDI file…");
+        w.press(
+            &mut show,
+            &mut st,
+            "Displays ▸ Left ▸ MPCDI ▸ Use an MPCDI file…",
+        );
         assert_eq!(
             st.dialogs_asked.as_deref(),
             Some(&[DialogFor::MpcdiFile(display)][..]),
@@ -335,7 +345,10 @@ fn an_mpcdi_file_is_chosen_its_region_picked_turned_off_and_removed_by_mouse() {
         });
         assert!(st.mpcdi.refused.is_empty(), "the refusal goes");
         let m = show.output(display).unwrap().mpcdi.clone().unwrap();
-        assert_eq!((m.path.as_path(), m.region.as_str(), m.on), (file.as_path(), "L", true));
+        assert_eq!(
+            (m.path.as_path(), m.region.as_str(), m.on),
+            (file.as_path(), "L", true)
+        );
         // The app reads the file's regions (`mpcdi_live`); here, as it would.
         st.mpcdi.regions.insert(
             file.clone(),
@@ -344,14 +357,23 @@ fn an_mpcdi_file_is_chosen_its_region_picked_turned_off_and_removed_by_mouse() {
         w.settle(&mut show, &mut st);
         w.press(&mut show, &mut st, "Displays ▸ Left ▸ MPCDI ▸ Region");
         w.press(&mut show, &mut st, "Displays ▸ Left ▸ MPCDI ▸ Region ▸ R");
-        assert_eq!(show.output(display).unwrap().mpcdi.as_ref().unwrap().region, "R");
+        assert_eq!(
+            show.output(display).unwrap().mpcdi.as_ref().unwrap().region,
+            "R"
+        );
         w.press(&mut show, &mut st, "Displays ▸ Left ▸ MPCDI ▸ On");
-        assert!(!show.output(display).unwrap().mpcdi.as_ref().unwrap().on, "modern {modern}");
+        assert!(
+            !show.output(display).unwrap().mpcdi.as_ref().unwrap().on,
+            "modern {modern}"
+        );
         assert!(show.mpcdi_of(display).is_none());
         w.press(&mut show, &mut st, "Displays ▸ Left ▸ MPCDI ▸ On");
         assert!(show.mpcdi_of(display).is_some());
         w.press(&mut show, &mut st, "Displays ▸ Left ▸ MPCDI ▸ Remove");
-        assert!(show.output(display).unwrap().mpcdi.is_none(), "modern {modern}");
+        assert!(
+            show.output(display).unwrap().mpcdi.is_none(),
+            "modern {modern}"
+        );
     }
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -365,7 +387,8 @@ fn an_mpcdi_file_read_for_a_closed_show_sets_nothing_in_the_next() {
     let mut e = Engine::for_tests();
     let answered = || {
         let (tx, rx) = std::sync::mpsc::channel();
-        tx.send(Ok(vec![("p1".to_string(), "p1".to_string())])).unwrap();
+        tx.send(Ok(vec![("p1".to_string(), "p1".to_string())]))
+            .unwrap();
         rx
     };
     let path = std::path::PathBuf::from("/cal/wall.mpcdi");

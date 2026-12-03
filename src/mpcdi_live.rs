@@ -120,9 +120,9 @@ impl Status {
         match self {
             Status::Reading => format!("Reading {name}…"),
             Status::Arriving => format!("{name} is still on its way from the primary: {OWN}."),
-            Status::Missing => format!(
-                "{name} can't be found: {OWN}. Find it again in the Media manager."
-            ),
+            Status::Missing => {
+                format!("{name} can't be found: {OWN}. Find it again in the Media manager.")
+            }
             Status::Failed(why) => format!("{name} can't be used: {why}. {}.", capital(OWN)),
             Status::Read {
                 profile,
@@ -352,8 +352,10 @@ impl MpcdiLive {
                         changed = true;
                     }
                     Ok(None) | Err(TryRecvError::Disconnected) => {
-                        self.said
-                            .push(format!("A display's MPCDI picture couldn't be made ({})", k.2));
+                        self.said.push(format!(
+                            "A display's MPCDI picture couldn't be made ({})",
+                            k.2
+                        ));
                         b.failed = Some(k.clone());
                         b.baking = None;
                     }
@@ -367,17 +369,18 @@ impl MpcdiLive {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let (size, content, feed) = (w.size, w.content, w.feed);
                 let black = maps.beta.is_some();
-                let spawned = std::thread::Builder::new()
-                    .name("mpcdi-bake".into())
-                    .spawn(move || {
-                        let said = tx.clone();
-                        let _said = crate::crash::OnPanic(move || {
-                            let _ = said.send(None);
+                let spawned =
+                    std::thread::Builder::new()
+                        .name("mpcdi-bake".into())
+                        .spawn(move || {
+                            let said = tx.clone();
+                            let _said = crate::crash::OnPanic(move || {
+                                let _ = said.send(None);
+                            });
+                            let mut map = crate::mpcdi::bake(&maps, size, gamma, content);
+                            map.feeds = vec![feed];
+                            let _ = tx.send(Some(map));
                         });
-                        let mut map = crate::mpcdi::bake(&maps, size, gamma, content);
-                        map.feeds = vec![feed];
-                        let _ = tx.send(Some(map));
-                    });
                 match spawned {
                     Ok(_) => b.baking = Some((key, black, rx)),
                     Err(_) => b.failed = Some(key),
@@ -511,7 +514,9 @@ fn take_read(e: &mut FileEntry, path: &Path) -> Vec<String> {
         Ok((_, regions)) => {
             for (id, r) in regions {
                 if let Err(why) = r {
-                    said.push(format!("The MPCDI file {name}'s region {id} can't be used: {why}"));
+                    said.push(format!(
+                        "The MPCDI file {name}'s region {id} can't be used: {why}"
+                    ));
                 }
             }
         }

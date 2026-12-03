@@ -5843,7 +5843,10 @@ mod tests {
     fn a_displays_mpcdi_file_is_only_a_reference_written_when_set_and_old_shows_load_without_it() {
         let show = Show::default();
         let plain = serde_json::to_string(&show).unwrap();
-        assert!(!plain.contains("mpcdi"), "the default isn't written: {plain}");
+        assert!(
+            !plain.contains("mpcdi"),
+            "the default isn't written: {plain}"
+        );
         // A 0.29 show loads with none, and is written again as it was.
         let back: Show = serde_json::from_str(&plain).unwrap();
         assert_eq!(back.outputs[0].mpcdi, None);
@@ -5869,9 +5872,16 @@ mod tests {
         assert!(back.mpcdi_of(id).is_none());
         // What a later NewQ writes beside it is kept; a value this one can't
         // read at all is none (the show still loads).
-        let later = set.replace(r#""region":"proj1""#, r#""region":"proj1","colour":{"a":1}"#);
+        let later = set.replace(
+            r#""region":"proj1""#,
+            r#""region":"proj1","colour":{"a":1}"#,
+        );
         let back: Show = serde_json::from_str(&later).unwrap();
-        assert!(serde_json::to_string(&back).unwrap().contains(r#""colour":{"a":1}"#));
+        assert!(
+            serde_json::to_string(&back)
+                .unwrap()
+                .contains(r#""colour":{"a":1}"#)
+        );
         let odd = set.replace(
             r#"{"path":"/cal/wall.mpcdi","region":"proj1"}"#,
             r#""a file""#,

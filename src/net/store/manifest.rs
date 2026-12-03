@@ -383,7 +383,8 @@ pub fn is_model_part(path: &Path) -> bool {
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase());
-    crate::stage3d::load::is_model_file(path) || matches!(ext.as_deref(), Some("bin" | "mtl" | "mpcdi"))
+    crate::stage3d::load::is_model_file(path)
+        || matches!(ext.as_deref(), Some("bin" | "mtl" | "mpcdi"))
 }
 
 /// Reading a file to hash it: how much at a time.
