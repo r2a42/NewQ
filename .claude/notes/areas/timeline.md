@@ -132,13 +132,18 @@ is a piece of a longer entry that covered several areas.
   headless under xvfb in both interfaces.
 
 - A timeline that follows timecode (0.30): `TimelineSettings::timecode: Option<FollowTimecode>`
-  (`offset` = -the code at its 0, `freewheel` 2 s, `then: CodeStops` Stop/CarryOn, lenient: any
+  (`offset` = -the code at its 0 as a label's clock seconds; `FollowTimecode::clock_at` counts the
+  code's frames from that label at the code's own rate and counting, so 0 is at the label at every
+  rate (29.97 non-drop too); an offset with no label is added to the code's seconds; `freewheel` 2 s, `then: CodeStops` Stop/CarryOn, lenient: any
   other value is Stop; all unwritten at defaults). `src/timeline/follow.rs`, pure, on the engine's
   own time (`Chase`, one per following timeline in `Runs::chases`): the code now is the
   least-delayed frame of the last `WINDOW` run on at speed 1; `steer` says `Start`, `Jump` (off by
   more than `JUMP` 0.5 s, then none for `JUMP_HOLD`), `Rate` (a PI slew within `MAX_SLEW` 15%,
   no windup while at the limit; the first tick after a start or jump (the run's `placed` mark
-  changed) catches up at once by what the code ran on while it cued, `CATCH_UP` at most),
+  changed) catches up at once by what the code ran on while it cued, `CATCH_UP` at most, on the
+  first tick that moves, never for a run by a shared clock (`Clock::anchored`: its anchor caught it
+  up; moving it at once would jump every computer, R21), and not after a start not made,
+  `Chase::not_made`),
   `Before` (the code went before its 0: stopped, started again at 0) or `Lost` (silent past the
   freewheel; a freewheel under `SOURCE_SILENCE`, 0.5 s, acts as 0.5 s, and the field starts there).
   A start or jump past the timeline's length (`model::length`) is not made: a running one is
@@ -150,7 +155,7 @@ is a piece of a longer entry that covered several areas.
   with sound kept by `Voice::keep_to` (forward only: a clock slower than 1 lets sound run ahead);
   `Runs::steps` lets a chasing run's ramps move up to `1 + MAX_SLEW` of dt. Inspector:
   `control.rs::follow_fields` (*Follows timecode*, *Code at its start* as hh:mm:ss
-  `clock_text`/`parse_clock`, *Freewheel*, *Then*), groups only (a list has no settings UI). Tests:
+  `clock_text`/`parse_clock`, or hh:mm:ss:ff at the incoming rate, *Freewheel*, *Then*), groups only (a list has no settings UI). Tests:
   `timeline/follow.rs` (the `Rig`: jitter, varispeed, jumps with lead and cueing, freewheel, pre-roll,
   locate), `engine/timeline/tests/follow.rs` (LTC frames through `on_code`, `tick`/`tick_shared` at
   60 Hz, `ALWAYS_CUED` so cueing takes one tick; a real video clip on a slewed clock),
