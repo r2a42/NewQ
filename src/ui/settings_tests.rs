@@ -450,3 +450,22 @@ fn mtc_at_2997_is_counted_as_drop_frame_when_the_show_says_so() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[test]
+fn an_ltc_channel_out_of_range_in_the_prefs_is_drawn() {
+    // A hand-edited prefs file: the highest channel there is. Drawing the
+    // page must not overflow adding one to it.
+    for modern in [false, true] {
+        let dir = scratch(&format!("ltc_far_{modern}"));
+        let prefs = Prefs {
+            ltc_channel: u16::MAX,
+            ..Prefs::default()
+        };
+        let (mut w, mut show, mut st) = window(modern, prefs, &dir);
+        w.go_to(&mut show, &mut st, SettingsPage::Midi);
+        assert!(w.find("ltc_channel").is_some());
+        // (Drawn at the most the field offers, 64.)
+        assert!(st.prefs.ltc_channel == u16::MAX || st.prefs.ltc_channel < 64);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
