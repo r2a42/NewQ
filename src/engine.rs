@@ -215,14 +215,7 @@ impl Param {
     pub fn advance(&mut self, dt: f64) {
         if let Some(r) = &mut self.ramp {
             r.t += dt;
-            self.value = if self.level && r.curve.in_gain() {
-                let (a, b) = (db_to_gain(r.from), db_to_gain(r.to));
-                let k = r.curve.shape(r.t / r.duration, b >= a) as f32;
-                gain_to_db(a + (b - a) * k)
-            } else {
-                let k = r.curve.shape(r.t / r.duration, r.to >= r.from) as f32;
-                r.from + (r.to - r.from) * k
-            };
+            self.value = r.curve.value(r.from, r.to, r.t / r.duration, self.level);
             if r.t >= r.duration {
                 self.value = r.to;
                 self.ramp = None;
@@ -253,15 +246,6 @@ impl Param {
         self.ramp
             .as_ref()
             .map_or(0.0, |r| (r.duration - r.t).max(0.0))
-    }
-}
-
-/// A gain as dB, silence (or less) at `MIN_DB`.
-pub fn gain_to_db(g: f32) -> f32 {
-    if g.is_finite() && g > 0.0 {
-        (20.0 * g.log10()).max(MIN_DB)
-    } else {
-        MIN_DB
     }
 }
 

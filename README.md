@@ -416,11 +416,22 @@ stays on the computer until you send it yourself.
   Crossfades and cuts wait for the incoming content's first frame, so there's
   never a gap. Set the time and curve per cue, or right-click a cue in the list
   to change its transition. A fade's curve (a cue's own fade in and out, a fade
-  cue's) is **S-curve** (the default), **Linear**, **Equal power** (a sound rises
-  as a sine and falls as a cosine of its level, so two sounds crossfading with it
-  keep their loudness: each is at -3 dB half way), **Exponential** (slow, then
-  fast) or **Logarithmic** (fast, then slow). Linear and S-curve move a sound's
-  level evenly in dB, as they always did.
+  cue's) is **S-curve** (the default), **Linear**, **Equal power**, **Exponential**
+  or **Logarithmic**. Each fades out as it fades in, played backwards. Linear and
+  S-curve move a sound's level evenly in dB, as they always did; the other three
+  move its gain. A sound faded in from silence (-60 dB) to 0 dB is, part of
+  the way:
+
+  | Curve | ¼ of the way | ½ way | ¾ of the way | What it is |
+  |---|---|---|---|---|
+  | Linear | -45 dB | -30 dB | -15 dB | even in dB |
+  | S-curve | -50.6 dB | -30 dB | -9.4 dB | eased at both ends, in dB |
+  | Equal power | -8.3 dB | -3 dB | -0.7 dB | gain a sine: two sounds crossfading keep their loudness |
+  | Exponential | -48.2 dB | -24.1 dB | -10 dB | gain the fourth power of the time: slow, then fast |
+  | Logarithmic | -12 dB | -6 dB | -2.5 dB | gain straight: fast, then slow, as heard |
+
+  A picture's opacity follows the same names (equal power a sine; exponential
+  slow then fast, logarithmic fast then slow).
 - **Built-in fade-out on every cue:** used before the media ends naturally, and
   whenever you fade the cue out by hand (the *Fade out* buttons in the inspector,
   the Active panel and the right-click menu). New Stop cues default to fading

@@ -1578,28 +1578,80 @@ impl Curve {
             Curve::Other(_) => "A newer NewQ's (S-curve here)",
         }
     }
-    /// How far along (0 to 1) a change is at `t` (0 to 1) of its time.
+    /// How far along (0 to 1) a change that rises is at `t` (0 to 1) of
+    /// its time (in what changes; a sound's level: see `value`).
     pub fn apply(self, t: f64) -> f64 {
         self.shape(t, true)
     }
-    /// `apply`, for a change that rises (`rising`) or falls: equal power is
-    /// a sine rising and a cosine falling (in what is changed, which for a
-    /// sound's level is its gain: `Param` does that).
+    /// `apply`, for a change that rises (`rising`) or falls. A fall is the
+    /// rise played backwards (`1 - rise(1 - t)`), so each curve is the same
+    /// shape both ways; Linear and the S-curve are their own reverse and are
+    /// worked out as they always were.
     pub fn shape(self, t: f64, rising: bool) -> f64 {
         let t = t.clamp(0.0, 1.0);
-        let half_pi = std::f64::consts::FRAC_PI_2;
         match self {
             Curve::Linear => t,
             Curve::SCurve | Curve::Other(_) => t * t * (3.0 - 2.0 * t),
-            Curve::EqualPower if rising => (t * half_pi).sin(),
-            Curve::EqualPower => 1.0 - (t * half_pi).cos(),
+            _ if rising => self.rise(t),
+            _ => 1.0 - self.rise(1.0 - t),
+        }
+    }
+    /// The rise of the curves that aren't their own reverse (not a sound's level).
+    fn rise(self, t: f64) -> f64 {
+        match self {
+            Curve::EqualPower => (t * std::f64::consts::FRAC_PI_2).sin(),
             Curve::Exponential => (CURVE_STEEP * t).exp_m1() / CURVE_STEEP.exp_m1(),
             Curve::Logarithmic => (t * CURVE_STEEP.exp_m1()).ln_1p() / CURVE_STEEP,
+            Curve::Linear => t,
+            Curve::SCurve | Curve::Other(_) => t * t * (3.0 - 2.0 * t),
+        }
+    }
+    /// The rise of a sound's gain (0 to 1 of the way from silence) for the
+    /// curves that move a sound's level in gain: equal power a sine (-3 dB
+    /// half way), exponential the fourth power of the time (-24 dB half way:
+    /// slow at first), logarithmic straight in gain (-6 dB half way: fast at
+    /// first, as heard).
+    fn gain_rise(self, t: f64) -> f64 {
+        match self {
+            Curve::EqualPower => (t * std::f64::consts::FRAC_PI_2).sin(),
+            Curve::Exponential => t.powi(4),
+            Curve::Logarithmic => t,
+            other => other.rise(t),
         }
     }
     /// Whether a sound's level follows it in gain rather than in dB.
     pub fn in_gain(self) -> bool {
-        matches!(self, Curve::EqualPower)
+        matches!(
+            self,
+            Curve::EqualPower | Curve::Exponential | Curve::Logarithmic
+        )
+    }
+    /// Where a change from `from` to `to` is at `t` (0 to 1) of its time:
+    /// the one sum a ramp as it plays (`engine::Param`) and a timeline's
+    /// chase (`timeline::chase`) both use. `level`: a sound's level in dB,
+    /// which the curves `in_gain` move in gain.
+    pub fn value(self, from: f32, to: f32, t: f64, level: bool) -> f32 {
+        if level && self.in_gain() {
+            let (a, b) = (db_to_gain(from), db_to_gain(to));
+            let t = t.clamp(0.0, 1.0);
+            let k = if b >= a {
+                self.gain_rise(t)
+            } else {
+                1.0 - self.gain_rise(1.0 - t)
+            } as f32;
+            return gain_to_db(a + (b - a) * k);
+        }
+        let k = self.shape(t, to >= from) as f32;
+        from + (to - from) * k
+    }
+}
+
+/// A gain as dB, silence (or less) at `MIN_DB`.
+pub fn gain_to_db(g: f32) -> f32 {
+    if g.is_finite() && g > 0.0 {
+        (20.0 * g.log10()).max(MIN_DB)
+    } else {
+        MIN_DB
     }
 }
 
