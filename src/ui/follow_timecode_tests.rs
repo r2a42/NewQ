@@ -175,7 +175,14 @@ fn a_timeline_group_is_set_to_follow_timecode_with_the_mouse_in_both_interfaces(
             }
             w.wheel(&mut show, &mut st, CODE_AT_START, -40.0);
         }
-        for words in [CODE_AT_START, "Freewheel", "Then", "00:00:00", "2.0", "Pause"] {
+        for words in [
+            CODE_AT_START,
+            "Freewheel",
+            "Then",
+            "00:00:00",
+            "2.0",
+            "Pause",
+        ] {
             assert!(w.has(words), "modern {modern}: {words:?}: {:?}", w.spots);
         }
         // The code at its start, typed: 01:00:00 (the usual hour's offset).
@@ -200,7 +207,11 @@ fn a_timeline_group_is_set_to_follow_timecode_with_the_mouse_in_both_interfaces(
         // Unticked: the show is as it was.
         w.click(&mut show, &mut st, FOLLOWS_TIMECODE);
         assert_eq!(follow(&show), None, "modern {modern}");
-        assert_eq!(serde_json::to_string(&show).unwrap(), before, "modern {modern}");
+        assert_eq!(
+            serde_json::to_string(&show).unwrap(),
+            before,
+            "modern {modern}"
+        );
     }
 }
 
@@ -256,7 +267,12 @@ fn a_timecode_cue_is_set_to_send_ltc_with_the_mouse_in_both_interfaces() {
         w.click(&mut show, &mut st, "Both");
         assert_eq!(tc(&show).sends, TimecodeSends::Both, "modern {modern}");
         reveal(&mut w, &mut show, &mut st, "LTC level");
-        for words in ["MIDI output", "LTC audio output", "LTC channel", "LTC level"] {
+        for words in [
+            "MIDI output",
+            "LTC audio output",
+            "LTC channel",
+            "LTC level",
+        ] {
             assert!(w.has(words), "modern {modern}: {words:?}");
         }
         // 29.97 counts drop frame when ticked.
@@ -274,6 +290,10 @@ fn a_timecode_cue_is_set_to_send_ltc_with_the_mouse_in_both_interfaces() {
         w.click(&mut show, &mut st, "Both");
         w.click(&mut show, &mut st, "MIDI Time Code");
         assert!(!w.has("LTC channel"), "modern {modern}");
-        assert_eq!(serde_json::to_string(&show).unwrap(), before, "modern {modern}");
+        assert_eq!(
+            serde_json::to_string(&show).unwrap(),
+            before,
+            "modern {modern}"
+        );
     }
 }

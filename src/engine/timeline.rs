@@ -386,7 +386,8 @@ impl Runs {
     /// Each tick (by `dt`): a running clock's anchor moved towards where it is
     /// being eased, so the clock runs at most `MAX_SLEW` fast or slow.
     fn ease(&mut self, dt: f64) {
-        let most = crate::timeline::follow::MAX_SLEW * if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+        let most =
+            crate::timeline::follow::MAX_SLEW * if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         let map = &mut self.map;
         self.easing.retain(|key, to| {
             let Some(r) = map.get_mut(key) else {
@@ -1881,9 +1882,10 @@ impl Engine {
             if matches!(state, Some((RunState::Cueing, ..))) {
                 continue;
             }
-            let clock = state
-                .filter(|s| s.0 == RunState::Running)
-                .map(|s| Clock { pos: s.1, mark: s.2 });
+            let clock = state.filter(|s| s.0 == RunState::Running).map(|s| Clock {
+                pos: s.1,
+                mark: s.2,
+            });
             match chase.steer(clock, &f, dt) {
                 Steer::Idle => {}
                 Steer::Rate(r) => {
