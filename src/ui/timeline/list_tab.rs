@@ -179,7 +179,12 @@ pub fn fitting_track(
             // known yet).
             let span = if matches!(
                 ty,
-                CueType::Image | CueType::Text | CueType::Shape | CueType::Clock | CueType::Timer
+                CueType::Image
+                    | CueType::Text
+                    | CueType::Shape
+                    | CueType::Shader
+                    | CueType::Clock
+                    | CueType::Timer
             ) {
                 crate::timeline::edit::STILL_LEN
             } else {

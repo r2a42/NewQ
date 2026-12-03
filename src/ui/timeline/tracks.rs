@@ -197,7 +197,7 @@ fn kind_color(show: &Show, c: &Clip) -> Color32 {
         CueType::Image => Color32::from_rgb(122, 92, 192),
         CueType::Audio | CueType::LiveAudio => Color32::from_rgb(47, 154, 122),
         CueType::Text | CueType::Clock | CueType::Timer => Color32::from_rgb(176, 120, 42),
-        CueType::Shape => Color32::from_rgb(150, 98, 70),
+        CueType::Shape | CueType::Shader => Color32::from_rgb(150, 98, 70),
         CueType::Camera => Color32::from_rgb(176, 74, 106),
         CueType::Fade | CueType::Stop => Color32::from_rgb(92, 104, 130),
         _ => Color32::from_rgb(107, 111, 120),
