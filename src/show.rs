@@ -23,6 +23,8 @@ pub mod buses;
 #[cfg(test)]
 mod pictures_tests;
 pub use buses::{AudioBus, BusId, Duck, EqBand, EqKind, Limiter, Processing};
+#[cfg(test)]
+mod sequence_tests;
 
 pub const SHOW_EXTENSION: &str = "newq";
 /// Volumes at or below this are treated as silence.
@@ -2728,6 +2730,11 @@ pub struct MediaCue {
     /// (`displays`); what enters on one of them replaces it there only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also_on: Vec<OutputId>,
+    /// A video cue made of numbered stills (`media::sequence`): `file` is
+    /// then the frames' pattern (`shot_%04d.png`), which an older NewQ finds
+    /// missing. None (unwritten) for every other cue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<ImageSequence>,
     /// Legacy (pre-transition) crossfade flag, migrated on load.
     #[serde(default, skip_serializing)]
     crossfade: bool,
@@ -2751,6 +2758,46 @@ fn is_false(v: &bool) -> bool {
 
 fn is_true(v: &bool) -> bool {
     *v
+}
+
+/// A video cue's numbered stills (`media::sequence`): the first number, how
+/// many frames (one unbroken run) and the rate they play at. The pattern is
+/// the cue's `file`. Read as written; `safe` is what is played.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ImageSequence {
+    pub start: u32,
+    pub count: u32,
+    /// Frames a second.
+    #[serde(default = "sequence_fps")]
+    pub fps: f64,
+}
+
+fn sequence_fps() -> f64 {
+    crate::media::sequence::DEFAULT_FPS
+}
+
+impl ImageSequence {
+    /// The sequence made safe to play, whatever the file said: at least one
+    /// frame and at most `MAX_FRAMES`, numbers that don't run past the
+    /// largest, a finite rate within `MIN_FPS`..=`MAX_FPS` (else the default).
+    pub fn safe(&self) -> ImageSequence {
+        use crate::media::sequence::{DEFAULT_FPS, MAX_FPS, MAX_FRAMES, MIN_FPS};
+        let room = u32::MAX - self.start;
+        let count = self.count.clamp(1, MAX_FRAMES).min(room.max(1));
+        let start = self.start.min(u32::MAX - count);
+        let fps = if self.fps.is_finite() && self.fps > 0.0 {
+            self.fps.clamp(MIN_FPS, MAX_FPS)
+        } else {
+            DEFAULT_FPS
+        };
+        ImageSequence { start, count, fps }
+    }
+
+    /// How long it plays, in seconds.
+    pub fn duration(&self) -> f64 {
+        let s = self.safe();
+        f64::from(s.count) / s.fps
+    }
 }
 
 /// One crosspoint of a cue's audio matrix: file channel `from` (counting
@@ -2811,6 +2858,7 @@ impl MediaCue {
             runs_unseen: false,
             deinterlace: Deinterlace::Auto,
             also_on: Vec::new(),
+            sequence: None,
             crossfade: false,
         }
     }
@@ -2878,6 +2926,29 @@ impl MediaCue {
             && self.play_on == other.play_on
             && self.sound_chain() == other.sound_chain()
             && self.deinterlace == other.deinterlace
+            && self.sequence == other.sequence
+    }
+
+    /// The files this cue's media is: its file, or every frame of its image
+    /// sequence (`media::sequence`). Empty with no file.
+    pub fn files_used(&self) -> Vec<PathBuf> {
+        if self.file.as_os_str().is_empty() {
+            return Vec::new();
+        }
+        match &self.sequence {
+            Some(seq) => crate::media::sequence::frame_paths(&self.file, seq),
+            None => vec![self.file.clone()],
+        }
+    }
+
+    /// The file FFprobe reads for this cue: the file, or the first frame
+    /// of its sequence.
+    pub fn probe_file(&self) -> PathBuf {
+        match &self.sequence {
+            Some(seq) => crate::media::sequence::frame_path(&self.file, seq.safe().start)
+                .unwrap_or_else(|| self.file.clone()),
+            None => self.file.clone(),
+        }
     }
 
     /// The sound effects, in order, whether or not they are on. A voice is
