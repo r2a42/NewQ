@@ -83,7 +83,27 @@ struct MixVoice {
     matrix: Vec<(usize, usize, f32)>,
     /// The device's sample rate, for how far a gain moves in a buffer.
     sr: f32,
+    /// A voice whose sound is made as it plays (LTC): it fills its own queue,
+    /// on the audio thread, with as much as each buffer takes (no allocation:
+    /// the queue is made beforehand).
+    maker: Option<(Box<dyn Generate>, rtrb::Producer<f32>)>,
 }
+
+/// Makes a voice's sound sample by sample, on the audio thread: it must not
+/// allocate, lock or wait.
+pub trait Generate: Send {
+    /// The next sample (one channel).
+    fn next_sample(&mut self) -> f32;
+}
+
+impl Generate for crate::ltc::Encoder {
+    fn next_sample(&mut self) -> f32 {
+        crate::ltc::Encoder::next_sample(self)
+    }
+}
+
+/// How many frames a made voice's queue holds: more than any buffer a device asks for.
+const GENERATED_QUEUE: usize = 16_384;
 
 /// How far a sound may fall behind a shared clock before it catches up by
 /// passing over the difference (`Voice::keep_to`): more than a device's buffer
@@ -419,6 +439,11 @@ impl ManualMix {
         let mix = &mut self.mix;
         self.voices.retain_mut(|v| mix_voice(v, mix, frames, 2));
         self.frames += frames as u64;
+    }
+
+    /// What the last `mix` put out, interleaved over the device's two channels.
+    pub fn last(&self) -> &[f32] {
+        &self.mix
     }
 }
 
@@ -1126,6 +1151,7 @@ impl AudioOut {
             src,
             matrix: matrix.map(|m| m.points.clone()).unwrap_or_default(),
             sr: sr as f32,
+            maker: None,
         });
         Ok(Voice {
             shared,
@@ -1203,6 +1229,7 @@ impl AudioOut {
             src: 2,
             matrix: Vec::new(),
             sr: out_sr as f32,
+            maker: None,
         });
         Ok(Voice {
             shared,
@@ -1216,6 +1243,80 @@ impl AudioOut {
             tail_len: 0.0,
             matrix_keys: Vec::new(),
         })
+    }
+}
+
+impl AudioOut {
+    /// A voice whose sound `generator` makes as it plays, one channel of it on
+    /// channel `route.1` of `route.0`'s device alone, at `gain`: LTC from a
+    /// timecode cue. Starts paused; paused, nothing is made, so it carries on
+    /// from where it was.
+    pub fn spawn_generated_voice(
+        &self,
+        generator: Box<dyn Generate>,
+        gain: f32,
+        route: (Option<AudioOutputId>, u16),
+    ) -> Result<Voice> {
+        if self.is_elsewhere(route.0) {
+            return Err(anyhow!(
+                "its sound output plays on other computers of the show network"
+            ));
+        }
+        let device = self
+            .device_for(route.0)
+            .ok_or_else(|| anyhow!("no audio output device"))?;
+        if !device.open {
+            return Err(anyhow!(
+                "{}",
+                device.error.as_deref().unwrap_or("no audio output device")
+            ));
+        }
+        if route.1 >= device.channels {
+            return Err(anyhow!(
+                "{} has {} channels; channel {} was chosen",
+                device.name,
+                device.channels,
+                route.1 + 1
+            ));
+        }
+        let shared = Arc::new(VoiceShared::default());
+        shared.gain_bits.store(gain.to_bits(), Ordering::Relaxed);
+        shared.paused.store(true, Ordering::Relaxed);
+        // One crosspoint: its one channel to the device channel, at unity.
+        shared.xp_target.0[0].store(1.0f32.to_bits(), Ordering::Relaxed);
+        shared.xp_now.0[0].store(1.0f32.to_bits(), Ordering::Relaxed);
+        shared.xp_rate.0[0].store(f32::INFINITY.to_bits(), Ordering::Relaxed);
+        let (producer, consumer) = rtrb::RingBuffer::new(GENERATED_QUEUE);
+        let _ = device.voices_tx.send(MixVoice {
+            shared: shared.clone(),
+            consumer,
+            gain,
+            first_channel: usize::from(route.1),
+            fx: None,
+            src: 1,
+            matrix: vec![(0, usize::from(route.1), 1.0)],
+            sr: device.sample_rate as f32,
+            maker: Some((generator, producer)),
+        });
+        Ok(Voice {
+            shared,
+            children: Children::new(),
+            sample_rate: device.sample_rate,
+            error: Arc::new(Mutex::new(None)),
+            lost: device.lost.clone(),
+            _input: None,
+            fx: None,
+            release: None,
+            tail_len: 0.0,
+            matrix_keys: vec![(0, route.1)],
+        })
+    }
+
+    /// The sample rate of the device `output` plays on (None: the default).
+    pub fn sample_rate(&self, output: Option<AudioOutputId>) -> Option<u32> {
+        self.device_for(output)
+            .filter(|d| d.open)
+            .map(|d| d.sample_rate)
     }
 }
 
@@ -1944,6 +2045,16 @@ fn mix_voice(v: &mut MixVoice, mix: &mut [f32], frames: usize, channels: usize) 
         return true;
     }
     let src = v.src.clamp(1, MAX_SOURCE_CHANNELS);
+    // A voice that makes its sound: as much as this buffer takes, made now.
+    if let Some((g, producer)) = &mut v.maker {
+        let have = v.consumer.slots() / src;
+        let need = (frames.saturating_sub(have) * src).min(producer.slots());
+        for _ in 0..need {
+            let _ = producer.push(g.next_sample());
+        }
+        sh.received_frames
+            .fetch_add((need / src) as u64, Ordering::Relaxed);
+    }
     // Behind a shared clock: pass over what it is behind by, the lead first,
     // then as much of the sound as has been read (the rest at the next buffers).
     let skip = sh.skip_left.load(Ordering::Relaxed);
@@ -2236,6 +2347,7 @@ mod tests {
             src: 2,
             matrix: Vec::new(),
             sr: 48_000.0,
+            maker: None,
         }
     }
 
@@ -2590,6 +2702,7 @@ mod tests {
             // 1 -> 3, 4 -> 3 at half (they add), 3 -> 0, and 2 -> a channel the device lacks.
             matrix: vec![(0, 2, 1.0), (3, 2, 0.5), (2, 0, 1.0), (1, 9, 1.0)],
             sr: 48_000.0,
+            maker: None,
         };
         let mut mix = vec![0.0; 3 * 3];
         assert!(mix_voice(&mut v, &mut mix, 3, 3));

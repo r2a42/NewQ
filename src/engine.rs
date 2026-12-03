@@ -530,9 +530,30 @@ pub enum ActiveKind {
     Matte(MatteState),
     Fade,
     Wait,
-    /// Makes MIDI Time Code while it lives (none in a test outbox).
-    Timecode(Option<crate::output::MtcRunner>),
+    /// Makes timecode while it lives: MIDI Time Code (none in a test
+    /// outbox), LTC as a voice, or both.
+    Timecode(TimecodeOut),
     Group(GroupState),
+}
+
+/// What a playing timecode cue makes: dropping it stops both.
+pub struct TimecodeOut {
+    pub mtc: Option<crate::output::MtcRunner>,
+    /// LTC, made sample by sample as its device plays (`ltc::Encoder`).
+    pub ltc: Option<Voice>,
+}
+
+impl TimecodeOut {
+    /// Paused with the show: MTC holds its clock; LTC makes nothing (its
+    /// device plays silence), and both go on from where they were.
+    fn set_paused(&self, paused: bool) {
+        if let Some(m) = &self.mtc {
+            m.set_paused(paused);
+        }
+        if let Some(v) = &self.ltc {
+            v.set_paused(paused);
+        }
+    }
 }
 
 /// What a cue does to the rest of its output once its first frame is ready.
@@ -1470,6 +1491,21 @@ impl Engine {
         for id in self.clock.advance_after(&triggers, now, gap) {
             self.fire(show, id);
         }
+    }
+
+    /// A timecode cue's LTC: a voice on its audio output's channel, made from
+    /// its start at its rate and counting, at its level. Paused until the
+    /// tick lets it go with the show.
+    fn start_ltc(&self, t: &crate::show::TimecodeCue) -> Result<Voice, String> {
+        let rate = self
+            .audio
+            .sample_rate(t.ltc_output)
+            .ok_or_else(|| "its audio output isn't open".to_string())?;
+        let mut encoder = crate::ltc::Encoder::new(t.start, t.rate, t.drop_frame, rate);
+        encoder.set_amplitude(crate::show::db_to_gain(t.ltc_db));
+        self.audio
+            .spawn_generated_voice(Box::new(encoder), 1.0, (t.ltc_output, t.ltc_channel))
+            .map_err(|e| format!("{e:#}"))
     }
 
     /// MIDI Time Code reached `tc`: fire the cues set for the time it has just
@@ -3577,11 +3613,25 @@ impl Engine {
             CueKind::Timecode(t) => {
                 active.duration = (t.duration > 0.0).then_some(t.duration);
                 // In a show network the primary alone makes timecode (R8).
-                active.kind = ActiveKind::Timecode(if self.sends_here() {
-                    self.outbox.start_timecode(t.port.clone(), t.start, t.rate)
+                let here = self.sends_here();
+                let mtc = (here && t.sends.mtc())
+                    .then(|| {
+                        self.outbox
+                            .start_timecode(t.port.clone(), t.start, t.rate, t.drop_frame)
+                    })
+                    .flatten();
+                let ltc = if here && t.sends.ltc() {
+                    match self.start_ltc(t) {
+                        Ok(v) => Some(v),
+                        Err(e) => {
+                            self.problem(format!("Cue {}: LTC: {e}", cue.number));
+                            None
+                        }
+                    }
                 } else {
                     None
-                });
+                };
+                active.kind = ActiveKind::Timecode(TimecodeOut { mtc, ltc });
             }
             CueKind::Control(c) => {
                 ok = false; // instantaneous; nothing stays active
@@ -4305,8 +4355,13 @@ impl Engine {
                     }
                 }
                 ActiveKind::Fade | ActiveKind::Wait | ActiveKind::Timecode(_) => {
-                    if let ActiveKind::Timecode(Some(clock)) = &a.kind {
-                        clock.set_paused(paused);
+                    if let ActiveKind::Timecode(out) = &a.kind {
+                        out.set_paused(paused);
+                    }
+                    if let ActiveKind::Timecode(TimecodeOut {
+                        mtc: Some(clock), ..
+                    }) = &a.kind
+                    {
                         if let Some(e) = clock.take_error() {
                             messages.push(format!(
                                 "Cue {}: {e}",
@@ -7422,6 +7477,101 @@ mod tests {
         assert!(playing(&e, forever_id));
         e.stop_all(0.0);
         assert!(idle(&e, forever_id));
+    }
+
+    #[test]
+    fn a_timecode_cue_sends_ltc_on_its_channel_at_its_rate_and_pause_holds_it() {
+        use crate::ltc::Decoder;
+        use crate::media::audio::AudioOut;
+        use crate::show::TimecodeSends;
+        use crate::timecode::{Rate, Timecode};
+        let mut show = Show::default();
+        let mut c = show.make_cue(CueType::Timecode, None, 0);
+        if let CueKind::Timecode(t) = &mut c.kind {
+            t.sends = TimecodeSends::Ltc;
+            t.start = Timecode::new(0, 59, 59, 20);
+            t.rate = Rate::Fps25;
+            t.ltc_channel = 1;
+        }
+        let id = c.id;
+        show.cues.push(c);
+        let (audio, mut card) = AudioOut::with_manual_device();
+        let mut e = engine_without_media();
+        e.audio = audio;
+        e.playhead = Some(id);
+        e.go(&show);
+        assert!(
+            e.outbox.sent().is_empty(),
+            "no MIDI Time Code was asked for"
+        );
+        e.tick(&show, 0.0);
+        // The card plays four seconds in 480-frame buffers; LTC is on the
+        // second channel alone.
+        let rate = 48_000u32;
+        let mut decoder = Decoder::new(rate);
+        let mut reads = Vec::new();
+        let mut take = |card: &mut crate::media::audio::ManualMix, buffers: usize| {
+            let mut got = Vec::new();
+            for _ in 0..buffers {
+                card.mix(480);
+                let mix = card.last();
+                assert!(
+                    mix.iter().step_by(2).all(|s| *s == 0.0),
+                    "nothing on channel 1"
+                );
+                let ch2: Vec<f32> = mix.iter().skip(1).step_by(2).copied().collect();
+                decoder.feed(&ch2, &mut |r| got.push((r.tc, r.rate, r.drop, card.frames)));
+            }
+            got
+        };
+        reads.extend(take(&mut card, 400));
+        assert!(reads.len() >= 95, "{} frames read", reads.len());
+        // From its start (a decoder that has heard nothing before needs the
+        // first frame's edges to learn the bit length, so may read from the second).
+        let start = Timecode::new(0, 59, 59, 20);
+        assert!(
+            reads[0].0 == start || reads[0].0 == start.later(1, Rate::Fps25, false),
+            "first read {:?}",
+            reads[0].0
+        );
+        for w in reads.windows(2) {
+            assert_eq!(
+                w[1].0,
+                w[0].0.later(1, Rate::Fps25, false),
+                "frame by frame"
+            );
+            assert_eq!((w[1].1, w[1].2), (Rate::Fps25, false));
+        }
+        assert!(reads.iter().any(|r| r.0 == Timecode::new(1, 0, 0, 0)));
+        // 25 frames a second of the card's samples: n frames read by about
+        // n / 25 seconds of mixed sound (within a buffer).
+        let (first, last) = (reads[0], *reads.last().unwrap());
+        let frames = (reads.len() - 1) as f64;
+        let secs = (last.3 - first.3) as f64 / f64::from(rate);
+        assert!(
+            (secs - frames / 25.0).abs() <= 480.0 / f64::from(rate) + 1e-9,
+            "{frames} frames in {secs} s"
+        );
+        // Paused with the show, it makes nothing and goes on from where it was.
+        e.set_paused(true);
+        e.tick(&show, 0.0);
+        let held = take(&mut card, 50);
+        assert!(held.is_empty(), "LTC while paused: {held:?}");
+        assert!(card.last().iter().all(|s| *s == 0.0));
+        e.set_paused(false);
+        e.tick(&show, 0.0);
+        let after = take(&mut card, 100);
+        assert!(!after.is_empty());
+        let next = last.0.later(1, Rate::Fps25, false);
+        assert!(
+            after[0].0 == next || after[0].0 == next.later(1, Rate::Fps25, false),
+            "after {:?} came {:?}",
+            last.0,
+            after[0].0
+        );
+        // Stopped, its voice ends.
+        e.stop_all(0.0);
+        assert!(idle(&e, id));
     }
 
     #[test]
