@@ -159,6 +159,26 @@ fn a_cameras_sound_plays_with_its_picture_at_its_level() {
     assert_eq!(mixer.mix.voices(), 0);
 }
 
+/// A camera's live sound is no file's sound: a show network's timing of a
+/// start (`net_started_sound`, the chain's backdating) isn't changed by it.
+#[test]
+fn a_cameras_sound_is_not_a_started_sound_for_the_show_networks_timing() {
+    let Some((mut e, show, mut mixer, id)) = camera_with_sound(true, 0.0) else {
+        return;
+    };
+    let out = show.outputs[0].id;
+    let mark = e.net_mark();
+    e.playhead = Some(id);
+    e.go(&show);
+    let mut heard: Vec<Vec<f32>> = Vec::new();
+    run_until(&mut e, &show, "the picture", |e| {
+        mixer.mix_due(&mut heard);
+        !e.layers(out).is_empty()
+    });
+    assert_eq!(mixer.mix.voices(), 1, "it has its sound");
+    assert!(!e.net_started_sound(&show, &mark, 1.0));
+}
+
 #[test]
 fn a_camera_without_its_sound_plays_nothing_on_the_sound_card() {
     let Some((mut e, show, mut mixer, id)) = camera_with_sound(false, 0.0) else {
