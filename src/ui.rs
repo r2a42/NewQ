@@ -344,6 +344,8 @@ pub struct UiState {
     pub clicker_global: bool,
     pub clicker_status: String,
     pub clicker_paused_at: Option<std::time::Instant>,
+    /// GO's guard against a second press (`Show::go_guard_ms`).
+    pub go_guard: GoGuard,
     /// NewQ is holding the computer awake because outputs are open (set by the app).
     pub keeping_awake: bool,
     /// Outputs are open and the computer is on its battery (set by the app).
@@ -11710,6 +11712,46 @@ pub fn space_key(
     }
 }
 
+/// Lets a GO through unless one was let through within the show's
+/// `go_guard_ms` before it: the GO key, the GO button, a remote's or the web
+/// remote's GO all come through `Action::Go`, so one guard covers them all.
+/// A GO a show network's primary has already timed (`Engine::net_apply`)
+/// never comes here, so a follower never drops one.
+#[derive(Default)]
+pub struct GoGuard {
+    /// When the last GO was let through.
+    last: Option<std::time::Instant>,
+    /// Tests: the time it is (else the clock's).
+    #[cfg(test)]
+    pub now: Option<std::time::Instant>,
+}
+
+impl GoGuard {
+    fn now(&self) -> std::time::Instant {
+        #[cfg(test)]
+        if let Some(t) = self.now {
+            return t;
+        }
+        std::time::Instant::now()
+    }
+
+    /// Whether a GO now goes ahead, `within_ms` being the show's guard (0 =
+    /// off). A GO turned away doesn't move the guard on, so a button held
+    /// bouncing can't keep GO shut.
+    pub fn lets_through(&mut self, within_ms: u32) -> bool {
+        let now = self.now();
+        let guarded = within_ms > 0
+            && self.last.is_some_and(|last| {
+                now.saturating_duration_since(last)
+                    <= std::time::Duration::from_millis(u64::from(within_ms))
+            });
+        if !guarded {
+            self.last = Some(now);
+        }
+        !guarded
+    }
+}
+
 /// The 0 key and the GO button: GO.
 pub fn go_key(show: &mut Show, engine: &mut Engine, st: &mut UiState) {
     apply(Action::Go, show, engine, st);
@@ -12055,6 +12097,14 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
             st.screens_now = engine.moved_screens();
         }
         Action::Go => {
+            if !st.go_guard.lets_through(show.go_guard_ms) {
+                engine.log(format!(
+                    "A second GO within {} ms was ignored ({})",
+                    show.go_guard_ms,
+                    settings::GO_GUARD.path()
+                ));
+                return;
+            }
             // On a timeline list the playhead means nothing: what is picked stays.
             let on_timeline = timeline::list_tab::active(show, engine).is_some();
             engine.go(show);
@@ -13878,6 +13928,38 @@ mod tests {
         let (mut show, mut e, mut st) = running();
         let group = show.cues[1].id;
         run_remote(Command::GoCue("2".into()), &mut show, &mut e, &mut st);
+        assert!(is_playing(&e, group));
+    }
+
+    #[test]
+    fn a_second_go_within_the_guard_is_ignored_whichever_way_it_comes() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let ms = |n: u64| Some(t0 + Duration::from_millis(n));
+        // Off, as every show from before it: two GOs at once both go.
+        let (mut show, mut e, mut st) = running();
+        let (a, group) = (number(&show, "1"), show.cues[1].id);
+        st.go_guard.now = ms(0);
+        go_key(&mut show, &mut e, &mut st);
+        run_remote(Command::Go, &mut show, &mut e, &mut st);
+        assert!(is_playing(&e, a) && is_playing(&e, group));
+        // On: the key fires cue 1; a remote's GO and the button's soon after
+        // do nothing, and the playhead stays on the group.
+        let (mut show, mut e, mut st) = running();
+        show.go_guard_ms = 300;
+        st.go_guard.now = ms(0);
+        go_key(&mut show, &mut e, &mut st);
+        assert!(is_playing(&e, a));
+        assert_eq!(e.playhead, Some(group));
+        st.go_guard.now = ms(100);
+        run_remote(Command::Go, &mut show, &mut e, &mut st);
+        st.go_guard.now = ms(250);
+        apply(Action::Go, &mut show, &mut e, &mut st);
+        assert!(!is_playing(&e, group), "a second GO within 300 ms");
+        assert_eq!(e.playhead, Some(group));
+        // The GOs turned away don't hold it shut: 301 ms after the first, GO.
+        st.go_guard.now = ms(301);
+        run_remote(Command::Go, &mut show, &mut e, &mut st);
         assert!(is_playing(&e, group));
     }
 

@@ -139,7 +139,7 @@ impl SettingsPage {
     pub fn blurb(self) -> &'static str {
         match self {
             SettingsPage::Show => {
-                "The show's name, how Stop All behaves and how pictures share a display."
+                "The show's name, how Stop All behaves, a second GO, and how pictures share a display."
             }
             SettingsPage::Media => "The files the cues play, and whether they can all be found.",
             SettingsPage::Network => {
@@ -219,6 +219,8 @@ const fn section_of(page: SettingsPage, name: &'static str, this_computer: bool)
 pub const NAME_AND_FILE: Section = section_of(SettingsPage::Show, "Name and file", false);
 pub const STOP_ALL: Section = section_of(SettingsPage::Show, "Stop All", false);
 pub const LAYERS: Section = section_of(SettingsPage::Show, "Layers", false);
+/// The guard against a second GO (`Show::go_guard_ms`).
+pub const GO_GUARD: Section = section_of(SettingsPage::Show, "GO", false);
 pub const FILES: Section = section_of(SettingsPage::Media, "Files", false);
 pub const LIBRARY: Section = section_of(
     SettingsPage::Media,
@@ -255,9 +257,10 @@ pub const STAGE_DISPLAYS: Section = section_of(SettingsPage::Stage3d, "Displays"
 /// the presenter remote's is left out while it is switched off). A tab of
 /// the 3D stage page counts as drawn by its label, whichever tab is chosen.
 #[cfg(test)]
-pub const SECTIONS: [Section; 17] = [
+pub const SECTIONS: [Section; 18] = [
     NAME_AND_FILE,
     STOP_ALL,
+    GO_GUARD,
     LAYERS,
     FILES,
     LIBRARY,
@@ -649,7 +652,12 @@ fn save_prefs(st: &UiState) {
     }
 }
 
-/// The show's own: its name and file, Stop All, layers.
+/// What the GO guard is set to when it is turned on.
+pub const GO_GUARD_DEFAULT_MS: u32 = 300;
+/// The most it can be set to.
+pub const MAX_GO_GUARD_MS: u32 = 2000;
+
+/// The show's own: its name and file, Stop All, the GO guard, layers.
 fn show_page(ui: &mut Ui, show: &mut Show, st: &UiState) {
     section(ui, &NAME_AND_FILE.heading(), |ui| {
         egui::Grid::new("settings_show")
@@ -680,6 +688,39 @@ fn show_page(ui: &mut Ui, show: &mut Show, st: &UiState) {
             ui,
             "How long the Stop All button and Esc take to fade everything out. Pressing Esc \
              twice stops everything at once.",
+        );
+    });
+    section(ui, &GO_GUARD.heading(), |ui| {
+        let mut on = show.go_guard_ms > 0;
+        let r = ui
+            .checkbox(&mut on, "Ignore a second GO that comes too soon")
+            .on_hover_text(
+                "For a GO button that bounces, or a finger that presses twice: a GO this \
+                 soon after the one before does nothing.",
+            );
+        #[cfg(test)]
+        note_rect(ui, "go_guard", r.rect);
+        if r.changed() {
+            show.go_guard_ms = if on { GO_GUARD_DEFAULT_MS } else { 0 };
+        }
+        if show.go_guard_ms > 0 {
+            ui.horizontal(|ui| {
+                ui.label("Within");
+                let r = ui.add(
+                    egui::DragValue::new(&mut show.go_guard_ms)
+                        .range(50..=MAX_GO_GUARD_MS)
+                        .speed(5.0)
+                        .suffix(" ms"),
+                );
+                #[cfg(test)]
+                note_rect(ui, "go_guard_ms", r.rect);
+                let _ = r;
+            });
+        }
+        hint(
+            ui,
+            "The GO key, the GO button and GO from a remote (OSC, MIDI, the web remote) alike. \
+             Off unless turned on.",
         );
     });
     section(ui, &LAYERS.heading(), |ui| {

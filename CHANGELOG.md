@@ -6,6 +6,12 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+- A second GO that comes too soon after the first can be ignored: *Settings ▸ Show ▸ GO*. It
+  covers the GO key, the GO button and GO from a remote (OSC, MIDI, the web remote) alike. Off
+  unless you turn it on (300 ms when you do), and saved in the show.
+- The README no longer says video with transparency can't be played: it can (ProRes 4444, Hap
+  Alpha, QuickTime Animation). A WebM's VP8/VP9 transparency is still not shown.
+
 ## 0.29.0
 
 **Screens made of a model, and a picture laid out from a seat.** Any object of the venue model,
