@@ -623,7 +623,7 @@ pub struct MixPlan {
     pub buses: Vec<BusPlan>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct BusPlan {
     pub id: BusId,
     pub width: usize,
@@ -631,6 +631,18 @@ pub struct BusPlan {
     pub output: Option<AudioOutputId>,
     pub matrix: Vec<(usize, usize, f32)>,
     pub processing: crate::show::Processing,
+    /// Its level (a gain) and mute as the show has them, for a bus the mixer
+    /// is given for the first time (so a muted bus never starts loud). Not
+    /// compared: the engine sets them as they move (`AudioOut::set_bus`).
+    pub start: (f32, bool),
+}
+
+impl PartialEq for BusPlan {
+    fn eq(&self, o: &BusPlan) -> bool {
+        (self.id, self.width, self.output) == (o.id, o.width, o.output)
+            && self.matrix == o.matrix
+            && self.processing == o.processing
+    }
 }
 
 impl MixPlan {
@@ -655,6 +667,7 @@ impl MixPlan {
                         .or(first),
                     matrix: b.points(),
                     processing: b.processing.clone(),
+                    start: (crate::show::db_to_gain(b.level_db), b.mute),
                 })
                 .collect(),
         }
@@ -839,7 +852,11 @@ impl AudioOut {
         self.bus_shared
             .retain(|id, _| plan.buses.iter().any(|b| b.id == *id));
         for b in &plan.buses {
-            self.bus_shared.entry(b.id).or_default();
+            self.bus_shared.entry(b.id).or_insert_with(|| {
+                let s = StripShared::default();
+                s.set(b.start.0, b.start.1);
+                Arc::new(s)
+            });
         }
         self.out_shared
             .retain(|id, _| plan.outputs.iter().any(|(o, _)| o == id));
@@ -927,11 +944,12 @@ impl AudioOut {
     }
 
     /// Where a voice for `output` (and `bus`) is mixed.
+    /// (A bus the mixer doesn't have yet is kept: the voice is mixed into it
+    /// from the buffer it is there.)
     fn dest(&self, output: Option<AudioOutputId>, bus: Option<BusId>) -> Dest {
-        let known = bus.filter(|b| self.bus_outputs.contains_key(b));
         Dest {
-            bus: known,
-            output: self.sound_output(output, known).or(self.first_output),
+            bus,
+            output: self.sound_output(output, bus).or(self.first_output),
             direct: false,
         }
     }

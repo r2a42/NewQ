@@ -2013,6 +2013,7 @@ impl Engine {
     /// Get a cue (and a group's children) ready ahead of time, as a control
     /// cue's Load does, and keep it ready until it is fired or let go.
     pub fn load_ahead(&mut self, show: &Show, id: CueId) {
+        self.sync_mixing(show);
         for id in show.with_children(id) {
             self.loads.insert(id);
         }
@@ -2065,6 +2066,7 @@ impl Engine {
     /// Cues it leads to (continues, a group's children) are fired after it,
     /// in order, before this returns.
     pub fn fire(&mut self, show: &Show, id: CueId) {
+        self.sync_mixing(show);
         // A cue this NewQ can't read is neither played nor sent to the show
         // network (where a newer computer could play it while this one can't).
         if self.cant_play(show, id) {
@@ -4051,6 +4053,8 @@ impl Engine {
         // What the engine does to itself while it ticks is never an input to
         // be caught by a show network's gate (`engine/net.rs`).
         self.enter();
+        // The mixer knows the show's buses before this tick gets anything ready.
+        self.sync_mixing(show);
         self.tick_inner(show, dt);
         // Where the screens are, from the cues' times this tick.
         self.screens_tick(show, dt);

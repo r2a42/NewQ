@@ -1198,7 +1198,8 @@ stays on the computer until you send it yourself.
 - **Speaker processing.** Each audio output and each bus has *Processing*: up to
   eight bands of **EQ** (high-pass, low shelf, peak, high shelf, low-pass), a
   **delay** to line the speakers up (up to 500 ms, to the sample; not the same
-  as *Hold back* on the Sync page, which lines sound up with pictures), a
+  as the *Sync* page's sound delay, which lines sound up with pictures by
+  starting it later), a
   **limiter** (the sound never goes over its threshold; it looks 1.5 ms ahead, so
   the sound is that much later while it is on) and **ducking**: turned down by
   an amount while another bus is over a threshold (music under a voice-over),
