@@ -249,11 +249,6 @@ impl Gpu {
                 .features()
                 .contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
         );
-        crate::media::video::set_deep_supported(
-            device
-                .features()
-                .contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM),
-        );
         let lost = DeviceLost::watch(&device);
         let compositor = Arc::new(Compositor::new(&device));
         Ok((
@@ -327,6 +322,17 @@ impl Gpu {
     /// A GPU with no window (for the benchmark and the tests), if this machine has
     /// one, or a software one. Not tied to a surface.
     pub fn headless() -> Option<Gpu> {
+        Self::headless_asking(features_for)
+    }
+
+    /// Tests: `headless`, its device not asked for 16-bit textures (a card
+    /// without them, as after a rebuild on another adapter).
+    #[cfg(test)]
+    pub fn headless_without_deep() -> Option<Gpu> {
+        Self::headless_asking(|a| features_for(a) - wgpu::Features::TEXTURE_FORMAT_16BIT_NORM)
+    }
+
+    fn headless_asking(features: fn(&wgpu::Adapter) -> wgpu::Features) -> Option<Gpu> {
         let instance = wgpu::Instance::new(with_env(
             wgpu::InstanceDescriptor::new_without_display_handle(),
         ));
@@ -343,7 +349,7 @@ impl Gpu {
             .ok()?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("headless"),
-            required_features: features_for(&adapter),
+            required_features: features(&adapter),
             required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
             ..Default::default()
         }))
@@ -362,7 +368,6 @@ impl Gpu {
 
     /// Whether the device reads 16-bit textures (`R16Unorm`, `Rgba16Unorm`):
     /// films of more than 8 bits are decoded at 10 for a 16-bit display.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn reads_deep(&self) -> bool {
         self.device
             .features()
@@ -1594,9 +1599,10 @@ pub struct LayerTexture {
     /// A picture has been written into it (see `upload::Uploader`): until
     /// then it holds nothing worth showing (a YUV texture of zeros is green).
     filled: std::sync::atomic::AtomicBool,
-    /// Its samples are 16 bits (`new_yuv_deep`, `new_rgba_deep`): 10-bit
-    /// video for a 16-bit display (`deep.rs`).
-    deep: bool,
+    /// Its uploads are 16 bits a sample (`new_yuv_deep`, `new_rgba_deep`):
+    /// 10-bit video for a 16-bit display (`deep.rs`). (A 16-bit target,
+    /// `new_target_deep`, is told by its format: `is_deep_target`.)
+    wide: bool,
     /// When a picture was last written into it, by `WRITES` (0: never). An
     /// output window compares what it draws with what it drew last by these
     /// (`render::Shot`): a stamp from one counter for every texture, so a
@@ -1690,7 +1696,7 @@ impl LayerTexture {
             .map(|t| t.create_view(&Default::default()))
             .collect();
         LayerTexture {
-            deep: true,
+            wide: true,
             ..Self::finish(
                 gpu,
                 Planes::Yuv(planes),
@@ -1709,7 +1715,7 @@ impl LayerTexture {
         let view = tex.create_view(&Default::default());
         let dummy = &gpu.compositor.dummy;
         LayerTexture {
-            deep: true,
+            wide: true,
             ..Self::finish(
                 gpu,
                 Planes::Rgba(tex),
@@ -1721,9 +1727,14 @@ impl LayerTexture {
         }
     }
 
-    /// Its samples are 16 bits (`new_yuv_deep`, `new_rgba_deep`).
-    pub fn is_deep(&self) -> bool {
-        self.deep
+    /// Its uploads are 16 bits a sample (`new_yuv_deep`, `new_rgba_deep`).
+    pub fn is_wide(&self) -> bool {
+        self.wide
+    }
+
+    /// A target drawn in the 16-bit format (`new_target_deep`).
+    pub fn is_deep_target(&self) -> bool {
+        self.target_format() == Some(crate::deep::DEEP)
     }
 
     pub fn new_rgba(gpu: &Gpu, w: u32, h: u32) -> LayerTexture {
@@ -1775,17 +1786,14 @@ impl LayerTexture {
         );
         let view = tex.create_view(&Default::default());
         let dummy = &gpu.compositor.dummy;
-        LayerTexture {
-            deep: true,
-            ..Self::finish(
-                gpu,
-                Planes::Rgba(tex),
-                [&view, dummy, dummy],
-                w.max(1),
-                h.max(1),
-                ColorMatrix::Bt709,
-            )
-        }
+        Self::finish(
+            gpu,
+            Planes::Rgba(tex),
+            [&view, dummy, dummy],
+            w.max(1),
+            h.max(1),
+            ColorMatrix::Bt709,
+        )
     }
 
     /// The format a target (`new_target`, `new_target_deep`) is drawn in.
@@ -1907,7 +1915,7 @@ impl LayerTexture {
             maker,
             filled: std::sync::atomic::AtomicBool::new(false),
             stamp: std::sync::atomic::AtomicU64::new(0),
-            deep: false,
+            wide: false,
         }
     }
 
@@ -1965,7 +1973,7 @@ impl LayerTexture {
         self.stamp.load(Ordering::Acquire)
     }
 
-    /// Upload a yuv420p frame (Y plane followed by U and V), or for a deep
+    /// Upload a yuv420p frame (Y plane followed by U and V), or for a wide
     /// texture a yuv420p10le one (two bytes a sample).
     pub fn upload_yuv(&self, queue: &wgpu::Queue, data: &[u8]) {
         let Planes::Yuv(p) = &self.planes else { return };
@@ -1981,9 +1989,9 @@ impl LayerTexture {
         self.mark_filled();
     }
 
-    /// Bytes a sample: 2 for a deep texture, else 1.
+    /// Bytes a sample: 2 for a wide texture, else 1.
     fn sample_bytes(&self) -> u32 {
-        if self.deep { 2 } else { 1 }
+        if self.wide { 2 } else { 1 }
     }
 
     /// Set where (on an output placed by `geometry`) and how opaquely this
@@ -2002,7 +2010,7 @@ impl LayerTexture {
             color,
             fx,
         } = look;
-        let rows = if self.deep {
+        let rows = if self.wide {
             yuv_rows_10(self.matrix)
         } else {
             yuv_rows(self.matrix)

@@ -1006,7 +1006,7 @@ impl StageLive {
         deep: bool,
     ) -> Arc<LayerTexture> {
         match self.targets.get(&key) {
-            Some(t) if (t.width, t.height) == size && t.is_deep() == deep => t.clone(),
+            Some(t) if (t.width, t.height) == size && t.is_deep_target() == deep => t.clone(),
             _ => {
                 let t = Arc::new(if deep {
                     LayerTexture::new_target_deep(gpu, size.0, size.1)

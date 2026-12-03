@@ -266,11 +266,16 @@ restart and `adapters::look_every`.
 
 ## Picture precision: 16-bit displays (`src/deep.rs`, `deep_tests.rs`)
 
-  `OutputConfig::precision` (`show::Precision`: `Eight` default and unwritten, `Sixteen`, a newer
-  NewQ's kept in `Other(Kept)` and drawn at 8; `show/precision_tests.rs`). `Show::precision_of` (a
-  sub display's is its display's); `Show::decodes_deep(id)` (pure): the display (or a sub
-  display's display) is 16-bit, a display showing part of it is, or it has no monitor of its own
-  (a canvas, a preview) and any display is. Show-wide was considered and not taken: the setting
+  `OutputConfig::precision` (`show::Precision`: `Eight` default and unwritten, `Sixteen` (dithered
+  to 8), `SixteenTo10` ("16-bit, to a 10-bit monitor": `Rgb10a2Unorm` where the surface offers it,
+  `sends_ten_bits`; owner's ruling: a surface offers 10 bits whatever the link carries, DX12
+  always, Metal whenever the card has the format, so 10 bits is never taken by itself), a newer
+  NewQ's kept in `Other(Kept)` and drawn at 8; `show/precision_tests.rs`, including a reader that
+  knew only 8/16 keeping `SixteenTo10`). `Show::precision_of` (a sub display's is its display's);
+  `Show::decodes_deep(id)` (pure): the display (or a sub display's display) has a monitor and is
+  16-bit, or a display with a monitor showing part of it is. A monitor-less display (a canvas, a
+  preview) is never, whatever its setting: canvases reach screens through 8-bit feeds. `app.rs`
+  fills `Engine::deep_outputs` from it only when `Gpu::reads_deep`. Show-wide was considered and not taken: the setting
   belongs where the edge blend is (a projector's), and a show with one LED wall and blended
   projectors pays only for the projectors.
   **The window** (`render.rs::output_loop`): `deep::WindowKit` replaces the compositor pipeline
@@ -278,26 +283,36 @@ restart and `adapters::look_every`.
   the screen's display's; `ScreenWindow::precision` is a redraw like `blend`; `Shot::precision`).
   At 8 bits `WindowKit::draw` records exactly the 0.33 commands (one composite straight into the
   surface: `at_8_bits_a_window_draws_exactly_what_it_drew_before`, byte for byte against the raw
-  calls and, on the lavapipe it was written on, the 6ad6a4c bytes' hash). At 16 bits a `DeepKit`
+  calls, the scene with RGBA and YUV layers) and drops its `DeepKit` (66 MB at 4K). At 16 bits a `DeepKit`
   (made at the first 16-bit frame, again for a new surface format) composites into its own
   `Rgba16Float` picture (`deep::DEEP`, kept, made again at a new size) with a 16-bit compositor
   pipeline and `BlendPass` (fades, lift, mesh, pin: the same shaders), then `PRESENT_SHADER`
   draws it on the surface: `floor(v * L + t) / L` with `L` the surface's levels
-  (`dither_levels`: 255, 1023 for `Rgb10a2Unorm`, 0 = none for float or sRGB surfaces) and `t` an
-  8 × 8 Bayer threshold squeezed into [`DEAD`, 1 - `DEAD`] (0.1): static (no shimmer on
-  projectors, a still picture's frames identical), exact black and white, an 8-bit picture
-  through f16 unchanged. `surface_format` (pure): `Rgb10a2Unorm` when 16-bit and the window offers
-  it (only the first format at 8); output_loop reconfigures through `Ready::configure` and, if the
-  10-bit configure is refused, goes back to the first format, dithered. Rgba16Float rather than
+  (`dither_levels`: 255, 1023 for `Rgb10a2Unorm`, 0 = none for float or sRGB surfaces: an
+  sRGB-only surface isn't dithered, documented) and `t` an 8 × 8 Bayer threshold squeezed into
+  [`dead`, 1 - `dead`] (`dither_dead`: `DEAD` = 0.07 at 8 bits, just over f16's worst rounding of
+  an 8-bit code, 0.0623; 0 at 10 bits): static (no shimmer on projectors, a still picture's frames
+  identical), exact black and white, every 8-bit code through f16 unchanged. Not mean-exact: a
+  tile's mean is within `dead` + 1/128 of a level. `surface_format(base, offered, precision)`
+  (pure): `Rgb10a2Unorm` only for `SixteenTo10` and while offered. `output_loop` asks
+  `get_capabilities` once; a format change goes through `Ready::configure` and
+  `deep::after_configure` (pure: a refused 10-bit format falls back to the first at once, is
+  asked for again after `RETRY_CONFIGURE`, and after a second refusal leaves `offered` for the
+  window's life; the first format's own failures stay `Ready`'s). Rgba16Float rather than
   Rgba16Unorm: core in WebGPU (renderable, blendable, filterable everywhere; premultiplied
   blending needs blendable), finest in the dark. Cost: 8 bytes a pixel and one more pass.
   **Deep layers** (`gpu.rs`): `features_for` asks the device for `TEXTURE_FORMAT_16BIT_NORM`
-  beside BC where offered (`Gpu::reads_deep`, `video::set_deep_supported`). `LayerTexture::deep`:
-  `new_yuv_deep` (R16Unorm planes of yuv420p10le; `yuv_rows_10`: Y' = (code - 64)/876, C =
+  beside BC where offered (`Gpu::reads_deep`; no global flag: `deep_outputs` is empty without it).
+  `LayerTexture::wide` (16-bit uploads): `new_yuv_deep` (R16Unorm planes of yuv420p10le; `yuv_rows_10`: Y' = (code - 64)/876, C =
   (code - 512)/896 from a sample of code/65535), `new_rgba_deep` (Rgba16Unorm, rgba64le),
-  `new_target_deep` (Rgba16Float, drawn into); `upload_yuv`/`upload_rgba` take two bytes a sample
-  for a deep texture; `target_format`. `app.rs::video_texture` picks by `VideoPlayer::{rgba,deep}`
-  and `picture_layers`' `fits` compares `is_deep`. **Mapped/MPCDI**: `mapped::Drawer` keeps a
+  `new_target_deep` (Rgba16Float, drawn into: `is_deep_target`, by `target_format`, not `wide`);
+  `upload_yuv`/`upload_rgba` take two bytes a sample for a wide texture. `app.rs::video_texture`
+  picks by `VideoPlayer::{rgba,deep}`; `picture_layers`' `fits` compares `is_wide`, and a deep
+  player on a card without 16-bit textures (a device rebuilt on another adapter) is left out and
+  said once (`WIDE_REFUSED`; a cue started again decodes at 8;
+  `app::tests::a_10_bit_film_on_a_card_without_16_bit_textures_is_left_out`, with
+  `Gpu::headless_without_deep`). An 8-bit display sharing a film with a 16-bit one samples its
+  10-bit texture, rounded without dither (accepted, in the README). **Mapped/MPCDI**: `mapped::Drawer` keeps a
   second `Kit` and `LiveKit` for `DEEP` targets (`deep_kit`, `deep_live`, made at the first deep
   frame; `FrameKit::deep` starts a frame's canvases and bind group again when its precision
   changes); `app.rs::lens_maps` makes a `MapUse::Window` target deep for a 16-bit display (a
@@ -324,3 +339,11 @@ restart and `adapters::look_every`.
   its Xvfb surface offers only Bgra8: the 10-bit surface path never ran. Lavapipe filters 8-bit
   textures in 8 bits (a stretched 8-bit texture is no ramp source there). No real 10-bit monitor,
   projector or card. HDR: parked (`gaps-plan.md`).
+  After review (Dec 2026): `every_8_bit_code_survives_16_bits` (lavapipe, Rgba8 and Bgra8, all 256
+  codes over a whole tile), `the_dead_zone_holds_every_8_bit_code_through_a_half_float` (CPU, worst
+  0.0623 < `DEAD`), `a_10_bit_surface_is_dithered_with_no_dead_zone` (an `Rgb10a2Unorm` texture as
+  the surface: pixel for pixel `dithered(.., 1023, 0)`, mean within 1/128 + 0.01 of a 10-bit
+  level), `a_refused_10_bit_surface_is_tried_once_more_then_given_up` (pure),
+  `back_at_8_bits_a_window_lets_its_16_bit_picture_go`; the ignored window test also draws
+  `SixteenTo10` (dithered: Xvfb offers no 10-bit surface) and fails after a minute without a
+  picture.

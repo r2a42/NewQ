@@ -24,21 +24,12 @@ pub fn set_bc_supported(on: bool) {
     BC_SUPPORTED.store(on, Ordering::Relaxed);
 }
 
-/// Whether the graphics device reads 16-bit textures (see `Gpu::new`), which
-/// a film of more than 8 bits decoded at 10 for a 16-bit display needs
-/// (`deep.rs`); without, it is decoded at 8 as always.
-static DEEP_SUPPORTED: AtomicBool = AtomicBool::new(false);
-
-pub fn set_deep_supported(on: bool) {
-    DEEP_SUPPORTED.store(on, Ordering::Relaxed);
-}
-
 /// Whether a film is decoded at 10 bits (`yuv420p10le`, or `rgba64le` with
-/// transparency): asked for (`deep`, a 16-bit display shows it), its pixel
-/// format has more than 8 bits, and the card reads 16-bit textures. Hap is
-/// 8-bit and never comes here.
+/// transparency): asked for (`deep`: a 16-bit display shows it and the card
+/// reads 16-bit textures, `Engine::deep_outputs`) and its pixel format has
+/// more than 8 bits. Hap is 8-bit and never comes here.
 pub fn decodes_deep(info: &VideoInfo, deep: bool) -> bool {
-    deep && info.bits > 8 && DEEP_SUPPORTED.load(Ordering::Relaxed)
+    deep && info.bits > 8
 }
 
 /// Whether a file can be played as Hap frames sent to the card as they are:

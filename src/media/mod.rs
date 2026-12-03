@@ -186,6 +186,13 @@ impl ProbeCache {
     }
 
     /// What is known about a file, without starting anything.
+    /// Tests: `path` read as `info`, without FFprobe.
+    #[cfg(test)]
+    pub fn put(&mut self, path: &Path, info: MediaInfo) {
+        self.entries
+            .insert(path.to_path_buf(), ProbeState::Ready(info));
+    }
+
     pub fn peek(&self, path: &Path) -> Option<&ProbeState> {
         self.entries.get(path)
     }

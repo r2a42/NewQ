@@ -41,11 +41,13 @@ fn bright(w: u32, h: u32) -> Vec<u8> {
     px
 }
 
-/// The scene: a dark gradient, a picture faded 40% in over it, through a
-/// corner pin and a mesh, with an edge blend and a black-level lift.
+/// The scene: a dark gradient, a picture faded 40% in over it and a film's
+/// YUV frame over a part 70% in, through a corner pin and a mesh, with an
+/// edge blend and a black-level lift.
 pub(crate) struct Scene {
     pub a: LayerTexture,
     pub b: LayerTexture,
+    pub yuv: LayerTexture,
     pub geometry: Geometry,
     pub blend: EdgeBlend,
 }
@@ -55,12 +57,23 @@ pub(crate) fn scene(gpu: &Gpu) -> Scene {
     a.upload_rgba(&gpu.queue, &dark(W, H));
     let b = LayerTexture::new_rgba(gpu, W / 2, H / 2);
     b.upload_rgba(&gpu.queue, &bright(W / 2, H / 2));
+    // yuv420p: luma across, chroma down.
+    let (yw, yh) = (W / 2, H / 2);
+    let mut frame: Vec<u8> = (0..yh)
+        .flat_map(|_| (0..yw).map(|x| (16 + x * 200 / yw) as u8))
+        .collect();
+    for base in [90u32, 170] {
+        frame.extend((0..yh / 2).flat_map(|y| (0..yw / 2).map(move |_| (base + y * 2) as u8)));
+    }
+    let yuv = LayerTexture::new_yuv(gpu, yw, yh, crate::media::ffmpeg::ColorMatrix::Bt709);
+    yuv.upload_yuv(&gpu.queue, &frame);
     let mut mesh = crate::mesh::Mesh::grid(3, 3);
     mesh.points[4] = [0.55, 0.45];
     let pin = corner_pin(&[[0.02, 0.0], [0.97, 0.03], [1.0, 1.0], [0.0, 0.96]]);
     Scene {
         a,
         b,
+        yuv,
         geometry: Geometry {
             canvas: (W, H),
             warp: pin,
@@ -92,7 +105,20 @@ fn layer(texture: &LayerTexture, opacity: f32) -> DrawLayer<'_> {
 
 pub(crate) fn groups(s: &Scene) -> Vec<DrawGroup<'_>> {
     vec![DrawGroup {
-        layers: vec![layer(&s.a, 1.0), layer(&s.b, 0.4)],
+        layers: vec![
+            layer(&s.a, 1.0),
+            layer(&s.b, 0.4),
+            DrawLayer {
+                fit: Fit::Contain,
+                transform: LayerTransform {
+                    x: 0.2,
+                    scale_x: 0.5,
+                    scale_y: 0.5,
+                    ..Default::default()
+                },
+                ..layer(&s.yuv, 0.7)
+            },
+        ],
         geometry: s.geometry.clone(),
     }]
 }
@@ -199,10 +225,11 @@ fn fnv(bytes: &[u8]) -> u64 {
     })
 }
 
-/// (The scene's bytes are printed as a hash: drawn by 6ad6a4c, before
-/// picture precision, on the lavapipe this was written on, they hashed to
-/// 864cea53d9ac48c4, and so they do now. Not asserted: another driver, or
-/// another Mesa, rasterises differently.)
+/// (The scene's bytes are printed as a hash, for comparing by hand with a
+/// build from before picture precision: the scene without its YUV layer
+/// hashed 864cea53d9ac48c4 at 6ad6a4c and after, on the lavapipe this was
+/// written on. Not asserted: another driver, or another Mesa, rasterises
+/// differently.)
 #[test]
 fn at_8_bits_a_window_draws_exactly_what_it_drew_before() {
     let Some(gpu) = gpu() else {
@@ -388,7 +415,7 @@ fn the_bayer_matrix_holds_each_threshold_once_a_tile() {
     }
     for y in 0..8 {
         for x in 0..8 {
-            let t = threshold(x, y);
+            let t = threshold(x, y, DEAD);
             assert!(t > DEAD && t < 1.0 - DEAD, "{t}");
         }
     }
@@ -396,43 +423,64 @@ fn the_bayer_matrix_holds_each_threshold_once_a_tile() {
 
 #[test]
 fn the_dither_keeps_black_white_and_8_bit_levels_and_the_mean() {
-    for levels in [255.0f32, 1023.0] {
+    for (levels, dead) in [(255.0f32, DEAD), (1023.0, 0.0)] {
         for y in 0..8 {
             for x in 0..8 {
-                assert_eq!(dithered(0.0, x, y, levels), 0.0);
-                assert_eq!(dithered(1.0, x, y, levels), 1.0);
-                assert_eq!(dithered(f32::NAN, x, y, levels), 0.0);
-                assert_eq!(dithered(2.0, x, y, levels), 1.0);
+                assert_eq!(dithered(0.0, x, y, levels, dead), 0.0);
+                assert_eq!(dithered(1.0, x, y, levels, dead), 1.0);
+                assert_eq!(dithered(f32::NAN, x, y, levels, dead), 0.0);
+                assert_eq!(dithered(2.0, x, y, levels, dead), 1.0);
             }
         }
     }
-    // An 8-bit level, as a half float holds it, is itself at every pixel.
-    for k in 0..=255u32 {
-        let v = k as f32 / 255.0;
-        let held = half(f16_bits(v));
-        for (x, y) in [(0, 0), (3, 5), (7, 7), (6, 1)] {
-            assert_eq!(
-                (dithered(held, x, y, 255.0) * 255.0).round() as u32,
-                k,
-                "{k}"
-            );
+    // Between levels: a tile's mean within the dead zone and the matrix's
+    // step (1/128: 64 thresholds, each at its middle) of the value, at every
+    // hundredth of a level; at 10 bits (no dead zone) within 1/128.
+    for (levels, dead) in [(255.0f32, DEAD), (1023.0, 0.0)] {
+        let mut worst = 0.0f32;
+        for i in 0..100 {
+            let f = i as f32 / 100.0;
+            let v = (100.0 + f) / levels;
+            let mean: f32 = (0..64)
+                .map(|i| dithered(v, i % 8, i / 8, levels, dead) * levels)
+                .sum::<f32>()
+                / 64.0;
+            worst = worst.max((mean - (100.0 + f)).abs());
         }
-    }
-    // Between levels: the tile's mean within a tenth of a level.
-    for f in [0.15f32, 0.3, 0.5, 0.7, 0.85] {
-        let v = (100.0 + f) / 255.0;
-        let mean: f32 = (0..64)
-            .map(|i| dithered(v, i % 8, i / 8, 255.0) * 255.0)
-            .sum::<f32>()
-            / 64.0;
-        assert!((mean - (100.0 + f)).abs() <= DEAD, "{f}: {mean}");
+        let most = dead + 1.0 / 128.0 + 1e-3;
+        assert!(worst <= most, "{levels} levels: a tile's mean off by {worst} (most {most})");
     }
     // No dither: the value as it is.
-    assert_eq!(dithered(0.123, 1, 1, 0.0), 0.123);
+    assert_eq!(dithered(0.123, 1, 1, 0.0, DEAD), 0.123);
     assert_eq!(dither_levels(wgpu::TextureFormat::Bgra8Unorm), 255.0);
     assert_eq!(dither_levels(TEN_BIT), 1023.0);
     assert_eq!(dither_levels(wgpu::TextureFormat::Rgba16Float), 0.0);
     assert_eq!(dither_levels(wgpu::TextureFormat::Bgra8UnormSrgb), 0.0);
+    assert_eq!(dither_dead(TEN_BIT), 0.0);
+    assert_eq!(dither_dead(wgpu::TextureFormat::Bgra8Unorm), DEAD);
+}
+
+/// `DEAD` is what a half float needs and no more: every 8-bit code, held
+/// in the nearest half float, is within `DEAD` of its level (the worst,
+/// near white, 2^-12 × 255 = 0.0623), so it presents as itself at every
+/// pixel of the tile.
+#[test]
+fn the_dead_zone_holds_every_8_bit_code_through_a_half_float() {
+    let mut worst = 0.0f32;
+    for k in 0..=255u32 {
+        let held = half(f16_bits(k as f32 / 255.0));
+        worst = worst.max((held * 255.0 - k as f32).abs());
+        for y in 0..8 {
+            for x in 0..8 {
+                assert_eq!(
+                    (dithered(held, x, y, 255.0, DEAD) * 255.0).round() as u32,
+                    k,
+                    "{k} at ({x}, {y})"
+                );
+            }
+        }
+    }
+    assert!(worst < DEAD && worst > 0.06, "a half float rounds 8-bit codes by up to {worst}");
 }
 
 /// The nearest half float's bits (round to nearest even is not needed here).
@@ -447,21 +495,220 @@ fn f16_bits(v: f32) -> u16 {
 }
 
 #[test]
-fn a_10_bit_surface_is_taken_only_at_16_bits_and_only_when_offered() {
+fn a_10_bit_surface_is_taken_only_for_a_10_bit_monitor_and_only_when_offered() {
     use wgpu::TextureFormat as F;
     let offered = [F::Bgra8Unorm, F::Bgra8UnormSrgb, F::Rgb10a2Unorm];
+    let at = |p, offered: &[F]| surface_format(F::Bgra8Unorm, offered, p);
+    assert_eq!(at(Precision::Eight, &offered), F::Bgra8Unorm);
+    // 16-bit dithers to 8 bits, whatever the surface offers.
+    assert_eq!(at(Precision::Sixteen, &offered), F::Bgra8Unorm);
+    assert_eq!(at(Precision::SixteenTo10, &offered), F::Rgb10a2Unorm);
+    assert_eq!(at(Precision::SixteenTo10, &offered[..2]), F::Bgra8Unorm);
+    let other = Precision::Other(crate::show::Kept::new(serde_json::json!("Twelve")));
+    assert_eq!(at(other, &offered), F::Bgra8Unorm);
+}
+
+/// A 10-bit surface that won't configure: back to the first format at
+/// once, asked for again once (after `RETRY_CONFIGURE`), then given up for
+/// the window's life. The first format's own failures are `Ready`'s, as
+/// always; a 10-bit one that takes is kept.
+#[test]
+fn a_refused_10_bit_surface_is_tried_once_more_then_given_up() {
+    use wgpu::TextureFormat as F;
+    let first = F::Bgra8Unorm;
+    let offered = vec![F::Bgra8Unorm, F::Rgb10a2Unorm];
+    // Taken at once.
+    let c = after_configure(TEN_BIT, first, true, 0, &offered);
     assert_eq!(
-        surface_format(F::Bgra8Unorm, &offered, false),
-        F::Bgra8Unorm
+        c,
+        Configured {
+            format: TEN_BIT,
+            offered: offered.clone(),
+            failures: 0,
+            fall_back: false
+        }
     );
+    // Refused: the first format now, 10 bits still on the list.
+    let once = after_configure(TEN_BIT, first, false, 0, &offered);
     assert_eq!(
-        surface_format(F::Bgra8Unorm, &offered, true),
-        F::Rgb10a2Unorm
+        once,
+        Configured {
+            format: first,
+            offered: offered.clone(),
+            failures: 1,
+            fall_back: true
+        }
     );
-    assert_eq!(
-        surface_format(F::Bgra8Unorm, &offered[..2], true),
-        F::Bgra8Unorm
+    assert_eq!(surface_format(first, &once.offered, Precision::SixteenTo10), TEN_BIT);
+    // Refused again: given up; 16-bit to a 10-bit monitor is dithered to 8.
+    let twice = after_configure(TEN_BIT, first, false, once.failures, &once.offered);
+    assert_eq!(twice.format, first);
+    assert!(twice.fall_back && twice.failures == 2);
+    assert_eq!(twice.offered, vec![F::Bgra8Unorm]);
+    assert_eq!(surface_format(first, &twice.offered, Precision::SixteenTo10), first);
+    // Refused, then taken on the retry: kept.
+    let retry = after_configure(TEN_BIT, first, true, once.failures, &once.offered);
+    assert_eq!(retry.format, TEN_BIT);
+    assert!(!retry.fall_back && retry.offered == offered);
+    // The first format refused: nothing changes here (`Ready` retries it).
+    let own = after_configure(first, first, false, 0, &offered);
+    assert_eq!(own.format, first);
+    assert!(!own.fall_back && own.failures == 0 && own.offered == offered);
+}
+
+/// Every 8-bit code composited at 16 bits (a half-float picture) comes out
+/// of the present pass on an 8-bit surface as itself, at every pixel of the
+/// dither's tile: the card's rounding to half floats stays inside `DEAD`.
+#[test]
+fn every_8_bit_code_survives_16_bits() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter here; skipping the 8-bit codes test");
+        return;
+    };
+    // 256 codes across, 8 rows (a whole tile down).
+    let (w, h) = (256u32, 8u32);
+    let px: Vec<u8> = (0..h)
+        .flat_map(|_| (0..w).flat_map(|k| [k as u8, (255 - k) as u8, k as u8, 255]))
+        .collect();
+    let tex = LayerTexture::new_rgba(&gpu, w, h);
+    tex.upload_rgba(&gpu.queue, &px);
+    let identity = corner_pin(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+    let groups = vec![DrawGroup {
+        layers: vec![layer(&tex, 1.0)],
+        geometry: Geometry {
+            canvas: (w, h),
+            warp: identity,
+            pin: identity,
+            mesh: None,
+            slice: Geometry::WHOLE,
+        },
+    }];
+    for format in [
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureFormat::Bgra8Unorm,
+    ] {
+        let mut kit = WindowKit::new(&gpu, format);
+        let t = target_of(&gpu, format, (w, h));
+        let cmds = kit.draw(
+            &gpu,
+            Slot::Window(0),
+            &t.create_view(&Default::default()),
+            &groups,
+            &EdgeBlend::default(),
+            Precision::Sixteen,
+        );
+        let out = read(&gpu, &t, cmds);
+        let swap = format == wgpu::TextureFormat::Bgra8Unorm;
+        for (i, (got, want)) in out.chunks(4).zip(px.chunks(4)).enumerate() {
+            let got = if swap {
+                [got[2], got[1], got[0], got[3]]
+            } else {
+                [got[0], got[1], got[2], got[3]]
+            };
+            assert_eq!(got[..3], want[..3], "{format:?}: pixel {i}");
+        }
+    }
+}
+
+/// On a 10-bit surface (`Rgb10a2Unorm`, drawn into as a texture: no
+/// window here offers one) the present pass dithers with no dead zone:
+/// every pixel is `dithered(v, x, y, 1023, 0)` of the 16-bit picture
+/// (either neighbour within a rounding of a whole level), and a ramp's mean
+/// is the picture's within 1/128 of a 10-bit level and the rounding.
+#[test]
+fn a_10_bit_surface_is_dithered_with_no_dead_zone() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter here; skipping the 10-bit present test");
+        return;
+    };
+    const N: u32 = 512;
+    const ROWS: u32 = 8;
+    let tex = LayerTexture::new_rgba(&gpu, N, ROWS);
+    tex.upload_rgba(&gpu.queue, &[60, 60, 60, 255].repeat((N * ROWS) as usize));
+    let identity = corner_pin(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+    let groups = vec![DrawGroup {
+        layers: vec![layer(&tex, 1.0)],
+        geometry: Geometry {
+            canvas: (N, ROWS),
+            warp: identity,
+            pin: identity,
+            mesh: None,
+            slice: Geometry::WHOLE,
+        },
+    }];
+    // A fade over the left half: fractions of a 10-bit level everywhere.
+    let blend = EdgeBlend {
+        left: 0.5,
+        gamma: 1.0,
+        ..EdgeBlend::default()
+    };
+    let mut kit = WindowKit::new(&gpu, TEN_BIT);
+    let t = target_of(&gpu, TEN_BIT, (N, ROWS));
+    let cmds = kit.draw(
+        &gpu,
+        Slot::Window(0),
+        &t.create_view(&Default::default()),
+        &groups,
+        &blend,
+        Precision::SixteenTo10,
     );
+    let out = read(&gpu, &t, cmds);
+    let deep = halves(&read(&gpu, &kit.deep_texture().unwrap(), Vec::new()));
+    let red = |i: usize| u32::from_le_bytes([out[4 * i], out[4 * i + 1], out[4 * i + 2], out[4 * i + 3]]) & 0x3ff;
+    let (mut sum, mut truth) = (0.0f64, 0.0f64);
+    for y in 0..ROWS {
+        for x in 0..N {
+            let i = (y * N + x) as usize;
+            let v = deep[4 * i];
+            let want = (dithered(v, x, y, 1023.0, 0.0) * 1023.0).round() as u32;
+            let got = red(i);
+            let s = v.clamp(0.0, 1.0) * 1023.0 + threshold(x, y, 0.0);
+            let edge = (s - s.round()).abs() < 1e-3;
+            assert!(
+                got == want || (edge && got.abs_diff(want) == 1),
+                "({x}, {y}) from {v}: {got}, not {want}"
+            );
+            sum += f64::from(got);
+            truth += f64::from(v) * 1023.0;
+        }
+    }
+    let n = f64::from(N * ROWS);
+    assert!(
+        ((sum - truth) / n).abs() < 1.0 / 128.0 + 0.01,
+        "mean {} against {}",
+        sum / n,
+        truth / n
+    );
+}
+
+/// A window drawn at 16 bits and then at 8 lets its 16-bit picture go
+/// (66 MB at 4K), and draws at 8 as a window that never drew at 16.
+#[test]
+fn back_at_8_bits_a_window_lets_its_16_bit_picture_go() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter here; skipping the let-go test");
+        return;
+    };
+    let s = scene(&gpu);
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut kit = WindowKit::new(&gpu, format);
+    let draw = |kit: &mut WindowKit, p| {
+        let t = target_of(&gpu, format, (W, H));
+        let cmds = kit.draw(
+            &gpu,
+            Slot::Window(0),
+            &t.create_view(&Default::default()),
+            &groups(&s),
+            &s.blend,
+            p,
+        );
+        read(&gpu, &t, cmds)
+    };
+    let fresh = draw(&mut WindowKit::new(&gpu, format), Precision::Eight);
+    let _ = draw(&mut kit, Precision::Sixteen);
+    assert!(kit.made_deep());
+    assert!(draw(&mut kit, Precision::Eight) == fresh);
+    assert!(!kit.made_deep(), "its 16-bit picture is let go");
 }
 
 /// A dark ramp of a few levels over many pixels presented on an 8-bit
@@ -561,9 +808,9 @@ fn a_dark_ramp_presented_from_16_bits_is_dithered_not_banded() {
     for y in 0..ROWS {
         for x in 0..N {
             let v = deep[((y * N + x) * 4) as usize];
-            let want = (dithered(v, x, y, 255.0) * 255.0).round() as u8;
+            let want = (dithered(v, x, y, 255.0, DEAD) * 255.0).round() as u8;
             let got = red(&sixteen, x, y);
-            let sum = v.clamp(0.0, 1.0) * 255.0 + threshold(x, y);
+            let sum = v.clamp(0.0, 1.0) * 255.0 + threshold(x, y, DEAD);
             let edge = (sum - sum.round()).abs() < 1e-3;
             assert!(
                 got == want || (edge && got.abs_diff(want) == 1),
@@ -668,10 +915,9 @@ fn ten_bit_film(
 
 /// Whether the card reads 16-bit textures, which 10-bit video needs (the
 /// app decodes at 8 without; the test skips, or fails under
-/// `NEWQ_REQUIRE_GPU`, where lavapipe has them). Tells the decoder so.
+/// `NEWQ_REQUIRE_GPU`, where lavapipe has them).
 fn reads_deep(gpu: &Gpu) -> bool {
     let yes = gpu.reads_deep();
-    crate::media::video::set_deep_supported(yes);
     if !yes {
         assert!(
             std::env::var_os("NEWQ_REQUIRE_GPU").is_none(),
@@ -735,7 +981,7 @@ fn film_drawn(
         LayerTexture::new_yuv(gpu, w, h, p.matrix)
     };
     tex.upload_yuv(&gpu.queue, &f.data);
-    assert!(tex.is_filled() && tex.is_deep() == deep);
+    assert!(tex.is_filled() && tex.is_wide() == deep);
     let identity = corner_pin(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
     let groups = vec![DrawGroup {
         layers: vec![layer(&tex, 1.0)],
@@ -989,7 +1235,7 @@ fn a_10_bit_film_with_transparency_is_decoded_as_16_bit_rgba() {
     );
     let tex = LayerTexture::new_rgba_deep(&gpu, 64, 64);
     tex.upload_rgba(&gpu.queue, &f.data);
-    assert!(tex.is_filled() && tex.is_deep() && tex.is_rgba());
+    assert!(tex.is_filled() && tex.is_wide() && tex.is_rgba());
     let identity = corner_pin(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
     let groups = vec![DrawGroup {
         layers: vec![layer(&tex, 1.0)],
@@ -1178,10 +1424,11 @@ fn a_10_bit_colour_comes_out_as_its_codes_say() {
 }
 
 /// A real output window (`render::OutputThread`, as `app.rs` opens one)
-/// presents at 8 bits, at 16 and at 8 again, each a new picture, with an
-/// edge blend and a black-level lift, and its thread lives on. Needs an X
+/// presents at 8 bits, at 16, at 16 "to a 10-bit monitor" and at 8 again,
+/// each a new picture, with an edge blend and a black-level lift, and its thread lives on. Needs an X
 /// display (`xvfb-run -a cargo test ... -- --ignored`); Xvfb's surface
-/// offers no 10-bit format, so the 16-bit frames are dithered to 8.
+/// offers no 10-bit format, so every 16-bit frame is dithered to 8 (the
+/// switch to a 10-bit surface never runs here).
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "needs a display: xvfb-run -a cargo test deep:: -- --ignored"]
@@ -1239,17 +1486,28 @@ fn an_output_window_presents_at_8_and_16_bits() {
         ..EdgeBlend::default()
     };
     let pictures = || crate::render::shown_totals()[usize::from(SLOT)].pictures;
-    for (n, precision) in [Precision::Eight, Precision::Sixteen, Precision::Eight]
+    for (n, precision) in [
+        Precision::Eight,
+        Precision::Sixteen,
+        Precision::SixteenTo10,
+        Precision::Eight,
+    ]
         .into_iter()
         .enumerate()
     {
         let before = pictures();
         thread.submit_mapped((320, 180), groups.clone(), blend, precision, Vec::new());
-        // (A condition, not a time: a thread that ended fails at once.)
+        // (A condition: a thread that ended fails at once; a window that
+        // never presents fails after a generous limit, not hanging.)
+        let asked = std::time::Instant::now();
         while pictures() == before {
             assert!(
                 !thread.is_finished(),
                 "frame {n} ({precision:?}): the thread ended"
+            );
+            assert!(
+                asked.elapsed() < std::time::Duration::from_secs(60),
+                "frame {n} ({precision:?}): not presented in a minute"
             );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }

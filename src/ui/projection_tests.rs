@@ -163,6 +163,16 @@ fn picture_precision_is_set_to_16_bit_and_back_by_mouse() {
         w.press(
             &mut show,
             &mut st,
+            "Displays ▸ Left ▸ Picture precision ▸ 16-bit, to a 10-bit monitor",
+        );
+        assert_eq!(
+            show.output(display).unwrap().precision,
+            crate::show::Precision::SixteenTo10,
+            "modern {modern}"
+        );
+        w.press(
+            &mut show,
+            &mut st,
             "Displays ▸ Left ▸ Picture precision ▸ 8-bit",
         );
         assert_eq!(

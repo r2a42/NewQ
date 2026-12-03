@@ -566,11 +566,16 @@ fn output_loop(
     presented: Arc<std::sync::atomic::AtomicU64>,
 ) {
     // At 8 bits the compositor for the surface's format, as always; at 16
-    // its own picture and a present pass, and a 10-bit surface where the
-    // window offers one (`deep.rs`).
+    // its own picture and a present pass, and for "to a 10-bit monitor" a
+    // 10-bit surface where the window offers one (`deep.rs`).
     let mut kit = crate::deep::WindowKit::new(&gpu, config.format);
     let first_format = config.format;
-    let mut formats = surface.get_capabilities(&gpu.adapter).formats;
+    let caps = surface.get_capabilities(&gpu.adapter);
+    let mut formats = caps.formats;
+    // A 10-bit format that wouldn't configure: how often, and not asked for
+    // again before this (`deep::after_configure`).
+    let mut ten_failures = 0u8;
+    let mut ten_not_before: Option<Instant> = None;
     // NEWQ_TRACE_OUTPUT=1 logs every composited frame's layer opacities.
     let trace = std::env::var_os("NEWQ_TRACE_OUTPUT").is_some();
     let refresh_of = |w: &Window| {
@@ -588,7 +593,7 @@ fn output_loop(
         .unwrap_or_else(|| "an unknown display".into());
     // What the next log needs to tell a slow window's cause: the display, how
     // it presents, and whether the window covers the display.
-    let modes = surface.get_capabilities(&gpu.adapter).present_modes;
+    let modes = caps.present_modes;
     if let Some(want) = present_override(&modes)
         && want != config.present_mode
     {
@@ -631,28 +636,43 @@ fn output_loop(
         };
         let started = Instant::now();
         crate::crash::test_panic("render");
-        let format = crate::deep::surface_format(first_format, &formats, precision.is_deep());
+        let format = if ten_not_before.is_some_and(|t| started < t) {
+            first_format
+        } else {
+            crate::deep::surface_format(first_format, &formats, precision)
+        };
         if format != config.format {
             log::info!(
                 "output {slot:?} on {monitor}: drawn at {}, in {format:?}",
                 precision.label()
             );
             config.format = format;
-            if !ready.configure(
+            let ok = ready.configure(
                 &gpu,
                 &surface,
                 &config,
                 "its new format would not configure",
-            ) && format != first_format
-            {
-                // Offered but refused: 8 bits to the monitor, dithered.
+            );
+            let next =
+                crate::deep::after_configure(format, first_format, ok, ten_failures, &formats);
+            if next.fall_back {
+                // Offered but refused: 8 bits to the monitor, dithered;
+                // tried once more after a while, then given up.
                 log::warn!(
-                    "output {slot:?} on {monitor}: {format:?} would not configure; sent in {first_format:?}, dithered"
+                    "output {slot:?} on {monitor}: {format:?} would not configure (time {}); sent in {first_format:?}, dithered{}",
+                    next.failures,
+                    if next.offered.contains(&format) {
+                        ", tried again shortly"
+                    } else {
+                        ", for as long as the window is open"
+                    }
                 );
-                formats.retain(|f| *f != format);
-                config.format = first_format;
+                ten_not_before = Some(started + RETRY_CONFIGURE);
+                config.format = next.format;
                 ready.configure(&gpu, &surface, &config, "it would not configure");
             }
+            ten_failures = next.failures;
+            formats = next.offered;
             kit = crate::deep::WindowKit::new(&gpu, config.format);
         }
         resize(&gpu, &surface, &mut config, size, &mut ready);

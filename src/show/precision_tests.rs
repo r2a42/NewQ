@@ -82,17 +82,63 @@ fn cues_are_decoded_deep_only_where_a_16_bit_display_shows_them() {
     assert!(deep(&show).is_empty(), "all 8-bit: nothing deep");
     // The wide display at 16: its cues and its sub display's.
     show.outputs[0].precision = Precision::Sixteen;
-    assert_eq!(deep(&show), vec![1, 3, 4]);
+    assert_eq!(deep(&show), vec![1, 3]);
     // Only the projector showing part of it at 16: the wide display's cues
     // are seen at 16 there.
     show.outputs[0].precision = Precision::Eight;
-    show.outputs[1].precision = Precision::Sixteen;
-    assert_eq!(deep(&show), vec![1, 2, 3, 4]);
-    // An unrelated display at 16: only the canvas (no monitor) follows it.
+    show.outputs[1].precision = Precision::SixteenTo10;
+    assert_eq!(deep(&show), vec![1, 2, 3]);
+    // An unrelated display at 16: only its own.
     show.outputs[1].precision = Precision::Eight;
     show.outputs[4].precision = Precision::Sixteen;
-    assert_eq!(deep(&show), vec![4, 5]);
-    // A newer NewQ's value is 8-bit here.
-    show.outputs[4].precision = Precision::Other(Kept::new(json!("ThirtyTwo")));
+    assert_eq!(deep(&show), vec![5]);
+    // A canvas (no monitor) set to 16 switches nothing on, its own cues
+    // included: it reaches the 3D stage's screens through 8-bit feeds.
+    show.outputs[4].precision = Precision::Eight;
+    show.outputs[3].precision = Precision::Sixteen;
+    assert!(deep(&show).is_empty(), "{:?}", deep(&show));
+    // A wide picture with no monitor of its own that 16-bit projectors
+    // show parts of: decoded deep, though its own setting is 8.
+    show.outputs[3].precision = Precision::Eight;
+    show.outputs[0].monitor = None;
+    show.outputs[0].picture = Some((3840, 1080));
+    show.outputs[1].precision = Precision::Sixteen;
+    assert_eq!(deep(&show), vec![1, 2, 3]);
+    // Its own 16 alone (no projector at 16) is nothing: no window of its own.
+    show.outputs[1].precision = Precision::Eight;
+    show.outputs[0].precision = Precision::Sixteen;
     assert!(deep(&show).is_empty());
+    // A newer NewQ's value is 8-bit here.
+    show.outputs[0].monitor = Some(DisplayRef {
+        name: "Wide".into(),
+        index: 1,
+        hardware: None,
+    });
+    show.outputs[0].precision = Precision::Other(Kept::new(json!("ThirtyTwo")));
+    assert!(deep(&show).is_empty());
+}
+
+#[test]
+fn sixteen_to_a_10_bit_monitor_is_written_and_an_older_reader_keeps_it() {
+    let mut o = Show::default().outputs[0].clone();
+    o.precision = Precision::SixteenTo10;
+    let w = serde_json::to_value(&o).unwrap();
+    assert_eq!(w["precision"], json!("SixteenTo10"));
+    let back: OutputConfig = serde_json::from_value(w.clone()).unwrap();
+    assert_eq!(back.precision, Precision::SixteenTo10);
+    assert!(back.precision.is_deep() && back.precision.sends_ten_bits());
+    assert!(Precision::Sixteen.is_deep() && !Precision::Sixteen.sends_ten_bits());
+    // A NewQ that knew only 8 and 16 bits (this kind as it first was)
+    // reads it as a newer NewQ's, keeps it as written and draws at 8.
+    #[derive(Debug, serde::Serialize, serde::Deserialize)]
+    enum Before {
+        Eight,
+        Sixteen,
+        #[serde(untagged)]
+        Other(Kept),
+    }
+    let read: Before = serde_json::from_value(w["precision"].clone()).unwrap();
+    assert!(matches!(read, Before::Other(_)), "{read:?}");
+    assert_eq!(serde_json::to_value(&read).unwrap(), json!("SixteenTo10"));
+    let _ = (Before::Eight, Before::Sixteen);
 }

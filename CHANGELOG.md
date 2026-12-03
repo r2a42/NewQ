@@ -8,12 +8,12 @@ release page, and a release is refused if it has none.
 
 - **Picture precision: 16-bit displays.** *Settings ▸ Displays ▸ Picture precision*: a display
   set to 16-bit composites its picture at 16 bits a channel, so dark gradients don't band through
-  fades, the edge blend, the black-level lift, warps and MPCDI or mapped projectors' pictures. It
-  goes to the monitor at 10 bits where the computer offers it, else at 8 with a fixed dither, and
-  films of more than 8 bits (ProRes, HEVC Main 10, DNxHR HQX, 16-bit image sequences) are decoded
-  at 10 for it, at twice the memory. 8-bit (the default) draws exactly as before; previews and
-  streams stay 8-bit. Tried only on a software graphics card: no 10-bit monitor or projector has
-  been used with it.
+  fades, the edge blend, the black-level lift, warps and MPCDI or mapped projectors' pictures, and
+  sends it to the monitor at 8 bits with a fixed dither; *16-bit, to a 10-bit monitor* sends 10
+  bits where the computer offers them. Films of more than 8 bits (ProRes, HEVC Main 10, DNxHR HQX,
+  16-bit image sequences) are decoded at 10 for it, at twice the memory. 8-bit (the default) draws
+  exactly as before; previews and streams stay 8-bit. Tried only on a software graphics card: no
+  10-bit monitor or projector has been used with it.
 
 ## 0.34.0
 

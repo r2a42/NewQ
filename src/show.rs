@@ -1501,10 +1501,15 @@ pub enum Precision {
     /// 8 bits a channel: every pixel as NewQ has always drawn it.
     #[default]
     Eight,
-    /// 16 bits a channel (half floats), dithered to the monitor's 8 bits
-    /// (or sent as 10 where the monitor takes them); sources of more than
-    /// 8 bits are decoded at 10.
+    /// 16 bits a channel (half floats), dithered to 8 bits for the monitor;
+    /// sources of more than 8 bits are decoded at 10.
     Sixteen,
+    /// `Sixteen`, sent to the monitor at 10 bits where the window's surface
+    /// offers a 10-bit format (else dithered to 8, as `Sixteen`). For a
+    /// monitor known to take 10 bits: a surface offers 10 bits whatever the
+    /// link carries (Direct3D 12 always, Metal whenever the card has the
+    /// format), and an 8-bit link left to the system may not be dithered.
+    SixteenTo10,
     /// One a newer NewQ wrote, kept as it was written (`show::compat`). It
     /// is drawn at 8 bits here.
     #[serde(untagged)]
@@ -1512,18 +1517,28 @@ pub enum Precision {
 }
 
 impl Precision {
-    pub const ALL: [Precision; 2] = [Precision::Eight, Precision::Sixteen];
+    pub const ALL: [Precision; 3] = [
+        Precision::Eight,
+        Precision::Sixteen,
+        Precision::SixteenTo10,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             Precision::Eight => "8-bit",
             Precision::Sixteen => "16-bit",
+            Precision::SixteenTo10 => "16-bit, to a 10-bit monitor",
             Precision::Other(_) => "A newer NewQ's (8-bit here)",
         }
     }
     /// Whether it is composited at 16 bits here (one this NewQ doesn't
     /// know is drawn as always).
     pub fn is_deep(self) -> bool {
-        self == Precision::Sixteen
+        matches!(self, Precision::Sixteen | Precision::SixteenTo10)
+    }
+    /// Whether it is sent to the monitor at 10 bits where the surface
+    /// offers them.
+    pub fn sends_ten_bits(self) -> bool {
+        self == Precision::SixteenTo10
     }
     pub fn is_default(&self) -> bool {
         *self == Precision::Eight
@@ -4326,25 +4341,25 @@ impl Show {
         }
     }
 
-    /// Whether what is sent to display `id` is seen on a display composited
-    /// at 16 bits, so a source of more than 8 bits is worth decoding at 10
-    /// (`deep.rs`): the display itself (a sub display's display), a display
-    /// that shows part of its picture, or, for a display with no monitor of
-    /// its own (a canvas a projector shows, a preview), any 16-bit display
-    /// of the show (where a canvas lands is the 3D stage's business, and
-    /// asking for too much costs only memory).
+    /// Whether what is sent to display `id` is composited by a 16-bit
+    /// display's window, so a source of more than 8 bits is worth decoding
+    /// at 10 (`deep.rs`): the display itself (a sub display's display) when
+    /// it has a monitor, or a display that shows part of its picture. A
+    /// display with no monitor (a canvas, a preview) is not, whatever its
+    /// own setting: a canvas reaches the 3D stage's screens through 8-bit
+    /// feeds, and nothing composites a preview at 16.
     pub fn decodes_deep(&self, id: OutputId) -> bool {
         let Some(o) = self.output(id) else {
             return false;
         };
         let top = o.within.and_then(|w| self.output(w)).unwrap_or(o);
         let deep = |d: &OutputConfig| self.precision_of(d.id).is_deep();
-        deep(top)
-            || self
-                .outputs
-                .iter()
-                .any(|d| d.part_of.as_ref().is_some_and(|p| p.display == top.id) && deep(d))
-            || (top.monitor.is_none() && self.outputs.iter().any(deep))
+        (top.monitor.is_some() && deep(top))
+            || self.outputs.iter().any(|d| {
+                d.monitor.is_some()
+                    && d.part_of.as_ref().is_some_and(|p| p.display == top.id)
+                    && deep(d)
+            })
     }
 
     /// The MPCDI file display `id` uses in place of its own corner pin, mesh

@@ -606,8 +606,6 @@ fn a_sequence_whose_file_is_no_pattern_is_never_played() {
 #[test]
 fn a_16_bit_sequence_is_decoded_at_10_bits_for_a_16_bit_display() {
     let Some(ff) = ffmpeg() else { return };
-    // (Only the decoder is asked here: no texture is made.)
-    crate::media::video::set_deep_supported(true);
     let (w, h) = (64, 36);
     let deep_dir = folder("deep16");
     for i in 0..3u32 {

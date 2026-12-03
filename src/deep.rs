@@ -8,10 +8,19 @@
 //! At 16 bits the layers, fades, crossfades, the edge blend, the black-level
 //! lift, the corner pin and the mesh are drawn into a picture of
 //! `DEEP` (`Rgba16Float`) at the surface's size, and a last pass
-//! (`PRESENT_SHADER`) puts it on the surface: to a 10-bit surface
-//! (`Rgb10a2Unorm`, taken where the window offers it, `surface_format`) or
-//! an 8-bit one, rounded with an ordered dither (`dithered`) so a smooth dark
-//! ramp shows as fine grain rather than steps.
+//! (`PRESENT_SHADER`) puts it on the surface, rounded with an ordered dither
+//! (`dithered`) so a smooth dark ramp shows as fine grain rather than steps:
+//! to an 8-bit surface (`Precision::Sixteen`), or for
+//! `Precision::SixteenTo10` to a 10-bit one (`Rgb10a2Unorm`) where the window
+//! offers it (`surface_format`). 10 bits is never taken by itself: a surface
+//! offers it whatever the link to the monitor carries (Direct3D 12 always,
+//! Metal whenever the card has the format), and the system's own 10-to-8
+//! step may not dither. A 10-bit surface that won't configure is tried once
+//! more, then given up for the window's life (`after_configure`).
+//!
+//! On a surface that only offers sRGB formats (none of NewQ's test systems:
+//! `Gpu::surface_config` takes a plain one first) the picture isn't dithered:
+//! the card's own sRGB encoding rounds after the shader (`dither_levels`).
 //!
 //! Why `Rgba16Float` and not `Rgba16Unorm`: it is a core format of WebGPU,
 //! renderable, blendable and filterable on every card and backend (the
@@ -29,14 +38,17 @@
 //! crawling noise on a still picture; a fixed pattern of at most one level
 //! is invisible at any viewing distance. It also keeps a still picture's
 //! frames identical, so the window's new-picture count (`render::Shot`)
-//! stays true. The pattern is an 8 × 8 ordered (Bayer) matrix: its mean over
-//! a tile is exact, so a flat area keeps its level on average.
+//! stays true. The pattern is an 8 × 8 ordered (Bayer) matrix.
 //!
-//! The dither's thresholds lie within [`DEAD`, 1 - `DEAD`] of a level, not
-//! the whole level: a value within `DEAD` of a level is that level, so an
-//! 8-bit picture composited at 16 bits comes out on an 8-bit surface as it
-//! went in (a half float's rounding near white is 0.06 of a level), and a
-//! flat colour never gains grain.
+//! On an 8-bit surface the thresholds lie within [`DEAD`, 1 - `DEAD`] of a
+//! level, not the whole level: a value within `DEAD` of a level is that
+//! level, so an 8-bit picture composited at 16 bits comes out as it went in
+//! (a half float's rounding near white is up to 0.0623 of an 8-bit level)
+//! and a flat 8-bit colour never gains grain. The cost is a tile's mean
+//! within `DEAD` + 1/128 of a level of the value (not exact): a value just
+//! inside a dead zone keeps its level. On a 10-bit surface the zone is 0
+//! (8-bit levels aren't 10-bit ones anyway), and the tile's mean is within
+//! 1/128 of a 10-bit level.
 
 use crate::gpu::{BlendPass, DrawGroup, Gpu, Slot};
 use crate::show::{EdgeBlend, Precision};
@@ -44,26 +56,83 @@ use crate::show::{EdgeBlend, Precision};
 /// The format a 16-bit display is composited in.
 pub const DEEP: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-/// The surface format a 16-bit display is sent in where the window offers it.
+/// The surface format `Precision::SixteenTo10` is sent in where the window
+/// offers it.
 pub const TEN_BIT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
 
-/// How near a level (in levels) a value is taken as that level, without
-/// dither.
-pub const DEAD: f32 = 0.1;
+/// On an 8-bit surface, how near a level (in levels) a value is taken as
+/// that level, without dither: just over a half float's worst rounding of
+/// an 8-bit level (2^-12 × 255 = 0.0623, near white), so every 8-bit code
+/// survives the 16-bit picture (`every_8_bit_code_survives_16_bits`).
+pub const DEAD: f32 = 0.07;
 
 /// The surface format a window draws in (pure): its first choice
-/// (`Gpu::surface_config`) at 8 bits; at 16 bits a 10-bit format if the
-/// window offers one, else the same.
+/// (`Gpu::surface_config`), or for `Precision::SixteenTo10` a 10-bit format
+/// if the window still offers one (`after_configure` takes it off the list
+/// once it has failed twice).
 pub fn surface_format(
     base: wgpu::TextureFormat,
     offered: &[wgpu::TextureFormat],
-    deep: bool,
+    precision: Precision,
 ) -> wgpu::TextureFormat {
-    if deep && offered.contains(&TEN_BIT) {
+    if precision.sends_ten_bits() && offered.contains(&TEN_BIT) {
         TEN_BIT
     } else {
         base
     }
+}
+
+/// What a window does after configuring its surface in `tried` (pure; see
+/// `after_configure`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Configured {
+    /// The format to draw in now.
+    pub format: wgpu::TextureFormat,
+    /// The formats still to be asked for (`surface_format`'s `offered`).
+    pub offered: Vec<wgpu::TextureFormat>,
+    /// Times a format other than the first failed to configure.
+    pub failures: u8,
+    /// Configure the first format again now, and don't ask for `tried`
+    /// again until `RETRY_CONFIGURE` has passed.
+    pub fall_back: bool,
+}
+
+/// After configuring `tried` came out `ok` (pure): the first format
+/// (`first`) is the window's own and its failures are `Ready`'s to retry,
+/// as always. Another (the 10-bit one) that fails: back to the first now,
+/// tried once more later; failing again, given up for the window's life
+/// (taken off `offered`).
+pub fn after_configure(
+    tried: wgpu::TextureFormat,
+    first: wgpu::TextureFormat,
+    ok: bool,
+    failures: u8,
+    offered: &[wgpu::TextureFormat],
+) -> Configured {
+    if ok || tried == first {
+        return Configured {
+            format: tried,
+            offered: offered.to_vec(),
+            failures,
+            fall_back: false,
+        };
+    }
+    let failures = failures.saturating_add(1);
+    Configured {
+        format: first,
+        offered: if failures >= 2 {
+            offered.iter().copied().filter(|f| *f != tried).collect()
+        } else {
+            offered.to_vec()
+        },
+        failures,
+        fall_back: true,
+    }
+}
+
+/// The dead zone for a surface of `format`: `DEAD` at 8 bits, 0 at 10.
+pub fn dither_dead(format: wgpu::TextureFormat) -> f32 {
+    if format == TEN_BIT { 0.0 } else { DEAD }
 }
 
 /// How many levels above black a surface of `format` has, for the dither:
@@ -94,16 +163,17 @@ pub fn bayer(x: u32, y: u32) -> u32 {
 }
 
 /// Where between two levels pixel (x, y) rounds up: within
-/// [`DEAD`, 1 - `DEAD`].
+/// [`dead`, 1 - `dead`].
 #[cfg(test)]
-pub fn threshold(x: u32, y: u32) -> f32 {
-    DEAD + (1.0 - 2.0 * DEAD) * (bayer(x, y) as f32 + 0.5) / 64.0
+pub fn threshold(x: u32, y: u32, dead: f32) -> f32 {
+    dead + (1.0 - 2.0 * dead) * (bayer(x, y) as f32 + 0.5) / 64.0
 }
 
 /// The level a value `v` (0..1) is sent as at pixel (x, y) on a surface of
-/// `levels` (the present shader's sums; `levels` 0: no dither).
+/// `levels` with dead zone `dead` (the present shader's sums; `levels` 0:
+/// no dither).
 #[cfg(test)]
-pub fn dithered(v: f32, x: u32, y: u32, levels: f32) -> f32 {
+pub fn dithered(v: f32, x: u32, y: u32, levels: f32, dead: f32) -> f32 {
     let v = if v.is_finite() {
         v.clamp(0.0, 1.0)
     } else {
@@ -112,7 +182,7 @@ pub fn dithered(v: f32, x: u32, y: u32, levels: f32) -> f32 {
     if levels <= 0.0 {
         return v;
     }
-    ((v * levels + threshold(x, y)).floor() / levels).min(1.0)
+    ((v * levels + threshold(x, y, dead)).floor() / levels).min(1.0)
 }
 
 /// The last pass of a 16-bit window: its picture onto the surface, dithered
@@ -252,7 +322,7 @@ impl DeepKit {
         gpu.queue.write_buffer(
             &uniform,
             0,
-            bytemuck::cast_slice(&[dither_levels(surface), DEAD, 0.0, 0.0]),
+            bytemuck::cast_slice(&[dither_levels(surface), dither_dead(surface), 0.0, 0.0]),
         );
         DeepKit {
             surface,
@@ -350,6 +420,8 @@ impl WindowKit {
         precision: Precision,
     ) -> Vec<wgpu::CommandBuffer> {
         if !precision.is_deep() {
+            // Its 16-bit picture is let go (66 MB at 4K).
+            self.deep = None;
             // Exactly the 0.33 window's commands.
             let faded = (!blend.is_off()).then(|| {
                 self.fade.set(&gpu.queue, blend);
