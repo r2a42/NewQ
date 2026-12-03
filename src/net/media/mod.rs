@@ -119,6 +119,7 @@ pub trait Finder: Send + Sync {
 /// A frame no computer has makes the whole "not found". The bytes on the
 /// way are worked out from the frames still coming (the ones here are taken
 /// to be of their average size).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn local_sequence(f: &dyn Finder, file: &Path, seq: &crate::show::ImageSequence) -> Local {
     settle(f, file, seq, frames_here(f, file, seq))
 }

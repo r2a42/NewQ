@@ -446,6 +446,21 @@ fn add_menu(ui: &mut Ui, actions: &mut Vec<Action>) {
     for ty in [CueType::Video, CueType::Image, CueType::Audio] {
         add(ui, ty, "…", actions);
     }
+    let r = ui.button("🎞 Image sequence…").on_hover_text(
+        "Numbered pictures (a render's frames: shot_0001.png, shot_0002.png…) played as a \
+         video, at a frame rate you choose. Pick any one of them.",
+    );
+    if noted(ui, &format!("{m} ▸ Image sequence…"), r).clicked() {
+        actions.push(Action::AskFile(DialogFor::AddSequence));
+        ui.close();
+    }
+    let r = ui
+        .button("🎞 Image sequence from a folder…")
+        .on_hover_text("The numbered pictures in a folder, played as a video.");
+    if noted(ui, &format!("{m} ▸ Image sequence from a folder…"), r).clicked() {
+        actions.push(Action::AskFile(DialogFor::AddSequenceFolder));
+        ui.close();
+    }
     let r = ui.button("🖼 Slide show…").on_hover_text(
         "Any number of pictures, shown one after another on one display, with a crossfade",
     );
