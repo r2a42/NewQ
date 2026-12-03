@@ -89,7 +89,11 @@ pub fn check(src: &ShaderSource) -> Result<(), String> {
         _ => String::new(),
     };
     let module = naga::front::wgsl::parse_str(&src.program).map_err(|e| {
-        let line = e.location(&src.program).map(|l| l.line_number);
+        // The first label with a place in the text.
+        let line = e
+            .labels()
+            .find(|(span, _)| span.to_range().is_some())
+            .map(|(span, _)| span.location(&src.program).line_number);
         let words = if e.message().contains("shade") && e.message().contains("no definition") {
             "the file has no fn shade(uv: vec2<f32>) -> vec4<f32>".to_string()
         } else {
@@ -135,7 +139,7 @@ pub struct ShaderRunner {
     /// At most one picture a refresh of the fastest monitor (nanoseconds).
     every: AtomicU64,
     /// When each target (by its address) was last given a picture.
-    last: Mutex<HashMap<usize, Instant>>,
+    last: Mutex<HashMap<usize, (Weak<LayerTexture>, Instant)>>,
 }
 
 /// The fastest a shader is drawn when the monitors' rate isn't known.
@@ -193,13 +197,22 @@ impl ShaderRunner {
         let every = Duration::from_nanos(self.every.load(Ordering::Relaxed));
         {
             let mut last = self.last.lock();
-            if !due(last.get(&key).copied(), now, every) {
+            // (Only the texture it was for: another made since at the same
+            // address is new.)
+            let before = last
+                .get(&key)
+                .filter(|(w, _)| w.upgrade().is_some_and(|t| Arc::ptr_eq(&t, &target)))
+                .map(|(_, t)| *t);
+            if !due(before, now, every) {
                 return false;
             }
-            last.insert(key, now);
+            last.insert(key, (Arc::downgrade(&target), now));
             // Targets not drawn for a while are forgotten.
             if last.len() > 64 {
-                last.retain(|_, t| now.saturating_duration_since(*t) < Duration::from_secs(5));
+                last.retain(|_, (w, t)| {
+                    w.strong_count() > 0
+                        && now.saturating_duration_since(*t) < Duration::from_secs(5)
+                });
             }
         }
         let _ = self.tx.send(Job {
