@@ -44,6 +44,7 @@ mod mesh;
 mod monitor;
 #[allow(dead_code)]
 mod mpcdi;
+mod mpcdi_live;
 mod multiview;
 mod ndi;
 mod net;

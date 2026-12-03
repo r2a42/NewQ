@@ -347,8 +347,9 @@ pub fn media_in_folder(folder: &Path) -> Vec<PathBuf> {
 }
 
 /// Every media file a show names, each once, in the show's order, and
-/// then the 3D stage's venue model (a sample venue has no file) and its
-/// model screens' files (`SurfaceShape::Model`). The files
+/// then the 3D stage's venue model (a sample venue has no file), its
+/// model screens' files (`SurfaceShape::Model`) and the displays' MPCDI
+/// files (`OutputConfig::mpcdi`). The files
 /// the model reads beside it are added on the hashing thread (`build`,
 /// `stage3d::load::venue_files`): finding them reads the model.
 pub fn media_paths(show: &Show) -> Vec<PathBuf> {
@@ -361,24 +362,28 @@ pub fn media_paths(show: &Show) -> Vec<PathBuf> {
         .map(|v| v.path.clone());
     // Model screens' files travel as the venue's does (their side files too).
     let models = show.stage3d.model_keys().into_iter().map(|k| k.path);
+    // Displays' MPCDI files too (a follower reads its own copy).
+    let mpcdi = show.mpcdi_paths();
     show.cues
         .iter()
         .filter_map(|c| c.kind.file_media())
         .map(|m| m.file.clone())
         .chain(venue)
         .chain(models)
+        .chain(mpcdi)
         .filter(|f| !f.as_os_str().is_empty())
         .filter(|f| seen.insert(f.clone()))
         .collect()
 }
 
 /// Whether a file is a venue model or one a model reads beside it (its
-/// data, its materials): no FFprobe facts are looked for for it.
+/// data, its materials), or a display's MPCDI file: no FFprobe facts are
+/// looked for for it.
 pub fn is_model_part(path: &Path) -> bool {
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase());
-    crate::stage3d::load::is_model_file(path) || matches!(ext.as_deref(), Some("bin" | "mtl"))
+    crate::stage3d::load::is_model_file(path) || matches!(ext.as_deref(), Some("bin" | "mtl" | "mpcdi"))
 }
 
 /// Reading a file to hash it: how much at a time.

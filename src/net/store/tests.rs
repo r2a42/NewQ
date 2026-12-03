@@ -1586,6 +1586,48 @@ fn a_venue_model_and_its_files_reach_a_computer_and_load_from_its_store() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A display's MPCDI file goes to the show network's computers as a cue's
+/// file does (no cue names it), without FFprobe facts, and a computer reads
+/// it from its store's whole, checked copy by the primary's name.
+#[test]
+fn a_displays_mpcdi_file_reaches_a_computer_and_is_read_from_its_store() {
+    use crate::mpcdi::tests::{TestRegion, write_file};
+    use crate::net::media::{Local, local_in};
+    let dir = scratch("mpcdi");
+    let show_dir = dir.join("primary").join("Show");
+    let clip = show_dir.join("clip.mp4");
+    put(&clip, &bytes(9, 40_000));
+    let file = show_dir.join("cal").join("wall.mpcdi");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let region = TestRegion::new("proj1", (64, 36), (5, 5), |u, v| [u, v, 0.0]);
+    write_file(&file, "2d", &[region]);
+    let mut show = crate::show::Show::default();
+    show.outputs[0].mpcdi = Some(crate::show::MpcdiRef::new(file.clone(), "proj1".into()));
+    assert_eq!(manifest::media_paths(&show), vec![file.clone()]);
+    assert!(manifest::is_model_part(&file), "no FFprobe facts for it");
+    let main = Main::new(&[clip.clone(), file.clone()], &[], Some(&show_dir));
+    let e = main.manifest.find(&text(&file));
+    assert!(e.is_some_and(|e| !e.missing && !e.library));
+    let s = store(&dir, no_reserve());
+    let p = Puller::start_ordered(
+        s.clone(),
+        vec![main.addr()],
+        Follow::Current,
+        Some(vec![text(&clip)]),
+        quick(),
+    );
+    wait_idle(&p);
+    assert_eq!(p.availability(&text(&file)), Availability::Here);
+    let Local::Here(copy) = local_in(&p, &file) else {
+        panic!("not here");
+    };
+    assert!(copy.starts_with(s.root().join("objects")), "{}", copy.display());
+    let (layout, regions) = crate::mpcdi::read_regions(&copy, ["proj1"]).unwrap();
+    assert_eq!(layout.regions[0].resolution, (64, 36));
+    assert!(regions["proj1"].is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A follower of a show network whose model screen's file (and the files it
 /// reads beside it) has not come yet: the screen's kind and the canvases its
 /// mapped projector maps are the primary's already (from the stored

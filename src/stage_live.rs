@@ -438,7 +438,7 @@ fn reload_key((v, hidden): &VenueWant) -> ReloadKey {
 /// Where a file a venue model reads is on this computer: the file itself, or
 /// on a show network's computer its copy in the store, whole and checked
 /// (never a part still coming: `net::media::local_path`).
-fn locate(p: &std::path::Path) -> Found {
+pub(crate) fn locate(p: &std::path::Path) -> Found {
     match crate::net::media::local_path(p) {
         crate::net::media::Local::Here(x) => Found::Here(x),
         crate::net::media::Local::Transferring(_) => Found::Arriving,

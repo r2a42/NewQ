@@ -3918,6 +3918,37 @@ impl Show {
         (part.display != id && !source.is_sub_display() && source.part_of.is_none()).then_some(part)
     }
 
+    /// The MPCDI file display `id` uses in place of its own corner pin, mesh
+    /// and edge blend, if it uses one: on, with a file and a region, a
+    /// display (not a sub display) and not a mapped projector's (the 3D
+    /// stage decides where that one's picture goes).
+    pub fn mpcdi_of(&self, id: OutputId) -> Option<&MpcdiRef> {
+        let o = self.output(id)?;
+        let m = o.mpcdi.as_ref().filter(|m| m.in_use())?;
+        (!o.is_sub_display() && self.mapped_projector(id).is_none()).then_some(m)
+    }
+
+    /// The displays' MPCDI files (on or off), each once, in the displays'
+    /// order: the show's files as a cue's are (the manifest, the Media
+    /// manager).
+    pub fn mpcdi_paths(&self) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = Vec::new();
+        for m in self.outputs.iter().filter_map(|o| o.mpcdi.as_ref()) {
+            if !m.path.as_os_str().is_empty() && !out.contains(&m.path) {
+                out.push(m.path.clone());
+            }
+        }
+        out
+    }
+
+    /// Every display's MPCDI file, to be pointed elsewhere (made relative
+    /// or absolute, relinked).
+    pub fn mpcdi_paths_mut(&mut self) -> impl Iterator<Item = &mut PathBuf> {
+        self.outputs
+            .iter_mut()
+            .filter_map(|o| o.mpcdi.as_mut().map(|m| &mut m.path))
+    }
+
     /// Whether any display shows part of display `id`'s picture.
     pub fn is_shared(&self, id: OutputId) -> bool {
         self.outputs
@@ -4452,6 +4483,12 @@ impl Show {
                 *p = base.join(&*p);
             }
         }
+        // Displays' MPCDI files, as a cue's.
+        for p in show.mpcdi_paths_mut() {
+            if p.is_relative() && !p.as_os_str().is_empty() {
+                *p = base.join(&*p);
+            }
+        }
         show.normalize_groups();
         show.normalize_lists();
         show.relay_slides();
@@ -4500,6 +4537,11 @@ impl Show {
             v.path = rel.to_path_buf();
         }
         for p in copy.stage3d.model_paths_mut() {
+            if let Ok(rel) = p.strip_prefix(base) {
+                *p = rel.to_path_buf();
+            }
+        }
+        for p in copy.mpcdi_paths_mut() {
             if let Ok(rel) = p.strip_prefix(base) {
                 *p = rel.to_path_buf();
             }
@@ -5795,6 +5837,67 @@ mod tests {
         assert!(kept.contains("\"black\":0.004"), "{kept}");
         show.outputs[0].blend.black = 0.0;
         assert!(!serde_json::to_string(&show).unwrap().contains("\"blend\""));
+    }
+
+    #[test]
+    fn a_displays_mpcdi_file_is_only_a_reference_written_when_set_and_old_shows_load_without_it() {
+        let show = Show::default();
+        let plain = serde_json::to_string(&show).unwrap();
+        assert!(!plain.contains("mpcdi"), "the default isn't written: {plain}");
+        // A 0.29 show loads with none, and is written again as it was.
+        let back: Show = serde_json::from_str(&plain).unwrap();
+        assert_eq!(back.outputs[0].mpcdi, None);
+        assert_eq!(serde_json::to_string(&back).unwrap(), plain);
+        // Set: the path and region only (never the maps); on isn't written.
+        let mut show = Show::default();
+        let id = show.outputs[0].id;
+        show.outputs[0].mpcdi = Some(MpcdiRef::new("/cal/wall.mpcdi".into(), "proj1".into()));
+        let set = serde_json::to_string(&show).unwrap();
+        assert!(
+            set.contains(r#""mpcdi":{"path":"/cal/wall.mpcdi","region":"proj1"}"#),
+            "{set}"
+        );
+        let back: Show = serde_json::from_str(&set).unwrap();
+        assert_eq!(back.outputs[0].mpcdi, show.outputs[0].mpcdi);
+        assert!(back.mpcdi_of(id).is_some());
+        // Off is written, kept, and not in use; the display's own warp stays.
+        show.outputs[0].mpcdi.as_mut().unwrap().on = false;
+        let off = serde_json::to_string(&show).unwrap();
+        assert!(off.contains(r#""on":false"#), "{off}");
+        let back: Show = serde_json::from_str(&off).unwrap();
+        assert!(!back.outputs[0].mpcdi.as_ref().unwrap().on);
+        assert!(back.mpcdi_of(id).is_none());
+        // What a later NewQ writes beside it is kept; a value this one can't
+        // read at all is none (the show still loads).
+        let later = set.replace(r#""region":"proj1""#, r#""region":"proj1","colour":{"a":1}"#);
+        let back: Show = serde_json::from_str(&later).unwrap();
+        assert!(serde_json::to_string(&back).unwrap().contains(r#""colour":{"a":1}"#));
+        let odd = set.replace(
+            r#"{"path":"/cal/wall.mpcdi","region":"proj1"}"#,
+            r#""a file""#,
+        );
+        let back: Show = serde_json::from_str(&odd).unwrap();
+        assert_eq!(back.outputs[0].mpcdi, None);
+        let empty = set.replace(r#"{"path":"/cal/wall.mpcdi","region":"proj1"}"#, "{}");
+        let back: Show = serde_json::from_str(&empty).unwrap();
+        assert!(back.mpcdi_of(id).is_none(), "no file: not in use");
+    }
+
+    #[test]
+    fn a_displays_mpcdi_file_is_saved_beside_the_show_and_loaded_back_whole() {
+        let dir = std::env::temp_dir().join(format!("newq_mpcdi_rel_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut show = Show::default();
+        let file = dir.join("cal").join("wall.mpcdi");
+        show.outputs[0].mpcdi = Some(MpcdiRef::new(file.clone(), "proj1".into()));
+        let path = dir.join("show.newq");
+        show.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains(&*dir.to_string_lossy()), "relative: {text}");
+        let back = Show::load(&path).unwrap();
+        assert_eq!(back.outputs[0].mpcdi.as_ref().unwrap().path, file);
+        assert_eq!(back.mpcdi_paths(), vec![file]);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
