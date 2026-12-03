@@ -161,6 +161,11 @@ struct ScreenWindow {
     precision: crate::show::Precision,
     /// The HDR last asked for (`deep::Hdr`).
     hdr: crate::deep::Hdr,
+    /// Whether its monitor is in HDR, as its system last said, and when
+    /// that was read (`OutputThread::monitor_hdr`, every `HDR_READ_EVERY`
+    /// while its display asks for HDR).
+    monitor_hdr: crate::deep::MonitorHdr,
+    hdr_read: Option<Instant>,
     /// The title last given to the window (asking a window for its title is a
     /// round trip to the display server on some systems).
     title: String,
@@ -1392,6 +1397,8 @@ impl App {
                 blend: EdgeBlend::default(),
                 precision: crate::show::Precision::default(),
                 hdr: crate::deep::Hdr::default(),
+                monitor_hdr: crate::deep::MonitorHdr::Unknown,
+                hdr_read: None,
                 title: String::new(),
                 shown: !OUTPUTS_START_HIDDEN,
                 created: Instant::now(),
@@ -3129,7 +3136,9 @@ impl App {
             if let Some(f) = crate::render::output_fps(usize::from(screen.slot)) {
                 self.ui.output_fps.insert(*id, f);
             }
-            if screen.thread.is_some() {
+            // Only for the display the window is asked HDR for (not another
+            // display sharing the monitor).
+            if screen.thread.is_some() && screen_display(&self.show, &screen.outputs) == Some(*id) {
                 let hdr = crate::render::output_hdr(usize::from(screen.slot));
                 if hdr != crate::deep::HdrShown::Sdr {
                     self.ui.output_hdr.insert(*id, hdr);
@@ -3231,7 +3240,22 @@ impl App {
             let mut blend = screen_blend(&self.show, &screen.outputs, &mpcdi_content);
             // And its precision and HDR.
             let precision = screen_precision(&self.show, &screen.outputs);
-            let hdr = screen_hdr(&self.show, &screen.outputs);
+            let mut hdr = screen_hdr(&self.show, &screen.outputs);
+            // Whether its monitor is in HDR, read here (Metal answers only
+            // on the main thread) every few seconds while HDR is asked for:
+            // a change is sent on, and the window reads its offer again.
+            if hdr.range.is_hdr() {
+                if screen
+                    .hdr_read
+                    .is_none_or(|t| t.elapsed() >= HDR_READ_EVERY)
+                {
+                    if let Some(t) = &screen.thread {
+                        screen.monitor_hdr = t.monitor_hdr(gpu);
+                    }
+                    screen.hdr_read = Some(Instant::now());
+                }
+                hdr.monitor = screen.monitor_hdr;
+            }
             // A line-up's crosses: in raw monitor pixels, last, the edge blend
             // off, over black (nothing mapped is drawn) or the picture dimmed.
             if let Some((group, under)) = crosses.remove(m) {
@@ -5287,16 +5311,29 @@ fn screen_precision(show: &Show, outputs: &[OutputId]) -> crate::show::Precision
         .unwrap_or_default()
 }
 
-/// The HDR a monitor's window is asked for (`deep.rs`): its display's own
-/// (SDR unless at 16 bits), whatever sub displays share the monitor.
-fn screen_hdr(show: &Show, outputs: &[OutputId]) -> crate::deep::Hdr {
+/// How often a window's monitor is asked whether it is in HDR, while its
+/// display asks for HDR.
+const HDR_READ_EVERY: Duration = Duration::from_secs(2);
+
+/// The display a monitor's window draws for (its precision and HDR): the
+/// first that isn't a sub display.
+fn screen_display(show: &Show, outputs: &[OutputId]) -> Option<OutputId> {
     outputs
         .iter()
         .filter_map(|id| show.output(*id))
         .find(|o| !o.is_sub_display())
-        .map(|o| crate::deep::Hdr {
-            range: show.range_of(o.id),
-            white: show.sdr_white_of(o.id),
+        .map(|o| o.id)
+}
+
+/// The HDR a monitor's window is asked for (`deep.rs`): its display's own
+/// (SDR unless at 16 bits), whatever sub displays share the monitor; the
+/// monitor's state is added by the caller.
+fn screen_hdr(show: &Show, outputs: &[OutputId]) -> crate::deep::Hdr {
+    screen_display(show, outputs)
+        .map(|id| crate::deep::Hdr {
+            range: show.range_of(id),
+            white: show.sdr_white_of(id),
+            monitor: crate::deep::MonitorHdr::Unknown,
         })
         .unwrap_or_default()
 }

@@ -1552,18 +1552,27 @@ fn an_output_window_presents_at_8_and_16_bits() {
     }
     let hdr = || crate::render::output_hdr(usize::from(SLOT));
     let white = crate::show::SDR_WHITE;
-    for (range, want) in [
-        (DynamicRange::HdrPq, HdrShown::NotOffered),
-        (DynamicRange::Sdr, HdrShown::Sdr),
-        (DynamicRange::HdrHlg, HdrShown::NotOffered),
-        (DynamicRange::Sdr, HdrShown::Sdr),
+    // What this window's monitor says of HDR, read as the app reads it (on
+    // this thread: X11 has no main-thread rule); Xvfb says nothing.
+    let monitor = thread.monitor_hdr(&gpu);
+    assert_eq!(monitor, MonitorHdr::Unknown);
+    for (range, monitor, want) in [
+        (DynamicRange::HdrPq, monitor, HdrShown::NotOffered),
+        (DynamicRange::Sdr, monitor, HdrShown::Sdr),
+        (DynamicRange::HdrHlg, monitor, HdrShown::NotOffered),
+        (DynamicRange::HdrPq, MonitorHdr::Off, HdrShown::MonitorSdr),
+        (DynamicRange::Sdr, monitor, HdrShown::Sdr),
     ] {
         thread.submit_mapped(
             (320, 180),
             groups.clone(),
             blend,
             Precision::Sixteen,
-            Hdr { range, white },
+            Hdr {
+                range,
+                white,
+                monitor,
+            },
             Vec::new(),
         );
         let asked = std::time::Instant::now();

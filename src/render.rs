@@ -502,9 +502,19 @@ pub struct OutputThread {
     /// before the first: a window is shown only once it has drawn at the
     /// size it is to be (`presented_size`).
     presented: Arc<std::sync::atomic::AtomicU64>,
+    /// Its surface, shared with the thread, for `monitor_hdr` (gone with
+    /// the thread once this is quit or dropped).
+    surface: Arc<wgpu::Surface<'static>>,
 }
 
 impl OutputThread {
+    /// Whether its monitor is in HDR now, as the system says
+    /// (`deep::MonitorHdr`). Call it on the main thread: Metal answers
+    /// nowhere else. Each call asks the system again.
+    pub fn monitor_hdr(&self, gpu: &Gpu) -> crate::deep::MonitorHdr {
+        crate::deep::MonitorHdr::of(&self.surface.display_hdr_info(&gpu.adapter))
+    }
+
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn spawn(
         gpu: Gpu,
@@ -517,13 +527,16 @@ impl OutputThread {
         let mb = mailbox.clone();
         let presented = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let flag = presented.clone();
+        let surface = Arc::new(surface);
+        let shared = surface.clone();
         let handle = std::thread::Builder::new()
             .name("output-render".into())
-            .spawn(move || output_loop(gpu, window, surface, config, slot, mb, flag))?;
+            .spawn(move || output_loop(gpu, window, shared, config, slot, mb, flag))?;
         Ok(OutputThread {
             mailbox,
             handle,
             presented,
+            surface,
         })
     }
 
@@ -578,7 +591,7 @@ impl OutputThread {
 fn output_loop(
     gpu: Gpu,
     window: Arc<Window>,
-    surface: wgpu::Surface<'static>,
+    surface: Arc<wgpu::Surface<'static>>,
     mut config: wgpu::SurfaceConfiguration,
     slot: Slot,
     mailbox: Arc<Mailbox<OutputJob>>,
@@ -592,12 +605,17 @@ fn output_loop(
     let first_format = config.format;
     let caps = surface.get_capabilities(&gpu.adapter);
     // The 10-bit format and the HDR pairs offered, and what is given up
-    // (`deep::Asking`: a surface refused twice is, for the window's life).
+    // (`deep::Asking`: a surface refused twice without a frame between is,
+    // until the range is chosen again or the monitor's HDR changes).
     let mut asking =
         crate::deep::Asking::new(first_format, caps.formats, &caps.format_capabilities);
-    // What the display was last told of its HDR (logged on a change).
+    // What the display was last told of its HDR (logged on a change), and
+    // what it last asked for.
     let mut hdr_said = crate::deep::HdrShown::Sdr;
+    let mut hdr_asked = crate::deep::Hdr::default();
     let hdr_state = &HDR[slot_index(slot)];
+    // A slot used before by a window that ended says nothing of this one.
+    hdr_state.store(0, Ordering::Relaxed);
     // NEWQ_TRACE_OUTPUT=1 logs every composited frame's layer opacities.
     let trace = std::env::var_os("NEWQ_TRACE_OUTPUT").is_some();
     let refresh_of = |w: &Window| {
@@ -659,14 +677,34 @@ fn output_loop(
         };
         let started = Instant::now();
         crate::crash::test_panic("render");
-        let want = asking.want(started, precision, hdr.range);
-        let drawn = crate::deep::Surface {
-            format: config.format,
-            space: config.color_space,
-        };
-        if want != drawn {
+        let place = format!("output {slot:?} on {monitor}");
+        // The monitor's HDR changed (the system's switch): what the window
+        // offers is read again and everything asked for again; the range
+        // chosen again on the page: everything asked for again.
+        if hdr.monitor != hdr_asked.monitor {
+            let caps = surface.get_capabilities(&gpu.adapter);
+            asking.restore(Some((caps.formats, &caps.format_capabilities)));
             log::info!(
-                "output {slot:?} on {monitor}: drawn at {}, in {:?}, {:?}",
+                "{place}: its monitor's HDR is {:?} (was {:?}); HDR offered: {:?}",
+                hdr.monitor,
+                hdr_asked.monitor,
+                asking.hdr_offered
+            );
+        } else if hdr.range != hdr_asked.range {
+            asking.restore(None);
+        }
+        if hdr.white != hdr_asked.white && hdr.range.is_hdr() {
+            log::info!(
+                "{place}: SDR white at {} nits (was {})",
+                crate::show::sdr_white_nits(hdr.white),
+                crate::show::sdr_white_nits(hdr_asked.white)
+            );
+        }
+        hdr_asked = hdr;
+        let want = asking.want(started, precision, hdr);
+        if want != drawn_in(&config) {
+            log::info!(
+                "{place}: drawn at {}, in {:?}, {:?}",
                 precision.label(),
                 want.format,
                 want.space
@@ -679,69 +717,39 @@ fn output_loop(
                 &config,
                 "its new format would not configure",
             );
-            if let Some(fell) = asking.configured(want, ok, started + RETRY_CONFIGURE) {
-                // Offered but refused: SDR, 8 bits to the monitor,
-                // dithered; tried once more after a while, then given up.
-                fall_back(&gpu, &surface, &mut config, &mut ready, asking.first);
-                log::warn!("output {slot:?} on {monitor}: {}", refused_line(want, fell));
+            if !ok && asking.tries_first(want, false) {
+                // Offered but refused: SDR (dithered, at the window's first
+                // format) if that configures, tried again after a while.
+                to_first(&gpu, &surface, &mut config, &mut ready, &mut asking, &place);
             }
             kit = crate::deep::WindowKit::new(&gpu, config.format);
         }
-        // What the display shows of the HDR it asked for: said once in the
-        // log on a change, and to the Displays page.
-        let drawn = crate::deep::Surface {
-            format: config.format,
-            space: config.color_space,
-        };
-        let shown = asking.shown(hdr.range, drawn);
-        if shown != hdr_said {
-            match shown {
-                crate::deep::HdrShown::NotOffered => log::warn!(
-                    "output {slot:?} on {monitor}: {} asked for, but this computer offers no HDR output of that kind for the window (offered: {:?}); showing SDR",
-                    hdr.range.label(),
-                    asking.hdr_offered
-                ),
-                crate::deep::HdrShown::Refused => log::warn!(
-                    "output {slot:?} on {monitor}: {} asked for and offered, but it would not configure; showing SDR",
-                    hdr.range.label()
-                ),
-                crate::deep::HdrShown::Hdr(r) => log::info!(
-                    "output {slot:?} on {monitor}: sending {} in {:?}, SDR white at {} nits",
-                    r.label(),
-                    drawn.format,
-                    crate::show::sdr_white_nits(hdr.white)
-                ),
-                crate::deep::HdrShown::Sdr => {}
-            }
-            hdr_said = shown;
-        }
-        hdr_state.store(shown.code(), Ordering::Relaxed);
-        let encode = crate::deep::Encode::of(config.color_space, hdr.white);
-        kit.set_encode(encode);
+        tell_hdr(&place, &asking, hdr, &config, &mut hdr_said, hdr_state);
+        kit.set_encode(crate::deep::Encode::of(config.color_space, hdr.white));
         resize(&gpu, &surface, &mut config, size, &mut ready);
         let asked = Instant::now();
-        let Some(frame) = acquire(&gpu, &surface, &config, &mut ready) else {
-            // A surface other than the first that configured and then
-            // stopped (the system's HDR switched off, a projector turned off
-            // and on): counted as a refusal, the first configured now,
-            // rather than skipping frames on it for ever.
-            let drawn = crate::deep::Surface {
-                format: config.format,
-                space: config.color_space,
-            };
-            if !ready.ok
-                && gpu.lost.why().is_none()
-                && let Some(fell) =
-                    asking.configured(drawn, false, Instant::now() + RETRY_CONFIGURE)
-            {
-                fall_back(&gpu, &surface, &mut config, &mut ready, asking.first);
-                log::warn!(
-                    "output {slot:?} on {monitor}: stopped configuring; {}",
-                    refused_line(drawn, fell)
-                );
+        let frame = match acquire(&gpu, &surface, &config, &mut ready) {
+            Some(frame) => frame,
+            None => {
+                // An HDR surface that configured and then stopped (the
+                // system's HDR switched off, a projector turned off and on):
+                // SDR now if that configures, rather than skipping frames on
+                // it for ever, and this frame drawn in it.
+                if ready.ok
+                    || gpu.lost.why().is_some()
+                    || !asking.tries_first(drawn_in(&config), true)
+                    || !to_first(&gpu, &surface, &mut config, &mut ready, &mut asking, &place)
+                {
+                    continue;
+                }
                 kit = crate::deep::WindowKit::new(&gpu, config.format);
+                tell_hdr(&place, &asking, hdr, &config, &mut hdr_said, hdr_state);
+                kit.set_encode(crate::deep::Encode::of(config.color_space, hdr.white));
+                match acquire(&gpu, &surface, &config, &mut ready) {
+                    Some(frame) => frame,
+                    None => continue,
+                }
             }
-            continue;
         };
         // How long the graphics system made this window wait for a picture
         // to draw into (`get_current_texture`: on Direct3D 12 the swap
@@ -776,7 +784,7 @@ fn output_loop(
         let maps = crate::mapped::draw_mapped(&mut drawer, &gpu, owner, &mapped);
         let shot = Shot {
             precision,
-            encode,
+            encode: crate::deep::Encode::of(config.color_space, hdr.white),
             ..Shot::of(size, &groups, blend, &mapped)
         };
         let fresh = is_new_picture(last_shot.as_ref(), &shot);
@@ -803,6 +811,8 @@ fn output_loop(
         }
         window.pre_present_notify();
         gpu.queue.present(frame);
+        // Presented: its refusals are forgotten (two in a row give it up).
+        asking.presented(drawn_in(&config));
         presented.store(
             (u64::from(config.width) << 32) | u64::from(config.height.max(1)),
             Ordering::Release,
@@ -828,36 +838,110 @@ fn output_loop(
         }
     }
     late.store(0, Ordering::Relaxed);
-    hdr_state.store(0, Ordering::Relaxed);
 }
 
-/// A surface other than the window's first was refused (`deep::Asking`):
-/// configure the first now.
-fn fall_back(
+/// The surface a configuration is for.
+fn drawn_in(config: &wgpu::SurfaceConfiguration) -> crate::deep::Surface {
+    crate::deep::Surface {
+        format: config.format,
+        space: config.color_space,
+    }
+}
+
+/// The surface in `config` (not the window's first) would not configure:
+/// configure the first instead. Where it takes, the refusal is counted
+/// (`deep::Asking::struck`) and true; where it doesn't either, the window
+/// itself can't configure now (a display rearranging): nothing is counted,
+/// the surface stays in `config` for `Ready` to retry, and false.
+fn to_first(
     gpu: &Gpu,
     surface: &wgpu::Surface,
     config: &mut wgpu::SurfaceConfiguration,
     ready: &mut Ready,
-    first: crate::deep::Surface,
-) {
-    config.format = first.format;
-    config.color_space = first.space;
-    ready.configure(gpu, surface, config, "it would not configure");
+    asking: &mut crate::deep::Asking,
+    place: &str,
+) -> bool {
+    let tried = drawn_in(config);
+    config.format = asking.first.format;
+    config.color_space = asking.first.space;
+    if ready.configure(gpu, surface, config, "it would not configure") {
+        let fell = asking.struck(tried, Instant::now() + crate::deep::RETRY_OTHER);
+        log::warn!("{place}: {}", refused_line(tried, Some(fell)));
+        true
+    } else {
+        config.format = tried.format;
+        config.color_space = tried.space;
+        log::warn!("{place}: {}", refused_line(tried, None));
+        false
+    }
 }
 
-/// The log's words for a refused surface.
-fn refused_line(refused: crate::deep::Surface, fell: crate::deep::FellBack) -> String {
-    format!(
-        "{:?} in {:?} would not configure (time {}); sent in SDR at the window's first format, dithered{}",
-        refused.format,
-        refused.space,
-        fell.failures,
-        if fell.again {
-            ", tried again shortly"
-        } else {
-            ", for as long as the window is open"
+/// The log's words for a refused surface: SDR configured in its place
+/// (`fell`), or that wouldn't configure either (None).
+fn refused_line(refused: crate::deep::Surface, fell: Option<crate::deep::FellBack>) -> String {
+    let what = format!(
+        "{:?} in {:?} would not configure",
+        refused.format, refused.space
+    );
+    match fell {
+        Some(fell) => format!(
+            "{what} (time {} since it last presented); sent in SDR at the window's first format, dithered{}",
+            fell.failures,
+            if fell.again {
+                ", tried again in a few seconds"
+            } else {
+                ", until its range is chosen again or the monitor's HDR changes"
+            }
+        ),
+        None => format!(
+            "{what}, nor the window's first format: kept, and tried again until one configures"
+        ),
+    }
+}
+
+/// What the display shows of the HDR it asked for, drawn as `config` says:
+/// said once in the log on a change, and to the Displays page.
+fn tell_hdr(
+    place: &str,
+    asking: &crate::deep::Asking,
+    hdr: crate::deep::Hdr,
+    config: &wgpu::SurfaceConfiguration,
+    said: &mut crate::deep::HdrShown,
+    state: &std::sync::atomic::AtomicU8,
+) {
+    use crate::deep::HdrShown;
+    let shown = asking.shown(hdr, drawn_in(config));
+    if shown != *said {
+        let white = crate::show::sdr_white_nits(hdr.white);
+        match shown {
+            HdrShown::NotOffered => log::warn!(
+                "{place}: {} asked for, but this computer offers no HDR output of that kind for the window (offered: {:?}); showing SDR",
+                hdr.range.label(),
+                asking.hdr_offered
+            ),
+            HdrShown::Refused => log::warn!(
+                "{place}: {} asked for and offered, but it would not configure; showing SDR",
+                hdr.range.label()
+            ),
+            HdrShown::MonitorSdr => log::warn!(
+                "{place}: {} asked for, but the monitor isn't in HDR mode; showing SDR",
+                hdr.range.label()
+            ),
+            HdrShown::Hdr(r) => log::info!(
+                "{place}: sending {} in {:?}, SDR white at {white} nits",
+                r.label(),
+                config.format
+            ),
+            HdrShown::Unconfirmed(r) => log::info!(
+                "{place}: sending {} in {:?}, SDR white at {white} nits; the system can't say whether the monitor is in HDR",
+                r.label(),
+                config.format
+            ),
+            HdrShown::Sdr => {}
         }
-    )
+        *said = shown;
+    }
+    state.store(shown.code(), Ordering::Relaxed);
 }
 
 /// `NEWQ_PRESENT=fifo|mailbox|immediate`: how output windows present, for
