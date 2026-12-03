@@ -132,16 +132,121 @@ fn a_bus_routes_its_channels_through_its_matrix_at_its_level_and_mute() {
 }
 
 #[test]
-fn a_cue_whose_bus_is_gone_plays_straight_to_its_output() {
+fn a_cue_whose_bus_is_gone_is_silent_not_on_the_buses_channel_numbers() {
     let (mut show, out) = show_with_output();
     let b = bus_on(&mut show, out);
+    show.bus_mut(b).unwrap().mute = true;
     let (mut audio, mut card) = card(&show, 4);
     let _v = play(&audio, Level(0.25), Some(out), 0, Some(b));
+    card.mix(64);
+    assert!(card.last().iter().all(|s| *s == 0.0), "a muted bus");
+    // Taken away while it plays: the bus's channel 1 is not the device's.
     show.remove_bus(b);
     audio.set_mixing(&MixPlan::of(&show));
-    card.mix(64);
-    assert!(card.channel(0).iter().all(|s| *s == 0.25));
-    assert!(card.channel(3).iter().all(|s| *s == 0.0));
+    for frames in [64, 3000] {
+        card.mix(frames);
+        assert!(card.last().iter().all(|s| *s == 0.0), "{frames}");
+    }
+}
+
+#[test]
+fn a_bus_on_an_outputs_eq_is_filtered_as_a_cue_sent_straight_there() {
+    let bands = vec![EqBand {
+        kind: EqKind::Peak,
+        freq: 1000.0,
+        gain_db: -9.0,
+        q: 2.0,
+        on: true,
+    }];
+    let level = |through_bus: bool| -> f64 {
+        let (mut show, out) = show_with_output();
+        show.audio_outputs[0].processing.eq = bands.clone();
+        let bus = through_bus.then(|| {
+            let b = show.add_bus();
+            show.bus_mut(b).unwrap().output = Some(out);
+            b
+        });
+        let (audio, mut card) = card(&show, 2);
+        let _v = play(
+            &audio,
+            Sine {
+                hz: 1000.0,
+                amp: 0.25,
+                n: 0,
+            },
+            Some(out),
+            0,
+            bus,
+        );
+        for _ in 0..40 {
+            card.mix(480);
+        }
+        let mut power = 0.0f64;
+        for _ in 0..20 {
+            card.mix(480);
+            power += card
+                .channel(0)
+                .iter()
+                .map(|s| f64::from(*s) * f64::from(*s))
+                .sum::<f64>();
+        }
+        10.0 * (power / 9600.0).log10()
+    };
+    let (straight, bussed) = (level(false), level(true));
+    assert!((straight - bussed).abs() <= 0.5, "{straight} {bussed}");
+    // And it is the EQ's cut: 9 dB under the sine's own power.
+    let own = 10.0 * (0.25f64 * 0.25 / 2.0).log10();
+    assert!((straight - own + 9.0).abs() <= 0.5, "{straight} vs {own}");
+}
+
+#[test]
+fn a_voice_over_bus_taken_away_lets_the_music_back_up() {
+    let (mut show, out) = show_with_output();
+    let music = show.add_bus();
+    let vo = show.add_bus();
+    show.bus_mut(music).unwrap().output = Some(out);
+    show.bus_mut(music).unwrap().processing.duck = Some(Duck {
+        by: vo,
+        amount_db: 12.0,
+        attack_ms: 0.0,
+        release_ms: 0.0,
+        threshold_db: -40.0,
+    });
+    show.bus_mut(vo).unwrap().output = Some(out);
+    let (mut audio, mut card) = card(&show, 2);
+    let _m = play(&audio, Level(0.5), Some(out), 0, Some(music));
+    let _s = play(&audio, Level(0.3), Some(out), 1, Some(vo));
+    card.mix(480);
+    card.mix(480);
+    assert!((db(*card.channel(0).last().unwrap()) - db(0.5) + 12.0).abs() < 0.01);
+    // The voice-over's bus goes (while its voice is still sounding): the
+    // music is no longer held down by the last level it told.
+    let mut without = show.clone();
+    without.audio_buses.retain(|b| b.id != vo);
+    without.bus_mut(music).unwrap().processing.duck = Some(Duck {
+        by: vo,
+        amount_db: 12.0,
+        attack_ms: 0.0,
+        release_ms: 0.0,
+        threshold_db: -40.0,
+    });
+    // (The ducker keeps its key from before: `remove_bus` would take the duck
+    // away too, so this is the mixer's own guard.)
+    audio.set_bus(music, 1.0, false);
+    audio.set_mixing(&MixPlan::of(&without));
+    for _ in 0..30 {
+        card.mix(480);
+    }
+    assert_eq!(*card.channel(0).last().unwrap(), 0.5);
+}
+
+#[test]
+fn a_wide_files_queue_is_kept_to_a_size() {
+    assert_eq!(queue_frames(48_000, 2), 96_000);
+    assert_eq!(queue_frames(48_000, 8), 96_000);
+    assert_eq!(queue_frames(48_000, 16), 48_000);
+    // 64 channels at 192 kHz: half a second, 24 MB of floats, not 98.
+    assert_eq!(queue_frames(192_000, 64), 96_000);
 }
 
 /// The EQ's gain at a frequency: a sine through an output's processing,
@@ -319,7 +424,8 @@ fn music_is_ducked_under_a_voice_over_by_its_amount_after_its_attack() {
     assert!((ducked + 12.0).abs() <= 0.5);
     // The voice stops: back up over the release.
     drop(speech);
-    for _ in 0..33 {
+    // (The hold, then the release.)
+    for _ in 0..40 {
         card.mix(480);
     }
     assert_eq!(*card.channel(0).last().unwrap(), 0.5);

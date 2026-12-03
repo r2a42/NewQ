@@ -2,17 +2,20 @@
 //! device's buffer, or through the buses and the audio outputs' processing
 //! (`Strip`s) when the show has any.
 //!
-//! A show with no buses and no processing has no strips, and then its voices
-//! are mixed exactly as before there were any (the same sums in the same
-//! order: `mixing_without_buses_is_the_same_sample_for_sample_as_before`).
+//! The voices that go straight to the device are always mixed as they were
+//! before there were buses: over the whole buffer, one after the other, into
+//! the device's buffer (`mixing_without_buses_is_the_same_sample_for_sample_as_before`,
+//! `an_unused_bus_changes_no_sample_of_the_other_cues`). Only then are the
+//! strips' voices mixed, in blocks of at most `BLOCK` frames, run through
+//! their strips and added in (a silent sample adds nothing, not even a sign).
 //! Strips are built off the audio thread (`AudioOut::set_mixing`), sent over a
 //! channel and swapped in; what they replace goes to the janitor thread to be
 //! freed. Nothing here allocates, locks or waits.
 
-use super::dsp::{Delay, Ducker, Eq, Limiter};
+use super::dsp::{Delay, Ducker, Eq, Limiter, touch};
 use super::{MixVoice, mix_voice};
 use crate::show::{AudioOutputId, BusId, Processing};
-use crossbeam_channel::{Receiver, Sender};
+use crossbeam_channel::{Receiver, Sender, TrySendError};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -23,9 +26,88 @@ pub(super) enum Garbage {
     Strips(Vec<Strip>),
 }
 
-/// The most frames a strip works on at once: a longer buffer is mixed in
-/// parts this long (only when there are strips).
+/// Where the audio thread puts what it lets go of: a bounded channel (its
+/// slots are made beforehand, so sending never allocates) to the janitor
+/// thread, and a few places to keep what doesn't fit until the next buffer.
+/// If there is no janitor (its thread couldn't be started) or no room at
+/// all, it is leaked rather than freed on the audio thread.
+pub(super) struct Bin {
+    tx: Sender<Garbage>,
+    held: Vec<Garbage>,
+}
+
+/// Slots in the janitor's channel, and what is kept back when it is full.
+const BIN_SLOTS: usize = 256;
+const BIN_HELD: usize = 64;
+
+impl Bin {
+    pub(super) fn new() -> Bin {
+        let (tx, rx) = crossbeam_channel::bounded::<Garbage>(BIN_SLOTS);
+        let _ = std::thread::Builder::new()
+            .name("audio-janitor".into())
+            .spawn(move || while rx.recv().is_ok() {});
+        Bin {
+            tx,
+            held: Vec::with_capacity(BIN_HELD),
+        }
+    }
+
+    /// A bin whose janitor is the test.
+    #[cfg(test)]
+    pub(super) fn for_test() -> (Bin, Receiver<Garbage>) {
+        let (tx, rx) = crossbeam_channel::bounded::<Garbage>(BIN_SLOTS);
+        (
+            Bin {
+                tx,
+                held: Vec::with_capacity(BIN_HELD),
+            },
+            rx,
+        )
+    }
+
+    pub(super) fn throw(&mut self, g: Garbage) {
+        match self.tx.try_send(g) {
+            Ok(()) => {}
+            Err(TrySendError::Full(g)) if self.held.len() < self.held.capacity() => {
+                self.held.push(g)
+            }
+            Err(TrySendError::Full(g) | TrySendError::Disconnected(g)) => std::mem::forget(g),
+        }
+    }
+
+    /// Send on what was kept back.
+    fn retry(&mut self) {
+        while let Some(g) = self.held.pop() {
+            match self.tx.try_send(g) {
+                Ok(()) => {}
+                Err(TrySendError::Full(g)) => {
+                    self.held.push(g);
+                    return;
+                }
+                Err(TrySendError::Disconnected(g)) => std::mem::forget(g),
+            }
+        }
+    }
+}
+
+/// The most frames a strip works on at once: a longer buffer's strips are
+/// run in parts this long.
 pub(super) const BLOCK: usize = 1024;
+
+/// The widest a voice can write: a voice with nowhere to go (its bus is gone)
+/// is mixed into this many channels and thrown away.
+const NOWHERE_WIDTH: usize = 64;
+
+/// How many voices a device mixes at most; more wait their turn in the
+/// channel (the list is never grown on the audio thread).
+const MOST_VOICES: usize = 512;
+
+/// How long the key of a ducker stays "on" after it was last over its
+/// threshold (seconds), so a voice's short pauses don't make the music flutter.
+pub(super) const DUCK_HOLD: f64 = 0.05;
+/// A key bus that hasn't been mixed for this long (seconds) is silent (its
+/// device was lost or it was taken away).
+pub(super) const KEY_STALE: f64 = 0.1;
 
 /// Which strip a voice is sent to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,6 +134,9 @@ pub struct StripShared {
     mute: AtomicBool,
     /// The loudest it was in its last buffer, after its level (a gain).
     level: AtomicU32,
+    /// Counts its buffers, so a ducker can tell a level that is no longer
+    /// being told (its strip stopped) from one that is.
+    beat: AtomicU32,
     /// Each channel's recent peak, falling away by itself.
     peaks: [AtomicU32; 64],
     /// How far it is ducked now (dB).
@@ -64,6 +149,7 @@ impl Default for StripShared {
             gain: AtomicU32::new(1.0f32.to_bits()),
             mute: AtomicBool::new(false),
             level: AtomicU32::new(0),
+            beat: AtomicU32::new(0),
             peaks: std::array::from_fn(|_| AtomicU32::new(0)),
             ducked: AtomicU32::new(0),
         }
@@ -85,6 +171,14 @@ impl StripShared {
     }
     pub fn level(&self) -> f32 {
         f32::from_bits(self.level.load(Ordering::Relaxed))
+    }
+    fn beat(&self) -> u32 {
+        self.beat.load(Ordering::Relaxed)
+    }
+    /// It no longer plays: silent to whatever it ducks.
+    fn silenced(&self) {
+        self.level.store(0, Ordering::Relaxed);
+        self.ducked.store(0, Ordering::Relaxed);
     }
     pub fn peaks(&self, n: usize) -> Vec<f32> {
         self.peaks
@@ -119,7 +213,8 @@ pub(super) struct Strip {
 }
 
 impl Strip {
-    /// Made off the audio thread: every buffer it will use is made here.
+    /// Made off the audio thread: every buffer it will use is made, and
+    /// written to (so the system has really given it), here.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         key: StripKey,
@@ -135,16 +230,30 @@ impl Strip {
             StripKey::Bus(_) => shared.target(),
             StripKey::Output(_) => 1.0,
         };
+        let mut buf = vec![0.0; BLOCK * width];
+        touch(&mut buf, 0.0);
+        let mut eq = Eq::new(&p.eq, rate, width);
+        let mut delay = Delay::new(p.align_ms(), rate, width);
+        let mut limiter = p
+            .limiter
+            .map(|l| Limiter::new(l.threshold_db, l.release_ms, rate, width));
+        if let Some(e) = &mut eq {
+            e.touch();
+        }
+        if let Some(d) = &mut delay {
+            d.touch();
+        }
+        if let Some(l) = &mut limiter {
+            l.touch();
+        }
         Strip {
             key,
             width,
-            buf: vec![0.0; BLOCK * width],
+            buf,
             gain,
-            eq: Eq::new(&p.eq, rate, width),
-            delay: Delay::new(p.align_ms(), rate, width),
-            limiter: p
-                .limiter
-                .map(|l| Limiter::new(l.threshold_db, l.release_ms, rate, width)),
+            eq,
+            delay,
+            limiter,
             duck: p
                 .duck
                 .zip(duck_key)
@@ -203,6 +312,7 @@ impl Strip {
         self.shared
             .level
             .store(loudest.to_bits(), Ordering::Relaxed);
+        self.shared.beat.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Ducking, its delay and its limiter; its meters.
@@ -210,7 +320,7 @@ impl Strip {
         let w = self.width;
         let buf = &mut self.buf[..n * w];
         if let Some((d, key)) = &mut self.duck {
-            d.process(buf, n, w, key.level());
+            d.process(buf, n, w, key.level(), key.beat());
             self.shared.ducked.store(d.db.to_bits(), Ordering::Relaxed);
         }
         if let Some(delay) = &mut self.delay {
@@ -230,7 +340,9 @@ pub(super) struct Mixer {
     strips_rx: Receiver<Vec<Strip>>,
     voices: Vec<MixVoice>,
     strips: Vec<Strip>,
-    dead: Sender<Garbage>,
+    /// Where a voice whose bus is gone is mixed, unheard.
+    nowhere: Vec<f32>,
+    bin: Bin,
     /// Calls `crash::test_panic` in each voice's mixing (a real device's).
     panic_test: bool,
 }
@@ -242,16 +354,15 @@ impl Mixer {
         strips_rx: Receiver<Vec<Strip>>,
         panic_test: bool,
     ) -> Mixer {
-        let (dead, dead_rx) = crossbeam_channel::unbounded::<Garbage>();
-        let _ = std::thread::Builder::new()
-            .name("audio-janitor".into())
-            .spawn(move || while dead_rx.recv().is_ok() {});
+        let mut nowhere = vec![0.0; BLOCK * NOWHERE_WIDTH];
+        touch(&mut nowhere, 0.0);
         Mixer {
             voices_rx,
             strips_rx,
-            voices: Vec::with_capacity(64),
+            voices: Vec::with_capacity(MOST_VOICES),
             strips: Vec::new(),
-            dead,
+            nowhere,
+            bin: Bin::new(),
             panic_test,
         }
     }
@@ -276,40 +387,60 @@ impl Mixer {
         self.voices.len()
     }
 
+    /// Take in the voices sent, as many as there is room for.
+    fn take_voices(&mut self) -> Result<(), crossbeam_channel::TryRecvError> {
+        while self.voices.len() < self.voices.capacity() {
+            self.voices.push(self.voices_rx.try_recv()?);
+        }
+        Ok(())
+    }
+
     /// Whether the device's `AudioOut` has gone (nothing more will come).
     /// Takes in a voice sent meanwhile.
     pub(super) fn unplugged(&mut self) -> bool {
-        loop {
-            match self.voices_rx.try_recv() {
-                Ok(v) => self.voices.push(v),
-                Err(crossbeam_channel::TryRecvError::Disconnected) => return true,
-                Err(crossbeam_channel::TryRecvError::Empty) => return false,
-            }
-        }
+        matches!(
+            self.take_voices(),
+            Err(crossbeam_channel::TryRecvError::Disconnected)
+        )
     }
 
     /// Mix one buffer of `frames` frames into `mix` (`channels` wide, zeroed).
     pub(super) fn mix(&mut self, mix: &mut [f32], frames: usize, channels: usize) {
-        while let Ok(v) = self.voices_rx.try_recv() {
-            self.voices.push(v);
-        }
+        self.bin.retry();
+        let _ = self.take_voices();
         while let Ok(mut strips) = self.strips_rx.try_recv() {
             for s in &mut strips {
                 if let Some(old) = self.strips.iter_mut().find(|o| o.key == s.key) {
                     s.adopt(old);
                 }
             }
+            // A strip taken away no longer ducks anything.
+            for old in &self.strips {
+                if !strips.iter().any(|s| s.key == old.key) {
+                    old.shared.silenced();
+                }
+            }
             let old = std::mem::replace(&mut self.strips, strips);
-            let _ = self.dead.send(Garbage::Strips(old));
+            self.bin.throw(Garbage::Strips(old));
         }
         let test = self.panic_test;
-        if self.strips.is_empty() {
-            super::mix_each(&mut self.voices, mix, &self.dead, |v, mix| {
-                if test {
-                    crate::crash::test_panic("audio");
-                }
-                mix_voice(v, mix, frames, channels)
-            });
+        // The voices that go straight to the device: as they always were.
+        let strips = &self.strips;
+        super::mix_each(&mut self.voices, mix, &mut self.bin, |v, mix| {
+            if route(v, strips) != Route::Device {
+                return true;
+            }
+            if test {
+                crate::crash::test_panic("audio");
+            }
+            mix_voice(v, mix, frames, channels)
+        });
+        if self.strips.is_empty()
+            && self
+                .voices
+                .iter()
+                .all(|v| route(v, &self.strips) == Route::Device)
+        {
             return;
         }
         let mut done = 0;
@@ -320,43 +451,73 @@ impl Mixer {
                 s.buf[..n * s.width].fill(0.0);
             }
             let mut to = Targets {
-                device: part,
                 strips: &mut self.strips,
+                nowhere: &mut self.nowhere,
             };
-            super::mix_each(&mut self.voices, &mut to, &self.dead, |v, to| {
-                if test {
-                    crate::crash::test_panic("audio");
-                }
-                match to.strip_for(v) {
-                    Some(i) => {
+            super::mix_each(
+                &mut self.voices,
+                &mut to,
+                &mut self.bin,
+                |v, to| match route(v, to.strips) {
+                    Route::Device => true,
+                    Route::Strip(i) => {
+                        if test {
+                            crate::crash::test_panic("audio");
+                        }
                         let s = &mut to.strips[i];
                         mix_voice(v, &mut s.buf[..n * s.width], n, s.width)
                     }
-                    None => mix_voice(v, to.device, n, channels),
+                    Route::Nowhere => {
+                        let w = NOWHERE_WIDTH;
+                        mix_voice(v, &mut to.nowhere[..n * w], n, w)
+                    }
+                },
+            );
+            // A strip that panics (a sum gone wrong) is let go, its part of
+            // this buffer silent, rather than taking the sound down.
+            let strips = &mut self.strips;
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run_strips(strips, &mut *part, n, channels)
+            }));
+            if ran.is_err() {
+                part.fill(0.0);
+                for s in &self.strips {
+                    s.shared.silenced();
                 }
-            });
-            run_strips(&mut self.strips, part, n, channels);
+                let old = std::mem::take(&mut self.strips);
+                self.bin.throw(Garbage::Strips(old));
+            }
             done += n;
         }
     }
 }
 
-/// Where a voice's sound can go in one block.
-pub(super) struct Targets<'a> {
-    device: &'a mut [f32],
-    strips: &'a mut [Strip],
+/// Where a voice is mixed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route {
+    Device,
+    Strip(usize),
+    /// Its bus isn't here (taken away, or moved to another device): unheard.
+    Nowhere,
 }
 
-impl Targets<'_> {
-    fn strip_for(&self, v: &MixVoice) -> Option<usize> {
-        if v.to.direct {
-            return None;
-        }
-        let find = |k: StripKey| self.strips.iter().position(|s| s.key == k);
-        v.to.bus
-            .and_then(|b| find(StripKey::Bus(b)))
-            .or_else(|| v.to.output.and_then(|o| find(StripKey::Output(o))))
+fn route(v: &MixVoice, strips: &[Strip]) -> Route {
+    if v.to.direct {
+        return Route::Device;
     }
+    let find = |k: StripKey| strips.iter().position(|s| s.key == k);
+    if let Some(b) = v.to.bus {
+        return find(StripKey::Bus(b)).map_or(Route::Nowhere, Route::Strip);
+    }
+    v.to.output
+        .and_then(|o| find(StripKey::Output(o)))
+        .map_or(Route::Device, Route::Strip)
+}
+
+/// Where a strip's voices can go in one block.
+pub(super) struct Targets<'a> {
+    strips: &'a mut [Strip],
+    nowhere: &'a mut [f32],
 }
 
 /// A voice that panicked may have left anything in the buffers: all silent.
@@ -372,7 +533,6 @@ impl Silence for [f32] {
 
 impl Silence for Targets<'_> {
     fn silence(&mut self) {
-        self.device.fill(0.0);
         for s in self.strips.iter_mut() {
             s.buf.fill(0.0);
         }
@@ -382,13 +542,14 @@ impl Silence for Targets<'_> {
 /// The strips' part of a block: the buses (EQ and level first for all of
 /// them, so a bus ducked by another hears this block of it), then each bus's
 /// ducking, delay and limiter and its matrix into its output's strip or the
-/// device; then the outputs' processing, added into the device's buffer.
+/// device; then each output's processing (all of it, after the buses that
+/// play on it are in), added into the device's buffer.
 fn run_strips(strips: &mut [Strip], device: &mut [f32], n: usize, channels: usize) {
     let buses = strips.iter().take_while(|s| s.is_bus()).count();
-    for s in strips.iter_mut() {
-        s.first_half(n);
-    }
     let (buses, outputs) = strips.split_at_mut(buses);
+    for b in buses.iter_mut() {
+        b.first_half(n);
+    }
     for b in buses.iter_mut() {
         b.second_half(n);
         let w = b.width;
@@ -398,6 +559,7 @@ fn run_strips(strips: &mut [Strip], device: &mut [f32], n: usize, channels: usiz
         }
     }
     for o in outputs.iter_mut() {
+        o.first_half(n);
         o.second_half(n);
         let w = o.width.min(channels);
         for (d, s) in device
@@ -428,6 +590,7 @@ fn cross_into(
         for &(f, t, g) in matrix {
             if let (Some(s), Some(d)) = (i.get(f), o.get_mut(t))
                 && *s != 0.0
+                && g != 0.0
             {
                 *d += s * g;
             }
@@ -447,10 +610,4 @@ pub(super) fn arrange(
     let mut all: Vec<Strip> = buses.into_iter().map(|(b, _)| b).collect();
     all.extend(outputs);
     all
-}
-
-/// Whether two strips' shared numbers are the same.
-#[allow(dead_code)]
-pub(super) fn shares(a: &Strip, b: &Arc<StripShared>) -> bool {
-    Arc::ptr_eq(&a.shared, b)
 }
