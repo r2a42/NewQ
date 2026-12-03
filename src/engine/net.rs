@@ -747,6 +747,22 @@ impl Engine {
             let Some(fix) = run_fix(theirs, mine, s.time, now) else {
                 continue;
             };
+            // A timeline following timecode: the primary slews its clock to
+            // the code, so it is eased after, never jumped (R21). Easing is
+            // within the slew a timeline following timecode has anyway: no
+            // doubt to wait out, no correction to count, and in step all the
+            // while (said in the log once each time it begins).
+            if let RunFix::Nudge(anchor) = fix
+                && crate::timeline::model::settings(show, key).is_some_and(|s| s.timecode.is_some())
+            {
+                if self.runs.ease_to(key, anchor) {
+                    log::info!(
+                        "show network: a timeline following timecode is eased to the primary's clock ({:+.0} ms)",
+                        (mine.map_or(0.0, |m| m.1) - (now - anchor)) * 1000.0
+                    );
+                }
+                continue;
+            }
             let d = Doubt::Run(key);
             if !doubts.seen.contains(&d) {
                 seen.insert(d);
@@ -757,15 +773,6 @@ impl Engine {
                     self.timeline_run_from(show, key, pos);
                     self.runs.net_place(key, anchor, Some(now));
                     done.push(format!("timeline run from {pos:.2} s"));
-                }
-                // A timeline following timecode: the primary slews its clock
-                // to the code, so it is eased after, never jumped (R21).
-                RunFix::Nudge(anchor)
-                    if crate::timeline::model::settings(show, key)
-                        .is_some_and(|s| s.timecode.is_some()) =>
-                {
-                    self.runs.ease_to(key, anchor);
-                    done.push("timeline clock eased".to_string());
                 }
                 RunFix::Nudge(anchor) => {
                     self.runs.net_place(key, anchor, Some(now));
