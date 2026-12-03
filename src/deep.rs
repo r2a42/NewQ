@@ -43,7 +43,8 @@
 //! On an 8-bit surface the thresholds lie within [`DEAD`, 1 - `DEAD`] of a
 //! level, not the whole level: a value within `DEAD` of a level is that
 //! level, so an 8-bit picture composited at 16 bits comes out as it went in
-//! (a half float's rounding near white is up to 0.0623 of an 8-bit level)
+//! (a half float holding an 8-bit level near white is off by up to 0.1245
+//! of a level: the card may round toward zero, as lavapipe does)
 //! and a flat 8-bit colour never gains grain. The cost is a tile's mean
 //! within `DEAD` + 1/128 of a level of the value (not exact): a value just
 //! inside a dead zone keeps its level. On a 10-bit surface the zone is 0
@@ -61,10 +62,13 @@ pub const DEEP: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const TEN_BIT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
 
 /// On an 8-bit surface, how near a level (in levels) a value is taken as
-/// that level, without dither: just over a half float's worst rounding of
-/// an 8-bit level (2^-12 × 255 = 0.0623, near white), so every 8-bit code
-/// survives the 16-bit picture (`every_8_bit_code_survives_16_bits`).
-pub const DEAD: f32 = 0.07;
+/// that level, without dither: just over a half float's worst error on an
+/// 8-bit level near white, a whole step (2^-11 × 255 = 0.1245): Vulkan lets
+/// a card round to a half float toward zero, and lavapipe does (round to
+/// nearest would need half that, 0.0623). So every 8-bit code survives the
+/// 16-bit picture (`every_8_bit_code_survives_16_bits`, which failed on
+/// lavapipe at 0.07 and at the first 0.1: 251 came out as 250).
+pub const DEAD: f32 = 0.13;
 
 /// The surface format a window draws in (pure): its first choice
 /// (`Gpu::surface_config`), or for `Precision::SixteenTo10` a 10-bit format

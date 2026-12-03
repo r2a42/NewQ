@@ -1517,11 +1517,7 @@ pub enum Precision {
 }
 
 impl Precision {
-    pub const ALL: [Precision; 3] = [
-        Precision::Eight,
-        Precision::Sixteen,
-        Precision::SixteenTo10,
-    ];
+    pub const ALL: [Precision; 3] = [Precision::Eight, Precision::Sixteen, Precision::SixteenTo10];
     pub fn label(self) -> &'static str {
         match self {
             Precision::Eight => "8-bit",

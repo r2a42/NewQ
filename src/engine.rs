@@ -2701,7 +2701,9 @@ impl Engine {
                 self.picture_size(m)
             },
             camera: None,
-            deep: matches!(cue.kind, CueKind::Video(_)) && self.shown_deep(m) && self.may_be_wide(m),
+            deep: matches!(cue.kind, CueKind::Video(_))
+                && self.shown_deep(m)
+                && self.may_be_wide(m),
         })
     }
 
