@@ -540,7 +540,11 @@ mod tests {
         let mut last = None;
         for tick in 0..2000u64 {
             shared.borrow_mut().upload = 0;
-            last = Some(c.step(start + Duration::from_millis(33 * tick), &camera, &mut displays));
+            last = Some(c.step(
+                start + Duration::from_millis(33 * tick),
+                &camera,
+                &mut displays,
+            ));
             if c.is_over() {
                 break;
             }
@@ -549,7 +553,11 @@ mod tests {
         assert_eq!(shared.borrow().restored, 1);
         assert!(shared.borrow().showing.is_none());
         let p = last.unwrap();
-        assert!(p.cancelled && p.words.contains("stopped sending"), "{}", p.words);
+        assert!(
+            p.cancelled && p.words.contains("stopped sending"),
+            "{}",
+            p.words
+        );
     }
 
     #[test]
