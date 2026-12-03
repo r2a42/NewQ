@@ -449,6 +449,8 @@ pub fn draw(ui: &mut Ui, show: &Show, st: &mut UiState, view: &mut StageViewStat
         }
         let options = view_options(view, budget.scale, bounds.as_ref());
         let lines = super::stage_projectors::view_lines(show, st, view.through);
+        // The audio outputs' speakers placed in the room: a small box each.
+        let lines = with_speakers(show, lines);
         st.stage.requests.push(ViewRequest {
             id,
             size: px,
@@ -527,6 +529,52 @@ pub fn draw(ui: &mut Ui, show: &Show, st: &mut UiState, view: &mut StageViewStat
             egui::CursorIcon::Grab
         });
     }
+}
+
+/// `lines` with a small box (30 cm) at each speaker placed in the room
+/// (`show::room`); as they were when there are none.
+pub(crate) fn with_speakers(
+    show: &Show,
+    lines: Arc<Vec<render3d::Line>>,
+) -> Arc<Vec<render3d::Line>> {
+    let speakers: Vec<[f32; 3]> = show
+        .audio_outputs
+        .iter()
+        .flat_map(|o| o.placed_speakers())
+        .map(|s| s.at)
+        .filter(|p| p.iter().all(|v| v.is_finite()))
+        .collect();
+    if speakers.is_empty() {
+        return lines;
+    }
+    let mut all: Vec<render3d::Line> = lines.as_ref().clone();
+    let colour = [0.43, 0.78, 1.0, 1.0];
+    let h = 0.15;
+    for p in speakers {
+        let c = |dx: f32, dy: f32, dz: f32| [p[0] + dx * h, p[1] + dy * h, p[2] + dz * h];
+        // The twelve edges of a cube.
+        for (a, b) in [
+            ((-1., -1., -1.), (1., -1., -1.)),
+            ((-1., 1., -1.), (1., 1., -1.)),
+            ((-1., -1., 1.), (1., -1., 1.)),
+            ((-1., 1., 1.), (1., 1., 1.)),
+            ((-1., -1., -1.), (-1., 1., -1.)),
+            ((1., -1., -1.), (1., 1., -1.)),
+            ((-1., -1., 1.), (-1., 1., 1.)),
+            ((1., -1., 1.), (1., 1., 1.)),
+            ((-1., -1., -1.), (-1., -1., 1.)),
+            ((1., -1., -1.), (1., -1., 1.)),
+            ((-1., 1., -1.), (-1., 1., 1.)),
+            ((1., 1., -1.), (1., 1., 1.)),
+        ] {
+            all.push(render3d::Line {
+                a: c(a.0, a.1, a.2),
+                b: c(b.0, b.1, b.2),
+                colour,
+            });
+        }
+    }
+    Arc::new(all)
 }
 
 /// Shade what lies outside a lens's own picture (`Camera::picture_in`) in a
