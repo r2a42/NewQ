@@ -645,7 +645,12 @@ fn a_part_displays_picture_is_the_same_whether_its_map_is_ready_or_not() {
     assert!(compared > (W * H * 3 / 4) as usize, "{compared} compared");
     // What was compared isn't black: the source's picture, the pattern over
     // it, and its own sub display (not the source's).
-    near(pixel(&after, 40, 24), [10, 200, 30, 255], 2, "its sub display");
+    near(
+        pixel(&after, 40, 24),
+        [10, 200, 30, 255],
+        2,
+        "its sub display",
+    );
     let p = pixel(&after, 8, 8);
     assert!(p[0] > 20 && p[2] > 20, "the picture and its pattern: {p:?}");
     std::fs::remove_dir_all(&dir).ok();

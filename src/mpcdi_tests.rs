@@ -649,7 +649,11 @@ fn a_16_bit_colour_png_gives_its_first_channel() {
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .unwrap();
     let g = decode_png(&png).unwrap();
-    assert!((g.data[5] - 60_000.0 / 65535.0).abs() < 1e-6, "{:?}", g.data);
+    assert!(
+        (g.data[5] - 60_000.0 / 65535.0).abs() < 1e-6,
+        "{:?}",
+        g.data
+    );
 }
 
 /// The CRC of a PNG chunk (its type and data).

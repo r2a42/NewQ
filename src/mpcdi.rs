@@ -794,7 +794,11 @@ fn decode_png_within(bytes: Vec<u8>, room: &mut Room) -> Result<Grid<f32>, Strin
         2 => f32::from(u16::from_ne_bytes([p[0], p[1]])) / 65535.0,
         4 => {
             let v = f32::from_ne_bytes([p[0], p[1], p[2], p[3]]);
-            if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }
+            if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
         }
         _ => f32::from(p[0]) / 255.0,
     };
