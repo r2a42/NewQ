@@ -472,11 +472,17 @@ fn the_blend_is_turned_into_the_projectors_signal_and_the_black_level_kept() {
     let map = bake(&maps, (16, 16), 2.0, Content::Buffer);
     // A quarter of the light is half the signal at gamma 2.
     assert_eq!(map.how[40][2], 128);
-    assert_eq!(map.how[40][3], 245);
-    // With its gamma embedded already (2.0 here), as it is.
+    // The black level is in the alpha map's gamma space too (linear here),
+    // so as a signal it is (10/255)^(1/2), 50 (MPCDI: in·α·(1−β)+β, both
+    // maps in the alpha map's gamma).
+    let beta = ((10.0f32 / 255.0).powf(0.5) * 255.0).round() as u8;
+    assert_eq!(beta, 50);
+    assert_eq!(map.how[40][3], 255 - beta);
+    // With its gamma embedded already (2.0 here), both as they are.
     maps.alpha_gamma = 2.0;
     let map = bake(&maps, (16, 16), 2.0, Content::Buffer);
     assert_eq!(map.how[40][2], 64);
+    assert_eq!(map.how[40][3], 245);
 }
 
 #[test]

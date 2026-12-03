@@ -171,7 +171,9 @@ fn the_files_blend_and_black_level_are_applied() {
             ..
         }
     ));
-    let b = f32::from(beta) / 255.0;
+    // The black level is in the alpha map's gamma space (no gammaEmbedded:
+    // linear), so as the projector's signal it is beta^(1/2.2).
+    let b = (f32::from(beta) / 255.0).powf(1.0 / 2.2);
     for (what, value) in [("white", 255u8), ("black", 0u8)] {
         let tex = layer(&gpu, &[value, value, value, 255].repeat((W * H) as usize));
         let frames = mpcdi_frames(&show, &maps, &pictures_of(id, &tex));
