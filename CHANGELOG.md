@@ -12,8 +12,9 @@ release page, and a release is refused if it has none.
   The result is shown on the camera's picture before anything changes; *Apply* writes ordinary
   mesh warps you can still move by hand and a blend map that fades overlaps of any shape, as
   one step Undo takes back. A projector the camera can't see is named, and the displays go
-  back as they were when it ends or is cancelled. Tried only in simulation, never with a real
-  camera or projector.
+  back as they were when it ends or is cancelled. A NewQ of 0.36.0 or before draws a display
+  aligned this way with no blend; the Network page names a computer that runs one. Tried only
+  in simulation, never with a real camera or projector.
 
 ## 0.36.0
 

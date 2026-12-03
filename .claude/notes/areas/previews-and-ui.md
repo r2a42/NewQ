@@ -161,8 +161,13 @@ mixer's load, `media-and-streams.md`'s area).
   `Solved::cover`, the canvas with four draggable corners (`AlignUi::corners`, *Use these
   corners*, *Largest rectangle*), the words, unseen displays as warnings, *Apply*
   (`Action::ApplyAlignment` -> `session::apply`, an ordinary show edit so one history step) and
-  *Cancel*. Closing the window cancels a capture. The *Edge blend* section says when a blend map
-  is on, with *Remove*. Screenshots of the flow (simulated camera, Xvfb) were taken; the patterns
+  *Cancel*. `refused` (Show mode, a follower, Test Mode) greys *Start* with its words and the
+  app stops a capture when it becomes true; while cues play *Start* asks first (*Start anyway*,
+  *Not now*: `AlignUi::confirming`). `closed`: closing the window cancels a capture or solve, and
+  lets an unapplied result go (logged as that). A result applies only in the show it was captured
+  in (`AlignUi::epoch`). Changing the frame size while looking reopens the camera. The *Edge
+  blend* section says when a blend map is on (or one from a later NewQ is kept), with *Remove*;
+  the black-level slider is greyed with a map (`black_level_usable`). Screenshots of the flow (simulated camera, Xvfb) were taken; the patterns
   on real monitors were not seen.
 - `ui/mpcdi_ui.rs` (0.30): a display's *MPCDI* rows on the Displays page (not for a mapped
   projector's display or a sub display), before *Corner pin…*: *Use an MPCDI file…*

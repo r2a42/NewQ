@@ -319,8 +319,8 @@ fn setup(ui: &mut Ui, show: &Show, engine: &mut Engine, st: &mut UiState) {
         .retain(|d| choices.iter().any(|(c, _, here)| c == d && (*here || sim)));
     ui.label(
         RichText::new(
-            "Only this computer's displays can be aligned here. Each shows its patterns full \
-             screen in turn, the others black; the camera must see all of them at once.",
+            "Only this computer's displays can be aligned here. Each shows its patterns over its whole \
+             monitor in turn, the others black; the camera must see all of them at once.",
         )
         .weak()
         .small(),
