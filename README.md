@@ -668,7 +668,10 @@ stays on the computer until you send it yourself.
   the display uses its own corner pin, mesh and blend, and its row says why in
   words; a file that can't be used says what is wrong with it. A display that
   shows part of a wider picture reads the file's places in that whole
-  picture. The blend is matched to the gamma in the display's *Edge blend*.
+  picture (to line up, turn on that wider picture's test pattern: the
+  display's own isn't shown while the file is on). A file replaced on the
+  primary keeps its old line-up on a display computer until the new copy has
+  come whole. The blend is matched to the gamma in the display's *Edge blend*.
   The 2D profile is the one most systems write; the 3D profiles are read
   through each region's frustum, which was never checked against a real
   file. Tried only in simulation (files made in tests, a software GPU), never

@@ -270,9 +270,8 @@ impl MpcdiLive {
                 continue;
             };
             let status = match (&e.read, &e.stood) {
-                (_, Some(Stood::Arriving)) if e.read.is_none() => Status::Arriving,
                 (_, Some(Stood::Missing)) => Status::Missing,
-                (_, Some(Stood::Arriving)) => Status::Arriving,
+                (None, Some(Stood::Arriving)) => Status::Arriving,
                 (None, _) => Status::Reading,
                 (Some(Err(why)), _) => Status::Failed(why.clone()),
                 (Some(Ok((layout, regions))), _) => {
@@ -308,7 +307,7 @@ impl MpcdiLive {
     fn region_of(&self, show: &Show, display: OutputId) -> Option<(PathBuf, u64, Arc<RegionMaps>)> {
         let m = show.mpcdi_of(display)?;
         let e = self.files.get(&m.path)?;
-        if matches!(e.stood, Some(Stood::Arriving | Stood::Missing)) {
+        if matches!(e.stood, Some(Stood::Missing)) {
             return None;
         }
         let Some(Ok((_, regions))) = &e.read else {
@@ -523,11 +522,16 @@ fn take_read(e: &mut FileEntry, path: &Path) -> Vec<String> {
         }
         Err(_) => {}
     }
-    // Still on its way or gone: what was read before is not used (it is
-    // not the file the show names now), and it is read once it is here.
-    let here = matches!(stood, Stood::Here(..));
+    // Here: what was read. A new copy still on its way to a follower (the
+    // file replaced on the primary): the last whole read is kept meanwhile,
+    // so a display doesn't drop to its own warp mid-show; it is read again
+    // once the copy is whole. Gone: nothing (its own warp).
+    e.read = match &stood {
+        Stood::Here(..) => Some(read),
+        Stood::Arriving => e.read.take().filter(|r| r.is_ok()),
+        Stood::Missing => None,
+    };
     e.stood = Some(stood);
-    e.read = if here { Some(read) } else { None };
     said
 }
 
