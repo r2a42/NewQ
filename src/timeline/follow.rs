@@ -33,8 +33,8 @@ const JUMP_HOLD: f64 = 2.0;
 const WINDOW: f64 = 0.25;
 /// How hard the slew pulls by how far off the clock is (per second), and by
 /// how long it has been off.
-const KP: f64 = 1.0;
-const KI: f64 = 0.5;
+const KP: f64 = 1.5;
+const KI: f64 = 0.6;
 
 /// What the clock is to do this tick.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -110,8 +110,9 @@ impl Chase {
         self.last.map(|l| self.now - l.0)
     }
 
-    /// What the clock is to do: `clock` is where it is while it runs (None
-    /// while it doesn't), `dt` this tick's time.
+    /// What the clock is to do: `clock` is where it was at the last tick while
+    /// it runs (None while it doesn't), `dt` this tick's time, by which it is
+    /// about to move on (times the rate returned).
     pub fn steer(&mut self, clock: Option<f64>, f: &FollowTimecode, dt: f64) -> Steer {
         let offset = if f.offset.is_finite() { f.offset } else { 0.0 };
         let live = self.silent_for().is_some_and(|s| s < SOURCE_SILENCE);
@@ -141,16 +142,25 @@ impl Chase {
             return Steer::Start(target);
         };
         self.rolling = true;
-        let err = target - pos;
+        let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+        // The code is where it is at this tick; the clock is where it was at
+        // the last, and is about to be moved on by this tick's step.
+        let err = target - (pos + dt);
         let held = self.jumped_at.is_some_and(|j| self.now - j < JUMP_HOLD);
         if err.abs() > JUMP && !held {
             self.integral = 0.0;
             self.jumped_at = Some(self.now);
             return Steer::Jump(target.max(0.0));
         }
-        let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+        // The memory only gathers while the slew isn't at its limit (else a
+        // long catch-up would be overshot by as much again).
         let most = MAX_SLEW / KI;
-        self.integral = (self.integral + err * dt).max(-most).min(most);
+        let gathered = (self.integral + err * dt).max(-most).min(most);
+        let rate = 1.0 + KP * err + KI * gathered;
+        if (rate - 1.0).abs() <= MAX_SLEW {
+            self.integral = gathered;
+            return Steer::Rate(rate);
+        }
         let rate = 1.0 + KP * err + KI * self.integral;
         Steer::Rate(rate.max(1.0 - MAX_SLEW).min(1.0 + MAX_SLEW))
     }
