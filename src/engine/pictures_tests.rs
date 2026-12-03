@@ -246,3 +246,123 @@ fn a_progressive_file_shows_the_same_pixels_with_deinterlacing_automatic_or_off(
     }
     assert!(same >= 2, "only {same} pictures of the same time");
 }
+
+/// The uniform's number at byte `at` (`show::shader::uniform_bytes`).
+fn uniform(e: &Engine, out: OutputId, at: usize) -> Option<f32> {
+    match e.layers(out).first().map(|l| &l.source) {
+        Some(LayerSource::Shader(s)) => {
+            let b = &s.uniforms;
+            Some(f32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]))
+        }
+        _ => None,
+    }
+}
+
+fn shader_show(file: &std::path::Path) -> (Show, CueId, CueId) {
+    let mut show = Show::default();
+    let mut c = show.make_cue(CueType::Shader, None, 0);
+    if let CueKind::Shader(s) = &mut c.kind {
+        s.media.file = file.to_path_buf();
+        s.media.transition = crate::show::Transition::Cut;
+        s.media.fade_in = 0.0;
+        s.media.rate = crate::show::Animated::new(2.0);
+        s.params
+            .insert("glow".into(), crate::show::ParamValue::Number(0.8));
+    }
+    let id = c.id;
+    show.cues.push(c);
+    let mut f = show.make_cue(CueType::Fade, None, 1);
+    if let CueKind::Fade(f) = &mut f.kind {
+        f.target = Some(id);
+        f.duration = 1.0;
+        f.curve = crate::show::Curve::Linear;
+        f.opacity = None;
+        f.volume_db = None;
+        f.stop_target = false;
+        f.shader
+            .insert("glow".into(), crate::show::ParamValue::Number(0.0));
+    }
+    let fade = f.id;
+    show.cues.push(f);
+    (show, id, fade)
+}
+
+/// A shader cue plays as a layer whose uniforms are its own time at its
+/// speed, its display's size and its parameters, and a fade cue moves a
+/// parameter: on the engine's own clock (fixed ticks), no graphics card.
+#[test]
+fn a_shader_cue_plays_on_its_own_time_and_a_fade_moves_its_parameter() {
+    let dir = std::env::temp_dir().join(format!("newq_test_shader_engine_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("wash.wgsl");
+    std::fs::write(&file, crate::show::shader::EXAMPLE).unwrap();
+    let (show, id, fade) = shader_show(&file);
+    let out = show.outputs[0].id;
+    let mut e = Engine::for_tests();
+    e.output_sizes.insert(out, (640, 360));
+    assert!(!e.plays_shaders());
+    e.playhead = Some(id);
+    e.go(&show);
+    assert!(e.plays_shaders());
+    // Up once its file has been read (on a thread).
+    let t0 = Instant::now();
+    while uniform(&e, out, 0).is_none() {
+        assert!(t0.elapsed() < Duration::from_secs(20), "never up");
+        std::thread::sleep(Duration::from_millis(5));
+        e.tick(&show, 0.0);
+    }
+    let a = |e: &Engine| e.active.iter().find(|a| a.cue_id == id).unwrap().elapsed;
+    let frame = |e: &Engine| match e.layers(out).first().map(|l| &l.source) {
+        Some(LayerSource::Shader(s)) => s.frame,
+        _ => 0,
+    };
+    e.tick(&show, 0.5);
+    let f0 = frame(&e);
+    e.tick(&show, 0.5);
+    assert!(frame(&e) > f0, "a new picture as the time moves");
+    // Twice the cue's time (its speed is 2), the speed, the display's size.
+    let t = a(&e);
+    assert!((uniform(&e, out, 0).unwrap() - (2.0 * t) as f32).abs() < 1e-4);
+    assert_eq!(uniform(&e, out, 4), Some(2.0));
+    assert_eq!(
+        (uniform(&e, out, 8), uniform(&e, out, 12)),
+        (Some(640.0), Some(360.0))
+    );
+    // glow is the cue's 0.8, tint the file's default.
+    assert_eq!(uniform(&e, out, 16), Some(0.8));
+    assert_eq!(uniform(&e, out, 32), Some(0.2));
+    // The fade takes glow to 0 over a second, from where it is.
+    e.fire(&show, fade);
+    e.tick(&show, 0.5);
+    let half = uniform(&e, out, 16).unwrap();
+    assert!((half - 0.4).abs() < 0.02, "half way: {half}");
+    e.tick(&show, 0.6);
+    assert_eq!(uniform(&e, out, 16), Some(0.0));
+    // The show paused: the time stands, and so does the picture.
+    e.set_paused(true);
+    let (frozen, f1) = (uniform(&e, out, 0), frame(&e));
+    e.tick(&show, 0.5);
+    assert_eq!((uniform(&e, out, 0), frame(&e)), (frozen, f1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_shader_cue_whose_file_is_missing_says_so_and_does_not_play() {
+    let (show, id, _) = shader_show(std::path::Path::new("/no/such/place/wash.wgsl"));
+    let out = show.outputs[0].id;
+    let mut e = Engine::for_tests();
+    e.playhead = Some(id);
+    e.go(&show);
+    let t0 = Instant::now();
+    while e.active.iter().any(|a| a.cue_id == id) {
+        assert!(t0.elapsed() < Duration::from_secs(20), "never ended");
+        std::thread::sleep(Duration::from_millis(5));
+        e.tick(&show, 0.02);
+    }
+    assert!(e.layers(out).is_empty());
+    assert!(
+        e.messages.iter().any(|(_, m)| m.contains("can't read")),
+        "{:?}",
+        e.messages
+    );
+}

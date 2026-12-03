@@ -96,3 +96,47 @@ fn a_cameras_sound_is_off_in_an_old_file_and_unwritten_until_used() {
         serde_json::to_value(&cam).unwrap()
     );
 }
+
+#[test]
+fn a_shader_cues_file_travels_and_is_found_missing_and_relinked_like_media() {
+    let mut show = Show::default();
+    let mut c = show.make_cue(CueType::Shader, None, 0);
+    let gone = std::path::PathBuf::from("/no/such/place/wash.wgsl");
+    c.kind.media_mut().unwrap().file = gone.clone();
+    let id = c.id;
+    show.cues.push(c);
+    // In the manifest (it goes to the other computers), with no FFprobe facts.
+    assert_eq!(
+        crate::net::store::manifest::media_paths(&show),
+        vec![gone.clone()]
+    );
+    assert!(crate::net::store::manifest::is_model_part(&gone));
+    // Missing, then relinked.
+    assert_eq!(crate::relink::missing(&show), vec![(id, gone.clone())]);
+    let here = std::path::PathBuf::from("/show/shaders/wash.wgsl");
+    let moved = std::collections::HashMap::from([(gone, here.clone())]);
+    assert_eq!(crate::relink::apply(&mut show, &moved), 1);
+    assert_eq!(show.cue(id).unwrap().kind.media().unwrap().file, here);
+    // It is no media file: FFmpeg is never asked to decode it.
+    assert!(show.cue(id).unwrap().kind.file_media().is_none());
+}
+
+#[test]
+fn a_fade_cue_without_shader_targets_is_written_as_before() {
+    let mut show = Show::default();
+    let f = show.make_cue(CueType::Fade, None, 0);
+    let v = serde_json::to_value(&f).unwrap();
+    assert!(v["kind"]["Fade"].get("shader").is_none());
+    let back: Cue = serde_json::from_value(v).unwrap();
+    let CueKind::Fade(fade) = &back.kind else {
+        panic!("a fade");
+    };
+    assert!(fade.shader.is_empty());
+    // A shader cue is written under its own kind (an older NewQ keeps it as
+    // Unknown) and read back as a shader here.
+    let s = show.make_cue(CueType::Shader, None, 0);
+    let w = serde_json::to_value(&s).unwrap();
+    assert!(w["kind"].get("Shader").is_some());
+    let again: Cue = serde_json::from_value(w).unwrap();
+    assert_eq!(again.kind.cue_type(), CueType::Shader);
+}
