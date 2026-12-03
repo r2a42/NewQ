@@ -396,8 +396,9 @@ pub fn test_media_with_hap(file: &str) -> Option<(Ffmpeg, PathBuf)> {
 
 /// A second of interlaced picture (320×240, 25 frames a second made of 50
 /// moving fields, top field first, MPEG-2 marked interlaced, so FFprobe gives
-/// it a field order), made once in a folder of its own. MPEG-2 because every
-/// FFmpeg build has its encoder.
+/// it a field order), made once in a folder of its own: 50 pictures of 120
+/// lines woven in pairs (`weave`, not `tinterlace`, which LGPL builds lack).
+/// MPEG-2 because every FFmpeg build has its encoder.
 #[cfg(test)]
 pub fn interlaced_clip(ff: &crate::media::ffmpeg::Ffmpeg) -> Option<PathBuf> {
     static MADE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
@@ -412,7 +413,7 @@ pub fn interlaced_clip(ff: &crate::media::ffmpeg::Ffmpeg) -> Option<PathBuf> {
                 "-f",
                 "lavfi",
                 "-i",
-                "testsrc2=size=320x240:rate=50,tinterlace=interleave_top,fieldorder=tff",
+                "testsrc2=size=320x120:rate=50,weave=first_field=top",
                 "-t",
                 "1",
                 "-c:v",

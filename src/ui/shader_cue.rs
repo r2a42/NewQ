@@ -23,8 +23,10 @@ const LOOK_EVERY: Duration = Duration::from_secs(2);
 #[derive(Clone)]
 pub struct Look {
     pub source: Option<Arc<ShaderSource>>,
-    /// Can't be read, or doesn't compile (naga's check).
+    /// It doesn't compile (naga's check).
     pub problem: Option<String>,
+    /// It can't be read (missing, or on a show network not here yet).
+    pub unread: Option<String>,
 }
 
 #[derive(Default)]
@@ -64,14 +66,21 @@ impl Looks {
                 .name("shader-look".into())
                 .spawn(move || {
                     let _said = crate::crash::OnPanic(|| log::warn!("looking at a shader stopped"));
-                    let look = match ShaderSource::read(&p) {
+                    // On a show network's follower, only through its store (R20).
+                    let read = match crate::net::media::local_path(&p) {
+                        crate::net::media::Local::Here(file) => ShaderSource::read(&file),
+                        _ => Err("the file isn't on this computer yet".into()),
+                    };
+                    let look = match read {
                         Ok(src) => Look {
                             problem: crate::shader::check(&src).err(),
                             source: Some(Arc::new(src)),
+                            unread: None,
                         },
                         Err(e) => Look {
                             source: None,
-                            problem: Some(e),
+                            problem: None,
+                            unread: Some(e),
                         },
                     };
                     let _ = tx.send(look);
@@ -133,6 +142,12 @@ pub(super) fn inspector(
             let state = match (&look, s.media.file.as_os_str().is_empty()) {
                 (_, true) => RichText::new("Choose a .wgsl file").weak(),
                 (None, false) => RichText::new("Reading the file…").weak(),
+                (
+                    Some(Look {
+                        unread: Some(u), ..
+                    }),
+                    _,
+                ) => RichText::new(format!("⚠ {u}")).color(PREWAIT),
                 (
                     Some(Look {
                         problem: Some(p), ..
