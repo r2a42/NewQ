@@ -1380,7 +1380,10 @@ impl Engine {
     pub fn new() -> Engine {
         let ff = Ffmpeg::locate();
         match &ff {
-            Some(f) => log::info!("using ffmpeg at {}", f.ffmpeg.display()),
+            Some(f) => {
+                log::info!("using ffmpeg at {}", f.ffmpeg.display());
+                f.warm_deinterlacer();
+            }
             None => log::error!("ffmpeg not found"),
         }
         Engine {

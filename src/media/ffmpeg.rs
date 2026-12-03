@@ -77,11 +77,18 @@ impl Ffmpeg {
     /// a frame. None if this FFmpeg has neither. Asked once for each FFmpeg
     /// and kept; it runs the program, so it is called where waiting is fine
     /// (a decoder's reader thread), never on the main loop.
-    pub fn deinterlacer(&self) -> Option<&'static str> {
+    ///
+    /// `Err` is a look-up that failed (FFmpeg didn't answer, or listed
+    /// nothing): it isn't kept, so the next asks again.
+    pub fn deinterlacer(&self) -> Result<Option<&'static str>, String> {
         use std::sync::Mutex;
         static FOUND: Mutex<Vec<(PathBuf, Option<&'static str>)>> = Mutex::new(Vec::new());
-        if let Some((_, f)) = FOUND.lock().ok()?.iter().find(|(p, _)| *p == self.ffmpeg) {
-            return *f;
+        if let Some(f) = FOUND
+            .lock()
+            .ok()
+            .and_then(|l| l.iter().find(|(p, _)| *p == self.ffmpeg).map(|(_, f)| *f))
+        {
+            return Ok(f);
         }
         let mut cmd = Command::new(&self.ffmpeg);
         cmd.args(["-hide_banner", "-loglevel", "error", "-filters"]);
@@ -89,13 +96,26 @@ impl Ffmpeg {
         let never = std::sync::atomic::AtomicBool::new(false);
         let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let listed = output_until(&mut cmd, &never, Some(limit))
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-            .unwrap_or_default();
-        let found = pick_deinterlacer(&listed);
+            .map_err(|e| format!("FFmpeg couldn't be asked for its filters: {e}"))
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+        let found = filters_answer(listed)?;
         if let Ok(mut f) = FOUND.lock() {
             f.push((self.ffmpeg.clone(), found));
         }
-        found
+        Ok(found)
+    }
+
+    /// Ask for the deinterlacer on a thread now (when FFmpeg is found), so the
+    /// first interlaced cue doesn't wait for it at GO.
+    pub fn warm_deinterlacer(&self) {
+        let ff = self.clone();
+        let _ = std::thread::Builder::new()
+            .name("ffmpeg-filters".into())
+            .spawn(move || {
+                if let Err(e) = ff.deinterlacer() {
+                    log::warn!("{e}");
+                }
+            });
     }
 
     pub fn command(&self) -> Command {
@@ -378,6 +398,21 @@ pub const BWDIF: &str = "bwdif=mode=send_frame:parity=auto:deint=all";
 /// The same from `yadif`, for an FFmpeg without `bwdif`.
 pub const YADIF: &str = "yadif=mode=send_frame:parity=auto:deint=all";
 
+/// What `ffmpeg -filters` answered (`listed`) comes to: the deinterlacer, or
+/// neither (kept); an error, or a list with no filters in it at all, is a
+/// look-up that failed (not kept).
+pub fn filters_answer(listed: Result<String, String>) -> Result<Option<&'static str>, String> {
+    let listed = listed?;
+    // Every build has `scale` (NewQ's own pictures need it).
+    if !listed
+        .lines()
+        .any(|l| l.split_whitespace().nth(1) == Some("scale"))
+    {
+        return Err("FFmpeg listed no filters".into());
+    }
+    Ok(pick_deinterlacer(&listed))
+}
+
 /// The deinterlacing filter `ffmpeg -filters` lists (`bwdif` first).
 pub fn pick_deinterlacer(filters: &str) -> Option<&'static str> {
     let has = |name: &str| {
@@ -560,6 +595,16 @@ mod tests {
         let neither = " ... scale  V->V  Scale (not bwdif) the input video size.\n";
         assert_eq!(pick_deinterlacer(neither), None);
         assert!(BWDIF.contains("send_frame") && YADIF.contains("send_frame"));
+    }
+
+    #[test]
+    fn a_failed_filter_look_up_is_an_error_not_neither() {
+        let scale = " TS. scale  V->V  Scale the input video size.\n";
+        assert_eq!(filters_answer(Ok(scale.into())), Ok(None), "neither: kept");
+        let both = format!("{scale} TS. bwdif  V->V  Deinterlace.\n");
+        assert_eq!(filters_answer(Ok(both)), Ok(Some(BWDIF)));
+        assert!(filters_answer(Ok(String::new())).is_err(), "nothing listed");
+        assert!(filters_answer(Err("no such program".into())).is_err());
     }
 
     #[test]
