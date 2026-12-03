@@ -152,6 +152,7 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   reading, preloads, the timeline's jumps and rounds, `cards::take_up`, `Engine::media_probe` for
   the inspector), and `cue_duration` takes a sequence's length from it alone. `cards.rs::
   local_media` is where a cue's media is on this computer: `local_file`, or for a sequence
-  `net::media::frames_here` kept per (pattern, start, count) by the finder's generation
-  (`SeqFrames`, at most `SEQ_FRAMES_KEPT`) and `settle`d (see `network.md`); `tend_cards` uses it
-  for a sequence's card. `bulk_edit`: `sequence` is in `OWN_WHOLE_IN_KIND` (never spread).
+  `net::media::local_sequence`, worked out on a thread and kept per (pattern, start,
+  count) (`SeqFrames`, least used dropped past `SEQ_FRAMES_KEPT`; see `network.md`); `tend_cards`
+  uses it for a sequence's card. `MediaCue::sequence_here` is the sequence played (its file a
+  pattern); `prepare_from` refuses an `unreadable_sequence`. `bulk_edit`: `sequence` is in `OWN_WHOLE_IN_KIND` (never spread).
