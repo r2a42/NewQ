@@ -345,6 +345,47 @@ fn a_shader_cue_plays_on_its_own_time_and_a_fade_moves_its_parameter() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A fade fired before the shader's file has been read is kept and runs once
+/// it is; once a fade is over, a change to the cue's own value (on its page,
+/// while it plays) is used again.
+#[test]
+fn an_early_fade_is_kept_and_a_finished_one_lets_the_cues_value_back() {
+    let dir = std::env::temp_dir().join(format!("newq_test_shader_fade_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("wash.wgsl");
+    std::fs::write(&file, crate::show::shader::EXAMPLE).unwrap();
+    let (mut show, id, fade) = shader_show(&file);
+    let out = show.outputs[0].id;
+    let mut e = Engine::for_tests();
+    e.output_sizes.insert(out, (640, 360));
+    e.playhead = Some(id);
+    e.go(&show);
+    // At once, before the file can have been read.
+    e.fire(&show, fade);
+    let t0 = Instant::now();
+    while uniform(&e, out, 0).is_none() {
+        assert!(t0.elapsed() < Duration::from_secs(20), "never up");
+        std::thread::sleep(Duration::from_millis(5));
+        e.tick(&show, 0.0);
+    }
+    e.tick(&show, 0.5);
+    let half = uniform(&e, out, 16).unwrap();
+    assert!(half < 0.8, "the fade runs: {half}");
+    e.tick(&show, 0.6);
+    assert_eq!(uniform(&e, out, 16), Some(0.0), "and ends where it went");
+    // Unchanged on the page: the fade's value stays.
+    e.tick(&show, 0.1);
+    assert_eq!(uniform(&e, out, 16), Some(0.0));
+    // Changed on the page: the cue's value.
+    if let CueKind::Shader(s) = &mut show.cues[0].kind {
+        s.params
+            .insert("glow".into(), crate::show::ParamValue::Number(0.6));
+    }
+    e.tick(&show, 0.1);
+    assert_eq!(uniform(&e, out, 16), Some(0.6));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_shader_cue_whose_file_is_missing_says_so_and_does_not_play() {
     let (show, id, _) = shader_show(std::path::Path::new("/no/such/place/wash.wgsl"));
