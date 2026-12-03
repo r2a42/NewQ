@@ -236,7 +236,11 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   as it is, `ffmpeg_path` doubles its `%` for FFmpeg). An older NewQ reads the cue as a video of a
   file that isn't there (the missing-media path) and drops `sequence` on saving; the cue's page
   then offers *Play its N frames as a sequence* (`sequence_ui::inspector`, `looks_like_pattern`).
-  An unreadable `sequence` value makes the cue `CueKind::Unknown` (kept, never played).
+  An unreadable `sequence` value makes the cue `CueKind::Unknown` (kept, never played). A
+  `sequence` whose `file` is no pattern (hand-edited, a newer form) is kept as written and never
+  played (`MediaCue::sequence_here`/`unreadable_sequence`; `prepare_from` refuses it in words;
+  its file is listed as a file). `safe()` keeps `start + count` within `i32::MAX`
+  (`-start_number` is signed).
   Pure: `Pattern` (`parse`, `name`, `frame_name`, `number_of`: padded names have exactly the
   width or more digits without a leading zero; unpadded none), `detect_among` (the last run of
   digits in the file name, the folder's numbers ignored; padding from the picked name or its
@@ -248,6 +252,7 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   length `count / fps`, never a still, no sound), `Listing` (one `read_dir` per folder, again only
   when the folder's modified time changes; `all_there`, `on_disk` frames and bytes; a frame
   rewritten in place is not seen by it, the show network's watch sees it), `summary`, `fps_words`.
+  `ffmpeg_path` refuses (in words) a folder with a `%` whose name isn't text.
   `video.rs::spawn_decoding`: `VideoInfo::sequence` puts `input_args` before `-i`, no
   `hw_input_args`, and an opaque sequence's scale says `out_color_matrix` (the matrix the
   compositor turns it back with: a 1280×720 RGB still is otherwise made YUV as BT.601 and shown

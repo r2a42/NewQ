@@ -188,26 +188,30 @@ mixer's load, `media-and-streams.md`'s area).
   `src/ui/sequence_ui.rs`: *Cue ▸ Add ▸ Image sequence…* (`DialogFor::AddSequence`, one picture)
   and *Image sequence from a folder…* (`AddSequenceFolder`) -> `Action::AddSequenceFrom`; the
   dialog's thread reads the folder (`look_beside` into `UiState::seq_offer`, taken by the action
-  with `take_offer`; read there only when no dialog did, as in tests that apply the action). A
-  picture picked by *Image…* (or a video's dialog) that is a frame of a sequence asks
-  (`SeqQuestion`, an `egui::Modal`, buttons that never take the keyboard, Esc cancels):
+  with `take_offer`; without one the action reads nothing and says so). A picture picked by
+  *Image…* that is a frame of a sequence asks (`SeqQuestion`, an `egui::Modal` drawn beside
+  `leave::window`, before the keys: Esc cancels; buttons never take the keyboard):
   `Action::AddSequence` or `AddCueFileAsIs`; a picture with no numbered fellows is added at once
-  as before. `add_sequence` adds a video cue as `add_cue` does (a timeline list's clip too) and
-  names it `shot_####.png`. The video cue's page: `sequence_ui::inspector` above the media rows
-  (summary, *Frame rate* with 24/25/30/50/60, the folder read every 3 s on a thread by `Scans`:
-  gaps, *Use them* when the folder's run differs), and *Play its N frames as a sequence* for a
-  pattern an older NewQ left. `Action::SetCueFile` on a sequence's cue takes the sequence of the
-  new frame (or makes it a film). Media manager (`media_window`): a sequence is one row (its
-  cue's) with `sequence_row_words` (frames and size, or how many are missing, from
-  `UiState::seq_disk`); `relink::handle` (the first frame) is what is missing, suggested and
-  relinked; `refresh_missing` checks sequences through `UiState::seq_listing` (one listing per
-  folder, again when it changes) on its thread. `relink::apply` re-detects a sequence from the
-  new frame but never shortens it (a run that holds only part of it moves the pattern and keeps
-  start and count; *Use them* is the deliberate way), and `suggestions`/`search_within` never offer
-  the handle itself (a sequence's first frame is there while another is missing); *Locate…* and
-  *Browse…* on a sequence's cue ask for a picture (`picks_a_frame`); `relink::collect_sequences` copies each whole into `dest/<prefix>` (`_2`… when taken
-  by something else). Convert to Hap and the waveform are not offered for a sequence. Tests:
-  `ui/sequence_ui_tests.rs` (both interfaces by mouse: the menu items, the question both ways, a
-  lone picture, the rate, an older NewQ's pattern), `relink.rs` (`a_sequence_is_missing_…`,
-  `a_moved_sequence_is_found_…`, `copying_the_media_together_copies_a_sequence_whole_…`, a show
-  without sequences as before), `bulk_edit.rs`.
+  as before. `add_sequence` adds a video cue as `add_cue` does and names it `shot_####.png`. The
+  video cue's page: `sequence_ui::inspector` (the summary wrapped to the page, *Frame rate* with
+  24/25/30/50/60, the folder read every 3 s on a thread by `Scans`: gaps, *Use them* when the
+  folder's run differs), and *Play its N frames as a sequence* for a pattern an older NewQ left.
+  *Locate…* and *Browse…* on a sequence's cue ask for a picture (`picks_a_frame`) and read its
+  folder on the dialog's thread; `Action::SetCueFile` and `RelinkCue` take that (`apply_found`),
+  else the frame's own name's pattern with the frames as they were: no folder is read on the main
+  loop (`sequence::LISTED` counts listings per thread in tests). Missing media: a sequence is
+  missing by its pattern (`m.file` in `UiState::missing`, from `refresh_missing`'s thread through
+  `UiState::seq_listing`, which lists a folder again when its time changes or, short of frames,
+  after `RELIST_INCOMPLETE`), looked for and suggested by its first frame (`relink::sought`);
+  `relink::missing`/`is_there` on the main loop look at its first and last frames only;
+  `wanted_files` adds the check's sequences to the searches; `relink::relink` turns first-frame
+  keys into the pattern (`by_pattern`), so a picture cue of the same first frame is neither
+  marked missing nor moved with it. `relink::apply` never shortens a sequence; `suggestions`
+  and `search_within` never offer a file for itself. Media manager: one row per sequence
+  (`sequence_row_words`, `UiState::seq_disk` by pattern). `relink::collect_sequences` copies each
+  whole into `dest/<prefix>` (`_2`… when another's), its own folder known by `.newq-sequence`
+  (the source pattern), never by frames of the same length; a frame is "already there" only with
+  the same bytes. Convert to Hap and the waveform are not offered for a sequence. Tests:
+  `ui/sequence_ui_tests.rs` (both interfaces by mouse; the question, Esc; the rate; an older
+  NewQ's pattern; which dialog; nothing listed on the main loop), `relink.rs` (sequence tests),
+  `bulk_edit.rs`.
