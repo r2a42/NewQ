@@ -65,6 +65,11 @@ struct VoiceShared {
     /// Once a released loop has gone on to its last pass: the frames queued
     /// before it, plus one (0 = it hasn't).
     tail_from: AtomicU64,
+    /// A live source's voice (`spawn_live_voice`): what waits in it when it is
+    /// paused is let go (`flush`), not played late when it goes on.
+    live: AtomicBool,
+    /// Let go of everything queued, at the next buffer.
+    flush: AtomicBool,
 }
 
 struct MixVoice {
@@ -1338,6 +1343,19 @@ pub const LIVE_HIGH: f64 = 0.12;
 /// Where dropping stops (seconds waiting).
 pub const LIVE_LOW: f64 = 0.04;
 
+/// The marks (frames waiting) a live source's sound is kept between, at
+/// `rate`, for a sound card that asks for `buffer` frames at a time (0: not
+/// known yet): `LIVE_HIGH` and `LIVE_LOW`, but the low mark at least two of
+/// the card's buffers and the high at least two more, so a card with large
+/// buffers is never starved by the dropping.
+pub fn live_marks(rate: u32, buffer: u32) -> (usize, usize) {
+    let per_sec = f64::from(rate);
+    let buffer = buffer as usize;
+    let low = ((LIVE_LOW * per_sec) as usize).max(2 * buffer);
+    let high = ((LIVE_HIGH * per_sec) as usize).max(low + 2 * buffer);
+    (high, low)
+}
+
 /// The feeding end of a live source's voice (`AudioOut::spawn_live_voice`):
 /// stereo frames at the sound card's rate, queued to be played. Nothing it
 /// does blocks: a frame that would make the wait longer than `LIVE_HIGH` is
@@ -1454,9 +1472,8 @@ impl AudioOut {
             shared.xp_now.0[i].store(p.2.to_bits(), Ordering::Relaxed);
             shared.xp_rate.0[i].store(f32::INFINITY.to_bits(), Ordering::Relaxed);
         }
-        let per_sec = sr as f64;
-        let high = (LIVE_HIGH * per_sec) as usize;
-        let low = (LIVE_LOW * per_sec) as usize;
+        shared.live.store(true, Ordering::Relaxed);
+        let (high, low) = live_marks(sr, device.stats.frames.load(Ordering::Relaxed));
         // Room for a little over the most that is let wait.
         let capacity = 2 * (high + sr as usize / 50);
         let (producer, consumer) = rtrb::RingBuffer::new(capacity);
@@ -1768,6 +1785,10 @@ impl Voice {
             .store(gain.to_bits(), Ordering::Relaxed);
     }
     pub fn set_paused(&self, paused: bool) {
+        // A live sound held back would be played late when it goes on.
+        if paused && self.shared.live.load(Ordering::Relaxed) {
+            self.shared.flush.store(true, Ordering::Relaxed);
+        }
         self.shared.paused.store(paused, Ordering::Relaxed);
     }
     /// Hold the sound back by `secs`: the voice plays that much silence first.
@@ -2295,6 +2316,13 @@ fn mix_voice(v: &mut MixVoice, mix: &mut [f32], frames: usize, channels: usize) 
     if sh.paused.load(Ordering::Relaxed) {
         return true;
     }
+    // A live sound going on after a pause: what waited is let go.
+    if sh.flush.swap(false, Ordering::Relaxed) {
+        let n = v.consumer.slots();
+        if let Ok(chunk) = v.consumer.read_chunk(n) {
+            chunk.commit_all();
+        }
+    }
     let src = v.src.clamp(1, MAX_SOURCE_CHANNELS);
     // A voice that makes its sound: as much as this buffer takes, made now.
     if let Some((g, producer)) = &mut v.maker {
@@ -2598,6 +2626,38 @@ mod tests {
         mix.mix(480);
         assert_eq!(mix.voices(), 0, "gone with its voice");
         assert!(live.is_stopped());
+    }
+
+    /// Paused part way (the show paused), a live sound doesn't play what
+    /// waited when it goes on: it plays what comes from then.
+    #[test]
+    fn a_live_sound_lets_go_of_what_waited_when_it_was_paused() {
+        let (out, mut mix) = AudioOut::with_manual_device();
+        let (voice, mut live, _) = out.spawn_live_voice(1.0, (None, 0), &[], None).unwrap();
+        voice.set_paused(false);
+        for _ in 0..1000 {
+            live.push(0.3, -0.3);
+        }
+        voice.set_paused(true);
+        mix.mix(480);
+        voice.set_paused(false);
+        mix.mix(4);
+        assert!(
+            mix.last().iter().all(|s| *s == 0.0),
+            "the old sound is let go"
+        );
+        live.push(0.7, -0.7);
+        mix.mix(1);
+        assert_eq!(mix.last(), &[0.7, -0.7]);
+    }
+
+    #[test]
+    fn the_live_marks_leave_a_large_buffer_room() {
+        // Unknown or small buffers: the marks as set.
+        assert_eq!(live_marks(48_000, 0), (5760, 1920));
+        assert_eq!(live_marks(48_000, 256), (5760, 1920));
+        // 2048-frame buffers: low two buffers, high two more.
+        assert_eq!(live_marks(48_000, 2048), (8192, 4096));
     }
 
     #[test]

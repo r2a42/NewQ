@@ -22,7 +22,7 @@ use super::audio::LiveIn;
 use crate::media::camera;
 use std::io::Read;
 use std::net::{TcpListener, TcpStream};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Where a camera cue's sound comes from, by its device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,10 +110,6 @@ pub fn parse_ndi_sound_arg(arg: &str) -> Option<(u16, u32)> {
     Some((port.parse().ok()?, rate.parse().ok().filter(|r| *r > 0)?))
 }
 
-/// How long the reader waits for the sound's sender to connect (FFmpeg can
-/// take seconds to start on a busy Mac) before it gives up on the sound.
-const CONNECT_WAIT: Duration = Duration::from_secs(30);
-
 /// A socket on this computer for the sound to be sent to, and its port.
 pub fn listen() -> std::io::Result<(TcpListener, u16)> {
     let l = TcpListener::bind(("127.0.0.1", 0))?;
@@ -124,8 +120,10 @@ pub fn listen() -> std::io::Result<(TcpListener, u16)> {
 /// Take what is sent to `listener` (stereo f32, little-endian, at the
 /// voice's rate) into `live`, on a thread of its own, until the sender
 /// closes. It reads on after the voice is gone, so a sender (the FFmpeg that
-/// also sends the picture) is never blocked by it; it gives up waiting for a
-/// sender that never comes (`CONNECT_WAIT`), or once the voice is gone.
+/// also sends the picture) is never blocked by it. It waits for the sender
+/// as long as the voice is there, however long the source takes to open:
+/// given up on, FFmpeg's connection would be refused and the picture would
+/// go with it.
 pub fn spawn_reader(listener: TcpListener, mut live: LiveIn) -> std::io::Result<()> {
     listener.set_nonblocking(true)?;
     std::thread::Builder::new()
@@ -143,20 +141,28 @@ pub fn spawn_reader(listener: TcpListener, mut live: LiveIn) -> std::io::Result<
 }
 
 fn accept(listener: &TcpListener, live: &LiveIn) -> Option<TcpStream> {
-    let began = Instant::now();
+    use std::io::ErrorKind;
     loop {
         match listener.accept() {
             Ok((s, _)) => {
                 s.set_nonblocking(false).ok()?;
                 return Some(s);
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                if live.is_stopped() || began.elapsed() > CONNECT_WAIT {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::Interrupted | ErrorKind::ConnectionAborted
+                ) =>
+            {
+                if live.is_stopped() {
                     return None;
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Err(_) => return None,
+            Err(e) => {
+                log::warn!("a camera's sound can't be taken in: {e}");
+                return None;
+            }
         }
     }
 }
@@ -167,8 +173,10 @@ pub fn read_into(mut r: impl Read, live: &mut LiveIn) {
     let mut carry: Vec<u8> = Vec::with_capacity(8);
     loop {
         let n = match r.read(&mut bytes) {
-            Ok(0) | Err(_) => return,
+            Ok(0) => return,
             Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return,
         };
         carry.extend_from_slice(&bytes[..n]);
         let whole = carry.len() / 8 * 8;
@@ -267,6 +275,55 @@ mod tests {
         );
         assert_eq!(parse_ndi_sound_arg("sound=x@1"), None);
         assert_eq!(parse_ndi_sound_arg("deint=on"), None);
+    }
+
+    /// A read interrupted by a signal is tried again, not taken as the end.
+    #[test]
+    fn an_interrupted_read_goes_on() {
+        struct Hiccup(u8);
+        impl Read for Hiccup {
+            fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+                self.0 += 1;
+                match self.0 {
+                    1 => Err(std::io::ErrorKind::Interrupted.into()),
+                    2 => {
+                        b[..4].copy_from_slice(&0.5f32.to_le_bytes());
+                        b[4..8].copy_from_slice(&(-0.5f32).to_le_bytes());
+                        Ok(8)
+                    }
+                    _ => Ok(0),
+                }
+            }
+        }
+        let (out, _mix) = crate::media::audio::AudioOut::with_manual_device();
+        let (voice, mut live, _) = out.spawn_live_voice(1.0, (None, 0), &[], None).unwrap();
+        voice.set_paused(false);
+        read_into(Hiccup(0), &mut live);
+        assert_eq!(live.waiting(), 1, "the frame after the interruption");
+    }
+
+    /// The reader waits for its sender as long as the voice is there (a
+    /// source can take a long while to open), and stops waiting once it goes.
+    #[test]
+    fn the_reader_waits_for_its_sender_while_the_voice_is_there() {
+        let (out, _mix) = crate::media::audio::AudioOut::with_manual_device();
+        let (voice, live, _) = out.spawn_live_voice(1.0, (None, 0), &[], None).unwrap();
+        voice.set_paused(false);
+        let (listener, port) = listen().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let waiter = std::thread::spawn(move || accept(&listener, &live).is_some());
+        // Late, but taken.
+        std::thread::sleep(Duration::from_millis(200));
+        let _s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        assert!(waiter.join().unwrap());
+        // No sender, and the voice goes: the wait ends.
+        let (voice2, live2, _) = out.spawn_live_voice(1.0, (None, 0), &[], None).unwrap();
+        let (listener2, _) = listen().unwrap();
+        listener2.set_nonblocking(true).unwrap();
+        let waiter = std::thread::spawn(move || accept(&listener2, &live2).is_some());
+        drop(voice2);
+        assert!(!waiter.join().unwrap());
+        drop(voice);
     }
 
     #[test]
