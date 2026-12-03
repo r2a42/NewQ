@@ -215,7 +215,10 @@ fn a_shader_cue_is_added_from_the_cue_menu_and_its_parameters_are_set_by_mouse()
         let value = w
             .spots
             .iter()
-            .filter(|(t, p)| t == "0.5" || t == "0.50" && (p.y - w.at("glow").y).abs() < 4.0)
+            .filter(|(t, p)| {
+                t.parse::<f32>().is_ok_and(|v| (v - 0.5).abs() < 1e-3)
+                    && (p.y - w.at("glow").y).abs() < 4.0
+            })
             .map(|(_, p)| *p)
             .next_back()
             .unwrap_or_else(|| panic!("the slider's value: {:?}", w.spots));
