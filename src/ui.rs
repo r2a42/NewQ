@@ -10167,7 +10167,7 @@ fn media_inspector(
             .default_open(!m.color.is_default())
             .show(ui, |ui| color_inspector(ui, &mut m.color));
     }
-    if matches!(ty, CueType::Video | CueType::Audio) {
+    if matches!(ty, CueType::Video | CueType::Audio | CueType::Shader) {
         speed_inspector(ui, cue_id, m, engine);
     }
     effects_inspector(ui, cue_id, ty, m, engine);
