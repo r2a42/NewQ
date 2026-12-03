@@ -649,8 +649,9 @@ stays on the computer until you send it yourself.
   the rest of that projector's picture, outside its faded edges, to match:
   put a black picture up and raise it on each projector until the band is
   gone (it is how bright the projector's black is, as a share of its white;
-  usually well under 1%). The lift is exact at black and fades out towards
-  white, which it leaves alone. It matches overlaps of two projectors; the
+  usually well under 1%). The light is added, not the signal, so the rest of
+  the picture matches the overlap at every brightness (within the projector's
+  black level), and white stays white. It matches overlaps of two projectors; the
   corner where four meet in a 2 × 2 grid stays a little brighter. Tried only
   in simulation (the sums, and a software GPU).
 - **MPCDI files (a camera line-up's warp and blend):** camera line-up systems
@@ -666,12 +667,19 @@ stays on the computer until you send it yourself.
   lists it (missing, *Locate…*, copied with the media). Until the file is read
   (or while it is still on its way to a display computer, or can't be found),
   the display uses its own corner pin, mesh and blend, and its row says why in
-  words; a file that can't be used says what is wrong with it. A display that
-  shows part of a wider picture reads the file's places in that whole
-  picture (to line up, turn on that wider picture's test pattern: the
-  display's own isn't shown while the file is on). A file replaced on the
-  primary keeps its old line-up on a display computer until the new copy has
-  come whole. The blend is matched to the gamma in the display's *Edge blend*.
+  words; a file that can't be used says what is wrong with it. Once read, a
+  file that goes missing or is written again badly mid-show keeps its last
+  line-up (the row says so, in red) until it changes again; only removing it
+  or unticking *On* gives the display's own warp back. A display that shows
+  part of a wider picture reads the file's places in that whole picture, and
+  shows through the file exactly what it showed without it (its part, its
+  own test pattern and its sub displays). A file replaced on the primary
+  keeps its old line-up on a display computer until the new copy has come
+  whole. The blend and black level are matched to the gamma in the display's
+  *Edge blend* (both read in the alpha map's gamma, as the standard is read
+  here: not yet checked against a real file). A map bigger than 10 million
+  pixels (a per-pixel 4K map fits) or a file of more than 256 projectors is
+  refused in words.
   The 2D profile is the one most systems write; the 3D profiles are read
   through each region's frustum, which was never checked against a real
   file. Tried only in simulation (files made in tests, a software GPU), never

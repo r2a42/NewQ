@@ -30,8 +30,8 @@ release page, and a release is refused if it has none.
   Alpha, QuickTime Animation). A WebM's VP8/VP9 transparency is still not shown.
 - **Black level for edge blends.** In a dark scene the overlap of two blended projectors is a grey
   band, because both projectors' black adds up there. *Edge blend ▸ Black level* on each display
-  lifts the rest of its picture to match. Off unless you set it; shows that don't use it look
-  exactly as before. Tried only in simulation.
+  lifts the rest of its picture to match, at every brightness (the light is added, not the signal).
+  Off unless you set it; shows that don't use it look exactly as before. Tried only in simulation.
 - **A finer mesh warp.** A display's mesh can now have up to 33 × 33 points (it was 9 × 9), for
   curved screens that need more than a few points. Changing the grid size keeps the shape; on the
   preview a click takes the nearest point, and the arrow keys move it as before. Existing meshes
@@ -43,8 +43,9 @@ release page, and a release is refused if it has none.
   replaces the display's own corner pin, mesh and edge blend, which come back unchanged when you
   turn it off. The file travels to the show network's computers and is listed in the Media
   manager like any media file; until it has been read the display keeps its own line-up, and a
-  file that can't be used says why on the display's row. Tried only in simulation, never with a
-  file from a real line-up system.
+  file that can't be used says why on the display's row. A file that goes missing or is written
+  again badly mid-show keeps its last line-up until it changes. Tried only in simulation, never
+  with a file from a real line-up system.
 
 ## 0.29.0
 
