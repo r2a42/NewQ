@@ -6,6 +6,8 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+## 0.36.0
+
 - **HDR output.** *Settings ▸ Displays ▸ Dynamic range*, for a 16-bit display: *HDR (PQ)* or
   *HDR (HLG)* sends the picture to an HDR monitor or projector in its own signal, with the
   picture's white at *SDR white* (203 nits unless you change it), so an HDR display shows it as it
