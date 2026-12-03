@@ -148,12 +148,12 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   `sound_output_args` = `-map N:a:0 … -f f32le tcp://127.0.0.1:port`, the test pattern's tone a
   second lavfi input `extra_input`; the NDI helper's `sound=port@rate` argument, `ndi.rs`
   `sound_out`/`audio_to_stereo`, NDIlib_audio_frame_v3, FLTp only, resampled linearly by
-  `Resampler`); `listen` + `spawn_reader` (accept waits at most `CONNECT_WAIT` or until the voice is
+  `Resampler`); `listen` + `spawn_reader` (accept waits, with no time limit, until the sender comes or the voice is
   gone, then reads to EOF even after the voice has gone, so FFmpeg is never blocked by its sound
   output). Other cameras: `Voice::take_input` (a cpal input, `build_live_input`). Both feed
   `audio::LiveIn` (`AudioOut::spawn_live_voice`, additive in `audio.rs`): never blocks; drops
   everything while the voice is paused (a camera opened ahead of GO: GO plays from then on), and
-  over `LIVE_HIGH` (120 ms waiting) drops until `LIVE_LOW` (40 ms). That is the lip-sync rule: no
+  over `LIVE_HIGH` (120 ms waiting) drops until `LIVE_LOW` (40 ms) (`live_marks`: at least two card buffers, and two more above; a pause flushes what waited). That is the lip-sync rule: no
   drift, latency bounded; underruns are silence. The voice is the player's
   (`VideoPlayer::with_sound`/`sound`, boxed), never the picture's clock; `engine/live.rs`
   `Engine::live_sound` builds it (nothing at all without the tick: arguments as before), and
@@ -168,10 +168,10 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   `field_order` tt/bb/tb/bt) and `VideoPlayer::spawn_decoding(…, deinterlace)`;
   `spawn_at_rate` is it with false. `file_filters`/`live_output_args` put
   `Ffmpeg::deinterlacer()` (bwdif, else yadif, `send_frame`, asked once per FFmpeg on the reader
-  thread through `output_until`) first in `-vf`; without it the chain is byte for byte as before
+  thread through `output_until`; a failed look-up is not kept, `filters_answer`; warmed on a thread by `Engine::new`) first in `-vf`; without it the chain is byte for byte as before
   (tested). Cameras: Auto only when `camera::says_interlaced` (a `decklink:` with mode code
-  ntsc/pal/Hi*). NDI: the helper's `deint=off|on` argument (none = Auto: the frame's
-  `frame_format_type` interleaved), `line_double` (not bwdif). Hap (`-c copy`) isn't deinterlaced.
+  ntsc/pal/Hi*). NDI: the helper's `deint=off|on` argument (none = Auto;
+  Auto is Off for NDI, `ndi_deinterlaces`: its interleaved flag is 0, what a zeroed frame says), `line_double` (not bwdif). Hap (`-c copy`) isn't deinterlaced.
   Tests: `video.rs` (`media::interlaced_clip`, MPEG-2 made in the test; `media::combing`), engine
   (`an_interlaced_file_is_deinterlaced_by_default…`, a progressive file's pictures the same Auto or
   Off). No incoming "stream" source exists in NewQ (streams are outgoing only).
