@@ -1209,3 +1209,20 @@ fn a_primary_alone_after_taking_control_still_says_where_the_sound_stayed() {
     assert_eq!(plain.took_control_from(), None);
     assert_eq!(plain.sound_after_takeover_line(&show), None);
 }
+
+/// A follower whose NewQ predates blend maps is named on the Network page
+/// when the show has one; not when it hasn't, nor for a NewQ that knows them.
+#[test]
+fn a_computer_whose_newq_predates_blend_maps_is_named_when_the_show_has_one() {
+    let mut show = Show::default();
+    assert_eq!(blend_maps_unknown_there(&show, "0.35.0"), None);
+    show.outputs[0].blend.map = Some(Arc::new(
+        crate::blend::BlendMap::new(2, 2, &[1.0, 1.0, 0.0, 0.0]).unwrap(),
+    ));
+    let w = blend_maps_unknown_there(&show, "0.35.0").expect("named");
+    assert!(w.contains("0.35.0") && w.contains("no blend"), "{w}");
+    assert!(blend_maps_unknown_there(&show, crate::blend::MAPS_AFTER).is_some());
+    assert_eq!(blend_maps_unknown_there(&show, "0.36.1"), None);
+    assert_eq!(blend_maps_unknown_there(&show, "0.40.0"), None);
+    assert_eq!(blend_maps_unknown_there(&show, "not a version"), None);
+}

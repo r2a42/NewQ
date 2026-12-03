@@ -1378,7 +1378,9 @@ impl StageLive {
                 for g in &pic.groups {
                     groups_key(&mut h, g);
                 }
-                h.bytes(format!("{:?}", pic.blend).as_bytes());
+                for k in pic.blend.key() {
+                    h.bytes(&k.to_le_bytes());
+                }
                 // A mapped picture: drawn again when its map lands or a
                 // canvas's pictures change (its target's own stamp never
                 // does). Its canvases' slots are made here, not on the thread.

@@ -1311,7 +1311,27 @@ impl Default for EdgeBlend {
 impl EdgeBlend {
     /// No fade at all: no faded edges and no blend map.
     pub fn is_off(&self) -> bool {
-        self.edges_off() && self.map.is_none()
+        self.edges_off() && !self.has_map()
+    }
+
+    /// A blend map this NewQ draws (one kept from a later NewQ isn't).
+    pub fn has_map(&self) -> bool {
+        self.map.as_ref().is_some_and(|m| m.is_valid())
+    }
+
+    /// What tells one blend from another, cheaply: the numbers' bits and the
+    /// map's `Arc` (a map is never changed in place; a new one is a new
+    /// `Arc`), for keys that are made every pass.
+    pub fn key(&self) -> [u64; 4] {
+        let bits = |a: f32, b: f32| ((a.to_bits() as u64) << 32) | b.to_bits() as u64;
+        [
+            bits(self.left, self.right),
+            bits(self.top, self.bottom),
+            bits(self.gamma, self.black),
+            self.map
+                .as_ref()
+                .map_or(0, |m| Arc::as_ptr(m) as usize as u64),
+        ]
     }
 
     /// No faded edges (a blend map may still fade it).
@@ -1322,7 +1342,7 @@ impl EdgeBlend {
     /// Nothing to write: no fades and no black-level lift (a lift kept with
     /// no fades does nothing, but is not forgotten).
     pub fn is_unset(&self) -> bool {
-        self.is_off() && self.black == 0.0
+        self.is_off() && self.black == 0.0 && self.map.is_none()
     }
 
     /// Whether the black-level lift is drawn: a level, and faded edges for it
@@ -1330,7 +1350,7 @@ impl EdgeBlend {
     /// its overlap isn't a band the lift could stay out of.
     pub fn lifts(&self) -> bool {
         let b = self.clamped();
-        !b.edges_off() && b.black > 0.0 && b.map.is_none()
+        !b.edges_off() && b.black > 0.0 && !b.has_map()
     }
 
     /// The same with every width kept in range (0 to half the display) and
@@ -6454,9 +6474,9 @@ mod tests {
     /// A blend map (camera alignment): unwritten when none (a 0.35 show is
     /// written byte for byte as it was), written alone when it is the only
     /// fade, round-trips, and one this NewQ can't read (a later NewQ's, or
-    /// broken) loads as none instead of refusing the show.
+    /// broken) loads, isn't drawn, and is written back as it was.
     #[test]
-    fn a_blend_map_is_written_only_when_set_and_one_not_understood_loads_as_none() {
+    fn a_blend_map_is_written_only_when_set_and_one_not_understood_is_kept() {
         let mut show = Show::default();
         show.outputs[0].blend.left = 0.1;
         let plain = serde_json::to_string(&show).unwrap();
@@ -6481,8 +6501,9 @@ mod tests {
         let back: Show = serde_json::from_str(&set).unwrap();
         assert_eq!(back.outputs[0].blend.map.as_deref(), Some(&map));
         assert_eq!(serde_json::to_string(&back).unwrap(), set);
-        // Not understood: the show loads, the display's map is none, and
-        // its other blend settings are kept.
+        // Not understood: the show loads, the map isn't drawn (no fade),
+        // its other blend settings are kept, and it is written back as it
+        // was.
         for odd in [
             r#"{"cols":3,"rows":2,"shares":"not base64!"}"#,
             r#"{"cols":300,"rows":200,"shares":""}"#,
@@ -6497,8 +6518,18 @@ mod tests {
             );
             let back: Show = serde_json::from_str(&text)
                 .unwrap_or_else(|e| panic!("{odd} stopped the show loading: {e}\n{text}"));
-            assert_eq!(back.outputs[0].blend.map, None, "{odd}");
-            assert_eq!(back.outputs[0].blend.gamma, 2.4, "{odd}");
+            let b = &back.outputs[0].blend;
+            assert!(b.map.as_ref().is_some_and(|m| m.is_kept()), "{odd}");
+            assert!(
+                !b.has_map() && b.is_off() && b.clamped().map.is_none(),
+                "{odd}"
+            );
+            assert_eq!(b.gamma, 2.4, "{odd}");
+            assert_eq!(crate::blend::mask(b, 0.5, 0.5), 1.0, "{odd}");
+            let written = serde_json::to_string(&back).unwrap();
+            let want: serde_json::Value = serde_json::from_str(odd).unwrap();
+            let got: serde_json::Value = serde_json::from_str(&written).unwrap();
+            assert_eq!(got["outputs"][0]["blend"]["map"], want, "{odd}");
         }
     }
 

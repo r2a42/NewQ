@@ -8211,6 +8211,12 @@ const HDR_NEEDS_16_BITS: &str =
 /// The black-level lift's row of the edge blend (`blend.rs`): how bright
 /// the projector's black is, which raises the floor outside the fades to
 /// match the overlap. Off (0) unless set.
+/// Whether the black-level slider does anything: faded edges for it to
+/// match, and no blend map (`EdgeBlend::lifts`).
+fn black_level_usable(b: &crate::show::EdgeBlend) -> bool {
+    !b.edges_off() && !b.has_map()
+}
+
 fn black_level_row(ui: &mut Ui, d: &mut OutputConfig) {
     ui.label("Black level");
     ui.horizontal(|ui| {
@@ -8222,9 +8228,10 @@ fn black_level_row(ui: &mut Ui, d: &mut OutputConfig) {
         } else {
             0.0
         };
+        let usable = black_level_usable(&d.blend);
         let r = ui
             .add_enabled(
-                !d.blend.is_off(),
+                usable,
                 egui::Slider::new(&mut pct, 0.0..=most)
                     .fixed_decimals(2)
                     .suffix(" %"),
@@ -8235,7 +8242,12 @@ fn black_level_row(ui: &mut Ui, d: &mut OutputConfig) {
                  the rest of its picture is lifted to match. Raise it until the band \
                  disappears on a black picture. Off at 0.",
             )
-            .on_disabled_hover_text("Set the width of an edge's fade first: the lift matches it");
+            .on_disabled_hover_text(if d.blend.has_map() {
+                "Not with a blend map (camera alignment's): its overlap isn't a band the lift \
+                 could stay out of"
+            } else {
+                "Set the width of an edge's fade first: the lift matches it"
+            });
         stage_edit::note(ui, &format!("Displays ▸ {} ▸ Black level", d.name), &r);
         if r.changed() {
             d.blend.black = (pct / 100.0).max(0.0);
@@ -8309,13 +8321,19 @@ fn edge_blend_editor(ui: &mut Ui, d: &mut OutputConfig, size: (u32, u32)) {
                 });
             if let Some(map) = d.blend.map.clone() {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(format!(
-                        "Blend map ({} × {} points), from {}: it fades the overlap however \
-                         it lies, as well as the edges above. No black-level lift with it.",
-                        map.cols(),
-                        map.rows(),
-                        settings::ALIGN_CAMERA.path()
-                    ));
+                    ui.label(if map.is_kept() {
+                        "A blend map this NewQ can't read (a later NewQ's) is kept as it was \
+                         and written back, but not drawn here."
+                            .to_string()
+                    } else {
+                        format!(
+                            "Blend map ({} × {} points), from {}: it fades the overlap however \
+                             it lies, as well as the edges above. No black-level lift with it.",
+                            map.cols(),
+                            map.rows(),
+                            settings::ALIGN_CAMERA.path()
+                        )
+                    });
                     let r = ui.small_button("Remove");
                     stage_edit::note(
                         ui,
@@ -15315,6 +15333,29 @@ mod tests {
         assert_eq!(other.cues.len(), 1);
         apply(Action::Copy, &mut other, &mut e2, &mut st2);
         assert_eq!(st2.clipboard.len(), 1);
+    }
+
+    /// The black-level slider is live only where the lift is drawn: with
+    /// faded edges and without a blend map.
+    #[test]
+    fn the_black_level_slider_is_live_only_where_the_lift_is_drawn() {
+        let map =
+            std::sync::Arc::new(crate::blend::BlendMap::new(2, 2, &[1.0, 1.0, 1.0, 1.0]).unwrap());
+        for (left, map, live) in [
+            (0.0, None, false),
+            (0.1, None, true),
+            (0.1, Some(map.clone()), false),
+            (0.0, Some(map), false),
+        ] {
+            let b = crate::show::EdgeBlend {
+                left,
+                black: 0.01,
+                map,
+                ..crate::show::EdgeBlend::default()
+            };
+            assert_eq!(black_level_usable(&b), live, "{left} {:?}", b.map.is_some());
+            assert_eq!(b.lifts(), live);
+        }
     }
 
     #[test]
