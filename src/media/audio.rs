@@ -102,7 +102,11 @@ impl Generate for crate::ltc::Encoder {
     }
 }
 
-/// How many frames a made voice's queue holds: more than any buffer a device asks for.
+/// How many frames a made voice's queue holds at least: more than any buffer
+/// a device asks for. It is a second of the device's sound if that is more
+/// (a buffer longer than the queue would be left part silent; a second is
+/// far more than any device's), and it holds no more than one buffer at a
+/// time, so its size adds no delay.
 const GENERATED_QUEUE: usize = 16_384;
 
 /// How far a sound may fall behind a shared clock before it catches up by
@@ -1286,7 +1290,8 @@ impl AudioOut {
         shared.xp_target.0[0].store(1.0f32.to_bits(), Ordering::Relaxed);
         shared.xp_now.0[0].store(1.0f32.to_bits(), Ordering::Relaxed);
         shared.xp_rate.0[0].store(f32::INFINITY.to_bits(), Ordering::Relaxed);
-        let (producer, consumer) = rtrb::RingBuffer::new(GENERATED_QUEUE);
+        let (producer, consumer) =
+            rtrb::RingBuffer::new(GENERATED_QUEUE.max(device.sample_rate as usize));
         let _ = device.voices_tx.send(MixVoice {
             shared: shared.clone(),
             consumer,
@@ -3120,6 +3125,30 @@ mod tests {
         assert!(rx_a.recv_timeout(Duration::from_secs(2)).is_ok());
         assert!(rx_a.recv_timeout(Duration::from_secs(2)).is_ok());
         assert!(rx_b.try_recv().is_err());
+    }
+
+    /// A sound made as it plays, as long as a device's buffer asks for, even
+    /// one longer than `GENERATED_QUEUE`: no gap in it.
+    #[test]
+    fn a_made_voice_fills_a_buffer_longer_than_its_least_queue() {
+        struct Level;
+        impl Generate for Level {
+            fn next_sample(&mut self) -> f32 {
+                0.25
+            }
+        }
+        let (audio, mut card) = AudioOut::with_manual_device();
+        let v = audio
+            .spawn_generated_voice(Box::new(Level), 1.0, (None, 1))
+            .unwrap();
+        v.set_paused(false);
+        for frames in [480, 40_000, 480] {
+            card.mix(frames);
+            let ch2: Vec<f32> = card.last().iter().skip(1).step_by(2).copied().collect();
+            assert_eq!(ch2.len(), frames);
+            let gaps = ch2.iter().filter(|s| (**s - 0.25).abs() > 1e-6).count();
+            assert_eq!(gaps, 0, "{gaps} of a {frames}-frame buffer not made");
+        }
     }
 
     #[test]
