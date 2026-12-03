@@ -7,6 +7,7 @@ pub use leave::Question;
 #[cfg(target_os = "macos")]
 pub(crate) use leave::quit_would_ask;
 mod menus;
+pub(crate) mod mpcdi_ui;
 use menus::menu_bar;
 mod modern;
 mod preview;
@@ -167,6 +168,10 @@ pub enum DialogFor {
     SampleGlb(crate::stage3d::samples::SampleVenue),
     /// The folder this display's recording is written into.
     RecordFolder(OutputId),
+    /// An MPCDI file for this display (*Use an MPCDI file…*).
+    MpcdiFile(OutputId),
+    /// Where the displays' MPCDI file, missing from here, is now.
+    LocateMpcdi(PathBuf),
 }
 
 impl DialogFor {
@@ -191,6 +196,8 @@ impl DialogFor {
                 Action::Stage(stage_edit::StageEdit::ExportGlb(kind, path))
             }
             DialogFor::RecordFolder(id) => Action::SetRecordFolder(id, path),
+            DialogFor::MpcdiFile(id) => Action::UseMpcdi(id, path),
+            DialogFor::LocateMpcdi(old) => Action::RelinkMpcdi(old, path),
         }
     }
 }
@@ -387,6 +394,9 @@ pub struct UiState {
     pub want_new_preview: bool,
     /// The 3D stage: what the app and the 3D views share (`stage_view`).
     pub stage: stage_view::StageShared,
+    /// The displays' MPCDI files: how they stand (set by the app each pass)
+    /// and the files being read for *Use an MPCDI file…* (`mpcdi_ui`).
+    pub mpcdi: mpcdi_ui::MpcdiShared,
     /// A projector's line-up in progress (`stage_lineup`): UI state, never in
     /// the show until *Done*. The app sends its crosses to the computer that
     /// drives the projector, and `End` once it is gone.
@@ -844,6 +854,7 @@ impl UiState {
         relink::missing_among(show, &self.missing).len()
             + relink::venue_missing_among(show, &self.venue_side, &self.missing).len()
             + relink::screen_missing_among(show, &self.screen_sides, &self.missing).len()
+            + relink::mpcdi_missing_among(show, &self.missing).len()
     }
 
     /// Treat `show` as the one on disk, for the unsaved-changes mark (used
@@ -1015,6 +1026,14 @@ enum Action {
     RelinkVenue(PathBuf),
     /// Point the screens made of this model file at its new place.
     RelinkScreenModel(PathBuf, PathBuf),
+    /// The displays' MPCDI file `.0` is now at `.1`.
+    RelinkMpcdi(PathBuf, PathBuf),
+    /// Read the MPCDI file chosen for a display (on a thread), then use it.
+    UseMpcdi(OutputId, PathBuf),
+    /// A display's MPCDI file (None: stop using one).
+    SetMpcdi(OutputId, Option<crate::show::MpcdiRef>),
+    /// The file chosen for a display can't be used: why, for its row.
+    MpcdiRefused(OutputId, String),
     /// Copy all the media into this folder.
     CollectMedia(PathBuf),
     /// Search this computer for the missing files by name.
@@ -1143,6 +1162,9 @@ impl Action {
                 | Action::RelinkCue(..)
                 | Action::RelinkVenue(_)
                 | Action::RelinkScreenModel(..)
+                | Action::RelinkMpcdi(..)
+                | Action::UseMpcdi(..)
+                | Action::SetMpcdi(..)
                 | Action::CollectMedia(_)
                 | Action::RelinkMany(_)
                 | Action::SetHotkey(..)
@@ -1263,6 +1285,8 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
     actions.append(&mut st.stage.actions);
     // Model files read for new screens.
     actions.extend(stage_edit::take_imports(st));
+    // MPCDI files read for displays.
+    actions.extend(mpcdi_ui::take_imports(st, show));
     if let Some(path) = st.handed_show.take() {
         actions.push(Action::OpenShowFile(path, true));
     }
@@ -3168,6 +3192,16 @@ fn start_dialog(st: &mut UiState, show: &Show, purpose: DialogFor) {
         DialogFor::RecordFolder(_) => rfd::FileDialog::new()
             .set_title("Record into…")
             .pick_folder(),
+        DialogFor::MpcdiFile(_) => rfd::FileDialog::new()
+            .set_title("A projector line-up (MPCDI)")
+            .add_filter("MPCDI", &["mpcdi"])
+            .add_filter("All files", &["*"])
+            .pick_file(),
+        DialogFor::LocateMpcdi(_) => rfd::FileDialog::new()
+            .set_title("Where is the MPCDI file now?")
+            .add_filter("MPCDI", &["mpcdi"])
+            .add_filter("All files", &["*"])
+            .pick_file(),
         DialogFor::CollectMedia => {
             let mut dialog = rfd::FileDialog::new().set_title("Copy the media into…");
             if let Some(dir) = show_dir {
@@ -3222,6 +3256,8 @@ fn refresh_missing(ctx: &egui::Context, show: &Show, st: &mut UiState) {
     // The model screens' models, and what each reads.
     let screen_models = relink::screen_model_paths(show);
     let sides = st.screen_sides.clone();
+    // The displays' MPCDI files.
+    files.extend(show.mpcdi_paths());
     let (tx, rx) = std::sync::mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("missing-check".into())
@@ -3688,6 +3724,9 @@ fn media_window(ctx: &egui::Context, show: &Show, st: &mut UiState, actions: &mu
             let screen_models = relink::screen_models(show, &st.screen_sides);
             let screen_files: usize = screen_models.iter().map(|m| m.files.len()).sum();
             let screens_gone = relink::screen_missing_among(show, &st.screen_sides, &st.missing);
+            // The displays' MPCDI files.
+            let mpcdi_files = relink::mpcdi_files(show);
+            let mpcdi_gone = relink::mpcdi_missing_among(show, &st.missing);
             // What the search of the computer has found so far, best match first.
             let found = st.search.as_ref().map(|s| s.state());
             // What can be looked for: the cues' files and the models.
@@ -3700,12 +3739,14 @@ fn media_window(ctx: &egui::Context, show: &Show, st: &mut UiState, actions: &mu
                         .map(|m| m.files[0].clone())
                         .filter(|f| st.missing.contains(f)),
                 );
+                v.extend(mpcdi_gone.iter().cloned());
                 v.sort();
                 v.dedup();
                 v
             };
-            let all_files = files.len() + venue_files.len() + screen_files;
-            let all_missing = missing.len() + venue_gone.len() + screens_gone.len();
+            let all_files = files.len() + venue_files.len() + screen_files + mpcdi_files.len();
+            let all_missing =
+                missing.len() + venue_gone.len() + screens_gone.len() + mpcdi_gone.len();
             let suggested = found
                 .as_ref()
                 .map(|f| relink::suggestions(&f.hits, &wanted))
@@ -3930,6 +3971,9 @@ fn media_window(ctx: &egui::Context, show: &Show, st: &mut UiState, actions: &mu
                         for m in &screen_models {
                             screen_model_rows(ui, m, st, &suggested, actions);
                         }
+                        for (f, displays) in &mpcdi_files {
+                            mpcdi_file_row(ui, f, displays, st, &suggested, actions);
+                        }
                     });
             });
         });
@@ -4025,6 +4069,77 @@ fn venue_rows(
 /// The media window's rows for a model file the 3D stage's screens are made
 /// of: the model (found again like a cue's file), then the files it reads
 /// beside it, which can only be put back beside it.
+/// The media window's row for an MPCDI file the displays `displays` use:
+/// found again like a cue's file.
+fn mpcdi_file_row(
+    ui: &mut Ui,
+    f: &PathBuf,
+    displays: &[String],
+    st: &UiState,
+    suggested: &HashMap<PathBuf, Vec<PathBuf>>,
+    actions: &mut Vec<Action>,
+) {
+    let gone = st.missing.contains(f);
+    ui.label(if gone {
+        RichText::new("⚠").color(STOP_RED)
+    } else {
+        RichText::new("✔").color(GO_GREEN)
+    });
+    let names = displays
+        .iter()
+        .map(|n| format!("\u{201c}{n}\u{201d}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    ui.vertical(|ui| {
+        ui.set_min_width(420.0);
+        ui.add(
+            egui::Label::new(if displays.len() == 1 {
+                format!("Display {names}'s MPCDI file")
+            } else {
+                format!("The MPCDI file of displays {names}")
+            })
+            .truncate(),
+        );
+        let color = if gone {
+            STOP_RED
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        ui.add(
+            egui::Label::new(RichText::new(f.display().to_string()).small().color(color))
+                .truncate(),
+        );
+        if gone && let Some(best) = suggested.get(f).and_then(|o| o.first()) {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!("Suggested: {}", best.display()))
+                        .small()
+                        .color(GO_GREEN),
+                )
+                .truncate(),
+            );
+        }
+    });
+    ui.horizontal(|ui| {
+        if gone {
+            if let Some(best) = suggested.get(f).and_then(|o| o.first())
+                && ui
+                    .button("Use suggestion")
+                    .on_hover_text(best.display().to_string())
+                    .clicked()
+            {
+                actions.push(Action::RelinkMpcdi(f.clone(), best.clone()));
+            }
+            let r = ui.button("Locate…");
+            stage_edit::note(ui, &format!("Media ▸ {} ▸ Locate", f.display()), &r);
+            if r.clicked() {
+                actions.push(Action::AskFile(DialogFor::LocateMpcdi(f.clone())));
+            }
+        }
+    });
+    ui.end_row();
+}
+
 fn screen_model_rows(
     ui: &mut Ui,
     model: &relink::ScreenModel,
@@ -6468,6 +6583,12 @@ fn displays_panel(
                     &picture_sizes,
                     actions,
                 );
+                if !d.is_sub_display() {
+                    mpcdi_ui::editor(ui, d, st, actions);
+                    if d.mpcdi.as_ref().is_some_and(|m| m.in_use()) {
+                        ui.label(RichText::new(mpcdi_ui::SET_ASIDE).weak().small());
+                    }
+                }
                 corner_pin_editor(ui, d, st, actions);
             }
             edge_blend_editor(ui, d, state_size.unwrap_or((1920, 1080)));
@@ -12979,6 +13100,36 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
                 st.media_note = format!("Linked the venue model to {}.", new.display());
             }
         }
+        Action::RelinkMpcdi(old, new) => {
+            let n = relink::apply_mpcdi(show, &HashMap::from([(old, new.clone())]));
+            if n > 0 {
+                st.media_note = format!(
+                    "Linked {} to {}.",
+                    relink::Linked {
+                        displays: n,
+                        ..Default::default()
+                    }
+                    .words(),
+                    new.display()
+                );
+            }
+        }
+        Action::UseMpcdi(id, path) => {
+            st.mpcdi.refused.remove(&id);
+            if let Err(e) = mpcdi_ui::start_import(st, id, path) {
+                engine.problem(format!("The MPCDI file wasn't read: {e}"));
+            }
+        }
+        Action::SetMpcdi(id, m) => {
+            st.mpcdi.refused.remove(&id);
+            if let Some(o) = show.outputs.iter_mut().find(|o| o.id == id) {
+                o.mpcdi = m;
+            }
+        }
+        Action::MpcdiRefused(id, why) => {
+            engine.problem(why.clone());
+            st.mpcdi.refused.insert(id, why);
+        }
         Action::RelinkScreenModel(old, new) => {
             let n = relink::apply_screens(show, &HashMap::from([(old, new.clone())]));
             if n > 0 {
@@ -13013,6 +13164,8 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
                     .map(|m| m.file.clone())
                     .filter(|f| !f.as_os_str().is_empty())
                     .collect();
+                // The displays' MPCDI files go as a cue's file does.
+                files.extend(show.mpcdi_paths());
                 files.sort();
                 files.dedup();
                 // The venue model and the model screens' models go too, each
