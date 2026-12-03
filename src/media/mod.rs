@@ -6,6 +6,7 @@ pub mod hap;
 pub mod live_sound;
 pub mod ltc_in;
 pub mod playback;
+pub mod sequence;
 pub mod video;
 pub mod waveform;
 
