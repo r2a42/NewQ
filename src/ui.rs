@@ -28,6 +28,8 @@ pub(crate) mod stage_view;
 // The screen cue's page in the inspector (mapping plan 4.2).
 mod screen_cue;
 pub(crate) mod shader_cue;
+// Image sequences: the question, the Add item's answer, the cue's rows.
+mod sequence_ui;
 mod timeline;
 
 use crate::clicker::{BACK_GUARD, Button, Do};
@@ -174,6 +176,11 @@ pub enum DialogFor {
     MpcdiFile(OutputId),
     /// Where the displays' MPCDI file, missing from here, is now.
     LocateMpcdi(PathBuf),
+    /// One picture of an image sequence, for a new cue of the whole
+    /// sequence (*Cue ▸ Add ▸ Image sequence…*).
+    AddSequence,
+    /// A folder holding an image sequence, for a new cue of it.
+    AddSequenceFolder,
 }
 
 impl DialogFor {
@@ -200,6 +207,9 @@ impl DialogFor {
             DialogFor::RecordFolder(id) => Action::SetRecordFolder(id, path),
             DialogFor::MpcdiFile(id) => Action::UseMpcdi(id, path),
             DialogFor::LocateMpcdi(old) => Action::RelinkMpcdi(old, path),
+            DialogFor::AddSequence | DialogFor::AddSequenceFolder => {
+                Action::AddSequenceFrom(path)
+            }
         }
     }
 }
@@ -540,6 +550,12 @@ pub struct UiState {
     /// again only when a folder changes), and each sequence's frames on
     /// the disk then, by its first frame (`relink::handle`).
     seq_listing: std::sync::Arc<parking_lot::Mutex<crate::media::sequence::Listing>>,
+    /// A picked picture is a frame of an image sequence: the question up.
+    seq_question: Option<sequence_ui::SeqQuestion>,
+    /// What a file dialog's thread found beside what it picked.
+    seq_offer: sequence_ui::Offer,
+    /// Sequences' folders as read for their cues' pages.
+    seq_scans: sequence_ui::Scans,
     seq_disk: HashMap<PathBuf, crate::media::sequence::OnDisk>,
     /// The files the venue model reads beside it, as the check last listed
     /// them (listed again only when the model changes).
@@ -1069,8 +1085,16 @@ enum Action {
     /// The show chosen to open, and whether the show was edited meanwhile.
     OpenShowFile(PathBuf, bool),
     SaveShowTo(PathBuf),
-    /// A new cue of this type, for this file.
+    /// A new cue of this type, for this file (a picture that is a frame of
+    /// an image sequence asks first: `sequence_ui::SeqQuestion`).
     AddCueFile(CueType, PathBuf),
+    /// The same, without asking.
+    AddCueFileAsIs(CueType, PathBuf),
+    /// A new video cue of an image sequence: its pattern and its frames.
+    AddSequence(PathBuf, crate::show::ImageSequence),
+    /// A new cue of the image sequence this picture (or folder) holds, as
+    /// the dialog's thread found it (`sequence_ui::look_beside`).
+    AddSequenceFrom(PathBuf),
     /// This cue now plays this file.
     SetCueFile(CueId, PathBuf),
     /// This display's recording goes into this folder (`DialogFor::RecordFolder`).
@@ -1185,6 +1209,9 @@ impl Action {
                 | Action::SetMidiNote(..)
                 | Action::SetPreWait(..)
                 | Action::AddCueFile(..)
+                | Action::AddCueFileAsIs(..)
+                | Action::AddSequence(..)
+                | Action::AddSequenceFrom(_)
                 | Action::SetCueFile(..)
                 | Action::SetRecordFolder(..)
                 | Action::ConvertToHap(..)
@@ -1419,6 +1446,7 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
         dock_area(ui, show, engine, st, &mut actions);
     }
     media_window(ui.ctx(), show, st, &mut actions);
+    sequence_ui::question(ui.ctx(), st, &mut actions);
     about_window(ui.ctx(), st);
     keys::window(ui.ctx(), st);
     crate::testmode::gui::window(ui.ctx(), engine, st);
@@ -3164,8 +3192,37 @@ fn start_dialog(st: &mut UiState, show: &Show, purpose: DialogFor) {
         .and_then(|p| p.parent())
         .map(PathBuf::from);
     let kind = purpose.clone();
+    let offer = st.seq_offer.clone();
     start_dialog_with(st, show, purpose, move || match kind {
         DialogFor::OpenShow => show_dialog().pick_file(),
+        // A picture may be a frame of a numbered sequence: its folder is
+        // read here, on the dialog's thread, for the question.
+        DialogFor::AddCue(ty @ (CueType::Image | CueType::Video)) => {
+            let picked = media_dialog(ty).pick_file();
+            if let Some(p) = &picked {
+                sequence_ui::look_beside(&offer, p, false);
+            }
+            picked
+        }
+        DialogFor::AddSequence => {
+            let picked = rfd::FileDialog::new()
+                .set_title("Choose one picture of the sequence")
+                .add_filter("Numbered pictures", crate::media::sequence::EXTENSIONS)
+                .pick_file();
+            if let Some(p) = &picked {
+                sequence_ui::look_beside(&offer, p, false);
+            }
+            picked
+        }
+        DialogFor::AddSequenceFolder => {
+            let picked = rfd::FileDialog::new()
+                .set_title("Choose the folder of the sequence")
+                .pick_folder();
+            if let Some(p) = &picked {
+                sequence_ui::look_beside(&offer, p, true);
+            }
+            picked
+        }
         DialogFor::SaveShow => show_dialog()
             .set_file_name(format!("{name}.{SHOW_EXTENSION}"))
             .save_file()
@@ -9421,21 +9478,27 @@ fn inspector_one(
             );
         }
         match &mut cue.kind {
-            CueKind::Video(m) | CueKind::Image(m) | CueKind::Audio(m) => media_inspector(
-                ui,
-                cue_id,
-                cue_type,
-                m,
-                OutputChoices {
-                    video: &outputs,
-                    mapped: &mapped_outputs,
-                    audio: &audio_outputs,
-                    live_sound: false,
-                    buses: &show_buses,
-                },
-                engine,
-                actions,
-            ),
+            CueKind::Video(m) | CueKind::Image(m) | CueKind::Audio(m) => {
+                // An image sequence's pattern, frames, rate and gaps.
+                if cue_type == CueType::Video {
+                    sequence_ui::inspector(ui, m, &mut st.seq_scans);
+                }
+                media_inspector(
+                    ui,
+                    cue_id,
+                    cue_type,
+                    m,
+                    OutputChoices {
+                        video: &outputs,
+                        mapped: &mapped_outputs,
+                        audio: &audio_outputs,
+                        live_sound: false,
+                        buses: &show_buses,
+                    },
+                    engine,
+                    actions,
+                )
+            }
             CueKind::Fade(f) => {
                 let fade_buses: Vec<(BusId, String)> =
                     show_buses.iter().map(|b| (b.0, b.1.clone())).collect();
@@ -12642,6 +12705,29 @@ fn add_cue(
     show.insert_cue(slot, cue);
 }
 
+/// A new video cue of an image sequence (`media::sequence`): added as any
+/// cue of a file is (on a timeline list, a clip at its playhead), then made
+/// the sequence's, named after its frames.
+fn add_sequence(
+    show: &mut Show,
+    st: &mut UiState,
+    engine: &mut Engine,
+    file: PathBuf,
+    seq: crate::show::ImageSequence,
+) {
+    add_cue(show, st, engine, CueType::Video, Some(file.clone()));
+    let added = st.selected.and_then(|id| show.cue_index(id));
+    if let Some(c) = added.map(|i| &mut show.cues[i])
+        && let Some(m) = c.kind.media_mut()
+        && m.file == file
+    {
+        m.sequence = Some(seq);
+        if let Some(p) = crate::media::sequence::pattern_of(&file) {
+            c.name = p.shown();
+        }
+    }
+}
+
 /// Select a cue that was just added, opening its group so it can be seen.
 fn select_new(
     show: &mut Show,
@@ -12868,7 +12954,47 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
             }
             _ => add_cue(show, st, engine, ty, None),
         },
-        Action::AddCueFile(ty, file) => add_cue(show, st, engine, ty, Some(file)),
+        Action::AddCueFile(ty, file) => {
+            // A picture that is a frame of a sequence (as the dialog's thread
+            // found): asked first.
+            match sequence_ui::take_offer(&st.seq_offer, &file) {
+                Some(Some(found)) if matches!(ty, CueType::Image | CueType::Video) => {
+                    st.seq_question = Some(sequence_ui::SeqQuestion {
+                        picked: file,
+                        ty,
+                        found,
+                    });
+                }
+                _ => add_cue(show, st, engine, ty, Some(file)),
+            }
+        }
+        Action::AddCueFileAsIs(ty, file) => add_cue(show, st, engine, ty, Some(file)),
+        Action::AddSequence(file, seq) => add_sequence(show, st, engine, file, seq),
+        Action::AddSequenceFrom(picked) => {
+            // As the dialog's thread found it (else read now).
+            let found = sequence_ui::take_offer(&st.seq_offer, &picked).unwrap_or_else(|| {
+                if picked.is_dir() {
+                    crate::media::sequence::detect_in_folder(&picked)
+                } else {
+                    crate::media::sequence::detect(&picked)
+                }
+            });
+            match found {
+                Some(f) => {
+                    if let Some(gaps) = f.gap_words() {
+                        engine.log(format!("{}: {gaps}", f.pattern.shown()));
+                    }
+                    let seq = f.sequence(sequence_ui::new_rate());
+                    add_sequence(show, st, engine, f.file.clone(), seq);
+                }
+                None => engine.problem(format!(
+                    "No numbered pictures were found {} {} (an image sequence is two or more \
+                     pictures named alike, numbered in a row: shot_0001.png, shot_0002.png…).",
+                    if picked.is_dir() { "in" } else { "beside" },
+                    picked.display()
+                )),
+            }
+        }
         Action::AskFile(purpose) => start_dialog(st, show, purpose),
         // A slide show is a group: not on a timeline list.
         Action::AskSlides(None) | Action::AskDeck(None)
@@ -12995,6 +13121,23 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
             {
                 engine.probe.invalidate(&file);
                 engine.waveforms.invalidate(&file);
+                // An image sequence's cue given a frame of another: that
+                // sequence (its rate kept); given anything else, it is no
+                // sequence any more.
+                let file = match m.sequence.as_mut() {
+                    Some(seq) => match crate::media::sequence::detect(&file) {
+                        Some(f) => {
+                            seq.start = f.start;
+                            seq.count = f.count;
+                            f.file
+                        }
+                        None => {
+                            m.sequence = None;
+                            file
+                        }
+                    },
+                    None => file,
+                };
                 m.file = file;
             }
         }
