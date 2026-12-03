@@ -339,3 +339,139 @@ fn a_sequence_whose_frames_are_gone_says_so_and_does_not_play() {
     assert!(e.layers(out).is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Stands in for a follower's store: the frames named by the primary's
+/// paths arrive one by one (`arrived` of them), each then here at its real
+/// place.
+struct Arriving {
+    real: PathBuf,
+    arrived: std::sync::atomic::AtomicU32,
+    links: PathBuf,
+    /// Frames asked about.
+    asked: std::sync::atomic::AtomicU64,
+}
+
+impl crate::net::media::Finder for Arriving {
+    fn local(&self, p: &Path) -> crate::net::media::Local {
+        use crate::net::media::{Local, Transfer};
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let name = p.file_name().unwrap().to_string_lossy().into_owned();
+        let n: u32 = name
+            .trim_start_matches("shot_")
+            .trim_end_matches(".png")
+            .parse()
+            .unwrap();
+        if n <= self.arrived.load(std::sync::atomic::Ordering::SeqCst) {
+            Local::Here(self.real.join(name))
+        } else {
+            Local::Transferring(Transfer {
+                done: 0,
+                total: 1000,
+                eta_secs: None,
+                known: true,
+            })
+        }
+    }
+
+    fn facts(&self, _: &Path) -> Option<crate::net::store::manifest::Facts> {
+        None
+    }
+
+    fn generation(&self) -> u64 {
+        u64::from(self.arrived.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    fn sequence_dir(&self) -> Option<PathBuf> {
+        Some(self.links.clone())
+    }
+}
+
+#[test]
+fn on_a_follower_a_sequence_waits_with_its_card_until_every_frame_is_here() {
+    use std::sync::atomic::Ordering;
+    let Some(ff) = ffmpeg() else { return };
+    let dir = folder("follower");
+    let real = dir.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    make_frames(&real, 1, 8, true, 320, 180);
+    let finder = std::sync::Arc::new(Arriving {
+        real,
+        arrived: std::sync::atomic::AtomicU32::new(0),
+        links: dir.join("store").join("sequences"),
+        asked: std::sync::atomic::AtomicU64::new(0),
+    });
+    let mut show = Show::default();
+    let id = sequence_cue(
+        &mut show,
+        Path::new("/Shows/Primary/frames/shot_%04d.png"),
+        ImageSequence {
+            start: 1,
+            count: 8,
+            fps: 10.0,
+        },
+    );
+    show.cues[0].kind.media_mut().unwrap().loop_media = true;
+    let (mut e, out) = engine_on(ff, &show, (320, 180));
+    e.set_media_finder(Some(
+        finder.clone() as std::sync::Arc<dyn crate::net::media::Finder>
+    ));
+    e.playhead = Some(id);
+    e.go(&show);
+    let t0 = Instant::now();
+    let tick = |e: &mut Engine| {
+        e.tick(&show, 0.01);
+        std::thread::sleep(Duration::from_millis(2));
+        assert!(t0.elapsed() < Duration::from_secs(60), "timed out");
+    };
+    while !e.cards().iter().any(|(c, t)| *c == id && t.is_some()) {
+        tick(&mut e);
+    }
+    let card = e.cards()[0].1.clone().unwrap();
+    assert_eq!(card.heading, "Media transferring");
+    assert_eq!(card.name, "shot_%04d.png");
+    // All but the last frame: still the card, never the frames. (The card
+    // looks again about once a second; a look asks about every frame once.)
+    let asked = finder.asked.load(Ordering::SeqCst);
+    finder.arrived.store(7, Ordering::SeqCst);
+    let partial = |e: &Engine| {
+        e.active
+            .iter()
+            .any(|a| a.cue_id == id && matches!(a.kind, ActiveKind::Video(_)))
+    };
+    while finder.asked.load(Ordering::SeqCst) < asked + 8 {
+        tick(&mut e);
+        assert!(!partial(&e), "a partial sequence was played");
+    }
+    for _ in 0..20 {
+        tick(&mut e);
+        assert!(!partial(&e), "a partial sequence was played");
+    }
+    assert_eq!(e.cards().len(), 1);
+    finder.arrived.store(8, Ordering::SeqCst);
+    while !e
+        .active
+        .iter()
+        .any(|a| a.cue_id == id && matches!(a.kind, ActiveKind::Video(_)) && !a.seeking())
+    {
+        tick(&mut e);
+    }
+    assert!(e.cards().is_empty());
+    while shown(&e, out).is_none() {
+        tick(&mut e);
+    }
+    let (_, _, px, _) = shown(&e, out).unwrap();
+    assert!(
+        (0..8).any(|i| close(&px, &colour(i), 1)),
+        "one of its frames: {px:?}"
+    );
+    // Read from the frames put together beside the "store".
+    let made: Vec<_> = std::fs::read_dir(dir.join("store").join("sequences"))
+        .unwrap()
+        .flatten()
+        .filter(|d| !d.file_name().to_string_lossy().starts_with('.'))
+        .collect();
+    assert_eq!(made.len(), 1);
+    assert_eq!(std::fs::read_dir(made[0].path()).unwrap().count(), 8);
+    e.stop_all(0.0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
