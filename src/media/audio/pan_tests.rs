@@ -75,7 +75,7 @@ fn power(g: &[f32]) -> f64 {
 }
 
 fn gains(p: &Panner, src: P3, spread: f32) -> Vec<f32> {
-    let mut g = vec![9.0; p.len()];
+    let mut g = vec![9.0; p.speakers()];
     p.gains(src, spread, &mut g);
     g
 }
