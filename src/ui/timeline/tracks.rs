@@ -1745,7 +1745,8 @@ fn waveform(
     let Some(m) = ctx.show.cue(c.id).and_then(|q| q.kind.media()) else {
         return;
     };
-    if m.file.as_os_str().is_empty() || rect.height() < 20.0 {
+    // (An image sequence has no sound.)
+    if m.file.as_os_str().is_empty() || m.sequence.is_some() || rect.height() < 20.0 {
         return;
     }
     let ff = engine.ff.clone();

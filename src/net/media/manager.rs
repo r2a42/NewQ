@@ -197,6 +197,47 @@ impl MediaView {
         self.lacking
             .get(&paths::path_key(&paths::path_text(show_path)))
     }
+
+    /// Who lacks any frame of an image sequence (primary), each computer
+    /// once, at the least its frames have come to. Matched by the pattern,
+    /// never by listing the frames.
+    pub fn lacks_sequence(
+        &self,
+        file: &Path,
+        seq: &crate::show::ImageSequence,
+    ) -> Vec<CueLack> {
+        let mut out: Vec<CueLack> = Vec::new();
+        if self.lacking.is_empty() {
+            return out;
+        }
+        let key = paths::path_key(&paths::path_text(file));
+        let Some((dir, name)) = key.rsplit_once('/') else {
+            return out;
+        };
+        let Some(p) = crate::media::sequence::Pattern::parse(name) else {
+            return out;
+        };
+        let s = seq.safe();
+        for (k, lacks) in &self.lacking {
+            let Some((d, n)) = k.rsplit_once('/') else {
+                continue;
+            };
+            let ours = d == dir
+                && p
+                    .number_of(n)
+                    .is_some_and(|v| v >= s.start && v - s.start < s.count);
+            if !ours {
+                continue;
+            }
+            for l in lacks {
+                match out.iter_mut().find(|o| o.node == l.node) {
+                    Some(o) => o.percent = o.percent.min(l.percent),
+                    None => out.push(l.clone()),
+                }
+            }
+        }
+        out
+    }
 }
 
 /// A message for one computer of the network.

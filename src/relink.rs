@@ -20,7 +20,8 @@
 //! the venue when the venue is relinked (else its object would come back in
 //! the venue, and the screen would read a file that is gone).
 
-use crate::show::{CueId, Show};
+use crate::media::sequence;
+use crate::show::{CueId, MediaCue, Show};
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -32,13 +33,33 @@ use std::time::{Duration, Instant};
 /// How deep into a folder the search goes.
 const MAX_DEPTH: usize = 12;
 
-/// Every cue whose media file isn't there, with where it was expected.
+/// The file a cue's media is known by here: its file, or (an image
+/// sequence, `media::sequence`) its first frame, which is what is looked for
+/// by name, listed as missing, and pointed elsewhere (the rest of the frames
+/// follow it: `apply`).
+pub fn handle(m: &MediaCue) -> PathBuf {
+    m.probe_file()
+}
+
+/// Whether a cue's media is all there: its file, or every frame of its
+/// sequence (from one listing of its folder, `listing`).
+pub fn is_there(m: &MediaCue, listing: &mut sequence::Listing) -> bool {
+    match &m.sequence {
+        Some(seq) => listing.all_there(&m.file, seq),
+        None => m.file.is_file(),
+    }
+}
+
+/// Every cue whose media file isn't there, with where it was expected (a
+/// sequence's first frame, if any of its frames is missing).
 pub fn missing(show: &Show) -> Vec<(CueId, PathBuf)> {
+    let mut listing = sequence::Listing::default();
     show.cues
         .iter()
         .filter_map(|c| {
-            let file = &c.kind.linked_media()?.file;
-            (!file.as_os_str().is_empty() && !file.is_file()).then(|| (c.id, file.clone()))
+            let m = c.kind.linked_media()?;
+            (!m.file.as_os_str().is_empty() && !is_there(m, &mut listing))
+                .then(|| (c.id, handle(m)))
         })
         .collect()
 }
@@ -49,8 +70,9 @@ pub fn missing_among(show: &Show, gone: &HashSet<PathBuf>) -> Vec<(CueId, PathBu
     show.cues
         .iter()
         .filter_map(|c| {
-            let file = &c.kind.linked_media()?.file;
-            gone.contains(file).then(|| (c.id, file.clone()))
+            let m = c.kind.linked_media()?;
+            let file = handle(m);
+            gone.contains(&file).then_some((c.id, file))
         })
         .collect()
 }
@@ -769,17 +791,133 @@ pub fn suggestions(
 }
 
 /// Point every cue that used a file at its new place. Returns how many cues changed.
+///
+/// An image sequence is moved by its first frame (`handle`): its frames are
+/// found again from the new one (its folder is read once: `sequence::
+/// detect`), any frame of it will do, and the run found is the sequence's
+/// from now on (its rate is kept). If the new file is no frame of a
+/// sequence, the pattern moves to its folder as it was.
 pub fn apply(show: &mut Show, moved: &HashMap<PathBuf, PathBuf>) -> usize {
     let mut n = 0;
+    let mut found: HashMap<PathBuf, Option<sequence::Found>> = HashMap::new();
     for cue in &mut show.cues {
-        if let Some(m) = cue.kind.media_mut()
-            && let Some(new) = moved.get(&m.file)
-        {
-            m.file = new.clone();
-            n += 1;
+        let Some(m) = cue.kind.media_mut() else {
+            continue;
+        };
+        let Some(new) = moved.get(&handle(m)) else {
+            continue;
+        };
+        match &mut m.sequence {
+            None => m.file = new.clone(),
+            Some(seq) => {
+                let f = found
+                    .entry(new.clone())
+                    .or_insert_with(|| sequence::detect(new));
+                match f {
+                    Some(f) => {
+                        m.file = f.file.clone();
+                        seq.start = f.start;
+                        seq.count = f.count;
+                    }
+                    None => {
+                        if let Some(name) = m.file.file_name().map(|n| n.to_os_string()) {
+                            m.file = new.with_file_name(name);
+                        }
+                    }
+                }
+            }
         }
+        n += 1;
     }
     n
+}
+
+/// Copy image sequences into folders of their own in `dest` (each frame
+/// under its own name: a renamed frame would break the numbering), and add
+/// to `out` where each sequence's first frame went (`moved`, which `apply`
+/// takes). A sequence's folder is named after its frames (`shot_` -> `shot`);
+/// a folder of that name holding other files gets `shot_2` and so on.
+pub fn collect_sequences(
+    out: &mut Collected,
+    dest: &Path,
+    seqs: &[(PathBuf, crate::show::ImageSequence)],
+    progress: &Arc<AtomicUsize>,
+) {
+    let mut used: HashSet<PathBuf> = HashSet::new();
+    for (file, seq) in seqs {
+        let frames = sequence::frame_paths(file, seq);
+        let Some(first) = frames.first() else {
+            continue;
+        };
+        let Some(pattern) = sequence::pattern_of(file) else {
+            continue;
+        };
+        let base = {
+            let b = pattern
+                .prefix
+                .trim_end_matches(|c: char| !c.is_alphanumeric())
+                .to_string();
+            if b.is_empty() { "sequence".to_string() } else { b }
+        };
+        let first_name = first.file_name().map(PathBuf::from).unwrap_or_default();
+        let mut k = 1;
+        let folder = loop {
+            let f = if k == 1 {
+                dest.join(&base)
+            } else {
+                dest.join(format!("{base}_{k}"))
+            };
+            // Its own copy already there, or a folder no other sequence took
+            // that is empty or not there yet.
+            let own = same_file(&f.join(&first_name), first)
+                || (f.join(&first_name).is_file() && sequence::frame_paths(&f.join(pattern.name()), seq)
+                    .iter()
+                    .zip(&frames)
+                    .all(|(a, b)| same_size(a, b)));
+            let free = !f.exists()
+                || std::fs::read_dir(&f).is_ok_and(|mut d| d.next().is_none());
+            if !used.contains(&f) && (own || free) {
+                break f;
+            }
+            k += 1;
+        };
+        used.insert(folder.clone());
+        if let Err(e) = std::fs::create_dir_all(&folder) {
+            out.failed.push((first.clone(), e.to_string()));
+            progress.fetch_add(frames.len(), Ordering::Relaxed);
+            continue;
+        }
+        let mut whole = true;
+        for f in &frames {
+            let target = folder.join(f.file_name().unwrap_or_default());
+            if !f.is_file() {
+                out.failed.push((f.clone(), "the file is missing".into()));
+                whole = false;
+            } else if same_file(f, &target) || (target.is_file() && same_size(f, &target)) {
+                out.already_there += 1;
+            } else {
+                match std::fs::copy(f, &target) {
+                    Ok(_) => out.copied += 1,
+                    Err(e) => {
+                        out.failed.push((f.clone(), e.to_string()));
+                        whole = false;
+                    }
+                }
+            }
+            progress.fetch_add(1, Ordering::Relaxed);
+        }
+        if whole && !same_file(first, &folder.join(&first_name)) {
+            out.moved.insert(first.clone(), folder.join(&first_name));
+        }
+    }
+}
+
+/// Whether two files are there and of the same length (a copy made before).
+fn same_size(a: &Path, b: &Path) -> bool {
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(x), Ok(y)) => x.is_file() && y.is_file() && x.len() == y.len(),
+        _ => false,
+    }
 }
 
 /// What copying a show's media together did.
@@ -1833,6 +1971,148 @@ mod tests {
         assert!(d.join("together/wall.mpcdi").is_file());
         assert_eq!(apply_mpcdi(&mut show, &got.moved), 2);
         assert_eq!(show.mpcdi_paths(), vec![d.join("together/wall.mpcdi")]);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// `count` frames `shot_0001.png …` in `folder`, each a little different.
+    fn frames(folder: &Path, first: u32, count: u32) -> PathBuf {
+        for n in first..first + count {
+            touch(&folder.join(format!("shot_{n:04}.png")), &format!("frame {n}"));
+        }
+        folder.join("shot_%04d.png")
+    }
+
+    fn sequence_show(file: &Path, start: u32, count: u32) -> Show {
+        let mut show = show_with(&[file.to_path_buf()]);
+        show.cues[0].kind.media_mut().unwrap().sequence = Some(crate::show::ImageSequence {
+            start,
+            count,
+            fps: 24.0,
+        });
+        show
+    }
+
+    #[test]
+    fn a_sequence_is_missing_by_its_first_frame_when_any_frame_is_gone() {
+        let d = dir("seq_missing");
+        let file = frames(&d.join("render"), 1, 6);
+        let show = sequence_show(&file, 1, 6);
+        assert!(missing(&show).is_empty());
+        assert!(missing_files(&show).is_empty());
+        std::fs::remove_file(d.join("render/shot_0004.png")).unwrap();
+        let first = d.join("render/shot_0001.png");
+        assert_eq!(missing(&show), vec![(show.cues[0].id, first.clone())]);
+        assert_eq!(missing_files(&show), vec![first.clone()]);
+        // As the control window's check finds it.
+        let gone = HashSet::from([first.clone()]);
+        assert_eq!(missing_among(&show, &gone).len(), 1);
+        // One listing says how much of it is there.
+        let mut l = sequence::Listing::default();
+        let on = l.on_disk(&file, &show.cues[0].kind.media().unwrap().sequence.unwrap());
+        assert_eq!(on.frames, 5);
+        assert_eq!(on.bytes, 5 * "frame 1".len() as u64);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn a_moved_sequence_is_found_by_its_first_frame_and_relinked_whole() {
+        let d = dir("seq_found");
+        let old = d.join("old/render/shot_%04d.png");
+        let show_frames = |s: &Show| {
+            let m = s.cues[0].kind.media().unwrap();
+            (m.file.clone(), m.sequence.unwrap())
+        };
+        let mut show = sequence_show(&old, 1, 6);
+        // It moved: the same frames, in another folder.
+        let new = frames(&d.join("moved/render"), 1, 6);
+        let wanted = missing_files(&show);
+        assert_eq!(wanted, vec![d.join("old/render/shot_0001.png")]);
+        // The folder search finds the first frame by its name.
+        let found = search_all(&d.join("moved"), &wanted);
+        assert_eq!(found[&wanted[0]], d.join("moved/render/shot_0001.png"));
+        let linked = relink(&mut show, &found);
+        assert_eq!(linked.cues, 1);
+        let (file, seq) = show_frames(&show);
+        assert_eq!(file, new);
+        assert_eq!((seq.start, seq.count, seq.fps), (1, 6, 24.0));
+        assert!(missing(&show).is_empty());
+        // Located by hand with any of its frames: the sequence it is part
+        // of, as it stands there (here, two more frames than before).
+        frames(&d.join("elsewhere"), 1, 8);
+        let mut show = sequence_show(&old, 1, 6);
+        let moved = HashMap::from([(
+            d.join("old/render/shot_0001.png"),
+            d.join("elsewhere/shot_0005.png"),
+        )]);
+        assert_eq!(apply(&mut show, &moved), 1);
+        let (file, seq) = show_frames(&show);
+        assert_eq!(file, d.join("elsewhere/shot_%04d.png"));
+        assert_eq!((seq.start, seq.count), (1, 8));
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn copying_the_media_together_copies_a_sequence_whole_into_its_own_folder() {
+        let d = dir("seq_collect");
+        let file = frames(&d.join("render"), 3, 5);
+        // A film beside it, and something else already called "shot" in
+        // the folder the media goes to.
+        touch(&d.join("film.mp4"), "film");
+        let mut show = sequence_show(&file, 3, 5);
+        let c = show.make_cue(CueType::Video, Some(d.join("film.mp4")), 0);
+        show.cues.insert(0, c);
+        let dest = d.join("together");
+        touch(&dest.join("shot/notes.txt"), "someone else's");
+        let seqs = crate::net::store::manifest::sequences(&show);
+        let files = vec![d.join("film.mp4")];
+        let progress = Arc::new(AtomicUsize::new(0));
+        let mut out = collect_with_models(&dest, &files, &[], &progress);
+        collect_sequences(&mut out, &dest, &seqs, &progress);
+        assert!(out.failed.is_empty(), "{:?}", out.failed);
+        assert_eq!(out.copied, 6);
+        assert_eq!(progress.load(Ordering::Relaxed), 6);
+        for n in 3..8 {
+            let name = format!("shot_{n:04}.png");
+            assert_eq!(
+                std::fs::read_to_string(dest.join("shot_2").join(&name)).unwrap(),
+                format!("frame {n}")
+            );
+        }
+        let linked = relink(&mut show, &out.moved);
+        assert_eq!(linked.cues, 2);
+        let m = show.cues[1].kind.media().unwrap();
+        assert_eq!(m.file, dest.join("shot_2/shot_%04d.png"));
+        assert_eq!(m.sequence.unwrap().start, 3);
+        assert_eq!(m.sequence.unwrap().count, 5);
+        assert!(missing(&show).is_empty());
+        // Copied again: the copy is already there, nothing doubled.
+        let mut again = Collected::default();
+        collect_sequences(
+            &mut again,
+            &dest,
+            &crate::net::store::manifest::sequences(&show),
+            &Arc::new(AtomicUsize::new(0)),
+        );
+        assert_eq!((again.copied, again.already_there), (0, 5));
+        assert!(again.moved.is_empty());
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn a_show_without_sequences_is_listed_relinked_and_copied_as_before() {
+        let d = dir("seq_none");
+        touch(&d.join("a.mp4"), "a");
+        let mut show = show_with(&[d.join("a.mp4"), d.join("gone.mp4")]);
+        assert_eq!(missing(&show), vec![(show.cues[1].id, d.join("gone.mp4"))]);
+        assert_eq!(handle(show.cues[0].kind.media().unwrap()), d.join("a.mp4"));
+        touch(&d.join("new/gone.mp4"), "g");
+        let moved = HashMap::from([(d.join("gone.mp4"), d.join("new/gone.mp4"))]);
+        assert_eq!(apply(&mut show, &moved), 1);
+        assert_eq!(file_of(&show, 1), d.join("new/gone.mp4"));
+        assert!(crate::net::store::manifest::sequences(&show).is_empty());
+        let mut out = Collected::default();
+        collect_sequences(&mut out, &d.join("dest"), &[], &Arc::new(AtomicUsize::new(0)));
+        assert_eq!(out, Collected::default());
         std::fs::remove_dir_all(&d).ok();
     }
 }

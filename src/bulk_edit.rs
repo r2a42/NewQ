@@ -43,8 +43,10 @@ const OWN_IN_KIND: &[&str] = &[
 ];
 
 /// Of those, the ones that hold more than a value (`{"Group": 4}`, a list of
-/// clips, a timeline's markers): nothing inside them is spread either.
-const OWN_WHOLE_IN_KIND: &[&str] = &["timeline", "at", "clips"];
+/// clips, a timeline's markers): nothing inside them is spread either. An
+/// image sequence's frames and rate go with its file (`sequence`): spread to
+/// a film, they would make it a sequence of frames it hasn't.
+const OWN_WHOLE_IN_KIND: &[&str] = &["timeline", "at", "clips", "sequence"];
 
 /// Lists that are spread whole, as one setting: the displays a picture is also
 /// on (`also_on`) are a choice like its display, not items to match up. (The
