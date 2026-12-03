@@ -199,24 +199,34 @@ pub(super) fn buses_section(
             .map(|b| (b.id, b.name.clone()))
             .collect();
         // How many speakers each bus's audio output has (for one placed in the room).
-        let speakers: Vec<usize> = show
+        // (And how wide it is then: its highest speaker's channel.)
+        let speakers: Vec<(usize, usize)> = show
             .audio_buses
             .iter()
             .map(|b| {
                 b.output
                     .and_then(|o| show.audio_outputs.iter().find(|x| x.id == o))
                     .or_else(|| show.audio_outputs.first())
-                    .map_or(0, |o| o.placed_speakers().len())
+                    .map_or((0, 0), |o| {
+                        let sp = o.placed_speakers();
+                        let w = sp.iter().map(|s| usize::from(s.channel) + 1).max();
+                        (sp.len(), w.unwrap_or(0))
+                    })
             })
             .collect();
         for (n, b) in show.audio_buses.iter_mut().enumerate() {
             ui.separator();
-            bus_rows(ui, n, b, &outputs, &others, engine, actions);
-            super::room_audio::bus_placement(ui, &format!("Bus {}", n + 1), b, speakers[n]);
+            let room = (b.placed.is_some() && speakers[n].0 > 0).then_some(speakers[n].1);
+            bus_rows(ui, n, b, &outputs, &others, engine, actions, room);
+            super::room_audio::bus_placement(ui, &format!("Bus {}", n + 1), b, speakers[n].0);
         }
     });
 }
 
+/// `room`: it is placed in the room and its output has speakers (its
+/// channels are then the speakers', as wide as this, and its own channels
+/// and matrix unused).
+#[allow(clippy::too_many_arguments)]
 fn bus_rows(
     ui: &mut Ui,
     n: usize,
@@ -225,6 +235,7 @@ fn bus_rows(
     others: &[(BusId, String)],
     engine: &Engine,
     actions: &mut Vec<Action>,
+    room: Option<usize>,
 ) {
     let tag = format!("Bus {}", n + 1);
     ui.horizontal(|ui| {
@@ -265,12 +276,14 @@ fn bus_rows(
                 }
             });
             ui.end_row();
-            ui.label("Channels");
-            let mut ch = b.channels.clamp(1, MAX_BUS_CHANNELS);
-            let r = ui.add(egui::DragValue::new(&mut ch).range(1..=MAX_BUS_CHANNELS));
-            note(ui, format!("{tag} ▸ Channels"), &r);
-            b.channels = ch;
-            ui.end_row();
+            if room.is_none() {
+                ui.label("Channels");
+                let mut ch = b.channels.clamp(1, MAX_BUS_CHANNELS);
+                let r = ui.add(egui::DragValue::new(&mut ch).range(1..=MAX_BUS_CHANNELS));
+                note(ui, format!("{tag} ▸ Channels"), &r);
+                b.channels = ch;
+                ui.end_row();
+            }
             ui.label("Plays on");
             let shown = b
                 .output
@@ -297,37 +310,50 @@ fn bus_rows(
                 .max()
                 .unwrap_or(0),
         );
-    if b.matrix.is_empty() {
+    if room.is_some() {
+        ui.label(
+            RichText::new(
+                "Placed in the room: its cues are panned over its audio output's speakers \
+                 (below), so it has no matrix of its own.",
+            )
+            .weak()
+            .small(),
+        );
+    } else if b.matrix.is_empty() {
         ui.label(
             RichText::new("Its channels play on the device's first channels, one to one.")
                 .weak()
                 .small(),
         );
     }
-    let mut points = b.matrix.clone();
-    crosspoint_grid(
-        ui,
-        &format!("{tag} matrix"),
-        &mut points,
-        b.width(),
-        cols,
-        "Bus",
-    );
-    if points.is_empty()
-        && let Some(last) = b.matrix.first()
-    {
-        // No crosspoints would be one to one: the last one taken away is
-        // silent instead.
-        points.push(Crosspoint {
-            db: crate::show::MIN_DB,
-            ..*last
-        });
-    }
-    if points != b.matrix {
-        b.matrix = points;
+    if room.is_none() {
+        let mut points = b.matrix.clone();
+        crosspoint_grid(
+            ui,
+            &format!("{tag} matrix"),
+            &mut points,
+            b.width(),
+            cols,
+            "Bus",
+        );
+        if points.is_empty()
+            && let Some(last) = b.matrix.first()
+        {
+            // No crosspoints would be one to one: the last one taken away is
+            // silent instead.
+            points.push(Crosspoint {
+                db: crate::show::MIN_DB,
+                ..*last
+            });
+        }
+        if points != b.matrix {
+            b.matrix = points;
+        }
     }
     if let Some(s) = engine.audio.bus_shared(b.id) {
-        meter_bars(ui, &s.peaks(b.width()));
+        // (Placed in the room: a meter for each speaker's channel.)
+        let width = room.unwrap_or_else(|| b.width());
+        meter_bars(ui, &s.peaks(width));
         let d = s.ducked_db();
         if d < -0.1 {
             ui.label(RichText::new(format!("Ducked {d:.1} dB")).small());
