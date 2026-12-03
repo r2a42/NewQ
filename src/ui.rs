@@ -15355,9 +15355,9 @@ mod tests {
         apply(Action::ApplyAlignment, &mut again, &mut e, &mut st);
         assert_eq!(serde_json::to_string(&again).unwrap(), before);
         // Nor does a result captured in another show.
-        st.align.status = Status::Solved(std::sync::Arc::new(
-            crate::align::tests::outcome_for(left, right),
-        ));
+        st.align.status = Status::Solved(std::sync::Arc::new(crate::align::tests::outcome_for(
+            left, right,
+        )));
         st.show_epoch += 1;
         apply(Action::ApplyAlignment, &mut again, &mut e, &mut st);
         assert_eq!(serde_json::to_string(&again).unwrap(), before);

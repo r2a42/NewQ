@@ -501,10 +501,14 @@ fn result(ui: &mut Ui, o: &Arc<Outcome>, st: &mut UiState, actions: &mut Vec<Act
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         let r = ui
-            .add_enabled(!other_show, egui::Button::new(RichText::new("Apply").strong())).on_hover_text(
-            "Write each display's warp and blend into the show (one step to undo). They stay \
+            .add_enabled(
+                !other_show,
+                egui::Button::new(RichText::new("Apply").strong()),
+            )
+            .on_hover_text(
+                "Write each display's warp and blend into the show (one step to undo). They stay \
              ordinary warps you can still move by hand.",
-        );
+            );
         stage_edit::note(ui, &format!("{TITLE} ▸ Apply"), &r);
         if r.clicked() {
             actions.push(Action::ApplyAlignment);
