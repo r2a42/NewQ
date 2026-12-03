@@ -37,6 +37,23 @@ dry run doesn't build), Spout/Syphon, genlock/framelock (NVAPI and sync boards),
 FFmpeg, AU/VST/CLAP hosting, camera-based auto-calibration. Not shipped inside a release whose other
 parts are proven. Revisit with real hardware.
 
+## Second round (from 0.36, after "keep at it; I will test when I can")
+
+The owner will try on real equipment what can't be tried here, so "can't be tried here" alone no
+longer parks a feature: it is built, tested against its own sums and simulations, and its release
+says plainly what was only simulated. Order:
+
+| Release | What |
+|---|---|
+| next | **HDR output (PQ/HLG)** per display, on the 16-bit path (`deep.rs`), as described above. |
+| next | **Camera auto-alignment**: a camera sees Gray-code patterns each projector throws, and NewQ works out each projector's warp mesh (and the edge blend where two overlap) onto the camera's view of the surface. Simulated in tests by drawing the patterns through a known projector-to-camera mapping. |
+| later | Object audio's follow-ups (a place keyframed on a timeline; a clip restarted as a new instance from its own place) and 16-bit 3D-stage feeds. |
+
+Still parked: ASIO (its SDK is GPLv3 or a signed Steinberg licence, and NewQ is MIT/Apache: the
+owner's call), Spout/Syphon (NDI in and out, and screen capture, cover sharing pictures with other
+programs), genlock/framelock and DeckLink without FFmpeg (need sync boards and SDKs), plug-in
+hosting (VST/AU/CLAP: large, and a crashing plug-in in the show's sound path is a risk of its own).
+
 ## LTC rules
 
 - **LTC in**: decoded from a channel of an audio input device (the live-audio input path), every
