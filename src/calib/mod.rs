@@ -81,7 +81,7 @@
 #[cfg(test)]
 mod tests;
 
-mod linalg;
+pub(crate) mod linalg;
 mod model;
 mod start;
 
