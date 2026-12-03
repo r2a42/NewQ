@@ -354,9 +354,7 @@ impl MpcdiLive {
                 && match retry {
                     // (Failed for a reason not of the file's: again in a while.)
                     Some(t) => now >= t,
-                    None => {
-                        e.stale || (!has_all && !gone && !as_it_stands) || e.stood.is_none()
-                    }
+                    None => e.stale || (!has_all && !gone && !as_it_stands) || e.stood.is_none(),
                 };
             if due {
                 start_read(e, &path, self.locate, self.spawn, now, &mut self.said);

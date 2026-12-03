@@ -5247,11 +5247,7 @@ fn mpcdi_feed(
     let window = match show.part_of(id) {
         Some(p) => {
             let [x, y, w, h] = p.area;
-            [
-                [w, 0.0, x, 0.0],
-                [0.0, h, y, 0.0],
-                [0.0, 0.0, 1.0, 0.0],
-            ]
+            [[w, 0.0, x, 0.0], [0.0, h, y, 0.0], [0.0, 0.0, 1.0, 0.0]]
         }
         None => gpu::IDENTITY,
     };
