@@ -204,14 +204,15 @@ impl Chase {
         // The memory only gathers while the slew isn't at its limit (else a
         // long catch-up would be overshot by as much again).
         let most = MAX_SLEW / KI;
-        let gathered = (self.integral + err * dt).max(-most).min(most);
+        // (Bounds of constants: never inverted.)
+        let gathered = (self.integral + err * dt).clamp(-most, most);
         let rate = 1.0 + KP * err + KI * gathered;
         if (rate - 1.0).abs() <= MAX_SLEW {
             self.integral = gathered;
             return Steer::Rate(rate);
         }
         let rate = 1.0 + KP * err + KI * self.integral;
-        Steer::Rate(rate.max(1.0 - MAX_SLEW).min(1.0 + MAX_SLEW))
+        Steer::Rate(rate.clamp(1.0 - MAX_SLEW, 1.0 + MAX_SLEW))
     }
 
     /// A start or a jump: remembered, so the next ones wait and the first
