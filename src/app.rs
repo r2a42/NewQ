@@ -306,6 +306,11 @@ pub struct App {
     /// The remote settings last seen, and when they last changed, so a port
     /// being dragged in the UI isn't rebound on every pixel.
     remote_seen: (RemoteSettings, Instant),
+    /// LTC read from an audio input (`media::ltc_in`), what it was opened for
+    /// (the device and channel), and when it was last tried.
+    ltc_in: Option<crate::media::ltc_in::LtcIn>,
+    ltc_wanted: Option<(Option<String>, u16)>,
+    ltc_tried: Option<Instant>,
     egui_ctx: egui::Context,
     gpu: Option<Gpu>,
     recovery: Option<GpuRecovery>,
@@ -619,6 +624,9 @@ impl App {
             sleep_watch: crate::awake::SleepWatch::new(),
             battery_logged: None,
             remote_seen: (RemoteSettings::default(), Instant::now()),
+            ltc_in: None,
+            ltc_wanted: None,
+            ltc_tried: None,
             handoff_looked: None,
             show,
             engine,
@@ -998,6 +1006,59 @@ impl App {
         self.engine.audio.sync_placed(&placed);
     }
 
+    /// Read LTC from the input and channel this computer has chosen while the
+    /// show follows LTC, here only (a follower of a show network reads no
+    /// timecode: the primary does, R21). One that can't be opened is tried
+    /// again every few seconds (an interface plugged in later).
+    fn sync_ltc(&mut self, now: Instant) {
+        let wanted = (self.sends_here() && self.show.remote.ltc)
+            .then(|| (self.ui.prefs.ltc_device.clone(), self.ui.prefs.ltc_channel));
+        if wanted != self.ltc_wanted {
+            self.ltc_in = None;
+            self.ltc_tried = None;
+            self.ltc_wanted = wanted.clone();
+            self.ui.ltc_status = None;
+        }
+        let Some((device, channel)) = wanted else {
+            return;
+        };
+        if let Some(l) = &self.ltc_in {
+            let Some(e) = l.take_error() else {
+                return;
+            };
+            self.engine.problem(e.clone());
+            self.ui.ltc_status = Some(Err(e));
+            self.ltc_in = None;
+            self.ltc_tried = Some(now);
+        }
+        if self
+            .ltc_tried
+            .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(5))
+        {
+            return;
+        }
+        let first = self.ltc_tried.is_none();
+        self.ltc_tried = Some(now);
+        let (tx, wake) = self.remote.sender();
+        match crate::media::ltc_in::LtcIn::start(device.as_deref(), channel, tx, wake) {
+            Ok(l) => {
+                self.ui.ltc_status = Some(Ok(format!(
+                    "Reading channel {} of {}",
+                    l.channel + 1,
+                    l.device
+                )));
+                self.ltc_in = Some(l);
+            }
+            Err(e) => {
+                let e = format!("LTC input: {e:#}");
+                if first {
+                    log::warn!("{e}");
+                }
+                self.ui.ltc_status = Some(Err(e));
+            }
+        }
+    }
+
     /// Keep the OSC and MIDI listeners matching the show's settings, and act
     /// on what they have received.
     fn run_remote(&mut self, now: Instant) {
@@ -1016,6 +1077,7 @@ impl App {
             };
             self.remote.sync(remote);
             self.feedback.set_target(&remote.osc_feedback);
+            self.sync_ltc(now);
         }
         self.feedback.update(&self.show, &mut self.engine, now);
         self.ui.feedback_error = self.feedback.error.clone();
@@ -1033,7 +1095,10 @@ impl App {
         }
         for c in commands {
             // (Running timecode is thirty of these a second.)
-            if matches!(c, crate::remote::Command::Timecode(..)) {
+            if matches!(
+                c,
+                crate::remote::Command::Timecode(..) | crate::remote::Command::Ltc(..)
+            ) {
                 log::trace!("remote: {c:?}");
             } else {
                 log::info!("remote: {c:?}");

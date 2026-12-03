@@ -172,6 +172,12 @@ impl Engine {
         self.net.depth = self.net.depth.saturating_sub(1);
     }
 
+    /// Following a primary in a show network: it reads no timecode and sends
+    /// nothing (send cues, timecode); what plays is the primary's.
+    pub fn net_follows(&self) -> bool {
+        self.net.mode == NetMode::Follower
+    }
+
     /// A follower: send cues and timecode stay on the primary.
     pub(super) fn sends_here(&self) -> bool {
         self.net.mode != NetMode::Follower

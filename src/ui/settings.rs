@@ -157,7 +157,9 @@ impl SettingsPage {
             SettingsPage::Audio => "Where sound goes: the devices cues can play on.",
             SettingsPage::Sync => "Line the sound up with the picture.",
             SettingsPage::Osc => "Run NewQ from a lighting desk, Companion or other software.",
-            SettingsPage::Midi => "Run NewQ from a MIDI controller, or follow MIDI Time Code.",
+            SettingsPage::Midi => {
+                "Run NewQ from a MIDI controller, or follow timecode (MIDI Time Code or LTC)."
+            }
             SettingsPage::Web => "Run the show from a phone or tablet.",
             SettingsPage::Interface => {
                 "Where timelines open, which interface, the previews. Kept on this computer."
@@ -219,6 +221,10 @@ const fn section_of(page: SettingsPage, name: &'static str, this_computer: bool)
 pub const NAME_AND_FILE: Section = section_of(SettingsPage::Show, "Name and file", false);
 pub const STOP_ALL: Section = section_of(SettingsPage::Show, "Stop All", false);
 pub const LAYERS: Section = section_of(SettingsPage::Show, "Layers", false);
+/// Following timecode (MTC, LTC or either): the show's.
+pub const TIMECODE: Section = section_of(SettingsPage::Midi, "Timecode", false);
+/// The audio input and channel LTC comes in on: this computer's.
+pub const LTC_INPUT: Section = section_of(SettingsPage::Midi, "LTC input", true);
 /// The guard against a second GO (`Show::go_guard_ms`).
 pub const GO_GUARD: Section = section_of(SettingsPage::Show, "GO", false);
 pub const FILES: Section = section_of(SettingsPage::Media, "Files", false);
@@ -257,7 +263,7 @@ pub const STAGE_DISPLAYS: Section = section_of(SettingsPage::Stage3d, "Displays"
 /// the presenter remote's is left out while it is switched off). A tab of
 /// the 3D stage page counts as drawn by its label, whichever tab is chosen.
 #[cfg(test)]
-pub const SECTIONS: [Section; 18] = [
+pub const SECTIONS: [Section; 20] = [
     NAME_AND_FILE,
     STOP_ALL,
     GO_GUARD,
@@ -271,6 +277,8 @@ pub const SECTIONS: [Section; 18] = [
     DECODING,
     ALLOWED_HERE,
     RECOVERY_AND_LOGS,
+    TIMECODE,
+    LTC_INPUT,
     STAGE_VENUE,
     STAGE_SCREENS,
     STAGE_PROJECTORS,
@@ -1479,7 +1487,7 @@ fn osc_page(ui: &mut Ui, show: &mut Show, st: &UiState) {
     }
 }
 
-fn midi_page(ui: &mut Ui, show: &mut Show, st: &UiState, engine: &Engine) {
+fn midi_page(ui: &mut Ui, show: &mut Show, st: &mut UiState, engine: &Engine) {
     let status = &st.remote_status;
     let r = &mut show.remote;
     section(ui, "MIDI input", |ui| {
@@ -1549,20 +1557,142 @@ fn midi_page(ui: &mut Ui, show: &mut Show, st: &UiState, engine: &Engine) {
             );
         }
     });
-    if r.midi {
-        section(ui, "MIDI Time Code", |ui| {
-            ui.checkbox(&mut r.mtc, "Follow MIDI Time Code")
-                .on_hover_text("Fire cues that have a timecode as the incoming time reaches it.");
-            if r.mtc {
-                match engine.timecode.position() {
-                    Some((tc, rate)) if engine.timecode.running() => ui
-                        .label(RichText::new(format!("{tc}  ·  {}", rate.label())).color(GO_GREEN)),
+    timecode_section(ui, r, engine);
+    ltc_input_section(ui, st, r.ltc);
+}
+
+/// What timecode the show follows: MIDI Time Code, LTC, or either.
+fn timecode_section(ui: &mut Ui, r: &mut RemoteSettings, engine: &Engine) {
+    section(ui, &TIMECODE.heading(), |ui| {
+        let m = ui
+            .checkbox(
+                &mut r.mtc,
+                "Follow MIDI Time Code (on the MIDI input above)",
+            )
+            .on_hover_text("Fire cues that have a timecode as the incoming time reaches it.");
+        #[cfg(test)]
+        note_rect(ui, "follow_mtc", m.rect);
+        let _ = m;
+        if r.mtc && !r.midi {
+            warning(
+                ui,
+                "MIDI Time Code comes in on the MIDI input: turn it on above.",
+            );
+        }
+        let l = ui
+            .checkbox(&mut r.ltc, "Follow LTC (from an audio input)")
+            .on_hover_text(
+                "Linear timecode as sound, on a channel of an audio input: the input and \
+                 channel are this computer's, below.",
+            );
+        #[cfg(test)]
+        note_rect(ui, "follow_ltc", l.rect);
+        let _ = l;
+        if r.mtc && r.ltc {
+            hint(
+                ui,
+                "Both: whichever is running is followed; while it runs the other is ignored.",
+            );
+        }
+        if r.mtc || r.ltc {
+            match (engine.incoming.last(), engine.incoming.source()) {
+                (Some((code, _)), Some(from)) => ui.label(
+                    RichText::new(format!(
+                        "{}  {}  ·  {}",
+                        from.label(),
+                        code.tc,
+                        code.rate.label_drop(code.drop)
+                    ))
+                    .color(GO_GREEN),
+                ),
+                _ => match engine.timecode.position() {
                     Some((tc, _)) => ui.label(RichText::new(format!("{tc}  ·  stopped")).weak()),
                     None => ui.label(RichText::new("Waiting for timecode…").weak()),
-                };
+                },
+            };
+            if engine.net_follows() {
+                let w = ui.label(
+                    RichText::new(
+                        "This computer follows the show network's primary: it reads no \
+                         timecode of its own (any coming in here is ignored), and its timelines \
+                         follow the primary's.",
+                    )
+                    .small()
+                    .color(PREWAIT),
+                );
+                #[cfg(test)]
+                note_rect(ui, "timecode_ignored_here", w.rect);
+                let _ = w;
             }
-        });
-    }
+        }
+        hint(
+            ui,
+            "Cues with a timecode fire as the time reaches it, and a timeline set to follow \
+             timecode runs with it.",
+        );
+    });
+}
+
+/// The audio input and channel LTC comes in on, kept on this computer.
+fn ltc_input_section(ui: &mut Ui, st: &mut UiState, followed: bool) {
+    section(ui, &LTC_INPUT.heading(), |ui| {
+        let mut changed = false;
+        egui::Grid::new("settings_ltc")
+            .num_columns(2)
+            .spacing([12.0, 6.0])
+            .show(ui, |ui| {
+                ui.label("Audio input");
+                let p = &mut st.prefs;
+                let text = p
+                    .ltc_device
+                    .clone()
+                    .unwrap_or_else(|| "System default".into());
+                let c = egui::ComboBox::from_id_salt("ltc_device")
+                    .selected_text(text)
+                    .width(240.0)
+                    .show_ui(ui, |ui| {
+                        changed |= ui
+                            .selectable_value(&mut p.ltc_device, None, "System default")
+                            .changed();
+                        for d in &st.audio_input_devices {
+                            changed |= ui
+                                .selectable_value(&mut p.ltc_device, Some(d.clone()), d)
+                                .changed();
+                        }
+                    });
+                #[cfg(test)]
+                note_rect(ui, "ltc_device", c.response.rect);
+                let _ = c;
+                ui.end_row();
+                ui.label("Channel");
+                let mut n = p.ltc_channel + 1;
+                let r = ui.add(egui::DragValue::new(&mut n).range(1..=64).speed(0.1));
+                #[cfg(test)]
+                note_rect(ui, "ltc_channel", r.rect);
+                if r.changed() {
+                    p.ltc_channel = n.saturating_sub(1);
+                    changed = true;
+                }
+                ui.end_row();
+            });
+        if changed {
+            save_prefs(st);
+        }
+        match (&st.ltc_status, followed) {
+            (_, false) => hint(ui, "Read while the show follows LTC (above)."),
+            (Some(Ok(what)), true) => {
+                ui.label(RichText::new(what).color(GO_GREEN));
+            }
+            (Some(Err(e)), true) => warning(ui, e),
+            (None, true) => hint(ui, "Opening the input…"),
+        }
+        hint(
+            ui,
+            "Any rate (24, 25, 29.97 drop or non-drop, 30), either polarity, a tape running up \
+             to a tenth fast or slow. 29.97 non-drop and 30 are told apart by how long a frame \
+             lasts. Kept on this computer: another computer running this show chooses its own.",
+        );
+    });
 }
 
 fn web_page(ui: &mut Ui, show: &mut Show, st: &UiState) {

@@ -398,6 +398,10 @@ impl Decoder {
             *b = self.reg >> (BITS - 1 - i) & 1 == 1;
         }
         let (tc, flag) = read_bits(&bits)?;
+        // A drop-frame clock never shows the numbers it leaves out.
+        if flag && !tc.possible(Rate::Fps2997, true) {
+            return None;
+        }
         Some(self.frame(tc, flag, at))
     }
 

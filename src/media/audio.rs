@@ -140,7 +140,7 @@ impl Lost {
 
 /// Whether a stream error means the stream is gone for good. A busy device, a
 /// route change or a buffer underrun leaves it running.
-fn ends_stream(kind: cpal::ErrorKind) -> bool {
+pub(super) fn ends_stream(kind: cpal::ErrorKind) -> bool {
     use cpal::ErrorKind::*;
     matches!(
         kind,
@@ -1568,7 +1568,7 @@ pub fn input_devices() -> Vec<String> {
 }
 
 /// The input device called `name` (the default input for None).
-fn find_input_device(name: Option<&str>) -> Result<cpal::Device> {
+pub(super) fn find_input_device(name: Option<&str>) -> Result<cpal::Device> {
     let host = cpal::default_host();
     match name {
         None => host
@@ -1583,7 +1583,7 @@ fn find_input_device(name: Option<&str>) -> Result<cpal::Device> {
 
 /// The input's default configuration, widened to the most channels it offers
 /// at the same sample rate (a Dante interface offers up to 64).
-fn pick_input_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfig> {
+pub(super) fn pick_input_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfig> {
     let default = device.default_input_config()?;
     let rate = default.sample_rate();
     let widest = device.supported_input_configs().ok().and_then(|configs| {

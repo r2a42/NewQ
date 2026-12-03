@@ -328,6 +328,10 @@ pub struct RemoteSettings {
     pub msc_device: Option<u8>,
     /// Follow MIDI Time Code on that input, firing cues at their timecodes.
     pub mtc: bool,
+    /// Follow LTC from an audio input (which input and channel is this
+    /// computer's, `Prefs::ltc_device`). With `mtc` too, whichever is running.
+    #[serde(skip_serializing_if = "is_false")]
+    pub ltc: bool,
     /// Serve the web remote (a page for a phone or tablet) on `web_port`.
     pub web: bool,
     pub web_port: u16,
@@ -347,6 +351,7 @@ impl Default for RemoteSettings {
             midi_channel: None,
             msc_device: None,
             mtc: false,
+            ltc: false,
             web: false,
             web_port: 8080,
             web_pin: String::new(),
@@ -358,6 +363,12 @@ impl Default for RemoteSettings {
 impl RemoteSettings {
     pub fn is_default(&self) -> bool {
         *self == RemoteSettings::default()
+    }
+
+    /// Timecode is followed from somewhere: MTC (on a MIDI input that is
+    /// listened to) or LTC.
+    pub fn follows_timecode(&self) -> bool {
+        (self.midi && self.mtc) || self.ltc
     }
 }
 
@@ -7060,6 +7071,38 @@ mod tests {
         // Fields left out take their defaults.
         let bare: TimecodeCue = serde_json::from_str(r#"{"port":null}"#).unwrap();
         assert_eq!((bare.duration, bare.start), (0.0, Timecode::default()));
+    }
+
+    #[test]
+    fn following_ltc_is_left_out_of_files_unless_set() {
+        // Another remote setting on: the file says that, and nothing of LTC.
+        let mut show = Show::default();
+        show.remote.midi = true;
+        show.remote.mtc = true;
+        let json = serde_json::to_string(&show).unwrap();
+        assert!(
+            json.contains("\"mtc\":true") && !json.contains("ltc"),
+            "{json}"
+        );
+        let back: Show = serde_json::from_str(&json).unwrap();
+        assert!(!back.remote.ltc && back.remote.follows_timecode());
+        // A 0.29 file's remote settings, written in full, load with LTC off.
+        let old = r#"{"osc":false,"osc_port":53000,"midi":true,"midi_port":"Desk",
+            "midi_channel":null,"msc_device":null,"mtc":true,"web":false,"web_port":8080,
+            "web_pin":"","osc_feedback":""}"#;
+        let r: RemoteSettings = serde_json::from_str(old).unwrap();
+        assert!(r.mtc && !r.ltc);
+        show.remote.ltc = true;
+        let json = serde_json::to_string(&show).unwrap();
+        assert!(json.contains("\"ltc\":true"), "{json}");
+        assert!(serde_json::from_str::<Show>(&json).unwrap().remote.ltc);
+        // LTC alone needs no MIDI input.
+        let ltc_only = RemoteSettings {
+            ltc: true,
+            ..RemoteSettings::default()
+        };
+        assert!(ltc_only.follows_timecode());
+        assert!(!RemoteSettings::default().follows_timecode());
     }
 
     #[test]
