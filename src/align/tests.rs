@@ -653,6 +653,45 @@ fn a_lens_and_a_bump_the_fit_doesnt_model_still_line_up() {
     check(&m, 1.0, 3.0, 0.02);
 }
 
+/// Two projectors that barely overlap (about 2% of the camera's picture,
+/// fewer than four points of the blend map): the result's words name the
+/// narrow overlap; a wide one isn't named.
+#[test]
+fn a_narrow_overlap_is_named_in_the_words() {
+    let camera = (960, 540);
+    let mut rig = Rig::new(
+        camera,
+        vec![
+            projector(
+                (640, 360),
+                camera,
+                [[0.06, 0.2], [0.51, 0.2], [0.51, 0.8], [0.06, 0.8]],
+            ),
+            projector(
+                (640, 360),
+                camera,
+                [[0.49, 0.2], [0.94, 0.2], [0.94, 0.8], [0.49, 0.8]],
+            ),
+        ],
+    );
+    rig.prepare();
+    let decoded = decode_all(&rig, &capture(&rig));
+    let solved = solve_all(&decoded, CanvasChoice::Largest).expect("solved");
+    assert!(
+        solved.words.iter().any(|w| w.contains("overlap is narrow")),
+        "{:?}",
+        solved.words
+    );
+    let wide = two(camera, (640, 360), 0.0);
+    let decoded = decode_all(&wide, &capture(&wide));
+    let solved = solve_all(&decoded, CanvasChoice::Largest).expect("solved");
+    assert!(
+        !solved.words.iter().any(|w| w.contains("narrow")),
+        "{:?}",
+        solved.words
+    );
+}
+
 /// A mesh with a point that isn't a number is folded, whatever turned first.
 #[test]
 fn a_mesh_that_isnt_numbers_is_folded() {

@@ -1320,17 +1320,15 @@ impl EdgeBlend {
     }
 
     /// What tells one blend from another, cheaply: the numbers' bits and the
-    /// map's `Arc` (a map is never changed in place; a new one is a new
-    /// `Arc`), for keys that are made every pass.
+    /// map's stamp (every map made has its own, never reused, unlike an
+    /// address), for keys that are made every pass.
     pub fn key(&self) -> [u64; 4] {
         let bits = |a: f32, b: f32| ((a.to_bits() as u64) << 32) | b.to_bits() as u64;
         [
             bits(self.left, self.right),
             bits(self.top, self.bottom),
             bits(self.gamma, self.black),
-            self.map
-                .as_ref()
-                .map_or(0, |m| Arc::as_ptr(m) as usize as u64),
+            self.map.as_ref().map_or(0, |m| m.stamp()),
         ]
     }
 
@@ -6469,6 +6467,31 @@ mod tests {
         assert!(kept.contains("\"black\":0.004"), "{kept}");
         show.outputs[0].blend.black = 0.0;
         assert!(!serde_json::to_string(&show).unwrap().contains("\"blend\""));
+    }
+
+    /// A blend's key changes with its map, even when a new map takes an
+    /// old one's place in memory (after Undo and Apply again).
+    #[test]
+    fn a_blends_key_tells_maps_apart_by_their_stamps() {
+        let make = || {
+            Some(Arc::new(
+                crate::blend::BlendMap::new(2, 2, &[1.0, 0.5, 0.5, 0.0]).unwrap(),
+            ))
+        };
+        let a = EdgeBlend {
+            map: make(),
+            ..EdgeBlend::default()
+        };
+        let key = a.key();
+        assert_eq!(a.clone().key(), key, "a clone is the same map");
+        drop(a);
+        let b = EdgeBlend {
+            map: make(),
+            ..EdgeBlend::default()
+        };
+        assert_ne!(b.key(), key, "a new map, wherever it lands");
+        assert_eq!(b.map, make(), "alike maps are still equal");
+        assert_eq!(EdgeBlend::default().key()[3], 0);
     }
 
     /// A blend map (camera alignment): unwritten when none (a 0.35 show is

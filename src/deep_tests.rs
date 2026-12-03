@@ -1591,3 +1591,92 @@ fn an_output_window_presents_at_8_and_16_bits() {
     assert!(!thread.is_finished());
     let _ = thread.quit().join();
 }
+
+/// A real window (Xvfb): what camera alignment's "shown" reads
+/// (`render::presented_top`) is the stamp of the top layer of the picture
+/// the window last presented: a pattern's texture once it is on the
+/// monitor, and 0 once a black (empty) picture is.
+#[test]
+#[ignore = "needs a display: xvfb-run -a cargo test presented_top -- --ignored"]
+fn a_window_says_which_top_layer_it_presented() {
+    use winit::platform::x11::EventLoopBuilderExtX11;
+    let event_loop = winit::event_loop::EventLoop::builder()
+        .with_any_thread(true)
+        .build()
+        .expect("an X display");
+    #[allow(deprecated)]
+    let window = Arc::new(
+        event_loop
+            .create_window(
+                winit::window::Window::default_attributes()
+                    .with_inner_size(winit::dpi::PhysicalSize::new(320u32, 180u32)),
+            )
+            .expect("a window"),
+    );
+    let instance = crate::gpu::instance_for(Some(event_loop.owned_display_handle()));
+    let (gpu, surface) = Gpu::new(instance, window.clone(), true).expect("a GPU");
+    let config = gpu.surface_config(&surface, (320, 180)).expect("a surface");
+    gpu.configure(&surface, &config);
+    const SLOT: u8 = 6;
+    let thread = crate::render::OutputThread::spawn(
+        gpu.clone(),
+        window.clone(),
+        surface,
+        config,
+        Slot::Window(SLOT),
+    )
+    .expect("a thread");
+    let strip = Arc::new(LayerTexture::new_rgba(&gpu, 320, 1));
+    strip.upload_rgba(&gpu.queue, &[255, 255, 255, 255, 0, 0, 0, 255].repeat(160));
+    gpu.flush_uploads();
+    let pattern = vec![crate::render::OutputGroup {
+        layers: vec![crate::render::OutputLayer {
+            texture: strip.clone(),
+            opacity: 1.0,
+            fit: Fit::Stretch,
+            transform: LayerTransform::default(),
+            color: ColorAdjust::default(),
+            fx: VideoFx::default(),
+        }],
+        geometry: Geometry {
+            canvas: (320, 180),
+            warp: crate::gpu::IDENTITY,
+            pin: crate::gpu::IDENTITY,
+            mesh: None,
+            slice: Geometry::WHOLE,
+        },
+    }];
+    let wait_for = |want: u64, what: &str| {
+        let asked = std::time::Instant::now();
+        while crate::render::presented_top(SLOT).0 != want {
+            assert!(!thread.is_finished(), "{what}: the thread ended");
+            assert!(
+                asked.elapsed() < std::time::Duration::from_secs(60),
+                "{what}: not presented in a minute"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    assert_ne!(strip.stamp(), 0);
+    for (groups, want, what) in [
+        (pattern.clone(), strip.stamp(), "the pattern"),
+        (Vec::new(), 0, "black"),
+        (pattern, strip.stamp(), "the pattern again"),
+    ] {
+        let presented = crate::render::presented_top(SLOT).1;
+        thread.submit_mapped(
+            (320, 180),
+            groups,
+            EdgeBlend::default(),
+            Precision::Eight,
+            Hdr::default(),
+            Vec::new(),
+        );
+        wait_for(want, what);
+        assert!(
+            crate::render::presented_top(SLOT).1 > presented,
+            "{what}: counted"
+        );
+    }
+    let _ = thread.quit().join();
+}

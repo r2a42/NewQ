@@ -762,37 +762,24 @@ fn fill_grid(values: Vec<Option<f64>>, cols: usize, rows: usize) -> Vec<f64> {
     v.into_iter().map(|x| x.unwrap_or(0.0)).collect()
 }
 
-/// The fewest cells a blend map's ramp crosses, from (nearly) nothing to
-/// (nearly) everything, along its rows and columns; None with no ramp.
+/// About how many cells a blend map's steepest ramp spans: one over its
+/// largest step between neighbouring points along a row or a column (a
+/// ramp from nothing to everything across n cells steps by about 1/n at
+/// its steepest); None with no ramp.
 fn narrowest_ramp(values: &[f64], cols: usize, rows: usize) -> Option<usize> {
-    let mut least: Option<usize> = None;
-    let mut line = |get: &dyn Fn(usize) -> f64, n: usize| {
-        let mut low: Option<usize> = None;
-        let mut high: Option<usize> = None;
-        for t in 0..n {
-            let v = get(t);
-            if v <= 0.02 {
-                if let Some(h) = high {
-                    least = Some(least.map_or(t - h, |l| l.min(t - h)));
-                }
-                low = Some(t);
-                high = None;
-            } else if v >= 0.98 {
-                if let Some(l) = low {
-                    least = Some(least.map_or(t - l, |m| m.min(t - l)));
-                }
-                high = Some(t);
-                low = None;
+    let mut step = 0.0f64;
+    for j in 0..rows {
+        for i in 0..cols {
+            let v = values[j * cols + i];
+            if i + 1 < cols {
+                step = step.max((values[j * cols + i + 1] - v).abs());
+            }
+            if j + 1 < rows {
+                step = step.max((values[(j + 1) * cols + i] - v).abs());
             }
         }
-    };
-    for j in 0..rows {
-        line(&|i| values[j * cols + i], cols);
     }
-    for i in 0..cols {
-        line(&|j| values[j * cols + i], rows);
-    }
-    least
+    (step > 0.02).then(|| (1.0 / step).round() as usize)
 }
 
 /// Pull each inner point of `mesh` halfway to its neighbours' mean (the
@@ -869,7 +856,7 @@ mod tests {
     }
 
     #[test]
-    fn a_narrow_ramp_is_found_by_how_many_cells_it_crosses() {
+    fn a_narrow_ramp_is_found_by_its_steepest_step() {
         let row = |ramp: &[f64]| {
             let mut v = vec![0.0; 3];
             v.extend_from_slice(ramp);
@@ -877,7 +864,7 @@ mod tests {
             v
         };
         let wide = row(&[0.1, 0.3, 0.5, 0.7, 0.9]);
-        assert_eq!(narrowest_ramp(&wide, wide.len(), 1), Some(6));
+        assert_eq!(narrowest_ramp(&wide, wide.len(), 1), Some(5));
         let narrow = row(&[0.5]);
         assert_eq!(narrowest_ramp(&narrow, narrow.len(), 1), Some(2));
         assert_eq!(narrowest_ramp(&[1.0; 8], 8, 1), None);

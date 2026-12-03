@@ -51,7 +51,6 @@ pub struct CameraFeed {
     shared: Arc<Mutex<Shared>>,
     stop: Arc<AtomicBool>,
     child: Arc<Mutex<Option<Child>>>,
-    size: (u32, u32),
 }
 
 impl CameraFeed {
@@ -157,13 +156,7 @@ impl CameraFeed {
             shared,
             stop,
             child,
-            size,
         })
-    }
-
-    /// The size its frames come at.
-    pub fn size(&self) -> (u32, u32) {
-        self.size
     }
 
     /// Why the camera stopped, if it did, with FFmpeg's last word on it.
