@@ -123,13 +123,25 @@ fn a_percent_in_a_name_or_a_folder_is_doubled_for_ffmpeg() {
     assert_eq!(p.frame_name(3), "50%_03.png");
     assert_eq!(frame_path(&f.file, 1).unwrap(), Path::new("/r/50%_01.png"));
     assert_eq!(
-        ffmpeg_path(Path::new("/media/100%/shot_%04d.png")),
+        ffmpeg_path(Path::new("/media/100%/shot_%04d.png")).unwrap(),
         Path::new("/media/100%%/shot_%04d.png")
     );
     assert_eq!(
-        ffmpeg_path(Path::new("/media/plain/shot_%04d.png")),
+        ffmpeg_path(Path::new("/media/plain/shot_%04d.png")).unwrap(),
         Path::new("/media/plain/shot_%04d.png")
     );
+    // A % in a name that isn't text: refused in words, never mangled.
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let odd = std::ffi::OsStr::from_bytes(b"/media/50%\xff");
+        let file = Path::new(odd).join("shot_%04d.png");
+        let why = ffmpeg_path(&file).unwrap_err();
+        assert!(why.contains("rename the folder"), "{why}");
+        // Without a %, it is given as it is.
+        let plain = Path::new(std::ffi::OsStr::from_bytes(b"/media/x\xff")).join("s_%d.png");
+        assert_eq!(ffmpeg_path(&plain).unwrap(), plain);
+    }
 }
 
 #[test]
@@ -295,4 +307,39 @@ fn summary_and_rate_words() {
     );
     assert_eq!(fps_words(29.97), "29.97");
     assert_eq!(fps_words(24.0), "24");
+}
+
+#[test]
+fn a_folder_short_of_frames_is_listed_again_though_its_time_says_it_is_unchanged() {
+    // A folder's time can be a second or two coarse: a frame written in the
+    // same second as the last listing doesn't change it.
+    let dir = std::env::temp_dir().join(format!("newq_seq_coarse_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for n in 1..=3 {
+        std::fs::write(dir.join(format!("c_{n:02}.png")), b"x").unwrap();
+    }
+    let file = dir.join("c_%02d.png");
+    let seq = ImageSequence {
+        start: 1,
+        count: 4,
+        fps: 25.0,
+    };
+    let mut l = Listing::default();
+    assert!(!l.all_there(&file, &seq));
+    // Frame 4 written, and the folder's time put back as it was.
+    let before = std::fs::metadata(&dir).unwrap().modified().unwrap();
+    std::fs::write(dir.join("c_04.png"), b"x").unwrap();
+    std::fs::File::open(&dir)
+        .and_then(|f| f.set_modified(before))
+        .ok();
+    if std::fs::metadata(&dir).unwrap().modified().unwrap() == before {
+        // Within the time the listing is trusted: still short.
+        assert!(!l.all_there(&file, &seq));
+        // Once it is older: listed again.
+        l.age();
+        assert!(l.all_there(&file, &seq));
+        assert_eq!(l.on_disk(&file, &seq).frames, 4);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -33,33 +33,39 @@ use std::time::{Duration, Instant};
 /// How deep into a folder the search goes.
 const MAX_DEPTH: usize = 12;
 
-/// The file a cue's media is known by here: its file, or (an image
-/// sequence, `media::sequence`) its first frame, which is what is looked for
-/// by name, listed as missing, and pointed elsewhere (the rest of the frames
-/// follow it: `apply`).
-pub fn handle(m: &MediaCue) -> PathBuf {
+/// What is looked for by name for a cue's media: its file, or (an image
+/// sequence, `media::sequence`) its first frame. A sequence is otherwise
+/// known by its pattern, its `file`: that is what is missing (in the check's
+/// set) and what `apply` moves, so a picture cue of the same first frame is
+/// never taken for it.
+pub fn sought(m: &MediaCue) -> PathBuf {
     m.probe_file()
 }
 
-/// Whether a cue's media is all there: its file, or every frame of its
-/// sequence (from one listing of its folder, `listing`).
-pub fn is_there(m: &MediaCue, listing: &mut sequence::Listing) -> bool {
+/// Whether a cue's media is there, looked at as a file is (on the main
+/// loop: no folder is listed): a sequence's first and last frames. The
+/// check on its thread (`refresh_missing`, `sequence::Listing`) looks at
+/// every frame.
+pub fn is_there(m: &MediaCue) -> bool {
     match m.sequence_here() {
-        Some(seq) => listing.all_there(&m.file, seq),
+        Some(seq) => {
+            let s = seq.safe();
+            [s.start, s.start + s.count - 1]
+                .iter()
+                .all(|n| sequence::frame_path(&m.file, *n).is_some_and(|p| p.is_file()))
+        }
         None => m.file.is_file(),
     }
 }
 
-/// Every cue whose media file isn't there, with where it was expected (a
-/// sequence's first frame, if any of its frames is missing).
+/// Every cue whose media file isn't there, with what to look for (a
+/// sequence's first frame).
 pub fn missing(show: &Show) -> Vec<(CueId, PathBuf)> {
-    let mut listing = sequence::Listing::default();
     show.cues
         .iter()
         .filter_map(|c| {
             let m = c.kind.linked_media()?;
-            (!m.file.as_os_str().is_empty() && !is_there(m, &mut listing))
-                .then(|| (c.id, handle(m)))
+            (!m.file.as_os_str().is_empty() && !is_there(m)).then(|| (c.id, sought(m)))
         })
         .collect()
 }
@@ -71,8 +77,7 @@ pub fn missing_among(show: &Show, gone: &HashSet<PathBuf>) -> Vec<(CueId, PathBu
         .iter()
         .filter_map(|c| {
             let m = c.kind.linked_media()?;
-            let file = handle(m);
-            gone.contains(&file).then_some((c.id, file))
+            gone.contains(&m.file).then(|| (c.id, sought(m)))
         })
         .collect()
 }
@@ -371,6 +376,8 @@ impl Linked {
 /// cues, the venue (and the screens made of its objects), the screens made
 /// of a model file of their own.
 pub fn relink(show: &mut Show, moved: &HashMap<PathBuf, PathBuf>) -> Linked {
+    let moved = by_pattern(show, moved);
+    let moved = &moved;
     let cues = apply(show, moved);
     let venue = apply_venue(show, moved);
     let screens = apply_screens(show, moved);
@@ -796,6 +803,35 @@ pub fn suggestions(
         .collect()
 }
 
+/// `moved` as found by name (a sequence by its first frame: `sought`) made
+/// what `apply` takes: a sequence by its pattern. A first frame is left in
+/// only for a cue whose own file it is and which is missing (one stat).
+pub fn by_pattern(show: &Show, moved: &HashMap<PathBuf, PathBuf>) -> HashMap<PathBuf, PathBuf> {
+    let mut out = moved.clone();
+    let mut firsts: HashSet<PathBuf> = HashSet::new();
+    for m in show.cues.iter().filter_map(|c| c.kind.linked_media()) {
+        if m.sequence_here().is_none() {
+            continue;
+        }
+        let first = sought(m);
+        if let Some(new) = moved.get(&first) {
+            out.entry(m.file.clone()).or_insert_with(|| new.clone());
+            firsts.insert(first);
+        }
+    }
+    for f in firsts {
+        let a_files_own = show
+            .cues
+            .iter()
+            .filter_map(|c| c.kind.linked_media())
+            .any(|m| m.sequence_here().is_none() && m.file == f);
+        if !(a_files_own && !f.is_file()) {
+            out.remove(&f);
+        }
+    }
+    out
+}
+
 /// Point every cue that used a file at its new place. Returns how many cues changed.
 ///
 /// An image sequence is moved by its first frame (`handle`): its frames are
@@ -804,22 +840,30 @@ pub fn suggestions(
 /// from now on (its rate is kept). If the new file is no frame of a
 /// sequence, the pattern moves to its folder as it was.
 pub fn apply(show: &mut Show, moved: &HashMap<PathBuf, PathBuf>) -> usize {
+    apply_found(show, moved, &HashMap::new())
+}
+
+/// `apply`, with what was found beside a new frame (a dialog's thread read
+/// its folder: `sequence_ui::look_beside`). Without it no folder is read
+/// here: the sequence moves to the new frame's folder under the pattern its
+/// name has, with its frames as they were.
+pub fn apply_found(
+    show: &mut Show,
+    moved: &HashMap<PathBuf, PathBuf>,
+    found: &HashMap<PathBuf, sequence::Found>,
+) -> usize {
     let mut n = 0;
-    let mut found: HashMap<PathBuf, Option<sequence::Found>> = HashMap::new();
     for cue in &mut show.cues {
         let Some(m) = cue.kind.media_mut() else {
             continue;
         };
-        let Some(new) = moved.get(&handle(m)) else {
+        let Some(new) = moved.get(&m.file) else {
             continue;
         };
+        let readable = m.sequence_here().is_some();
         match &mut m.sequence {
-            None => m.file = new.clone(),
-            Some(seq) => {
-                let f = found
-                    .entry(new.clone())
-                    .or_insert_with(|| sequence::detect(new));
-                match f {
+            Some(seq) if readable => {
+                match found.get(new) {
                     // The run found holds the sequence's (or more), or is
                     // another sequence altogether: it is the sequence now.
                     // One that holds only part of it (a frame missing there
@@ -840,12 +884,22 @@ pub fn apply(show: &mut Show, moved: &HashMap<PathBuf, PathBuf>) -> usize {
                         }
                     }
                     None => {
-                        if let Some(name) = m.file.file_name().map(|n| n.to_os_string()) {
-                            m.file = new.with_file_name(name);
+                        let name = new.file_name().map(|n| n.to_string_lossy().into_owned());
+                        let same = sequence::pattern_of(&m.file)
+                            .zip(name.as_deref())
+                            .is_some_and(|(p, n)| p.number_of(n).is_some());
+                        let pattern = if same {
+                            sequence::pattern_of(&m.file)
+                        } else {
+                            name.as_deref().and_then(sequence::pattern_of_name)
+                        };
+                        if let Some(p) = pattern {
+                            m.file = new.with_file_name(p.name());
                         }
                     }
                 }
             }
+            _ => m.file = new.clone(),
         }
         n += 1;
     }
@@ -2056,16 +2110,26 @@ mod tests {
         assert!(missing_files(&show).is_empty());
         std::fs::remove_file(d.join("render/shot_0004.png")).unwrap();
         let first = d.join("render/shot_0001.png");
+        // On the main loop a sequence is looked at as a file is (its first
+        // and last frames): a frame gone from the middle is the check's to
+        // find, on its thread, by one listing.
+        assert!(missing(&show).is_empty());
+        std::fs::remove_file(d.join("render/shot_0006.png")).unwrap();
         assert_eq!(missing(&show), vec![(show.cues[0].id, first.clone())]);
         assert_eq!(missing_files(&show), vec![first.clone()]);
-        // As the control window's check finds it.
-        let gone = HashSet::from([first.clone()]);
-        assert_eq!(missing_among(&show, &gone).len(), 1);
+        // As the control window's check finds it: missing by its pattern,
+        // looked for by its first frame.
+        let gone = HashSet::from([file.clone()]);
+        assert_eq!(
+            missing_among(&show, &gone),
+            vec![(show.cues[0].id, first.clone())]
+        );
+        assert!(missing_among(&show, &HashSet::from([first.clone()])).is_empty());
         // One listing says how much of it is there.
         let mut l = sequence::Listing::default();
         let on = l.on_disk(&file, &show.cues[0].kind.media().unwrap().sequence.unwrap());
-        assert_eq!(on.frames, 5);
-        assert_eq!(on.bytes, 5 * "frame 1".len() as u64);
+        assert_eq!(on.frames, 4);
+        assert_eq!(on.bytes, 4 * "frame 1".len() as u64);
         std::fs::remove_dir_all(&d).ok();
     }
 
@@ -2092,17 +2156,29 @@ mod tests {
         assert_eq!((seq.start, seq.count, seq.fps), (1, 6, 24.0));
         assert!(missing(&show).is_empty());
         // Located by hand with any of its frames: the sequence it is part
-        // of, as it stands there (here, two more frames than before).
+        // of, as the dialog's thread found it there (two more frames).
         frames(&d.join("elsewhere"), 1, 8);
         let mut show = sequence_show(&old, 1, 6);
-        let moved = HashMap::from([(
-            d.join("old/render/shot_0001.png"),
-            d.join("elsewhere/shot_0005.png"),
-        )]);
-        assert_eq!(apply(&mut show, &moved), 1);
+        let picked = d.join("elsewhere/shot_0005.png");
+        let moved = HashMap::from([(old.clone(), picked.clone())]);
+        let found = HashMap::from([(picked.clone(), sequence::detect(&picked).unwrap())]);
+        assert_eq!(apply_found(&mut show, &moved, &found), 1);
         let (file, seq) = show_frames(&show);
         assert_eq!(file, d.join("elsewhere/shot_%04d.png"));
         assert_eq!((seq.start, seq.count), (1, 8));
+        // Without it (nothing read on the main loop): the pattern its name
+        // has, in its folder, the frames as they were.
+        let mut show = sequence_show(&old, 1, 6);
+        let listed = sequence::LISTED.with(|l| l.get());
+        assert_eq!(apply(&mut show, &moved), 1);
+        assert_eq!(
+            sequence::LISTED.with(|l| l.get()),
+            listed,
+            "no folder listed"
+        );
+        let (file, seq) = show_frames(&show);
+        assert_eq!(file, d.join("elsewhere/shot_%04d.png"));
+        assert_eq!((seq.start, seq.count), (1, 6));
         std::fs::remove_dir_all(&d).ok();
     }
 
@@ -2183,7 +2259,11 @@ mod tests {
         let mut show = sequence_show(&file, 1, 6);
         std::fs::remove_file(d.join("render/shot_0004.png")).unwrap();
         let first = d.join("render/shot_0001.png");
-        assert_eq!(missing_files(&show), vec![first.clone()]);
+        // (As the check on its thread finds it.)
+        assert_eq!(
+            missing_among(&show, &HashSet::from([file.clone()]))[0].1,
+            first
+        );
         // Its first frame is still there: found, but no suggestion for itself.
         let hits = HashMap::from([(OsString::from("shot_0001.png"), vec![first.clone()])]);
         assert!(suggestions(&hits, std::slice::from_ref(&first)).is_empty());
@@ -2192,8 +2272,10 @@ mod tests {
         // frames stay six, and it is still said to be missing.
         let elsewhere = frames(&d.join("copy"), 1, 6);
         std::fs::remove_file(d.join("copy/shot_0005.png")).unwrap();
-        let moved = HashMap::from([(first.clone(), d.join("copy/shot_0002.png"))]);
-        assert_eq!(apply(&mut show, &moved), 1);
+        let picked = d.join("copy/shot_0002.png");
+        let moved = HashMap::from([(file.clone(), picked.clone())]);
+        let found = HashMap::from([(picked.clone(), sequence::detect(&picked).unwrap())]);
+        assert_eq!(apply_found(&mut show, &moved, &found), 1);
         let m = show.cues[0].kind.media().unwrap();
         assert_eq!(m.file, elsewhere);
         assert_eq!(
@@ -2201,7 +2283,11 @@ mod tests {
             6,
             "not cut to the run before the gap"
         );
-        assert_eq!(missing(&show).len(), 1);
+        let mut l = sequence::Listing::default();
+        assert!(
+            !l.all_there(&m.file, &m.sequence.unwrap()),
+            "still said missing"
+        );
         std::fs::remove_dir_all(&d).ok();
     }
 
@@ -2246,6 +2332,36 @@ mod tests {
             std::fs::read_to_string(dest.join("shot/shot_0002.png")).unwrap(),
             "Z2"
         );
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn a_picture_cue_of_a_sequences_first_frame_is_neither_missing_nor_moved_with_it() {
+        let d = dir("seq_and_picture");
+        let file = frames(&d.join("render"), 1, 4);
+        let mut show = sequence_show(&file, 1, 4);
+        let first = d.join("render/shot_0001.png");
+        let pic = show.make_cue(CueType::Image, Some(first.clone()), 1);
+        show.cues.insert(1, pic);
+        // The check finds a frame gone from the sequence: its pattern.
+        let gone = HashSet::from([file.clone()]);
+        let listed = missing_among(&show, &gone);
+        assert_eq!(
+            listed,
+            vec![(show.cues[0].id, first.clone())],
+            "not the picture"
+        );
+        // Found elsewhere by its first frame's name: the sequence moves,
+        // the picture (whose file is there) stays.
+        frames(&d.join("new"), 1, 4);
+        let found = HashMap::from([(first.clone(), d.join("new/shot_0001.png"))]);
+        let linked = relink(&mut show, &found);
+        assert_eq!(linked.cues, 1);
+        assert_eq!(
+            show.cues[0].kind.media().unwrap().file,
+            d.join("new/shot_%04d.png")
+        );
+        assert_eq!(show.cues[1].kind.media().unwrap().file, first);
         std::fs::remove_dir_all(&d).ok();
     }
 }

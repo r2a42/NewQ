@@ -194,20 +194,30 @@ pub fn input_args(seq: &ImageSequence) -> Vec<String> {
 
 /// The path FFmpeg is to read for a sequence at `file` (here, or a
 /// follower's copy): the folder with `%` written `%%`.
-pub fn ffmpeg_path(file: &Path) -> PathBuf {
+///
+/// A folder with a `%` whose name isn't readable text can't be written so
+/// without changing it: `Err` says so in words.
+pub fn ffmpeg_path(file: &Path) -> Result<PathBuf, String> {
     let Some(name) = file.file_name() else {
-        return file.to_path_buf();
+        return Ok(file.to_path_buf());
     };
     match file.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => {
-            let d = dir.to_string_lossy();
-            if d.contains('%') {
-                PathBuf::from(d.replace('%', "%%")).join(name)
-            } else {
-                dir.join(name)
+            let raw = dir.as_os_str();
+            let lossy = raw.to_string_lossy();
+            if !lossy.contains('%') {
+                return Ok(dir.join(name));
+            }
+            match raw.to_str() {
+                Some(d) => Ok(PathBuf::from(d.replace('%', "%%")).join(name)),
+                None => Err(format!(
+                    "the image sequence's folder ({}) has a % in a name that isn't plain \
+                     text, which FFmpeg can't be given: rename the folder",
+                    dir.display()
+                )),
             }
         }
-        _ => PathBuf::from(name),
+        _ => Ok(PathBuf::from(name)),
     }
 }
 
@@ -362,8 +372,27 @@ fn pattern_for(name: &str, names: &[String]) -> Option<Pattern> {
     })
 }
 
+/// The pattern a numbered file's own name gives, with no fellows to say
+/// otherwise (`frame_0007.png` -> `frame_%04d.png`).
+pub fn pattern_of_name(name: &str) -> Option<Pattern> {
+    pattern_for(name, &[])
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Folders listed on this thread (tests: none on the main loop's paths).
+    pub static LISTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Count a folder listed on this thread (tests).
+fn listed_here() {
+    #[cfg(test)]
+    LISTED.with(|l| l.set(l.get() + 1));
+}
+
 /// The still files' names in a folder (not hidden, not folders), sorted.
 pub fn still_names(dir: &Path) -> Vec<String> {
+    listed_here();
     let Ok(rd) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -522,9 +551,17 @@ pub struct Listing {
 /// One folder as last listed: its time then, its stills' names and sizes.
 struct Listed {
     stood: Option<std::time::SystemTime>,
+    /// When it was listed (a folder's time can be too coarse to show a
+    /// frame written just after it was listed: `RELIST_INCOMPLETE`).
+    at: std::time::Instant,
     names: std::sync::Arc<Vec<String>>,
     sizes: std::sync::Arc<HashMap<String, u64>>,
 }
+
+/// A folder whose sequence lacks frames is listed again this long after the
+/// last listing, whatever its time says (times of a second or two, as on FAT
+/// and some network shares, hide frames written in the same second).
+pub const RELIST_INCOMPLETE: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// What a sequence's frames come to on the disk.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -542,6 +579,7 @@ impl Listing {
             .get(dir)
             .is_some_and(|l| l.stood == stood && stood.is_some());
         if !fresh {
+            listed_here();
             let mut sizes = HashMap::new();
             let mut names = Vec::new();
             if let Ok(rd) = std::fs::read_dir(dir) {
@@ -564,6 +602,7 @@ impl Listing {
                 dir.to_path_buf(),
                 Listed {
                     stood,
+                    at: std::time::Instant::now(),
                     names: std::sync::Arc::new(names),
                     sizes: std::sync::Arc::new(sizes),
                 },
@@ -584,7 +623,27 @@ impl Listing {
             return false;
         };
         let names = self.names(dir);
-        missing_among(file, seq, &names, 1).is_empty()
+        if missing_among(file, seq, &names, 1).is_empty() {
+            return true;
+        }
+        if self.stale(dir) {
+            let names = self.names(dir);
+            return missing_among(file, seq, &names, 1).is_empty();
+        }
+        false
+    }
+
+    /// Forget a folder's listing if it is older than `RELIST_INCOMPLETE`
+    /// (its sequence lacks frames): whether it was.
+    fn stale(&mut self, dir: &Path) -> bool {
+        let old = self
+            .folders
+            .get(dir)
+            .is_some_and(|l| l.at.elapsed() >= RELIST_INCOMPLETE);
+        if old {
+            self.folders.remove(dir);
+        }
+        old
     }
 
     /// How many of a sequence's frames are there, and their size in all.
@@ -593,18 +652,36 @@ impl Listing {
             return OnDisk::default();
         };
         let s = seq.safe();
-        let sizes = self.listed(dir).sizes.clone();
-        let mut out = OnDisk::default();
-        for (name, size) in sizes.iter() {
-            if let Some(n) = p.number_of(name)
-                && n >= s.start
-                && n - s.start < s.count
-            {
-                out.frames += 1;
-                out.bytes += size;
+        let count = |me: &mut Listing| {
+            let sizes = me.listed(dir).sizes.clone();
+            let mut out = OnDisk::default();
+            for (name, size) in sizes.iter() {
+                if let Some(n) = p.number_of(name)
+                    && n >= s.start
+                    && n - s.start < s.count
+                {
+                    out.frames += 1;
+                    out.bytes += size;
+                }
             }
+            out
+        };
+        let out = count(self);
+        if out.frames < s.count && self.stale(dir) {
+            return count(self);
         }
         out
+    }
+
+    /// Make the listings look older than they are (tests: as if
+    /// `RELIST_INCOMPLETE` had passed).
+    #[cfg(test)]
+    pub fn age(&mut self) {
+        for l in self.folders.values_mut() {
+            if let Some(t) = l.at.checked_sub(RELIST_INCOMPLETE) {
+                l.at = t;
+            }
+        }
     }
 
     /// Forget the folders not in `keep` (sequences no cue names now).
