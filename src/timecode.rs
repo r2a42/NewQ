@@ -421,12 +421,16 @@ impl Incoming {
         for s in self.silent.iter_mut().flatten() {
             *s += dt;
         }
-        if let Some((_, age)) = &mut self.last {
-            // One heard since the last tick came some time within it: half
-            // of it, on average (charging all of it would put the code ahead).
-            *age += if self.fresh { dt / 2.0 } else { dt };
+        // One heard since the last tick came some time within it; it is
+        // charged none of it. Each frame then gives a lower bound on where the
+        // code is, and the following timeline takes the most of them
+        // (`timeline::follow`), which never runs ahead of the code (half a
+        // tick charged, as it was, put it up to half a tick ahead).
+        if let Some((_, age)) = &mut self.last
+            && !std::mem::take(&mut self.fresh)
+        {
+            *age += dt;
         }
-        self.fresh = false;
     }
 
     /// The source followed now, if it is running.
@@ -451,8 +455,16 @@ impl Incoming {
         }
     }
 
-    /// A position from `from`; false if it isn't the source followed.
-    pub fn arrived(&mut self, from: Source, tc: Timecode, rate: Rate, drop: bool) -> bool {
+    /// A position from `from`, where it was `late` seconds ago (LTC knows by
+    /// its samples; 0 when not known); false if it isn't the source followed.
+    pub fn arrived(
+        &mut self,
+        from: Source,
+        tc: Timecode,
+        rate: Rate,
+        drop: bool,
+        late: f64,
+    ) -> bool {
         if !self.accept(from) {
             return false;
         }
@@ -464,7 +476,7 @@ impl Incoming {
                 drop,
                 secs: tc.seconds(rate, drop),
             },
-            0.0,
+            if late.is_finite() { late.max(0.0) } else { 0.0 },
         ));
         self.fresh = true;
         true
@@ -894,40 +906,49 @@ mod tests {
     fn with_both_sources_followed_the_first_heard_is_kept_until_it_stops() {
         let mut i = Incoming::default();
         assert!(i.source().is_none() && i.last().is_none());
-        assert!(i.arrived(Source::Ltc, tc(1, 0, 0, 0), Rate::Fps25, false));
+        assert!(i.arrived(Source::Ltc, tc(1, 0, 0, 0), Rate::Fps25, false, 0.0));
         // MTC a few frames behind is not taken while LTC runs.
         for n in 1..20u64 {
             i.tick(0.04);
-            assert!(!i.arrived(Source::Mtc, tc(1, 0, 0, 0), Rate::Fps25, false));
+            assert!(!i.arrived(Source::Mtc, tc(1, 0, 0, 0), Rate::Fps25, false, 0.0));
             assert!(i.arrived(
                 Source::Ltc,
                 tc(1, 0, 0, 0).later(n, Rate::Fps25, false),
                 Rate::Fps25,
-                false
+                false,
+                0.0
             ));
         }
         assert_eq!(i.source(), Some(Source::Ltc));
         // LTC stops: half a second later MTC is taken up.
         for _ in 0..12 {
             i.tick(0.04);
-            assert!(!i.arrived(Source::Mtc, tc(2, 0, 0, 0), Rate::Fps25, false));
+            assert!(!i.arrived(Source::Mtc, tc(2, 0, 0, 0), Rate::Fps25, false, 0.0));
         }
         i.tick(0.04);
-        assert!(i.arrived(Source::Mtc, tc(2, 0, 0, 0), Rate::Fps25, false));
+        assert!(i.arrived(Source::Mtc, tc(2, 0, 0, 0), Rate::Fps25, false, 0.0));
         assert_eq!(i.source(), Some(Source::Mtc));
         let (code, age) = i.last().unwrap();
         assert_eq!((code.secs, age), (7200.0, 0.0));
-        // Heard some time within the tick after it: half of it, then whole ones.
+        // Heard some time within the tick after it: none of it (a lower
+        // bound on where the code is: the follower takes the most of them,
+        // which never runs ahead), then whole ones.
         i.tick(0.2);
-        assert_eq!(i.last().unwrap().1, 0.1);
+        assert_eq!(i.last().unwrap().1, 0.0);
         i.tick(0.2);
-        assert!((i.last().unwrap().1 - 0.3).abs() < 1e-12);
+        assert!((i.last().unwrap().1 - 0.2).abs() < 1e-12);
         // Silent: nothing is followed.
         i.tick(0.2);
         assert!(i.source().is_none() && i.last().is_none());
         // Drop frame only at 29.97.
-        assert!(i.arrived(Source::Mtc, tc(1, 0, 0, 0), Rate::Fps30, true));
+        assert!(i.arrived(Source::Mtc, tc(1, 0, 0, 0), Rate::Fps30, true, 0.0));
         assert!(!i.last().unwrap().0.drop);
+        // One the source says it was at a while ago is that old already
+        // (LTC's input, by its samples).
+        assert!(i.arrived(Source::Mtc, tc(1, 0, 0, 2), Rate::Fps30, false, 0.03));
+        assert_eq!(i.last().unwrap().1, 0.03);
+        i.tick(0.01);
+        assert_eq!(i.last().unwrap().1, 0.03);
     }
 
     #[test]

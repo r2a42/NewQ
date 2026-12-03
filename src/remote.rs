@@ -63,8 +63,9 @@ pub enum Command {
     /// The timecode source located here (a full frame message).
     TimecodeLocate(Timecode, Rate),
     /// LTC from an audio input reached this position (every frame while it
-    /// runs), and whether it counts drop frame.
-    Ltc(Timecode, Rate, bool),
+    /// runs), whether it counts drop frame, and how long ago (seconds) it
+    /// was there by the input's samples (the frame's end, read since).
+    Ltc(Timecode, Rate, bool, f64),
     /// Something done to a timeline, named as a remote names it: a timeline
     /// list's name, or a timeline group's cue number (`ui::run_remote` finds it).
     Timeline {
