@@ -1075,18 +1075,21 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// The black-level lift (`blend.rs`): drawn after the fade, with a blend of
-/// `src + dst * (1 - src)`, so the picture becomes `k + (1 - k) s`. `k` is
-/// the floor outside every faded edge and 0 inside one. Uses the fade's
-/// uniform (`gamma.y` is `k`). Its own module, so the fade's shader is
-/// exactly as it was.
+/// The black-level lift (`blend.rs`): a pass that reads the composited,
+/// faded picture (drawn into `BlendPass`'s own texture) and writes it to the
+/// target, outside every faded edge lifted in light:
+/// `(l + (1 - l) s^gamma)^(1/gamma)`, inside one as it is (byte for byte
+/// what the fade drew). Uses the fade's uniform (`gamma.y` is `l`). Its own
+/// module, so the fade's shader is exactly as it was; drawn only while the
+/// blend lifts.
 const LIFT_SHADER: &str = r#"
 struct Blend {
     edges: vec4<f32>,
-    // (gamma, the lift's floor k, -, -).
+    // (gamma, the lift's light l, -, -).
     gamma: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> b: Blend;
+@group(0) @binding(1) var picture: texture_2d<f32>;
 
 struct VOut {
     @builtin(position) pos: vec4<f32>,
@@ -1109,23 +1112,42 @@ fn inside(pos: f32, width: f32) -> bool {
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-    var k = b.gamma.y;
-    if (inside(in.uv.x, b.edges.x) || inside(1.0 - in.uv.x, b.edges.y)
-        || inside(in.uv.y, b.edges.z) || inside(1.0 - in.uv.y, b.edges.w)) {
-        k = 0.0;
+    // (Faded already; outside every fade the fade is 1.)
+    let s = textureLoad(picture, vec2<i32>(floor(in.pos.xy)), 0);
+    var c = s.rgb;
+    if (!(inside(in.uv.x, b.edges.x) || inside(1.0 - in.uv.x, b.edges.y)
+        || inside(in.uv.y, b.edges.z) || inside(1.0 - in.uv.y, b.edges.w))) {
+        let g = max(b.gamma.x, 1.0);
+        let l = b.gamma.y;
+        c = pow(vec3<f32>(l) + (1.0 - l) * pow(max(c, vec3<f32>(0.0)), vec3<f32>(g)),
+            vec3<f32>(1.0 / g));
     }
-    return vec4<f32>(k, k, k, 0.0);
+    return vec4<f32>(c, s.a);
 }
 "#;
 
+/// The texture a lifted window's picture is composited into before the
+/// lift pass reads it, at the target's size.
+struct LiftScratch {
+    size: (u32, u32),
+    view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+}
+
 /// The fade at the edges of a window's picture: a pass drawn last that
-/// multiplies what is there by the fade (see `blend.rs`), then, with a
-/// black-level lift, the lift.
+/// multiplies what is there by the fade (see `blend.rs`). With a black-level
+/// lift the picture is composited and faded into a texture of its own and the lift
+/// pass draws it to the target lifted (it must read the picture);
+/// without one nothing of the lift is made or recorded.
 pub struct BlendPass {
     pipeline: wgpu::RenderPipeline,
     /// The lift's pass (drawn only while `lifting`).
     lift: wgpu::RenderPipeline,
+    lift_layout: wgpu::BindGroupLayout,
     lifting: std::sync::atomic::AtomicBool,
+    format: wgpu::TextureFormat,
+    /// Made at the first lifted picture, again only at a new size.
+    scratch: std::sync::Mutex<Option<Arc<LiftScratch>>>,
     buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
 }
@@ -1206,26 +1228,44 @@ impl BlendPass {
             multiview_mask: None,
             cache: None,
         });
-        // What is there times (1 - k), plus k (colour); alpha as it was.
-        let lift_blend = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::OneMinusSrc,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-        };
+        // The lift pass: the fade's uniform and the picture it reads.
+        let lift_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("black-level lift"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let lift_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("black-level lift"),
+            bind_group_layouts: &[Some(&lift_layout)],
+            immediate_size: 0,
+        });
         let lift_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("black-level lift"),
             source: wgpu::ShaderSource::Wgsl(LIFT_SHADER.into()),
         });
         let lift = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("black-level lift"),
-            layout: Some(&pipeline_layout),
+            layout: Some(&lift_pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &lift_shader,
                 entry_point: Some("vs"),
@@ -1241,7 +1281,7 @@ impl BlendPass {
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
-                    blend: Some(lift_blend),
+                    blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -1251,7 +1291,10 @@ impl BlendPass {
         BlendPass {
             pipeline,
             lift,
+            lift_layout,
             lifting: std::sync::atomic::AtomicBool::new(false),
+            format,
+            scratch: std::sync::Mutex::new(None),
             buffer,
             bind_group,
         }
@@ -1262,26 +1305,73 @@ impl BlendPass {
     pub fn set(&self, queue: &wgpu::Queue, blend: &EdgeBlend) {
         let b = blend.clamped();
         let lifts = blend.lifts();
-        let k = if lifts {
-            crate::blend::lift_floor(&b)
+        // The lift's light outside the fades (0, as 0.29 wrote, with none).
+        let l = if lifts {
+            crate::blend::lift_light(b.black)
         } else {
             0.0
         };
-        let data = [b.left, b.right, b.top, b.bottom, b.gamma, k, 0.0, 0.0];
+        let data = [b.left, b.right, b.top, b.bottom, b.gamma, l, 0.0, 0.0];
         queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&data));
         self.lifting
             .store(lifts, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Record the fade (and the lift, if set) into `pass`.
+    fn lifting(&self) -> bool {
+        self.lifting.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Record the fade into `pass` (with a lift, the lift pass follows: see
+    /// `composite`).
     fn record(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.draw(0..3, 0..1);
-        if self.lifting.load(std::sync::atomic::Ordering::Relaxed) {
-            pass.set_pipeline(&self.lift);
-            pass.draw(0..3, 0..1);
+    }
+
+    /// The texture a lifted picture of `size` is composited into (kept;
+    /// made again at a new size).
+    fn scratch(&self, device: &wgpu::Device, size: (u32, u32)) -> Arc<LiftScratch> {
+        let mut kept = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = kept.as_ref().filter(|s| s.size == size) {
+            return s.clone();
         }
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("black-level lift picture"),
+            size: wgpu::Extent3d {
+                width: size.0.max(1),
+                height: size.1.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("black-level lift"),
+            layout: &self.lift_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+            ],
+        });
+        let s = Arc::new(LiftScratch {
+            size,
+            view,
+            bind_group,
+        });
+        *kept = Some(s.clone());
+        s
     }
 }
 
@@ -1930,11 +2020,23 @@ impl Gpu {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("composite"),
             });
+        // With a black-level lift the layers and the fade go into the
+        // blend's own texture, which the lift pass reads (it adds light, so
+        // must see the picture) and draws to `target` lifted. Without one,
+        // exactly the commands of 0.29.
+        let lift = blend.filter(|b| b.lifting()).map(|b| {
+            let size = target.texture().size();
+            (b, b.scratch(&self.device, (size.width, size.height)))
+        });
+        let drawn_into = match &lift {
+            Some((_, s)) => &s.view,
+            None => target,
+        };
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("composite"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
+                    view: drawn_into,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -1956,6 +2058,27 @@ impl Gpu {
             if let Some(b) = blend {
                 b.record(&mut pass);
             }
+        }
+        if let Some((b, scratch)) = &lift {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("black-level lift"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&b.lift);
+            pass.set_bind_group(0, &scratch.bind_group, &[]);
+            pass.draw(0..3, 0..1);
         }
         encoder.finish()
     }
@@ -2893,7 +3016,7 @@ mod tests {
             ..blend
         };
         let on = draw(lifted);
-        let k = crate::blend::lift(&lifted, 0.5, 0.5);
+        let k = crate::blend::drawn(&lifted, 0.5, 0.5, 0.0);
         assert!(k > 0.1, "a 1% black lifts the floor to {k}");
         let mut raised = 0;
         for y in 0..SIZE {
@@ -2921,6 +3044,59 @@ mod tests {
             }
         }
         assert!(raised > 1000, "the lift is drawn ({raised} pixels)");
+    }
+
+    /// A mid grey is lifted in light, not in signal: with a 3% black at
+    /// gamma 2.2, 128 is drawn as (l + (1 - l) s^2.2)^(1/2.2), 134 (the
+    /// overlap's light within `b · s^gamma`), not 154 as a signal floor drew
+    /// it, nor left at 128; inside the fade it is faded only.
+    #[test]
+    fn the_black_level_lift_lifts_a_mid_grey_in_light() {
+        let Some(gpu) = test_gpu() else {
+            eprintln!("no GPU adapter here; skipping the black-level lift test");
+            return;
+        };
+        const SIZE: u32 = 64;
+        let pixels = [128u8, 128, 128, 255].repeat((SIZE * SIZE) as usize);
+        let blend = EdgeBlend {
+            left: 0.25,
+            gamma: 2.2,
+            black: 0.03,
+            ..EdgeBlend::default()
+        };
+        let on = render_faded(&gpu, &pixels, SIZE, identity_geometry(SIZE), Some(blend));
+        let off = render_faded(
+            &gpu,
+            &pixels,
+            SIZE,
+            identity_geometry(SIZE),
+            Some(EdgeBlend {
+                black: 0.0,
+                ..blend
+            }),
+        );
+        let s = 128.0f32 / 255.0;
+        let l = crate::blend::lift_light(0.03);
+        let want = (l + (1.0 - l) * s.powf(2.2)).powf(1.0 / 2.2) * 255.0;
+        assert!((want - 134.0).abs() < 1.0, "{want}");
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let i = ((y * SIZE + x) * 4) as usize;
+                let u = (x as f32 + 0.5) / SIZE as f32;
+                if u < 0.25 {
+                    assert_eq!(on[i..i + 4], off[i..i + 4], "in the fade at ({x},{y})");
+                    continue;
+                }
+                for c in 0..3 {
+                    let got = f32::from(on[i + c]);
+                    assert!(
+                        (got - want).abs() <= 1.0,
+                        "({x},{y}) channel {c}: {got}, not {want}"
+                    );
+                }
+                assert_eq!(on[i + 3], 255);
+            }
+        }
     }
 
     #[test]
