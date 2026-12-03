@@ -306,7 +306,7 @@ impl Engine {
         let a = self
             .active
             .iter()
-            .filter(|a| a.cue_id == cue && a.voice().is_some())
+            .filter(|a| a.cue_id == cue)
             .last()?;
         let m = show.cue(cue)?.kind.media()?;
         show.place_of(m)?;
@@ -326,7 +326,7 @@ impl Engine {
             let Some(m) = show.cue(a.cue_id).and_then(|c| c.kind.media()) else {
                 continue;
             };
-            if m.audio_bus != Some(bus) || a.voice().is_none() {
+            if m.audio_bus != Some(bus) {
                 continue;
             }
             let at = match &a.live_place {
