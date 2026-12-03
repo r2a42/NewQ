@@ -414,15 +414,24 @@ fn a_sequence_whose_frames_are_gone_says_so_and_does_not_play() {
 struct Arriving {
     real: PathBuf,
     arrived: std::sync::atomic::AtomicU32,
-    links: PathBuf,
-    /// Frames asked about.
+    store_links: std::sync::Arc<crate::net::store::links::Links>,
+    /// Frames asked about, and whether any but the first was asked on the
+    /// main loop's thread (`main`): never, they are looked at on a thread.
     asked: std::sync::atomic::AtomicU64,
+    main: std::thread::ThreadId,
+    asked_on_main: std::sync::atomic::AtomicBool,
 }
 
 impl crate::net::media::Finder for Arriving {
     fn local(&self, p: &Path) -> crate::net::media::Local {
         use crate::net::media::{Local, Transfer};
         self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        // (The first frame is FFprobe's, read through the finder as any
+        // file is; the others are only ever looked at together.)
+        if std::thread::current().id() == self.main && !p.ends_with("shot_0001.png") {
+            self.asked_on_main
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
         let name = p.file_name().unwrap().to_string_lossy().into_owned();
         let n: u32 = name
             .trim_start_matches("shot_")
@@ -449,8 +458,8 @@ impl crate::net::media::Finder for Arriving {
         u64::from(self.arrived.load(std::sync::atomic::Ordering::SeqCst))
     }
 
-    fn sequence_dir(&self) -> Option<PathBuf> {
-        Some(self.links.clone())
+    fn links(&self) -> Option<std::sync::Arc<crate::net::store::links::Links>> {
+        Some(self.store_links.clone())
     }
 }
 
@@ -465,8 +474,10 @@ fn on_a_follower_a_sequence_waits_with_its_card_until_every_frame_is_here() {
     let finder = std::sync::Arc::new(Arriving {
         real,
         arrived: std::sync::atomic::AtomicU32::new(0),
-        links: dir.join("store").join("sequences"),
+        store_links: crate::net::store::links::Links::new(dir.join("store").join("sequences")),
         asked: std::sync::atomic::AtomicU64::new(0),
+        main: std::thread::current().id(),
+        asked_on_main: std::sync::atomic::AtomicBool::new(false),
     });
     let mut show = Show::default();
     let id = sequence_cue(
@@ -528,6 +539,10 @@ fn on_a_follower_a_sequence_waits_with_its_card_until_every_frame_is_here() {
         tick(&mut e);
     }
     assert!(e.cards().is_empty());
+    assert!(
+        !finder.asked_on_main.load(Ordering::SeqCst),
+        "the frames were looked at one by one on the main loop"
+    );
     while shown(&e, out).is_none() {
         tick(&mut e);
     }
@@ -543,7 +558,12 @@ fn on_a_follower_a_sequence_waits_with_its_card_until_every_frame_is_here() {
         .filter(|d| !d.file_name().to_string_lossy().starts_with('.'))
         .collect();
     assert_eq!(made.len(), 1);
-    assert_eq!(std::fs::read_dir(made[0].path()).unwrap().count(), 8);
+    let frames_there = std::fs::read_dir(made[0].path())
+        .unwrap()
+        .flatten()
+        .filter(|f| !f.file_name().to_string_lossy().starts_with('.'))
+        .count();
+    assert_eq!(frames_there, 8);
     e.stop_all(0.0);
     let _ = std::fs::remove_dir_all(&dir);
 }

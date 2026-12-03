@@ -162,6 +162,8 @@ pub struct GcReport {
     pub bytes_freed: u64,
     pub parts_removed: usize,
     pub manifests_removed: usize,
+    /// Image sequences' folders (`links`) of objects no longer kept.
+    pub sequence_folders_removed: usize,
 }
 
 /// What a check of every object found.
@@ -200,6 +202,11 @@ struct Inner {
     claims: Mutex<HashSet<ObjectKey>>,
     released: Condvar,
     generation: AtomicU64,
+    /// Bumped whenever an object is removed (a sequence's frames are then
+    /// looked at again, never trusted from before).
+    removals: AtomicU64,
+    /// Image sequences' frames put together (`links`), in `sequences/`.
+    links: Arc<super::links::Links>,
 }
 
 /// A receiving computer's store. Cheap to clone; every clone is the same store.
@@ -266,6 +273,9 @@ impl Store {
         }
         st.objects = scan_objects(root).0;
         let manifests: Vec<Arc<Kept>> = st.manifests.values().cloned().collect();
+        let links = super::links::Links::new(root.join(SEQUENCES));
+        // Nothing is being put together yet: what was broken off goes.
+        links.clear_parts();
         let store = Store {
             inner: Arc::new(Inner {
                 root: root.to_path_buf(),
@@ -274,6 +284,8 @@ impl Store {
                 claims: Mutex::new(HashSet::new()),
                 released: Condvar::new(),
                 generation: AtomicU64::new(0),
+                removals: AtomicU64::new(0),
+                links,
             }),
         };
         for k in manifests {
@@ -295,8 +307,25 @@ impl Store {
         for key in wrong {
             let _ = std::fs::remove_file(self.object_path(&key));
             self.inner.state.lock().objects.remove(&key);
-            self.bump();
+            self.removed(&key);
         }
+    }
+
+    /// An object was removed: every sequence folder holding it goes too.
+    fn removed(&self, key: &ObjectKey) {
+        self.inner.links.forget(&self.object_path(key));
+        self.inner.removals.fetch_add(1, Ordering::SeqCst);
+        self.bump();
+    }
+
+    /// Image sequences' frames put together from this store's objects.
+    pub fn links(&self) -> Arc<super::links::Links> {
+        self.inner.links.clone()
+    }
+
+    /// Changes whenever an object is removed.
+    pub fn removals(&self) -> u64 {
+        self.inner.removals.load(Ordering::SeqCst)
     }
 
     fn bump(&self) {
@@ -538,7 +567,7 @@ impl Store {
     pub fn remove_object_claimed(&self, key: &ObjectKey) {
         let _ = std::fs::remove_file(self.object_path(key));
         self.inner.state.lock().objects.remove(key);
-        self.bump();
+        self.removed(key);
     }
 
     /// Note that a verified object has been renamed into place.
@@ -590,7 +619,7 @@ impl Store {
             Err(_) => return None,
         }
         self.inner.state.lock().objects.remove(key);
-        self.bump();
+        self.removed(key);
         Some(size)
     }
 
@@ -844,13 +873,37 @@ impl Store {
                 report.parts_removed += 1;
             }
         }
+        // Sequences' folders of objects no version kept names (their hard
+        // links would keep the bytes of replaced frames alive).
+        let objects_dir = self.inner.root.join("objects");
+        let (n, bytes) = self.inner.links.tidy(&|p: &Path| {
+            p.starts_with(&objects_dir)
+                && p.file_name()
+                    .and_then(|n| ObjectKey::from_file_name(&n.to_string_lossy()))
+                    .is_some_and(|k| protected.contains(&k))
+        });
+        report.sequence_folders_removed = n;
+        report.bytes_freed += bytes;
         report
     }
 
     /// Look at the disk again (something outside NewQ may have removed files).
     pub fn rescan(&self) {
         let found = scan_objects(&self.inner.root).0;
-        self.inner.state.lock().objects = found;
+        let gone: Vec<ObjectKey> = {
+            let mut st = self.inner.state.lock();
+            let gone = st
+                .objects
+                .keys()
+                .filter(|k| !found.contains_key(*k))
+                .cloned()
+                .collect();
+            st.objects = found;
+            gone
+        };
+        for k in &gone {
+            self.removed(k);
+        }
         self.bump();
     }
 
@@ -885,7 +938,7 @@ impl Store {
                 Ok(_) | Err(HashError::Io(_)) => {
                     let _ = std::fs::remove_file(&path);
                     self.inner.state.lock().objects.remove(&key);
-                    self.bump();
+                    self.removed(&key);
                     report.bad.push(key.clone());
                 }
                 Err(HashError::Cancelled) => {
@@ -963,6 +1016,9 @@ fn scan_objects(root: &Path) -> Scanned {
 /// The folder broken-off fetches are kept in, away from the objects, so no
 /// path to an object can ever lead to incomplete bytes.
 const PARTIAL: &str = "partial";
+
+/// The folder image sequences' frames are put together in (`links`).
+const SEQUENCES: &str = "sequences";
 
 /// A partial file's name: `<sha256>_<ext>.part` (never a media extension).
 fn part_name(key: &ObjectKey) -> String {

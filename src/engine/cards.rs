@@ -19,20 +19,37 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Image sequences' frames as a finder said, by its generation: (file,
-/// first number, count) -> (generation, the frames' objects or what stands
-/// in the way).
+/// Where image sequences are on this computer, as last worked out on a
+/// thread (`local_media`): by (pattern, first number, count). The main loop
+/// never asks the finder frame by frame.
 #[derive(Default)]
-pub(super) struct SeqFrames(pub parking_lot::Mutex<std::collections::HashMap<SeqKey, SeqKept>>);
+pub(super) struct SeqFrames(
+    pub parking_lot::Mutex<std::collections::HashMap<SeqKey, SeqKept>>,
+    std::sync::atomic::AtomicU64,
+);
 
 /// (pattern, first number, count).
 type SeqKey = (PathBuf, u32, u32);
-/// (the finder's generation, the frames' objects or what stands in the way,
-/// and the answer once it is `Here`: kept, not worked out again each time).
-type SeqKept = (u64, Result<Vec<PathBuf>, Local>, Option<Local>);
 
-/// How many sequences' answers are kept (more are forgotten all at once).
+/// One sequence's answer.
+pub(super) struct SeqKept {
+    /// The latest answer, and the finder's removals when it was worked out.
+    answer: Local,
+    removals: u64,
+    /// The generation the answer (or the one being worked out) is for.
+    asked: Option<u64>,
+    asked_at: Option<Instant>,
+    pending: Option<Receiver<(u64, Local)>>,
+    /// When it was last asked for (the least used goes first).
+    used: u64,
+}
+
+/// How many sequences' answers are kept (the least used goes first).
 const SEQ_FRAMES_KEPT: usize = 64;
+
+/// How often a sequence that isn't here yet is looked at again, though the
+/// finder's generation stands (its folder being put together).
+const SEQ_AGAIN: Duration = Duration::from_millis(250);
 
 /// How often a card looks again at its file.
 const CARD_EVERY: Duration = Duration::from_millis(1000);
@@ -120,27 +137,67 @@ impl Engine {
             return Local::Here(m.file.clone());
         };
         let generation = f.generation();
+        let removals = f.removals();
         let safe = seq.safe();
         let key = (m.file.clone(), safe.start, safe.count);
+        let used = self
+            .seq_frames
+            .1
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut c = self.seq_frames.0.lock();
-        if !c.get(&key).is_some_and(|k| k.0 == generation) {
-            if c.len() >= SEQ_FRAMES_KEPT {
-                c.clear();
+        if !c.contains_key(&key) && c.len() >= SEQ_FRAMES_KEPT {
+            let least = c.iter().min_by_key(|(_, k)| k.used).map(|(k, _)| k.clone());
+            if let Some(least) = least {
+                c.remove(&least);
             }
-            let r = crate::net::media::frames_here(&*f, &m.file, seq);
-            c.insert(key.clone(), (generation, r, None));
         }
-        let Some(kept) = c.get_mut(&key) else {
-            return Local::Transferring(crate::net::media::Transfer::WAITING);
-        };
-        if let Some(here) = &kept.2 {
-            return here.clone();
+        let kept = c.entry(key).or_insert_with(|| SeqKept {
+            answer: Local::Transferring(crate::net::media::Transfer::WAITING),
+            removals,
+            asked: None,
+            asked_at: None,
+            pending: None,
+            used,
+        });
+        kept.used = used;
+        if let Some(rx) = &kept.pending {
+            match rx.try_recv() {
+                Ok((r, answer)) => {
+                    kept.answer = answer;
+                    kept.removals = r;
+                    kept.pending = None;
+                }
+                Err(crossbeam_channel::TryRecvError::Disconnected) => kept.pending = None,
+                Err(crossbeam_channel::TryRecvError::Empty) => {}
+            }
         }
-        let answer = crate::net::media::settle(&*f, &m.file, seq, &kept.1);
-        if answer.is_here() {
-            kept.2 = Some(answer.clone());
+        // A file the store had may have gone since (a tidy-up, a failed
+        // check): what was here is not trusted until looked at again.
+        if kept.removals != removals {
+            kept.removals = removals;
+            kept.asked = None;
+            if kept.answer.is_here() {
+                kept.answer = Local::Transferring(crate::net::media::Transfer::WAITING);
+            }
         }
-        answer
+        let due = kept.asked != Some(generation)
+            || (!kept.answer.is_here() && kept.asked_at.is_none_or(|t| t.elapsed() >= SEQ_AGAIN));
+        if due && kept.pending.is_none() {
+            kept.asked = Some(generation);
+            kept.asked_at = Some(Instant::now());
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            let (file, seq) = (m.file.clone(), *seq);
+            let spawned = std::thread::Builder::new()
+                .name("sequence-local".into())
+                .spawn(move || {
+                    let r = f.removals();
+                    let _ = tx.send((r, crate::net::media::local_sequence(&*f, &file, &seq)));
+                });
+            if spawned.is_ok() {
+                kept.pending = Some(rx);
+            }
+        }
+        kept.answer.clone()
     }
 
     /// Where this computer has the file a cue names (`net::media::local_path`).

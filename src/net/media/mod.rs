@@ -100,11 +100,23 @@ pub trait Finder: Send + Sync {
     /// a new version was taken up).
     fn generation(&self) -> u64;
     /// Where an image sequence's frames are put together under their own
-    /// names once all are here (`local_sequence`): beside the store. None:
-    /// the system's temporary folder.
-    fn sequence_dir(&self) -> Option<PathBuf> {
+    /// names once all are here (`local_sequence`): the store's. None: the
+    /// system's temporary folder (`temp_links`).
+    fn links(&self) -> Option<Arc<super::store::links::Links>> {
         None
     }
+    /// Changes whenever a file that was here may have gone (the store
+    /// removed an object): what was found here is looked at again.
+    fn removals(&self) -> u64 {
+        0
+    }
+}
+
+/// The sequences' folders of a finder without a store (tests' stand-ins).
+fn temp_links() -> Arc<super::store::links::Links> {
+    static L: std::sync::OnceLock<Arc<super::store::links::Links>> = std::sync::OnceLock::new();
+    L.get_or_init(|| super::store::links::Links::new(std::env::temp_dir().join("newq-sequences")))
+        .clone()
 }
 
 // ---- Image sequences (`media::sequence`) ----
@@ -119,7 +131,6 @@ pub trait Finder: Send + Sync {
 /// A frame no computer has makes the whole "not found". The bytes on the
 /// way are worked out from the frames still coming (the ones here are taken
 /// to be of their average size).
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn local_sequence(f: &dyn Finder, file: &Path, seq: &crate::show::ImageSequence) -> Local {
     settle(f, file, seq, &frames_here(f, file, seq))
 }
@@ -132,18 +143,27 @@ pub fn settle(
     seq: &crate::show::ImageSequence,
     frames: &Result<Vec<PathBuf>, Local>,
 ) -> Local {
-    match frames {
-        // Every frame where the show says (a primary that took control, for
-        // frames added since): read where they are.
-        Ok(objects)
-            if crate::media::sequence::frame_paths(file, seq)
-                .iter()
-                .eq(objects.iter()) =>
-        {
-            Local::Here(file.to_path_buf())
-        }
-        Ok(objects) => linked(f.sequence_dir(), file, seq, objects),
-        Err(other) => other.clone(),
+    let Ok(objects) = frames else {
+        return frames.clone().err().unwrap_or(Local::NotFound);
+    };
+    // Which frames are read where the show names them (a primary that took
+    // control, for frames added on this computer since) and which are the
+    // store's objects.
+    let named = crate::media::sequence::frame_paths(file, seq);
+    let at_their_paths = named.iter().zip(objects).filter(|(n, o)| n == o).count();
+    if at_their_paths == objects.len() {
+        // All where the show names them: read there, as any file is.
+        Local::Here(file.to_path_buf())
+    } else if at_their_paths == 0 {
+        // All the store's verified objects: put together.
+        f.links()
+            .unwrap_or_else(temp_links)
+            .ask(file, seq.safe().start, objects)
+    } else {
+        // Some of each: the store's frames are the old primary's version,
+        // the others this computer's, and nothing says they belong together.
+        // Not played, rather than a mix of two renders.
+        Local::NotFound
     }
 }
 
@@ -189,140 +209,6 @@ pub fn frames_here(
         eta_secs: eta,
         known,
     }))
-}
-
-/// How the folder for a sequence's frames stands.
-#[derive(Clone, Debug, PartialEq)]
-enum Linking {
-    Making,
-    Made,
-}
-
-static LINKED: parking_lot::Mutex<Option<std::collections::HashMap<PathBuf, Linking>>> =
-    parking_lot::Mutex::new(None);
-
-/// The folder of a sequence whose frames are `objects` (the store's): named
-/// by them, so a new version of a frame is a new folder. Here once it is
-/// made (from memory); made on a thread the first time it is asked for, the
-/// frames hard-linked (copied where a link can't be made) into a folder
-/// beside it, renamed into place when whole: no partial folder is ever read.
-pub fn linked(
-    base: Option<PathBuf>,
-    file: &Path,
-    seq: &crate::show::ImageSequence,
-    objects: &[PathBuf],
-) -> Local {
-    use sha2::{Digest, Sha256};
-    let Some(pattern) = crate::media::sequence::pattern_of(file) else {
-        return Local::NotFound;
-    };
-    let base = base.unwrap_or_else(|| std::env::temp_dir().join("newq-sequences"));
-    let mut h = Sha256::new();
-    h.update(pattern.name().as_bytes());
-    h.update(seq.safe().start.to_le_bytes());
-    for o in objects {
-        h.update(b"\n");
-        h.update(o.to_string_lossy().as_bytes());
-    }
-    let key = crate::net::store::manifest::hex(&h.finalize()[..16]);
-    let dir = base.join(&key);
-    let here = Local::Here(dir.join(pattern.name()));
-    let making = Local::Transferring(Transfer {
-        done: 1,
-        total: 1,
-        eta_secs: None,
-        known: true,
-    });
-    let mut map = LINKED.lock();
-    let map = map.get_or_insert_with(Default::default);
-    match map.get(&dir) {
-        Some(Linking::Made) => return here,
-        Some(Linking::Making) => return making,
-        None => {}
-    }
-    map.insert(dir.clone(), Linking::Making);
-    let (objects, start) = (objects.to_vec(), seq.safe().start);
-    let d = dir.clone();
-    let spawned = std::thread::Builder::new()
-        .name("sequence-links".into())
-        .spawn(move || {
-            let d2 = d.clone();
-            let _said = crate::crash::OnPanic(move || {
-                if let Some(m) = LINKED.lock().as_mut() {
-                    m.remove(&d2);
-                }
-            });
-            let made = make_links(&d, &pattern, start, &objects);
-            let mut m = LINKED.lock();
-            let m = m.get_or_insert_with(Default::default);
-            match made {
-                Ok(()) => {
-                    m.insert(d, Linking::Made);
-                }
-                Err(e) => {
-                    // Asked again, it is tried again.
-                    log::warn!(
-                        "media: the frames of {} couldn't be put together: {e}",
-                        d.display()
-                    );
-                    m.remove(&d);
-                }
-            }
-        });
-    if spawned.is_err() {
-        map.remove(&dir);
-    }
-    making
-}
-
-/// Make `dir` with frame `start + i` named as the pattern names it, each a
-/// hard link to (or a copy of) `objects[i]`; built under another name and
-/// renamed, so `dir` is whole or not there.
-fn make_links(
-    dir: &Path,
-    pattern: &crate::media::sequence::Pattern,
-    start: u32,
-    objects: &[PathBuf],
-) -> std::io::Result<()> {
-    if dir.is_dir() {
-        return Ok(());
-    }
-    let parent = dir.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(parent)?;
-    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let tmp = parent.join(format!(
-        ".{}.part-{}-{}",
-        dir.file_name().unwrap_or_default().to_string_lossy(),
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp)?;
-    let filled = (|| {
-        for (i, o) in objects.iter().enumerate() {
-            let name = tmp.join(pattern.frame_name(start + i as u32));
-            if std::fs::hard_link(o, &name).is_err() {
-                std::fs::copy(o, &name)?;
-            }
-        }
-        Ok::<(), std::io::Error>(())
-    })();
-    if let Err(e) = filled {
-        let _ = std::fs::remove_dir_all(&tmp);
-        return Err(e);
-    }
-    match std::fs::rename(&tmp, dir) {
-        Ok(()) => Ok(()),
-        // Made meanwhile by another (the same frames): that one will do.
-        Err(_) if dir.is_dir() => {
-            let _ = std::fs::remove_dir_all(&tmp);
-            Ok(())
-        }
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&tmp);
-            Err(e)
-        }
-    }
 }
 
 /// Whether a finder is in place (read first, so that alone it costs one load).
@@ -415,8 +301,12 @@ impl Finder for StoreFinder {
         m.find(&paths::path_text(show_path))?.facts.clone()
     }
 
-    fn sequence_dir(&self) -> Option<PathBuf> {
-        Some(self.puller()?.store().root().join("sequences"))
+    fn links(&self) -> Option<Arc<super::store::links::Links>> {
+        Some(self.puller()?.store().links())
+    }
+
+    fn removals(&self) -> u64 {
+        self.puller().map_or(0, |p| p.store().removals())
     }
 
     fn generation(&self) -> u64 {
@@ -460,8 +350,12 @@ impl Finder for PrimaryFinder {
         self.0.find_latest(&paths::path_text(show_path))?.facts
     }
 
-    fn sequence_dir(&self) -> Option<PathBuf> {
-        Some(self.0.root().join("sequences"))
+    fn links(&self) -> Option<Arc<super::store::links::Links>> {
+        Some(self.0.links())
+    }
+
+    fn removals(&self) -> u64 {
+        self.0.removals()
     }
 
     fn generation(&self) -> u64 {
