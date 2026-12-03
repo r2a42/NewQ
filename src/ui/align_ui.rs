@@ -62,6 +62,8 @@ fn candidates(show: &Show, st: &UiState) -> Vec<(OutputId, String, bool)> {
         .iter()
         .filter(|o| !o.is_sub_display() && o.is_on(st.net.me.id) && o.enabled)
         .filter(|o| show.mapped_projector(o.id).is_none() && !show.is_shared(o.id))
+        // (An MPCDI file's warp and blend would hide what Apply writes.)
+        .filter(|o| show.mpcdi_of(o.id).is_none())
         .map(|o| {
             let here = matches!(
                 st.display_states.get(&o.id),
@@ -138,6 +140,11 @@ fn body(
                 ui.spinner();
                 ui.label("Working out each projector's warp and blend…");
             });
+            let r = ui.button("Cancel");
+            stage_edit::note(ui, &format!("{TITLE} ▸ Cancel"), &r);
+            if r.clicked() {
+                st.align.request = Some(Request::Cancel);
+            }
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(100));
         }
@@ -299,6 +306,7 @@ fn setup(ui: &mut Ui, show: &Show, engine: &mut Engine, st: &mut UiState) {
     if st.align.looking {
         live_picture(ui, st);
     }
+    let epoch = st.show_epoch;
     let a = &mut st.align;
     let ready = !a.settings.camera.is_empty() && !a.settings.displays.is_empty();
     let r = ui
@@ -307,6 +315,7 @@ fn setup(ui: &mut Ui, show: &Show, engine: &mut Engine, st: &mut UiState) {
     stage_edit::note(ui, &format!("{TITLE} ▸ Start"), &r);
     if r.clicked() {
         a.applied = None;
+        a.epoch = epoch;
         a.request = Some(Request::Start);
         a.status = Status::Capturing(crate::align::capture::Progress {
             done: 0,
@@ -482,9 +491,17 @@ fn result(ui: &mut Ui, o: &Arc<Outcome>, st: &mut UiState, actions: &mut Vec<Act
     for (_, w) in &solved.unseen {
         settings::warning(ui, w);
     }
+    let other_show = st.align.epoch != st.show_epoch;
+    if other_show {
+        settings::warning(
+            ui,
+            "Another show has been opened since this was captured: it can't be applied to it.",
+        );
+    }
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        let r = ui.button(RichText::new("Apply").strong()).on_hover_text(
+        let r = ui
+            .add_enabled(!other_show, egui::Button::new(RichText::new("Apply").strong())).on_hover_text(
             "Write each display's warp and blend into the show (one step to undo). They stay \
              ordinary warps you can still move by hand.",
         );

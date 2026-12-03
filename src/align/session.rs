@@ -117,6 +117,9 @@ pub struct AlignUi {
     pub corners: Option<Quad>,
     /// What the last Apply did, in words.
     pub applied: Option<String>,
+    /// The show the capture was started in (`UiState::show_epoch`): a result
+    /// is applied only to that show.
+    pub epoch: u64,
 }
 
 /// The picture the aligned displays share: the one they already all show a

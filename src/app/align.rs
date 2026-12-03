@@ -338,6 +338,10 @@ impl App {
                 });
                 self.ui.align.status = Status::Failed(e);
                 self.align.run = None;
+            } else if run.capture.stalled {
+                // (It has put the displays back already.)
+                self.ui.align.status = Status::Failed(progress.words);
+                self.align.run = None;
             } else if run.capture.finished() {
                 finished = self.align.run.take();
             } else {
@@ -430,8 +434,12 @@ impl App {
                             height: size.1,
                             data: p.rgba(*size),
                         };
-                        let old = self.align.textures.get(m).map(|(_, t)| t.clone());
-                        let tex = super::renew_rgba(gpu, self.uploader.as_ref(), old.as_ref(), img);
+                        // A new texture for each pattern: "filled" then
+                        // means this pattern is in (a reused one is filled
+                        // with the last, and the sequencer would take its
+                        // picture under this one's name); its arrival
+                        // redraws the monitor (`uploads_waiting`).
+                        let tex = super::renew_rgba(gpu, self.uploader.as_ref(), None, img);
                         self.align.textures.insert(*m, ((w, p), tex));
                         changed.push(*m);
                     }
