@@ -9,6 +9,7 @@
 
 pub mod chase;
 pub mod edit;
+pub mod follow;
 pub mod model;
 pub mod snap;
 
@@ -177,6 +178,88 @@ pub struct TimelineSettings {
     /// for its fade-in before its content starts (see `model::lead_in`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub start_on_fade_in: bool,
+    /// The clock follows incoming timecode (MIDI Time Code or LTC, as the
+    /// show's settings choose), plus an offset (`follow`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timecode: Option<FollowTimecode>,
+}
+
+/// A timeline that follows timecode: its clock is the code plus `offset`
+/// seconds (negative: code 01:00:00:00 at the timeline's 0 is -3600). When the
+/// code stops, the clock runs on by itself for `freewheel` seconds, then does
+/// what `then` says.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FollowTimecode {
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub offset: f64,
+    #[serde(
+        default = "default_freewheel",
+        skip_serializing_if = "is_default_freewheel"
+    )]
+    pub freewheel: f64,
+    #[serde(default, skip_serializing_if = "CodeStops::is_stop")]
+    pub then: CodeStops,
+}
+
+impl Default for FollowTimecode {
+    fn default() -> FollowTimecode {
+        FollowTimecode {
+            offset: 0.0,
+            freewheel: FREEWHEEL,
+            then: CodeStops::Stop,
+        }
+    }
+}
+
+/// How long a timeline runs on by itself once its timecode stops, unless set.
+pub const FREEWHEEL: f64 = 2.0;
+
+fn default_freewheel() -> f64 {
+    FREEWHEEL
+}
+
+fn is_default_freewheel(v: &f64) -> bool {
+    *v == FREEWHEEL
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
+/// What a timeline that follows timecode does once the code has stopped for
+/// longer than its freewheel. A kind a later NewQ writes reads as `Stop`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum CodeStops {
+    /// It pauses where it is, the picture held (as a pause cue that freezes
+    /// everything); the code coming back runs it on from where the code is.
+    #[default]
+    Stop,
+    /// It carries on by itself, as if it had been started by GO.
+    CarryOn,
+}
+
+impl<'de> Deserialize<'de> for CodeStops {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(d)?.as_str() {
+            "CarryOn" => CodeStops::CarryOn,
+            _ => CodeStops::Stop,
+        })
+    }
+}
+
+impl CodeStops {
+    pub const ALL: [CodeStops; 2] = [CodeStops::Stop, CodeStops::CarryOn];
+
+    pub fn is_stop(&self) -> bool {
+        *self == CodeStops::Stop
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CodeStops::Stop => "Pause",
+            CodeStops::CarryOn => "Carry on",
+        }
+    }
 }
 
 impl TimelineSettings {
@@ -215,6 +298,35 @@ mod tests {
         assert_eq!(back, e);
         let empty: TimelineSettings = serde_json::from_str("{}").unwrap();
         assert!(empty.is_default());
+    }
+
+    #[test]
+    fn following_timecode_is_left_out_of_files_unless_set_and_reads_leniently() {
+        // Old files (no "timecode") follow nothing.
+        let old: TimelineSettings = serde_json::from_str(r#"{"crossfade_overlaps":true}"#).unwrap();
+        assert_eq!(old.timecode, None);
+        assert!(!serde_json::to_string(&old).unwrap().contains("timecode"));
+        // Set at its defaults, only that it follows is written.
+        let on = TimelineSettings {
+            timecode: Some(FollowTimecode::default()),
+            ..TimelineSettings::default()
+        };
+        let json = serde_json::to_string(&on).unwrap();
+        assert_eq!(json, r#"{"timecode":{}}"#);
+        assert_eq!(serde_json::from_str::<TimelineSettings>(&json).unwrap(), on);
+        let f: FollowTimecode = serde_json::from_str("{}").unwrap();
+        assert_eq!((f.freewheel, f.then), (FREEWHEEL, CodeStops::Stop));
+        // Set otherwise, it round-trips.
+        let set = FollowTimecode {
+            offset: -3600.0,
+            freewheel: 5.0,
+            then: CodeStops::CarryOn,
+        };
+        let j = serde_json::to_string(&set).unwrap();
+        assert_eq!(serde_json::from_str::<FollowTimecode>(&j).unwrap(), set);
+        // A later NewQ's choice reads as pausing.
+        let later: FollowTimecode = serde_json::from_str(r#"{"then":"Chase"}"#).unwrap();
+        assert_eq!(later.then, CodeStops::Stop);
     }
 
     #[test]

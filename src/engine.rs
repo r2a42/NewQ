@@ -736,8 +736,15 @@ impl ActiveCue {
         paused: bool,
         dt: f64,
         runs: &HashSet<u64>,
+        locked: &HashSet<u64>,
     ) -> Option<f64> {
-        let now = now?;
+        // A clip of a run whose clock follows timecode keeps to its clock
+        // whatever the clock ticks by.
+        let Some(now) = now else {
+            return self
+                .on_clock_of(paused, locked)
+                .then_some(self.clock_time + self.clock_offset);
+        };
         if let Some(anchor) = &mut self.anchor {
             if paused {
                 *anchor += dt;
@@ -745,14 +752,19 @@ impl ActiveCue {
             }
             return (self.seeking.is_none()).then(|| (now - *anchor).max(0.0));
         }
-        let on_clock = self.run.is_some_and(|r| runs.contains(&r))
+        self.on_clock_of(paused, runs)
+            .then_some(self.clock_time + self.clock_offset)
+    }
+
+    /// A clip of one of `runs` whose content is on its clock now.
+    fn on_clock_of(&self, paused: bool, runs: &HashSet<u64>) -> bool {
+        self.run.is_some_and(|r| runs.contains(&r))
             && self.clip_zero.is_some()
             && !paused
             && !self.detached
             && !self.live_frozen
             && !self.held
-            && self.seeking.is_none();
-        on_clock.then_some(self.clock_time + self.clock_offset)
+            && self.seeking.is_none()
     }
 
     /// The length of the bar for the cue if it can be scrubbed: a file that
@@ -4000,6 +4012,8 @@ impl Engine {
         // Ticking by a shared clock: its time, and the runs whose clocks follow it.
         let shared = self.sync.map(|s| s.now);
         let anchored = self.runs.anchored();
+        // The runs following timecode: their clips keep to their clocks.
+        let locked = self.runs.locked();
         self.crumbs.lap("starting the cues that are due");
         // The cue that took longest, and (just after) the one dropped, if any:
         // a cue that ends is dropped by `retain_mut` after its turn.
@@ -4083,7 +4097,7 @@ impl Engine {
                 ));
             }
             // Ticking by a shared clock: its time is the clock's (`tick_shared`).
-            let pinned = a.pinned(shared, paused, dt, &anchored);
+            let pinned = a.pinned(shared, paused, dt, &anchored, &locked);
             // ...and a file that ran out here a little before the clock takes
             // it to its length is over there, the same on every computer.
             let short_of_clock = short_of_clock(pinned, shared, a.duration);
@@ -4155,11 +4169,11 @@ impl Engine {
                         v.player.update(v.picture_at);
                         // Its sound keeps to the clock as far as a sound can.
                         a.sound_zero = match (&v.voice, pinned, shared) {
-                            (Some(vo), Some(_), Some(now)) if !vo.finished() => {
+                            (Some(vo), Some(_), now) if !vo.finished() => {
                                 if let Some(behind) = vo.keep_to(a.elapsed - a.seek_base) {
                                     sound_caught_up(cue, behind);
                                 }
-                                Some(now - a.seek_base - vo.reached())
+                                now.map(|now| now - a.seek_base - vo.reached())
                             }
                             _ => None,
                         };
@@ -4315,6 +4329,16 @@ impl Engine {
                                     sound_caught_up(cue, behind);
                                 }
                                 a.sound_zero = Some(now - a.seek_base - vo.reached());
+                            }
+                            // A clip of a timeline following timecode: its
+                            // time is its clock's, the sound kept to it.
+                            (Some(t), None) => {
+                                a.elapsed = t;
+                                if !vo.finished()
+                                    && let Some(behind) = vo.keep_to(t - a.seek_base)
+                                {
+                                    sound_caught_up(cue, behind);
+                                }
                             }
                             _ if a.anchor.is_some() => a.sound_zero = None,
                             _ => a.elapsed = a.seek_base + vo.clock(),
