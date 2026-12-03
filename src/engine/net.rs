@@ -49,6 +49,10 @@ pub struct NetGate {
     /// The engine's own calls under way (a tick, a command being done).
     depth: u32,
     taken: Vec<Command>,
+    /// A primary's: how far ahead its commands are timed lately (seconds;
+    /// `net_set_lead`), so a timeline following timecode is sent where the
+    /// code will be when the command is done.
+    lead: f64,
 }
 
 /// Two playing pictures are a frame apart past this (seconds; a 60 Hz frame).
@@ -137,6 +141,33 @@ impl Engine {
     /// way (a panic in one leaves the count up: this puts it back).
     pub fn net_settle(&mut self) {
         self.net.depth = 0;
+    }
+
+    /// How far ahead a primary times its commands now (`Leader::issue`'s lead).
+    pub fn net_set_lead(&mut self, lead: f64) {
+        self.net.lead = if lead.is_finite() { lead.max(0.0) } else { 0.0 };
+    }
+
+    /// How far ahead what is caught by the gate now will be done (0 unless a
+    /// primary's).
+    pub(super) fn net_lead(&self) -> f64 {
+        if self.net.mode == NetMode::Primary {
+            self.net.lead
+        } else {
+            0.0
+        }
+    }
+
+    /// `f` done as an input from outside, though it is called from inside the
+    /// engine's tick: a primary's gate catches what it does, to be sent to
+    /// every computer and done at one shared time (a timeline that follows
+    /// timecode is started, jumped or paused this way, as a timecode trigger
+    /// is fired).
+    pub(super) fn as_input<R>(&mut self, f: impl FnOnce(&mut Engine) -> R) -> R {
+        let depth = std::mem::replace(&mut self.net.depth, 0);
+        let r = f(self);
+        self.net.depth = depth;
+        r
     }
 
     /// The inputs caught since the last call (a primary's).

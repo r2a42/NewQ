@@ -293,7 +293,9 @@ impl App {
         let wifi = ours
             .filter_map(|p| p.status.as_ref())
             .any(|s| s.link == Link::WiFi);
-        outs.extend(leader.issue(cmds, now, lead_for(rtt, wifi), &to));
+        let lead = lead_for(rtt, wifi);
+        self.engine.net_set_lead(lead);
+        outs.extend(leader.issue(cmds, now, lead, &to));
         outs.extend(leader.resend(now));
         leader.step(&mut self.engine, &self.show, now);
         if let Some(s) = leader.beat(&self.engine, self.play.hash.unwrap_or(0), now) {

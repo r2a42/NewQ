@@ -4108,3 +4108,5 @@ fn two_timeline_lists_that_stop_and_run_each_other_at_their_start_stop_and_say_s
     e.fire(&show, w);
     assert!(playing(&e, w));
 }
+
+mod follow;

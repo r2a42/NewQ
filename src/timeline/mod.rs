@@ -240,8 +240,9 @@ pub enum CodeStops {
 
 impl<'de> Deserialize<'de> for CodeStops {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(match String::deserialize(d)?.as_str() {
-            "CarryOn" => CodeStops::CarryOn,
+        // Any value at all: a later NewQ's choice may carry settings.
+        Ok(match serde_json::Value::deserialize(d)? {
+            serde_json::Value::String(s) if s == "CarryOn" => CodeStops::CarryOn,
             _ => CodeStops::Stop,
         })
     }
@@ -324,9 +325,12 @@ mod tests {
         };
         let j = serde_json::to_string(&set).unwrap();
         assert_eq!(serde_json::from_str::<FollowTimecode>(&j).unwrap(), set);
-        // A later NewQ's choice reads as pausing.
-        let later: FollowTimecode = serde_json::from_str(r#"{"then":"Chase"}"#).unwrap();
-        assert_eq!(later.then, CodeStops::Stop);
+        // A later NewQ's choice reads as pausing, whatever shape it has.
+        for then in [r#""Chase""#, r#"{"Chase":{"for":3}}"#, "7", "null"] {
+            let later: FollowTimecode =
+                serde_json::from_str(&format!(r#"{{"then":{then}}}"#)).unwrap();
+            assert_eq!(later.then, CodeStops::Stop, "{then}");
+        }
     }
 
     #[test]
