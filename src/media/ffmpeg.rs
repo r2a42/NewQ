@@ -322,6 +322,10 @@ pub struct VideoInfo {
     /// The stream says it is interlaced (a field order, `tt`, `bb`, `tb` or
     /// `bt`): `Deinterlace::Auto` makes it whole.
     pub interlaced: bool,
+    /// Read as an image sequence (`media::sequence`): the stills are given
+    /// to FFmpeg's `image2` with this first number and rate. None for a
+    /// file (what FFprobe itself gives).
+    pub sequence: Option<crate::show::ImageSequence>,
 }
 
 #[derive(Clone, Debug)]
@@ -506,6 +510,7 @@ fn parse_probe(json: &[u8]) -> Result<MediaInfo> {
                     codec: s.codec_name.clone().unwrap_or_default(),
                     coded: (w, h),
                     interlaced: is_interlaced(s.field_order.as_deref()),
+                    sequence: None,
                 });
             }
             _ => {}

@@ -9941,6 +9941,7 @@ fn media_inspector(
                 // far less work for the computer.
                 let not_hap = ty == CueType::Video
                     && !m.file.as_os_str().is_empty()
+                    && m.sequence.is_none()
                     && matches!(engine.probe_state(&m.file),
                         ProbeState::Ready(i) if i.video.as_ref().is_some_and(|v| v.codec != "hap"));
                 if not_hap {
@@ -9967,7 +9968,7 @@ fn media_inspector(
             let info = if m.file.as_os_str().is_empty() {
                 RichText::new("Choose a file").weak()
             } else {
-                match engine.probe_state(&m.file) {
+                match engine.media_probe(m) {
                     ProbeState::Pending => RichText::new("Reading file…").weak(),
                     ProbeState::Failed(e) => RichText::new(format!("⚠ {e}")).color(STOP_RED),
                     ProbeState::Ready(i) => {

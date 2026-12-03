@@ -2941,6 +2941,15 @@ impl MediaCue {
         }
     }
 
+    /// What the cue's media is, from what FFprobe read of `probe_file`:
+    /// as read, or (a sequence) a video of its frames at its rate.
+    pub fn as_read(&self, info: &crate::media::ffmpeg::MediaInfo) -> crate::media::ffmpeg::MediaInfo {
+        match &self.sequence {
+            Some(seq) => crate::media::sequence::info(info, seq),
+            None => info.clone(),
+        }
+    }
+
     /// The file FFprobe reads for this cue: the file, or the first frame
     /// of its sequence.
     pub fn probe_file(&self) -> PathBuf {

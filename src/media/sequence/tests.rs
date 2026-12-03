@@ -38,9 +38,9 @@ fn numbers_without_padding_make_a_d_pattern() {
 #[test]
 fn a_number_past_the_padding_belongs_to_the_padded_run() {
     let mut list = run("s.", 4, 990, 999, ".png");
+    list.extend(run("s.", 4, 1000, 9999, ".png"));
     list.extend(run("s.", 4, 10000, 10004, ".png"));
     let list = names(&list.iter().map(String::as_str).collect::<Vec<_>>());
-    list.extend(run("s.", 4, 1000, 9999, ".png"));
     let from_padded = detect_among(Path::new("/x/s.0995.png"), &list).unwrap();
     let from_wide = detect_among(Path::new("/x/s.10002.png"), &list).unwrap();
     for f in [&from_padded, &from_wide] {

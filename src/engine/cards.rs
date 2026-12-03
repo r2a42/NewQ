@@ -19,6 +19,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// Image sequences' frames as a finder said, by its generation: (file,
+/// first number, count) -> (generation, the frames' objects or what stands
+/// in the way).
+#[derive(Default)]
+pub(super) struct SeqFrames(
+    pub parking_lot::Mutex<std::collections::HashMap<(PathBuf, u32, u32), (u64, SeqAnswer)>>,
+);
+
+type SeqAnswer = Result<Vec<PathBuf>, Local>;
+
+/// How many sequences' answers are kept (more are forgotten all at once).
+const SEQ_FRAMES_KEPT: usize = 64;
+
 /// How often a card looks again at its file.
 const CARD_EVERY: Duration = Duration::from_millis(1000);
 
@@ -93,6 +106,37 @@ impl Engine {
         self.probe.finder = f;
     }
 
+    /// Where this computer has a cue's media: its file (`local_file`), or
+    /// every frame of its image sequence, put together (`net::media::
+    /// local_sequence`: not until all are here). The frames are asked about
+    /// again only when the finder's generation changes.
+    pub(super) fn local_media(&self, m: &crate::show::MediaCue) -> Local {
+        let Some(seq) = &m.sequence else {
+            return self.local_file(&m.file);
+        };
+        let Some(f) = self.media_finder.clone().or_else(crate::net::media::finder) else {
+            return Local::Here(m.file.clone());
+        };
+        let generation = f.generation();
+        let safe = seq.safe();
+        let key = (m.file.clone(), safe.start, safe.count);
+        let frames = {
+            let mut c = self.seq_frames.0.lock();
+            match c.get(&key) {
+                Some((g, r)) if *g == generation => r.clone(),
+                _ => {
+                    let r = crate::net::media::frames_here(&*f, &m.file, seq);
+                    if c.len() >= SEQ_FRAMES_KEPT {
+                        c.clear();
+                    }
+                    c.insert(key, (generation, r.clone()));
+                    r
+                }
+            }
+        };
+        crate::net::media::settle(&*f, &m.file, seq, frames)
+    }
+
     /// Where this computer has the file a cue names (`net::media::local_path`).
     pub(super) fn local_file(&self, p: &Path) -> Local {
         match self.media_finder.clone().or_else(crate::net::media::finder) {
@@ -121,7 +165,8 @@ impl Engine {
         }
         let now = Instant::now();
         let black = !self.transfer_cards;
-        let mut due: Vec<(u64, PathBuf, Option<crate::show::OutputId>)> = Vec::new();
+        let mut due: Vec<(u64, crate::show::CueId, PathBuf, Option<crate::show::OutputId>)> =
+            Vec::new();
         for a in &mut self.active {
             let Some(c) = a.card.as_mut() else {
                 continue;
@@ -143,11 +188,19 @@ impl Engine {
                 _ => None,
             };
             if c.looked.is_none_or(|t| now.duration_since(t) >= CARD_EVERY) {
-                due.push((a.instance, c.file.clone(), output));
+                due.push((a.instance, a.cue_id, c.file.clone(), output));
             }
         }
-        for (instance, file, output) in due {
-            let local = self.local_file(&file);
+        for (instance, cue_id, file, output) in due {
+            // An image sequence: here once every frame is.
+            let local = match show
+                .cue(cue_id)
+                .and_then(|c| c.kind.file_media())
+                .filter(|m| m.sequence.is_some() && m.file == file)
+            {
+                Some(m) => self.local_media(m),
+                None => self.local_file(&file),
+            };
             if local.is_here() {
                 // Tried each tick until its decoders are under way.
                 if !self.take_up(show, instance)
@@ -203,13 +256,14 @@ impl Engine {
             return true;
         };
         let ff = self.ff.clone();
-        let state = match self.probe.get_urgent(ff.as_ref(), &m.file) {
-            ProbeState::Ready(info) => Ok(info.clone()),
+        let read = m.probe_file();
+        let state = match self.probe.get_urgent(ff.as_ref(), &read) {
+            ProbeState::Ready(info) => Ok(m.as_read(info)),
             ProbeState::Failed(e) => Err(Some(e.clone())),
             ProbeState::Pending => Err(None),
         };
         let info = match state {
-            Ok(info) if self.probe.read_here(&m.file) => info,
+            Ok(info) if self.probe.read_here(&read) => info,
             Err(Some(e)) => {
                 self.problem(format!("Cue {} ({}): {e}", cue.number, cue.name));
                 if let Some(c) = self.card_of(instance) {
