@@ -334,7 +334,7 @@ impl Engine {
         self.active
             .iter()
             .filter(|a| a.instance >= mark.instance)
-            .any(|a| a.voice().is_some())
+            .any(|a| a.file_voice().is_some())
             || self.pending.iter().skip(mark.pending).any(|p| {
                 p.remaining <= late
                     && show

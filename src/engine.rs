@@ -912,6 +912,15 @@ impl ActiveCue {
     pub fn is_matte(&self) -> bool {
         matches!(self.kind, ActiveKind::Matte(_))
     }
+    /// The sound decoded from its file (not a live source's): what the
+    /// show network's timing of a start goes by (`net_started_sound`).
+    pub(super) fn file_voice(&self) -> Option<&Voice> {
+        match &self.kind {
+            ActiveKind::Video(v) => v.voice.as_ref(),
+            ActiveKind::Audio(v) => Some(v),
+            _ => None,
+        }
+    }
     /// The voice its level, pause, fades and effects go to: a file's sound,
     /// or a live source's (`VideoPlayer::sound`).
     fn voice(&self) -> Option<&Voice> {
