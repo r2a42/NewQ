@@ -38,7 +38,7 @@ of a show network.
 **Parked, because nothing here can build or try them:** ASIO (needs the ASIO SDK at build time on
 Windows and its licence checked against `LICENSE-*`; it would also change the release build, which the
 dry run doesn't build), Spout/Syphon, genlock/framelock (NVAPI and sync boards), DeckLink without
-FFmpeg, AU/VST/CLAP hosting, camera-based auto-calibration. Not shipped inside a release whose other
+FFmpeg, AU/VST/CLAP hosting. Not shipped inside a release whose other
 parts are proven. Revisit with real hardware.
 
 ## Second round (from 0.36, after "keep at it; I will test when I can")
@@ -103,3 +103,11 @@ hosting (VST/AU/CLAP: large, and a crashing plug-in in the show's sound path is 
 Two feature agents at a time, so a slot stays free for review and fixes. Agents share
 `CARGO_TARGET_DIR`; each must check its own new tests are in the binary it runs (`-- --list`), since
 another agent's build can replace it.
+
+## Second round
+
+- **Camera alignment (2D), built Dec 2026** (`src/align/`, `areas/compositor-and-displays.md`
+  "Camera alignment"): one camera, Gray-code structured light, a mesh and a blend map per
+  projector, Apply as one undo step. Tried only in simulation; a real camera and projectors are
+  what is left (auto exposure, rolling shutter, a camera's own lens distortion: none modelled).
+  3D (projector poses from a camera) is not started.

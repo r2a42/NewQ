@@ -6,6 +6,15 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+- **Align projectors with a camera.** *Settings ▸ Displays ▸ Align projectors with a camera…*:
+  a camera that sees the whole projection surface watches each projector show stripes in turn, and NewQ
+  works out each one's warp and the blend between them, for a flat, curved or uneven surface.
+  The result is shown on the camera's picture before anything changes; *Apply* writes ordinary
+  mesh warps you can still move by hand and a blend map that fades overlaps of any shape, as
+  one step Undo takes back. A projector the camera can't see is named, and the displays go
+  back as they were when it ends or is cancelled. Tried only in simulation, never with a real
+  camera or projector.
+
 ## 0.36.0
 
 - **HDR output.** *Settings ▸ Displays ▸ Dynamic range*, for a 16-bit display: *HDR (PQ)* or
