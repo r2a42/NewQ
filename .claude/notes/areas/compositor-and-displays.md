@@ -69,16 +69,25 @@ restart and `adapters::look_every`.
   rules"): `EdgeBlend::black` (the projector's black as a share of its white;
   serde default, unwritten at 0; `OutputConfig::blend` is now skipped by
   `EdgeBlend::is_unset`, so a level kept with no fades is not lost; `clamped`
-  keeps it in 0..`MOST_BLACK`). `blend::lift` (0 inside any fade, else
-  `k = (b/(1-b))^(1/gamma)`) and `drawn` are the reference; `BlendPass` draws
-  `LIFT_SHADER` (its own module: `BLEND_SHADER` is unchanged) after the fade
-  with `One`/`OneMinusSrc`, `k + (1-k)s`, only while `EdgeBlend::lifts` (a
-  level and a fade): off records exactly the 0.29 commands and uniform bytes.
-  Exact at black only (no read of the picture); a 2 × 2 grid's four-black
-  corner isn't matched. UI: `black_level_row` in `edge_blend_editor`. Tests:
-  `blend.rs` (two projectors' floor flat in a CPU light model with a black
-  term), gpu.rs `the_black_level_lift_…` (lavapipe: bands byte for byte as
-  off, floor within 2 steps, off's ways all equal), naga HLSL/MSL of the
+  keeps it in 0..`MOST_BLACK`). `blend::lift` (the light added: 0 inside any
+  fade, else `l = b/(1-b)`), `lifted` and `drawn` are the reference: in
+  light, `s' = (l + (1-l) s^gamma)^(1/gamma)`, so the lifted light is
+  `2b + (1-2b)s^g` against the overlap's `2b + (1-b)s^g` (within `b s^g`;
+  the first 0.30 lift, `k + (1-k)s` by a blend state, matched only at black:
+  review). While `EdgeBlend::lifts` (a level and a fade), `Gpu::composite`
+  draws the layers and the fade into `BlendPass`'s own texture
+  (`LiftScratch`, the target's size from `target.texture().size()`, kept,
+  made again at a new size) and a second render pass in the same encoder
+  draws `LIFT_SHADER` (its own module: `BLEND_SHADER` is unchanged;
+  `textureLoad` of the picture, the texel as it is inside a fade, lifted
+  outside) to the target; off records exactly the 0.29 commands and uniform
+  bytes and makes nothing. A 2 × 2 grid's four-black corner isn't matched.
+  UI: `black_level_row` in `edge_blend_editor`. Tests: `blend.rs` (two
+  projectors' floor flat in a CPU light model with a black term; lifted
+  light against the overlap's at signals 0, 0.05, 0.2, 0.5, 1 within
+  `b s^g + 1e-5`), gpu.rs `the_black_level_lift_…` (lavapipe: bands byte for
+  byte as off, the rest within 2 steps of `drawn`, off's ways all equal; a
+  mid grey 128 at 3% black drawn 134 within 1 step), naga HLSL/MSL of the
   fade, lift and compositor, `ui/projection_tests.rs` (by mouse).
   A display can show a part of another's picture
   (`OutputConfig::part_of`): `app.rs::update_outputs` draws the other
@@ -182,20 +191,31 @@ restart and `adapters::look_every`.
   `src/mpcdi.rs` (pure; `mpcdi_tests.rs` has the test writer `write_file`/`TestRegion`, no
   downloaded samples): reads a `.mpcdi` zip (`mpcdi.xml` via roxmltree, case-insensitive names;
   per region a PFM warp, alpha PNG with `gammaEmbedded`, beta PNG), every size checked before
-  anything is made (`MAX_SIDE`, `MAX_PIXELS`, `MAX_PART`), every failure a sentence. What was
+  anything is made, every failure a sentence. Memory (review): a map over `MAX_PIXELS` (10
+  million) refused from its header; the PFM read from the zip straight into `[f32; 2]` places
+  (`read_pfm`, no more than the header says, `\r\n` header ends), a PNG part up to `MAX_PNG`
+  (64 MB) let go once decoded (first channel at any depth); a file's maps kept within `MAX_KEPT`
+  (256 MB, `Room`, `read_regions_within`); at most `MAX_REGIONS` (256) regions; `region_list`
+  names 8, each cut to 40 characters; a part's name matched in any case when not exact. What was
   assumed (the spec wasn't read) is in its header: PFM rows bottom-up, warp samples corner to
   corner, a 2D value a place in the buffer (0,0 top-left, y down), alpha without `gammaEmbedded`
-  linear, beta a signal floor (`beta + (1 - beta) * signal`), the 3D profiles through the
+  linear, `in·α·(1−β)+β` with both maps in the alpha map's gamma (beta turned like alpha,
+  `β^(g_a/g)`: unconfirmed against a real VIOSO/Scalable file), the 3D profiles through the
   region's frustum and `coordinateFrame` (never checked against a real file). `bake` makes a
   `mapped::CpuMap` at the window's size: place in `place`, `how = [255, feed 1, alpha^(g_a/g),
-  255 - beta]` (g the display's `blend.gamma`), nothing (and only the floor) outside the content.
+  255 - beta^(g_a/g)]` (g the display's `blend.gamma`), nothing (and only the floor) outside the content.
   The map pass (`mapped.rs::MAP_SHADER`) has `MappedFrame::beta`: with it, `rgb = b + (1-b) rgb`,
   `b = 1 - how.a` (false for every lens map; naga HLSL/MSL test covers it).
   `src/mpcdi_live.rs`: `MpcdiLive` (in `App`): every display naming a file has it read on an
   "mpcdi-read" thread through `stage_live::locate` (R20), kept by `Stood` (located path, length,
   mtime), read again when two looks (`watch_every`, an "mpcdi-watch" thread) agree on a change, at
-  once when it comes or goes (a new copy arriving on a follower keeps the last whole read till it
-  is here; a panic is a failure of the file as it stood); `Status` per display (`words`, said on the row) and regions per file
+  once when it comes or goes (a new copy arriving on a follower, the file missing or read badly
+  keep the last whole read and its bakes, `Kept`, said on the row in red, read again when it
+  changes; only removing it or switching it off gives the display's own warp back; a panic is a
+  failure of the file as it stood; a thread that wouldn't start or stopped before `stood` was
+  known is retried from 2 s doubling to a minute, `retry_at`, on `look_after_at`'s clock, and
+  `spawn` is a test's stand-in; each file's lines said once, `FileEntry::say`; no file named is
+  `Status::NoFile`); `Status` per display (`words`, said on the row) and regions per file
   for the UI (`UiState::mpcdi`); `Want`s (`app::mpcdi_wants`: an enabled display here with a
   monitor and a window, `Show::mpcdi_of` = on, a file and region, not a sub display, not a mapped
   projector's) bake on "mpcdi-bake" threads keyed by read, region, size, gamma, content and feed,
@@ -207,7 +227,10 @@ restart and `adapters::look_every`.
   `Content::Buffer`), and its group becomes the target (`whole_layer`, its own canvas, pin
   identity, no mesh or slice: `display_group`, pure, which with no target is the 0.29 sums);
   `mpcdi_frames` (lens identity, no moving screens, `shares` off,
-  `beta`) join the mapped frames, so the window thread draws them as mapped pictures
+  `beta`; the feed is `mpcdi_feed`: what the display drew unwarped, the layers `display_group`
+  handed back, kept in `mpcdi_own` with their canvas, and its own sub displays in their areas of
+  its part, so ready and not ready show the same up to the warp, whatever its source's state)
+  join the mapped frames, so the window thread draws them as mapped pictures
   (`maps_sent` sees a new map). Its edge blend isn't drawn (the screen's `blend`), its sub
   displays aren't drawn again (they are in its feed; `screen_list`, `screen_blend`, pure), its stream sends its picture before the
   warp (`mpcdi_content`), a 3D view's throw of it has no blend; its feeds are output work
@@ -221,7 +244,8 @@ restart and `adapters::look_every`.
   pass, no file, arriving and off after ready are byte for byte the display's own pin, mesh and
   blend, ready is the file's flip within 1 step),
   `net/store/tests.rs` (travels, read from the store's copy), `show.rs` (compat), `ui.rs`
-  `a_missing_mpcdi_file_is_in_the_media_window_…`. A part display's own test pattern isn't in the
-  feed (the whole picture's is). Not done: `update_outputs` itself isn't driven by a test (it
+  `a_missing_mpcdi_file_is_in_the_media_window_…`. A part display's own test pattern, frame rate and sub displays are in
+  its feed (`a_part_displays_picture_is_the_same_whether_its_map_is_ready_or_not`, lavapipe,
+  within 2 steps away from the sub's edges, the source switched off). Not done: `update_outputs` itself isn't driven by a test (it
   needs windows; its pieces are the pure functions above); the app was run headless only to see
   the row read the file (no output window); tried only in simulation.
