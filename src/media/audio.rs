@@ -3502,6 +3502,128 @@ mod tests {
         }
     }
 
+    /// Samples from a fixed sequence (no `sin`: the same bits on every system).
+    fn noise(seed: u32, n: usize) -> Vec<f32> {
+        let mut x = seed;
+        (0..n)
+            .map(|_| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (x >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+            })
+            .collect()
+    }
+
+    /// The voices of `golden_mix`: stereo, a wide file through a matrix being
+    /// faded, mono with a lead, a pair on the device's last channel, one that
+    /// passes over part of itself.
+    fn golden_voices() -> Vec<MixVoice> {
+        let mut a = voice(&noise(1, 6000), 0);
+        a.gain = 0.0;
+        a.shared.gain_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+        let (mut producer, consumer) = rtrb::RingBuffer::new(4 * 3000);
+        for s in noise(2, 4 * 3000) {
+            producer.push(s).unwrap();
+        }
+        let shared = Arc::new(VoiceShared::default());
+        shared.gain_bits.store(0.7f32.to_bits(), Ordering::Relaxed);
+        let matrix: Vec<(usize, usize, f32)> =
+            vec![(0, 1, 1.0), (1, 2, 0.5), (2, 3, 0.25), (3, 1, 0.8), (0, 0, 0.0)];
+        for (i, p) in matrix.iter().enumerate() {
+            shared.xp_target.0[i].store(p.2.to_bits(), Ordering::Relaxed);
+            shared.xp_now.0[i].store(p.2.to_bits(), Ordering::Relaxed);
+            shared.xp_rate.0[i].store(f32::INFINITY.to_bits(), Ordering::Relaxed);
+        }
+        let b = MixVoice {
+            shared,
+            consumer,
+            gain: 0.7,
+            first_channel: 0,
+            fx: None,
+            src: 4,
+            matrix,
+            sr: 48_000.0,
+            maker: None,
+        };
+        let (mut producer, consumer) = rtrb::RingBuffer::new(2500);
+        for s in noise(3, 2500) {
+            producer.push(s).unwrap();
+        }
+        let shared = Arc::new(VoiceShared::default());
+        shared.gain_bits.store(0.9f32.to_bits(), Ordering::Relaxed);
+        shared.lead_left.store(700, Ordering::Relaxed);
+        shared.lead_total.store(700, Ordering::Relaxed);
+        for (i, g) in [1.0f32, 0.5].iter().enumerate() {
+            shared.xp_target.0[i].store(g.to_bits(), Ordering::Relaxed);
+            shared.xp_now.0[i].store(g.to_bits(), Ordering::Relaxed);
+            shared.xp_rate.0[i].store(f32::INFINITY.to_bits(), Ordering::Relaxed);
+        }
+        let c = MixVoice {
+            shared,
+            consumer,
+            gain: 0.9,
+            first_channel: 0,
+            fx: None,
+            src: 1,
+            matrix: vec![(0, 2, 1.0), (0, 3, 0.5)],
+            sr: 48_000.0,
+            maker: None,
+        };
+        let d = voice(&noise(4, 5000), 3);
+        let e = voice(&noise(5, 7000), 1);
+        e.shared.skip_left.store(333, Ordering::Relaxed);
+        vec![a, b, c, d, e]
+    }
+
+    /// Mixes `golden_voices` on a four-channel device in buffers of 256
+    /// frames with `mix` (one device callback), moving levels and crosspoints
+    /// between buffers as the engine does, and hashes every sample's bits.
+    fn golden_mix(mut mix: impl FnMut(&mut Vec<MixVoice>, &mut [f32], usize, usize)) -> u64 {
+        let mut voices = golden_voices();
+        let shared: Vec<Arc<VoiceShared>> = voices.iter().map(|v| v.shared.clone()).collect();
+        let (channels, frames) = (4, 256);
+        let mut buf = vec![0.0f32; frames * channels];
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for n in 0..14 {
+            match n {
+                2 => shared[0].gain_bits.store(0.5f32.to_bits(), Ordering::Relaxed),
+                4 => {
+                    shared[0].gain_bits.store(1.0f32.to_bits(), Ordering::Relaxed);
+                    fade_crosspoint(&shared[1], &[(0, 1), (1, 2)], (1, 2), -12.0, 0.01);
+                }
+                6 => shared[3].paused.store(true, Ordering::Relaxed),
+                8 => {
+                    shared[3].paused.store(false, Ordering::Relaxed);
+                    shared[1].xp_hold.store(true, Ordering::Relaxed);
+                }
+                10 => shared[4].stopped.store(true, Ordering::Relaxed),
+                _ => {}
+            }
+            buf.fill(0.0);
+            mix(&mut voices, &mut buf, frames, channels);
+            for s in &buf {
+                for b in s.to_bits().to_le_bytes() {
+                    hash ^= u64::from(b);
+                    hash = hash.wrapping_mul(0x0100_0000_01b3);
+                }
+            }
+        }
+        hash
+    }
+
+    /// A show with no buses and no speaker processing plays exactly the
+    /// samples it played before there were any: the hash was taken from the
+    /// mixer as it was before buses (0.30.0).
+    #[test]
+    fn mixing_without_buses_is_the_same_sample_for_sample_as_before() {
+        let (dead_tx, _dead_rx) = crossbeam_channel::unbounded();
+        let hash = golden_mix(|voices, mix, frames, channels| {
+            mix_each(voices, mix, &dead_tx, |v, mix| {
+                mix_voice(v, mix, frames, channels)
+            })
+        });
+        assert_eq!(hash, 0x092c_ed5f_476a_845c, "{hash:#x}");
+    }
+
     #[test]
     fn spawning_on_a_missing_device_explains_why() {
         let mut audio = AudioOut::new();
