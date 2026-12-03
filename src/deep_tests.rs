@@ -1596,6 +1596,7 @@ fn an_output_window_presents_at_8_and_16_bits() {
 /// (`render::presented_top`) is the stamp of the top layer of the picture
 /// the window last presented: a pattern's texture once it is on the
 /// monitor, and 0 once a black (empty) picture is.
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "needs a display: xvfb-run -a cargo test presented_top -- --ignored"]
 fn a_window_says_which_top_layer_it_presented() {
