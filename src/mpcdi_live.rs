@@ -97,6 +97,9 @@ struct FileEntry {
     read: Option<Result<(Arc<Layout>, Regions), String>>,
     /// Set while `read` is a whole read kept though the file now isn't.
     kept: Option<Kept>,
+    /// Regions of `read` kept from an earlier read because the file as it
+    /// is now has them wrong, and why.
+    kept_regions: BTreeMap<String, String>,
     /// Counts reads, for the bakes' keys.
     serial: u64,
     loading: Option<(BTreeSet<String>, Receiver<Read>)>,
@@ -421,7 +424,11 @@ impl MpcdiLive {
                                     resolution: r.region.resolution,
                                     blend: r.alpha.is_some(),
                                     black: r.beta.is_some(),
-                                    kept: e.kept.clone(),
+                                    kept: e.kept.clone().or_else(|| {
+                                        e.kept_regions
+                                            .get(&m.region)
+                                            .map(|why| Kept::Unreadable(why.clone()))
+                                    }),
                                 },
                             },
                         }
@@ -657,20 +664,42 @@ fn take_read(e: &mut FileEntry, path: &Path, now: Instant, said: &mut Vec<String
     let had_whole = matches!(e.read, Some(Ok(_)));
     match (&stood, read) {
         // Here and read: what is used from now on.
-        (Stood::Here(..), Ok(read)) => {
-            for (id, r) in &read.1 {
-                if let Err(why) = r {
-                    e.say(
+        // A region that read whole before but can't be used now keeps its
+        // last read (said on its displays' rows).
+        (Stood::Here(..), Ok(mut read)) => {
+            if e.kept.is_some() {
+                // (Nothing to say: it reads again. What was last said may be
+                // said again.)
+                e.said = None;
+            }
+            let mut kept_regions = BTreeMap::new();
+            for (id, r) in read.1.iter_mut() {
+                let Err(why) = r else { continue };
+                let before = match &e.read {
+                    Some(Ok((_, old))) => old.get(id).and_then(|o| o.as_ref().ok()).cloned(),
+                    _ => None,
+                };
+                match before {
+                    Some(old) => {
+                        e.say(
+                            format!(
+                                "The MPCDI file {name}'s region {id} can't be used as it is now \
+                                 ({why}): the last line-up read from it is used"
+                            ),
+                            said,
+                        );
+                        kept_regions.insert(id.clone(), why.clone());
+                        *r = Ok(old);
+                    }
+                    None => e.say(
                         format!("The MPCDI file {name}'s region {id} can't be used: {why}"),
                         said,
-                    );
+                    ),
                 }
-            }
-            if e.kept.is_some() {
-                e.say(format!("The MPCDI file {name} is read again"), said);
             }
             e.read = Some(Ok(read));
             e.kept = None;
+            e.kept_regions = kept_regions;
             e.serial += 1;
         }
         // Here but can't be used as it is now: a whole read before is kept
