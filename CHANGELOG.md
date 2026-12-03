@@ -6,6 +6,8 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+## 0.35.0
+
 - **Picture precision: 16-bit displays.** *Settings ▸ Displays ▸ Picture precision*: a display
   set to 16-bit composites its picture at 16 bits a channel, so dark gradients don't band through
   fades, the edge blend, the black-level lift, warps and MPCDI or mapped projectors' pictures, and
