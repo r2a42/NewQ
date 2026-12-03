@@ -407,6 +407,8 @@ pub struct Incoming {
     silent: [Option<f64>; 2],
     /// The last position taken, and seconds since.
     last: Option<(Code, f64)>,
+    /// `last` came since the last tick.
+    fresh: bool,
 }
 
 impl Incoming {
@@ -417,8 +419,11 @@ impl Incoming {
             *s += dt;
         }
         if let Some((_, age)) = &mut self.last {
-            *age += dt;
+            // One heard since the last tick came some time within it: half
+            // of it, on average (charging all of it would put the code ahead).
+            *age += if self.fresh { dt / 2.0 } else { dt };
         }
+        self.fresh = false;
     }
 
     /// The source followed now, if it is running.
@@ -458,6 +463,7 @@ impl Incoming {
             },
             0.0,
         ));
+        self.fresh = true;
         true
     }
 

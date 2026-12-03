@@ -18,8 +18,8 @@
 //!   `Steer::Lost` (the engine pauses it or lets it carry on).
 //! - The code starting (or coming back after it was lost) starts the clock
 //!   where it says, once the code has reached the timeline's 0. The code going
-//!   back to before the timeline's 0 while it runs puts it back to its start,
-//!   to wait there (`Steer::Before`).
+//!   back to before the timeline's 0 while it runs stops it (`Steer::Before`),
+//!   to start again when the code reaches its 0.
 //! - A Stop by hand while the code runs is left alone until the code stops and
 //!   starts again, or jumps (a locate).
 //!
@@ -58,8 +58,8 @@ pub enum Steer {
     /// Move at this speed this tick (1: with the show's time). Just after a
     /// start or a jump it can be much more than 1 for one tick (a catch-up).
     Rate(f64),
-    /// The code has gone back to before the timeline's 0: back to its start,
-    /// to wait there for the code to reach it.
+    /// The code has gone back to before the timeline's 0: stop, to start
+    /// again when the code reaches it.
     Before,
     /// The code has been gone longer than the freewheel.
     Lost,

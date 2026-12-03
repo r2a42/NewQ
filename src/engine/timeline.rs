@@ -91,6 +91,9 @@ const JOIN_GAP: f64 = 0.05;
 thread_local! {
     /// Tests: no run's clips are ever all ready, so each cueing takes `CUE_LIMIT`.
     static NEVER_CUED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Tests: every run's clips are ready at once (the tick after a cueing
+    /// begins), so a test of the clock alone keeps to the time it owns.
+    pub(super) static ALWAYS_CUED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Where a seek to the start of a timeline goes: a seek to exactly 0 is "from
@@ -1323,6 +1326,10 @@ impl Engine {
         if NEVER_CUED.with(|n| n.get()) {
             return false;
         }
+        #[cfg(test)]
+        if ALWAYS_CUED.with(|n| n.get()) {
+            return true;
+        }
         let i = Some(instance);
         !self
             .pending
@@ -1844,17 +1851,24 @@ impl Engine {
                 Steer::Rate(r) => {
                     rates.insert(key, r);
                 }
+                // Inputs, as a timecode trigger's GO is: a primary sends them
+                // to every computer, timed ahead by its lead (where the code
+                // will be then).
                 Steer::Start(at) | Steer::Jump(at) => {
-                    self.timeline_run_from(show, key, at.max(FIRST_FRAME));
+                    let at = (at + self.net_lead()).max(FIRST_FRAME);
+                    self.as_input(|e| e.timeline_run_from(show, key, at));
                 }
                 Steer::Before => {
-                    // Parked at exactly 0: nothing up, as before it ran.
-                    self.timeline_seek(show, key, 0.0, true);
+                    // Stopped (cut): nothing up, as before it ran; the code
+                    // reaching its 0 starts it again.
+                    self.as_input(|e| e.timeline_stop(show, key, 0.0));
                 }
                 Steer::Lost => {
                     if f.then.is_stop() && clock.is_some() {
                         self.log("The timecode stopped: the timeline is paused where it was");
-                        self.timeline_pause(show, key, PauseFreeze::Everything, &[], false, false);
+                        self.as_input(|e| {
+                            e.timeline_pause(show, key, PauseFreeze::Everything, &[], false, false)
+                        });
                     }
                 }
             }
