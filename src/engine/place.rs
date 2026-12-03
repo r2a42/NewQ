@@ -195,6 +195,56 @@ pub(super) fn fade(t: &mut ActiveCue, own: Option<Place>, f: &FadeCue, instance:
     }
 }
 
+/// Pan one cue's voice by where its sound is now, over the speakers of the
+/// bus the voice was made for (`Voice::bus`: a cue's bus edited while it
+/// plays doesn't move its sound to another strip, so it pans by the one it
+/// is in). Cheap when nothing changed (`pan_sent`). Called each tick, and
+/// before a voice is let play (a start, a seek's new decoders), so its first
+/// buffer is already where it is.
+pub(super) fn pan_one(rooms: &Rooms, show: &Show, a: &mut ActiveCue) {
+    let Some(v) = a.voice() else { return };
+    let Some((bus, layout)) = v.bus().and_then(|b| rooms.layouts.get(&b).map(|l| (b, l))) else {
+        if v.is_panned() {
+            v.set_pan(None);
+        }
+        a.pan_sent = None;
+        return;
+    };
+    // Its place: moved by a fade, else its own (a cue taken out of the show
+    // while it plays keeps where it was).
+    let own = show
+        .cue(a.cue_id)
+        .and_then(|c| c.kind.media())
+        .map(|m| m.place.unwrap_or_default());
+    let Some(place) = a.live_place.as_ref().map(LivePlace::now).or(own) else {
+        return;
+    };
+    let key = (
+        place.parts().map(f32::to_bits),
+        bus,
+        layout.generation,
+        v.id(),
+    );
+    if a.pan_sent == Some(key) {
+        return;
+    }
+    let mut by_speaker = [0.0f32; PAN_CHANNELS];
+    let n = layout.panner.speakers().min(PAN_CHANNELS);
+    layout
+        .panner
+        .gains(place.at, place.spread, &mut by_speaker[..n]);
+    let mut by_channel = [0.0f32; PAN_CHANNELS];
+    let mut width = 0;
+    for (g, c) in by_speaker[..n].iter().zip(&layout.channels) {
+        if *c < PAN_CHANNELS {
+            by_channel[*c] = *g;
+            width = width.max(c + 1);
+        }
+    }
+    v.set_pan(Some(&by_channel[..width]));
+    a.pan_sent = Some(key);
+}
+
 impl Engine {
     /// Move the sounds' places on and pan the placed cues' voices.
     pub(super) fn places_tick(&mut self, show: &Show, dt: f64) {
@@ -257,46 +307,7 @@ impl Engine {
                     }
                 }
             }
-            let m = show.cue(a.cue_id).and_then(|c| c.kind.media());
-            let layout = m
-                .and_then(|m| m.audio_bus)
-                .and_then(|b| self.rooms.layouts.get(&b).map(|l| (b, l)));
-            let Some(v) = a.voice() else { continue };
-            let (Some(m), Some((bus, layout))) = (m, layout) else {
-                if v.is_panned() {
-                    v.set_pan(None);
-                }
-                a.pan_sent = None;
-                continue;
-            };
-            let place = match &a.live_place {
-                Some(lp) => lp.now(),
-                None => m.place.unwrap_or_default(),
-            };
-            let key = (
-                place.parts().map(f32::to_bits),
-                bus,
-                layout.generation,
-                v.id(),
-            );
-            if a.pan_sent == Some(key) {
-                continue;
-            }
-            let mut by_speaker = [0.0f32; PAN_CHANNELS];
-            let n = layout.panner.speakers().min(PAN_CHANNELS);
-            layout
-                .panner
-                .gains(place.at, place.spread, &mut by_speaker[..n]);
-            let mut by_channel = [0.0f32; PAN_CHANNELS];
-            let mut width = 0;
-            for (g, c) in by_speaker[..n].iter().zip(&layout.channels) {
-                if *c < PAN_CHANNELS {
-                    by_channel[*c] = *g;
-                    width = width.max(c + 1);
-                }
-            }
-            v.set_pan(Some(&by_channel[..width]));
-            a.pan_sent = Some(key);
+            pan_one(&self.rooms, show, a);
         }
     }
 

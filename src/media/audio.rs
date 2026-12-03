@@ -75,14 +75,23 @@ impl Default for Pans {
     }
 }
 
-/// A placed voice's gains as the audio thread has them: each buffer they
-/// go on, sample by sample, from where they were to the targets the engine
-/// set (`Voice::set_pan`), so a move never clicks.
+/// How long a placed voice's gains take to glide to new ones (seconds),
+/// whatever the card's buffer: a jump never clicks, even at 64 frames.
+pub const PAN_GLIDE: f32 = 0.015;
+
+/// A placed voice's gains as the audio thread has them: they go, sample by
+/// sample, from where they were to the targets the engine set
+/// (`Voice::set_pan`) over `PAN_GLIDE`, across as many buffers as that takes.
 #[derive(Clone, Copy)]
 struct PanNow {
     /// It has been panned (a first buffer takes the targets as they are).
     live: bool,
     now: [f32; PAN_CHANNELS],
+    /// Where it is going, how far each sample goes, and how many samples of
+    /// the glide are left.
+    target: [f32; PAN_CHANNELS],
+    step: [f32; PAN_CHANNELS],
+    left: u32,
 }
 
 impl Default for PanNow {
@@ -90,7 +99,19 @@ impl Default for PanNow {
         PanNow {
             live: false,
             now: [0.0; PAN_CHANNELS],
+            target: [0.0; PAN_CHANNELS],
+            step: [0.0; PAN_CHANNELS],
+            left: 0,
         }
+    }
+}
+
+/// The equal-power sum of a frame's `n` channels to one (`sum / √n`).
+fn to_one(frame: &[f32]) -> f32 {
+    match frame.len() {
+        0 => 0.0,
+        1 => frame[0],
+        n => frame.iter().sum::<f32>() / (n as f32).sqrt(),
     }
 }
 
@@ -107,6 +128,14 @@ struct VoiceShared {
     /// its route or matrix. Set last (Release) after the targets.
     pan_on: AtomicBool,
     pan_target: Pans,
+    /// Odd while `set_pan` writes the targets: the mixer keeps the gains it
+    /// had rather than take half an old set and half a new one.
+    pan_seq: AtomicU32,
+    /// The engine has placed it (`set_pan(Some)`) at least once. A voice
+    /// panned from the start (a placed bus's) is not mixed, and none of its
+    /// sound is taken, until then: its first buffer is where it is, its
+    /// attack never lost to a buffer mixed at gain 0.
+    placed_once: AtomicBool,
     /// Where each crosspoint's gain is heading, how fast it goes there (gain
     /// a second; infinity is at once) and where it is now.
     xp_target: Crosspoints,
@@ -1513,6 +1542,7 @@ impl AudioOut {
             release,
             tail_len: play_on.map_or(0.0, |p| p.len),
             matrix_keys: matrix.map(|m| m.keys.clone()).unwrap_or_default(),
+            bus: to.bus,
         })
     }
 
@@ -1596,6 +1626,7 @@ impl AudioOut {
             release: None,
             tail_len: 0.0,
             matrix_keys: Vec::new(),
+            bus: to.bus,
         })
     }
 }
@@ -1696,6 +1727,7 @@ impl AudioOut {
             release: None,
             tail_len: 0.0,
             matrix_keys: vec![(0, route.1)],
+            bus: to.bus,
         })
     }
 
@@ -1886,6 +1918,7 @@ impl AudioOut {
             release: None,
             tail_len: 0.0,
             matrix_keys: keys,
+            bus: to.bus,
         };
         Ok((voice, live, sr))
     }
@@ -2090,6 +2123,9 @@ pub struct Voice {
     tail_len: f64,
     /// The crosspoints of its matrix, in the order the mixer has them.
     matrix_keys: Vec<(u8, u16)>,
+    /// The bus it is mixed into, as it was when it was made (a cue's bus
+    /// edited later doesn't move it: its strip is where its sound goes).
+    bus: Option<BusId>,
 }
 
 /// See `Voice::fade_crosspoint`.
@@ -2201,15 +2237,19 @@ impl Voice {
             self.shared.pan_on.store(false, Ordering::Release);
             return;
         };
-        for (c, slot) in self.shared.pan_target.0.iter().enumerate() {
+        let sh = &self.shared;
+        sh.pan_seq.fetch_add(1, Ordering::AcqRel);
+        for (c, slot) in sh.pan_target.0.iter().enumerate() {
             let g = gains
                 .get(c)
                 .copied()
                 .filter(|g| g.is_finite())
                 .unwrap_or(0.0);
-            slot.store(g.to_bits(), Ordering::Relaxed);
+            slot.store(g.to_bits(), Ordering::Release);
         }
-        self.shared.pan_on.store(true, Ordering::Release);
+        sh.pan_seq.fetch_add(1, Ordering::AcqRel);
+        sh.placed_once.store(true, Ordering::Release);
+        sh.pan_on.store(true, Ordering::Release);
     }
     /// Which voice it is: no other voice ever has the same.
     pub fn id(&self) -> u64 {
@@ -2226,6 +2266,10 @@ impl Voice {
             Ok(_) => new,
             Err(was) => was,
         }
+    }
+    /// The bus it was made for (`bus` above).
+    pub fn bus(&self) -> Option<BusId> {
+        self.bus
     }
     /// Whether it is placed in the room (`set_pan`).
     pub fn is_panned(&self) -> bool {
@@ -2733,6 +2777,10 @@ fn mix_voice(v: &mut MixVoice, mix: &mut [f32], frames: usize, channels: usize) 
     if sh.paused.load(Ordering::Relaxed) {
         return true;
     }
+    // Panned, but not placed yet: it waits (nothing taken, its clock still).
+    if sh.pan_on.load(Ordering::Acquire) && !sh.placed_once.load(Ordering::Acquire) {
+        return true;
+    }
     // A live sound going on after a pause: what waited is let go.
     if sh.flush.swap(false, Ordering::Relaxed) {
         let n = v.consumer.slots();
@@ -2814,19 +2862,30 @@ fn mix_voice(v: &mut MixVoice, mix: &mut [f32], frames: usize, channels: usize) 
     // its target across the buffer (a first buffer starts at the target).
     let panned = sh.pan_on.load(Ordering::Acquire);
     let width = channels.min(PAN_CHANNELS);
-    let mut pan_to = [0.0f32; PAN_CHANNELS];
-    let mut pan_step = [0.0f32; PAN_CHANNELS];
     if panned {
-        for c in 0..width {
-            let t = f32::from_bits(sh.pan_target.0[c].load(Ordering::Relaxed));
-            pan_to[c] = if t.is_finite() { t } else { 0.0 };
+        // The targets, unless `set_pan` is writing them now (then the ones
+        // it had: never half of each).
+        let before = sh.pan_seq.load(Ordering::Acquire);
+        let mut to = [0.0f32; PAN_CHANNELS];
+        for (c, t) in to.iter_mut().enumerate().take(width) {
+            let g = f32::from_bits(sh.pan_target.0[c].load(Ordering::Acquire));
+            *t = if g.is_finite() { g } else { 0.0 };
         }
+        let whole = before % 2 == 0 && sh.pan_seq.load(Ordering::Acquire) == before;
         if !v.pan.live {
-            v.pan.now = pan_to;
-            v.pan.live = true;
-        }
-        for c in 0..width {
-            pan_step[c] = (pan_to[c] - v.pan.now[c]) / n as f32;
+            if whole {
+                v.pan.now = to;
+                v.pan.target = to;
+                v.pan.left = 0;
+                v.pan.live = true;
+            }
+        } else if whole && to[..width] != v.pan.target[..width] {
+            let glide = ((PAN_GLIDE * v.sr) as u32).max(1);
+            for c in 0..width {
+                v.pan.step[c] = (to[c] - v.pan.now[c]) / glide as f32;
+            }
+            v.pan.target = to;
+            v.pan.left = glide;
         }
     } else {
         v.pan.live = false;
@@ -2855,15 +2914,32 @@ fn mix_voice(v: &mut MixVoice, mix: &mut [f32], frames: usize, channels: usize) 
                     if let Some((chain, _)) = &mut v.fx {
                         pair = chain.process(pair);
                     }
-                    (pair[0] + pair[1]) * 0.5
+                    // (One channel: its pair is it twice, after the effects.)
+                    if src == 1 {
+                        (pair[0] + pair[1]) * 0.5
+                    } else {
+                        to_one(&pair)
+                    }
                 } else {
-                    frame[..src].iter().sum::<f32>() * g / src as f32
+                    to_one(&frame[..src]) * g
                 };
-                for c in 0..width {
-                    v.pan.now[c] += pan_step[c];
-                    let k = v.pan.now[c];
-                    if k != 0.0 && one != 0.0 {
-                        out[c] += one * k;
+                let p = &mut v.pan;
+                if p.left > 0 {
+                    p.left -= 1;
+                    for c in 0..width {
+                        p.now[c] = if p.left == 0 {
+                            p.target[c]
+                        } else {
+                            p.now[c] + p.step[c]
+                        };
+                    }
+                }
+                if v.pan.live && one != 0.0 {
+                    for c in 0..width {
+                        let k = v.pan.now[c];
+                        if k != 0.0 {
+                            out[c] += one * k;
+                        }
                     }
                 }
             // A stereo (or mono) frame passes through the sound effects.
@@ -2890,9 +2966,6 @@ fn mix_voice(v: &mut MixVoice, mix: &mut [f32], frames: usize, channels: usize) 
         chunk.commit_all();
     }
     v.gain = target;
-    if panned {
-        v.pan.now[..width].copy_from_slice(&pan_to[..width]);
-    }
     sh.played_frames.fetch_add(n as u64, Ordering::Relaxed);
     true
 }

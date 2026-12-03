@@ -10168,6 +10168,8 @@ fn media_inspector(
         rooms,
         place_now,
     } = choices;
+    // On a bus placed in the room: summed to one point, panned by its place.
+    let in_room = m.audio_bus.is_some_and(|b| rooms.iter().any(|r| r.0 == b));
     let bus_names: Vec<(BusId, String)> = show_buses.iter().map(|b| (b.0, b.1.clone())).collect();
     // Channels of the cue's bus, when it sends to one.
     let bus_width = m
@@ -10415,62 +10417,75 @@ fn media_inspector(
                     );
                     room_audio::place_editor(ui, &mut m.place, speakers, place_now);
                     ui.end_row();
+                    ui.label("");
+                    ui.label(
+                        RichText::new(
+                            "Its channels are summed to one point (equal power), so it has no \
+                             channels or matrix of its own here.",
+                        )
+                        .weak()
+                        .small(),
+                    );
+                    ui.end_row();
                 }
-                ui.label("Channels");
-                ui.horizontal(|ui| {
-                    let mut first = m.audio_channel + 1;
-                    ui.add(egui::DragValue::new(&mut first).range(1..=64))
-                        .on_hover_text(
-                            "The first device channel; left plays here and right on the next",
-                        );
-                    m.audio_channel = first.saturating_sub(1);
-                    let device = engine.audio.device_status(m.audio_output);
-                    let hint = match (bus_width, device) {
-                        (Some(w), _) => {
-                            let end = usize::from(m.audio_channel) + 2;
-                            if end > w {
-                                RichText::new(format!("⚠ the bus has {w} channels"))
-                                    .color(PREWAIT)
-                            } else {
-                                RichText::new(format!("to {end} (of the bus's {w})")).weak()
+                // (On a bus placed in the room it has no channels of its own.)
+                if !in_room {
+                    ui.label("Channels");
+                    ui.horizontal(|ui| {
+                        let mut first = m.audio_channel + 1;
+                        ui.add(egui::DragValue::new(&mut first).range(1..=64))
+                            .on_hover_text(
+                                "The first device channel; left plays here and right on the next",
+                            );
+                        m.audio_channel = first.saturating_sub(1);
+                        let device = engine.audio.device_status(m.audio_output);
+                        let hint = match (bus_width, device) {
+                            (Some(w), _) => {
+                                let end = usize::from(m.audio_channel) + 2;
+                                if end > w {
+                                    RichText::new(format!("⚠ the bus has {w} channels"))
+                                        .color(PREWAIT)
+                                } else {
+                                    RichText::new(format!("to {end} (of the bus's {w})")).weak()
+                                }
                             }
-                        }
-                        (None, Some(d)) if d.error.is_none() => {
-                            let end = usize::from(m.audio_channel) + 2;
-                            if end > usize::from(d.channels) {
-                                RichText::new(format!("⚠ device has {} channels", d.channels))
-                                    .color(PREWAIT)
-                            } else {
-                                RichText::new(format!("to {} (of {})", end, d.channels)).weak()
+                            (None, Some(d)) if d.error.is_none() => {
+                                let end = usize::from(m.audio_channel) + 2;
+                                if end > usize::from(d.channels) {
+                                    RichText::new(format!("⚠ device has {} channels", d.channels))
+                                        .color(PREWAIT)
+                                } else {
+                                    RichText::new(format!("to {} (of {})", end, d.channels)).weak()
+                                }
                             }
-                        }
-                        (None, Some(_)) => {
-                            RichText::new("⚠ device unavailable").color(STOP_RED)
-                        }
-                        (None, None) => RichText::new("").weak(),
-                    };
-                    ui.label(hint);
-                    let mut on = !m.matrix.is_empty();
-                    if ui
-                        .checkbox(&mut on, "Matrix")
-                        .on_hover_text("Send each channel of the file where you like, at its own level")
-                        .changed()
-                    {
-                        m.matrix = if on {
-                            let have = engine_channels(engine, &m.file).min(2);
-                            (0..have)
-                                .map(|i| crate::show::Crosspoint {
-                                    from: i as u8,
-                                    to: m.audio_channel + i as u16,
-                                    db: 0.0,
-                                })
-                                .collect()
-                        } else {
-                            Vec::new()
+                            (None, Some(_)) => {
+                                RichText::new("⚠ device unavailable").color(STOP_RED)
+                            }
+                            (None, None) => RichText::new("").weak(),
                         };
-                    }
-                });
-                ui.end_row();
+                        ui.label(hint);
+                        let mut on = !m.matrix.is_empty();
+                        if ui
+                            .checkbox(&mut on, "Matrix")
+                            .on_hover_text("Send each channel of the file where you like, at its own level")
+                            .changed()
+                        {
+                            m.matrix = if on {
+                                let have = engine_channels(engine, &m.file).min(2);
+                                (0..have)
+                                    .map(|i| crate::show::Crosspoint {
+                                        from: i as u8,
+                                        to: m.audio_channel + i as u16,
+                                        db: 0.0,
+                                    })
+                                    .collect()
+                            } else {
+                                Vec::new()
+                            };
+                        }
+                    });
+                    ui.end_row();
+                }
             }
             if visual {
                 ui.label("Transition in");
@@ -10563,6 +10578,7 @@ fn media_inspector(
             }
         });
     if !m.matrix.is_empty()
+        && !in_room
         && !matches!(
             ty,
             CueType::Image | CueType::Text | CueType::Shape | CueType::Camera

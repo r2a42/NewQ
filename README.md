@@ -1267,7 +1267,11 @@ stays on the computer until you send it yourself.
   sound, best with the audience in the middle. Either way the sound is as loud
   wherever it is (the speakers' gains keep its power), a sound right at a
   speaker plays on that speaker, and the spread blurs it over more speakers. A
-  file with two or more channels is summed to one first. A **fade cue** can move
+  file with two or more channels is summed to one point first, at equal power
+  (its channels added and divided by the square root of how many: a mono file
+  read as a pair comes out 3 dB above its level; a stereo file's left and right
+  in opposite phase cancel, as they would in any mono sum), so a cue on such a
+  bus has no channels or matrix of its own. A **fade cue** can move
   a sound (*Move its sound in the room*, and drag *To* on its plan): it keeps
   to the fade cue's time as a bus fade does (it waits while the show is paused
   or its timeline's clock stands, *Stop all* leaves it where it had got to, a
@@ -1275,7 +1279,8 @@ stays on the computer until you send it yourself.
   and the sound stays where it was moved for as long as it plays. The plan on
   the *Audio outputs* page shows the sounds playing where they are now. A bus
   placed in the room whose output has no speakers plays as an ordinary bus.
-  Moves glide over one buffer of the sound card, so they never click. In a show
+  Moves glide over 15 ms whatever the sound card's buffer, so they never click;
+  a sound is placed before its first sample plays. In a show
   network each computer pans its own sound by the show's speakers, and a
   computer that joins after a move has the sound moved too. Tried only in
   simulation: no real speakers have been used with it.
