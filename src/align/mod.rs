@@ -61,24 +61,4 @@ impl Frame {
     pub fn at(&self, x: u32, y: u32) -> u8 {
         self.luma[(y * self.width + x) as usize]
     }
-
-    /// How much of `other` differs from this frame by more than `noise`
-    /// levels, as a share of the pixels looked at (every 4th pixel each
-    /// way). 1 for frames of different sizes.
-    pub fn changed_share(&self, other: &Frame, noise: u8) -> f32 {
-        if self.width != other.width || self.height != other.height {
-            return 1.0;
-        }
-        let (mut seen, mut changed) = (0u32, 0u32);
-        for y in (0..self.height).step_by(4) {
-            let row = (y * self.width) as usize;
-            for x in (0..self.width as usize).step_by(4) {
-                seen += 1;
-                if self.luma[row + x].abs_diff(other.luma[row + x]) > noise {
-                    changed += 1;
-                }
-            }
-        }
-        changed as f32 / seen.max(1) as f32
-    }
 }

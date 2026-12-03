@@ -1,6 +1,6 @@
 //! The control window UI: transport, cue list, inspector, active cues and outputs.
 
-mod align_ui;
+pub(crate) mod align_ui;
 mod audio_buses;
 mod canvas_layout;
 mod keys;
@@ -624,6 +624,12 @@ pub struct TestCarry {
 struct DraggedCues(Vec<CueId>);
 
 impl UiState {
+    /// Which show is open: changes whenever another is opened or made
+    /// (camera alignment ties its run and result to it).
+    pub fn show_epoch(&self) -> u64 {
+        self.show_epoch
+    }
+
     /// The cues picked, in the order of the show (the one selected alone if
     /// there is no multiple selection; empty if none).
     pub fn selection(&self, show: &Show) -> Vec<CueId> {
@@ -14330,11 +14336,18 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
                 && st.align.epoch == st.show_epoch
             {
                 let o = o.clone();
-                let (_, words) = crate::align::session::apply(show, &o);
-                log::info!("align: {words}");
-                st.align.applied = Some(words);
-                st.align.status = crate::align::session::Status::Idle;
-                st.align.corners = None;
+                match crate::align::session::apply(show, &o) {
+                    Ok((_, words)) => {
+                        log::info!("align: {words}");
+                        st.align.applied = Some(words);
+                        st.align.status = crate::align::session::Status::Idle;
+                        st.align.corners = None;
+                    }
+                    Err(e) => {
+                        log::warn!("align: {e}");
+                        st.align.status = crate::align::session::Status::Failed(e);
+                    }
+                }
             }
         }
         Action::ShowPartOf(id, source) => match source {
