@@ -13,9 +13,13 @@ use crate::timeline::follow::MAX_SLEW;
 
 const DT: f64 = 1.0 / 60.0;
 
-/// A desk sending LTC at 25 frames a second from `code` seconds, at `speed`.
+/// A desk sending LTC at 25 frames a second (or `rate`, counted with
+/// `drop`) from `code` seconds (real ones: frames counted times a frame's
+/// length), at `speed`.
 struct Desk {
     code: f64,
+    rate: Rate,
+    drop: bool,
     speed: f64,
     on: bool,
     sent: Option<u64>,
@@ -27,6 +31,8 @@ impl Desk {
     fn new(code: f64) -> Desk {
         Desk {
             code,
+            rate: Rate::Fps25,
+            drop: false,
             speed: 1.0,
             on: true,
             sent: None,
@@ -38,11 +44,11 @@ impl Desk {
     /// engine ticks.
     fn tick(&mut self, e: &mut Engine, show: &Show) {
         self.code += DT * self.speed;
-        let n = (self.code * 25.0).floor() as u64;
+        let n = (self.code / self.rate.frame_seconds()).floor() as u64;
         if self.on && self.sent != Some(n) {
             self.sent = Some(n);
-            let tc = Timecode::from_count(n, Rate::Fps25, false);
-            e.on_code(show, Source::Ltc, tc, Rate::Fps25, false);
+            let tc = Timecode::from_count(n, self.rate, self.drop);
+            e.on_code(show, Source::Ltc, tc, self.rate, self.drop);
         }
         match &mut self.shared {
             Some(now) => {
@@ -119,6 +125,44 @@ fn a_timeline_follows_ltc_from_its_offset_and_through_varispeed_without_jumps() 
     }
     let off = off_by(&mut e, &show, g, &desk, -3600.0);
     assert!(off.abs() < 0.04, "{off} s off a code 4% fast");
+}
+
+#[test]
+fn the_timeline_is_at_its_0_at_its_start_code_at_every_rate() {
+    let rates = [
+        (Rate::Fps24, false),
+        (Rate::Fps25, false),
+        (Rate::Fps2997, true),
+        (Rate::Fps2997, false),
+        (Rate::Fps30, false),
+    ];
+    for (rate, drop) in rates {
+        for h in [1u8, 10] {
+            let what = format!("{} from {h:02}:00:00:00", rate.label_drop(drop));
+            let (show, g) = following(FollowTimecode {
+                offset: -f64::from(h) * 3600.0,
+                ..FollowTimecode::default()
+            });
+            let mut e = Engine::for_tests();
+            // The start's label, in real seconds of this clock.
+            let start = Timecode::new(h, 0, 0, 0).seconds(rate, drop);
+            let mut desk = Desk::new(start - 1.0);
+            desk.rate = rate;
+            desk.drop = drop;
+            desk.run(&mut e, &show, 0.8);
+            assert_eq!(
+                view(&mut e, &show, key(g)).state,
+                RunState::Stopped,
+                "{what}: before its start code"
+            );
+            desk.run(&mut e, &show, 2.2);
+            let v = view(&mut e, &show, key(g));
+            assert_eq!(v.state, RunState::Running, "{what}");
+            // As far in as the code is past its start label, in real time.
+            let off = v.pos - (desk.code - start);
+            assert!(off.abs() < 0.03, "{what}: {off} s off");
+        }
+    }
 }
 
 #[test]

@@ -14,6 +14,7 @@ pub mod model;
 pub mod snap;
 
 use crate::show::{AudioOutputId, CueColor, CueId, OutputId};
+use crate::timecode::{Rate, Timecode};
 use serde::{Deserialize, Serialize};
 
 /// Which timeline: a timeline group (its clips are its children) or a cue list
@@ -211,6 +212,57 @@ impl Default for FollowTimecode {
     }
 }
 
+impl FollowTimecode {
+    /// Where the timeline's clock is when the code says `tc` (at `rate`,
+    /// counted with `drop`): the frames from the code at its start (`offset`
+    /// read as that code's label, hours:minutes:seconds and a part of a
+    /// second) to `tc`, counted as that clock counts them, times a frame's
+    /// real length. So its 0 is exactly at its start's label at every rate
+    /// (at 29.97 non-drop a label's seconds are 0.1% short of real ones:
+    /// 01:00:00:00 is 3603.6 s from midnight, and a start counted in clock
+    /// seconds would be 3.6 s in). An offset that is no label (positive, or a
+    /// day or more back) is added to the code's own seconds.
+    pub fn clock_at(&self, tc: Timecode, rate: Rate, drop: bool) -> f64 {
+        let drop = rate.drops(drop);
+        let start = if self.offset.is_finite() {
+            -self.offset
+        } else {
+            0.0
+        };
+        match start_count(start, rate, drop) {
+            Some(n) => (tc.count(rate, drop) as f64 - n) * rate.frame_seconds(),
+            None => tc.seconds(rate, drop) - start,
+        }
+    }
+}
+
+/// The frames (as `Timecode::count` counts them, with a part of one) from
+/// midnight to the label `start` seconds of clock time names, at `rate`. A
+/// label a drop-frame clock never shows (the start of most minutes) is the
+/// first it does. None for no label (before midnight, or a day or more).
+fn start_count(start: f64, rate: Rate, drop: bool) -> Option<f64> {
+    if !(0.0..86_400.0).contains(&start) {
+        return None;
+    }
+    let whole = start.floor();
+    let secs = whole as u64;
+    let fps = f64::from(rate.nominal());
+    let part = (start - whole) * fps;
+    let frames = part.floor().min(fps - 1.0);
+    let mut label = Timecode::new(
+        (secs / 3600) as u8,
+        (secs / 60 % 60) as u8,
+        (secs % 60) as u8,
+        frames as u8,
+    );
+    let mut rest = part - frames;
+    if !label.possible(rate, drop) {
+        label.frames = 2;
+        rest = 0.0;
+    }
+    Some(label.count(rate, drop) as f64 + rest)
+}
+
 /// How long a timeline runs on by itself once its timecode stops, unless set.
 pub const FREEWHEEL: f64 = 2.0;
 
@@ -344,6 +396,78 @@ mod tests {
                 serde_json::from_str(&format!(r#"{{"then":{then}}}"#)).unwrap();
             assert_eq!(later.then, CodeStops::Stop, "{then}");
         }
+    }
+
+    #[test]
+    fn the_timelines_0_is_at_its_start_label_at_every_rate() {
+        let rates = [
+            (Rate::Fps24, false),
+            (Rate::Fps25, false),
+            (Rate::Fps2997, true),
+            (Rate::Fps2997, false),
+            (Rate::Fps30, false),
+        ];
+        for (rate, drop) in rates {
+            for h in [1u8, 10] {
+                let start = Timecode::new(h, 0, 0, 0);
+                let f = FollowTimecode {
+                    offset: -f64::from(h) * 3600.0,
+                    ..FollowTimecode::default()
+                };
+                let what = format!("{} at {start}", rate.label_drop(drop));
+                assert!(f.clock_at(start, rate, drop).abs() < 1e-9, "{what}");
+                // A minute later on the clock: 60 s of its frames (drop frame
+                // leaves out two numbers, not two frames).
+                let later = start.later(u64::from(rate.nominal()) * 60, rate, false);
+                let later = if rate.drops(drop) {
+                    start.later(1798, rate, true)
+                } else {
+                    later
+                };
+                let want = if rate.drops(drop) {
+                    1798.0 * rate.frame_seconds()
+                } else {
+                    f64::from(rate.nominal()) * 60.0 * rate.frame_seconds()
+                };
+                let got = f.clock_at(later, rate, drop);
+                assert!((got - want).abs() < 1e-9, "{what}: {got} for {want}");
+                // A frame before it: one frame before the timeline's 0.
+                let before = Timecode::from_count(start.count(rate, drop) - 1, rate, drop);
+                let got = f.clock_at(before, rate, drop);
+                assert!((got + rate.frame_seconds()).abs() < 1e-9, "{what}: {got}");
+            }
+        }
+        // A start part way into a second: frames at the code's rate (12 at
+        // 25 fps is 0.48 s), and the label a drop-frame clock leaves out is
+        // its next.
+        let f = FollowTimecode {
+            offset: -3600.48,
+            ..FollowTimecode::default()
+        };
+        let got = f.clock_at(Timecode::new(1, 0, 0, 12), Rate::Fps25, false);
+        assert!(got.abs() < 1e-6, "{got}");
+        let f = FollowTimecode {
+            offset: -60.0,
+            ..FollowTimecode::default()
+        };
+        let got = f.clock_at(Timecode::new(0, 1, 0, 2), Rate::Fps2997, true);
+        assert!(got.abs() < 1e-9, "{got}");
+        // No offset: the code's own seconds, as before.
+        let f = FollowTimecode::default();
+        let t = Timecode::new(2, 3, 4, 5);
+        assert_eq!(
+            f.clock_at(t, Rate::Fps2997, false),
+            t.seconds(Rate::Fps2997, false)
+        );
+        // An offset that is no label is added to them.
+        let f = FollowTimecode {
+            offset: 5.0,
+            ..FollowTimecode::default()
+        };
+        assert_eq!(
+            f.clock_at(t, Rate::Fps25, false),
+            t.seconds(Rate::Fps25, false) + 5.0
+        );
     }
 
     #[test]

@@ -73,6 +73,9 @@ pub struct Clock {
     /// Changes each time the run is put at a new place (the engine's
     /// `RunView::mark`): a start or a jump has been made.
     pub mark: u64,
+    /// It runs by a shared clock (a show network's): its anchor keeps it to
+    /// the time while it cues, and moving that anchor moves every computer.
+    pub anchored: bool,
 }
 
 /// One timeline's following of the code.
@@ -97,8 +100,9 @@ pub struct Chase {
 }
 
 impl Chase {
-    /// Time moves on by `dt`; `code` is the last code heard (its seconds) and
-    /// how long ago, None while there is none.
+    /// Time moves on by `dt`; `code` is where the timeline's clock is at the
+    /// last code heard (`FollowTimecode::clock_at`) and how long ago it was
+    /// heard, None while there is none.
     pub fn hear(&mut self, dt: f64, code: Option<(f64, f64)>) {
         if dt.is_finite() {
             self.now += dt.max(0.0);
@@ -145,7 +149,6 @@ impl Chase {
     /// ready), `dt` this tick's time, by which it is about to move on (times
     /// the rate returned).
     pub fn steer(&mut self, clock: Option<Clock>, f: &FollowTimecode, dt: f64) -> Steer {
-        let offset = if f.offset.is_finite() { f.offset } else { 0.0 };
         let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         let live = self.silent_for().is_some_and(|s| s < SOURCE_SILENCE);
         let Some(code) = self.code_now().filter(|_| live) else {
@@ -163,8 +166,13 @@ impl Chase {
             self.forget();
             return Steer::Lost;
         };
-        let target = code + offset;
-        let Some(Clock { pos, mark }) = clock else {
+        let target = code;
+        let Some(Clock {
+            pos,
+            mark,
+            anchored,
+        }) = clock
+        else {
             if self.relocated {
                 self.rolling = false;
             }
@@ -269,6 +277,8 @@ mod tests {
         mark: u64,
         lead: f64,
         cue: f64,
+        /// The run is by a shared clock (it catches up by its anchor).
+        anchored: bool,
         /// A start or jump under way: where to, and the lead and cueing left.
         placing: Option<(f64, f64, f64)>,
     }
@@ -295,6 +305,7 @@ mod tests {
                 mark: 0,
                 lead: 0.0,
                 cue: 0.0,
+                anchored: false,
                 placing: None,
             }
         }
@@ -329,7 +340,11 @@ mod tests {
                 self.last = Some(g);
             }
             let heard = self.last.map(|(at, c)| (c, self.t - at));
-            let heard = heard.filter(|h| h.1 < SOURCE_SILENCE);
+            // (The rig's code is in seconds at 25 fps, where the clock's
+            // seconds are real ones: its timeline's clock is code + offset.)
+            let heard = heard
+                .filter(|h| h.1 < SOURCE_SILENCE)
+                .map(|(c, age)| (c + self.f.offset, age));
             self.chase.hear(DT, heard);
             if let Some((at, lead, cue)) = self.placing {
                 if lead > 0.0 {
@@ -350,6 +365,7 @@ mod tests {
             let clock = self.clock.map(|pos| Clock {
                 pos,
                 mark: self.mark,
+                anchored: self.anchored,
             });
             let s = self.chase.steer(clock, &self.f, DT);
             match s {
