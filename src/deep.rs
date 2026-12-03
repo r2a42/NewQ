@@ -235,6 +235,132 @@ pub fn surface_choice(
     Surface::sdr(surface_format(first, offered, precision))
 }
 
+/// What a window asks its surface for beyond its first format, and what it
+/// has given up (pure: `render.rs::output_loop` keeps one, configures what
+/// `want` says and tells `configured` how each try went).
+#[derive(Clone, Debug)]
+pub struct Asking {
+    /// The window's own surface (`Gpu::surface_config`): its failures are
+    /// `Ready`'s to retry, as always.
+    pub first: Surface,
+    /// The formats still asked for (`surface_format`'s `offered`).
+    pub formats: Vec<wgpu::TextureFormat>,
+    /// The HDR pairs still asked for (`surface_choice`'s `hdr`).
+    pub hdr: Vec<Surface>,
+    /// The HDR pairs offered when the window opened (`HdrShown`).
+    pub hdr_offered: Vec<Surface>,
+    ten_failures: u8,
+    hdr_failures: Vec<(Surface, u8)>,
+    not_before: Option<std::time::Instant>,
+}
+
+/// A surface other than the first refused (`Asking::configured`): the first
+/// is configured now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FellBack {
+    /// Times it has been refused.
+    pub failures: u8,
+    /// It is asked for again after a while (else given up for the window's
+    /// life).
+    pub again: bool,
+}
+
+impl Asking {
+    /// For a window whose surface is `first` (SDR), offering `formats` and
+    /// `caps` (`SurfaceCapabilities::formats`, `format_capabilities`).
+    pub fn new(
+        first: wgpu::TextureFormat,
+        formats: Vec<wgpu::TextureFormat>,
+        caps: &[wgpu::SurfaceFormatCapabilities],
+    ) -> Asking {
+        let hdr = hdr_offered(caps);
+        Asking {
+            first: Surface::sdr(first),
+            formats,
+            hdr_offered: hdr.clone(),
+            hdr,
+            ten_failures: 0,
+            hdr_failures: Vec::new(),
+            not_before: None,
+        }
+    }
+
+    /// The surface to draw in at `now`: the first while a refused one waits
+    /// to be asked for again, else `surface_choice`.
+    pub fn want(
+        &self,
+        now: std::time::Instant,
+        precision: Precision,
+        range: DynamicRange,
+    ) -> Surface {
+        if self.not_before.is_some_and(|t| now < t) {
+            self.first
+        } else {
+            surface_choice(
+                self.first.format,
+                &self.formats,
+                &self.hdr,
+                precision,
+                range,
+            )
+        }
+    }
+
+    /// Configuring `tried` came out `ok`; or a surface that had configured
+    /// stopped (`ok` false: a resize or a lost surface that won't configure
+    /// again, as when the system's HDR is switched off). None: keep it (or,
+    /// for the first, `Ready` retries). Some: configure the first now, and
+    /// don't ask for `tried` again before `retry_at` (`after_configure`: a
+    /// second refusal gives it up; HDR pairs and the 10-bit format are
+    /// counted apart, so a refused PQ leaves 10-bit SDR asked for).
+    pub fn configured(
+        &mut self,
+        tried: Surface,
+        ok: bool,
+        retry_at: std::time::Instant,
+    ) -> Option<FellBack> {
+        if tried == self.first {
+            return None;
+        }
+        let (fall_back, failures, again) = if tried.space != wgpu::SurfaceColorSpace::Auto {
+            let had = self
+                .hdr_failures
+                .iter()
+                .find(|(s, _)| *s == tried)
+                .map_or(0, |(_, n)| *n);
+            let next = after_configure(tried, self.first, ok, had, &self.hdr);
+            self.hdr_failures.retain(|(s, _)| *s != tried);
+            self.hdr_failures.push((tried, next.failures));
+            let again = next.offered.contains(&tried);
+            self.hdr = next.offered;
+            (next.fall_back, next.failures, again)
+        } else {
+            let next = after_configure(
+                tried.format,
+                self.first.format,
+                ok,
+                self.ten_failures,
+                &self.formats,
+            );
+            self.ten_failures = next.failures;
+            let again = next.offered.contains(&tried.format);
+            self.formats = next.offered;
+            (next.fall_back, next.failures, again)
+        };
+        fall_back.then(|| {
+            self.not_before = Some(retry_at);
+            FellBack { failures, again }
+        })
+    }
+
+    /// What a display asking for `range` shows, drawn in `drawn`.
+    pub fn shown(&self, range: DynamicRange, drawn: Surface) -> HdrShown {
+        let offered =
+            hdr_space(range).is_some_and(|space| self.hdr_offered.iter().any(|s| s.space == space));
+        HdrShown::of(range, drawn, offered)
+    }
+}
+
 /// What a display asks its window for, in HDR (`OutputJob::Frame`): its
 /// range at 16 bits (`Show::range_of`) and its SDR white in nits.
 #[derive(Clone, Copy, Debug, PartialEq)]
