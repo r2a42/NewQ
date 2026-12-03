@@ -215,21 +215,17 @@ pub fn inspector(ui: &mut Ui, m: &mut MediaCue, scans: &mut Scans) {
         }
         return;
     };
+    // What it is, wrapped to the page's width (a long pattern would run
+    // off a narrow inspector).
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Image sequence");
+        ui.add(egui::Label::new(RichText::new(sequence::summary(&m.file, &seq)).strong()).wrap())
+            .on_hover_text(m.file.display().to_string());
+    });
     egui::Grid::new("sequence")
         .num_columns(2)
         .spacing([12.0, 6.0])
         .show(ui, |ui| {
-            ui.label("Image sequence");
-            #[cfg(test)]
-            ui.data_mut(|d| {
-                d.insert_temp(
-                    egui::Id::new("sequence_summary"),
-                    sequence::summary(&m.file, &seq),
-                )
-            });
-            ui.label(RichText::new(sequence::summary(&m.file, &seq)).strong())
-                .on_hover_text(m.file.display().to_string());
-            ui.end_row();
             ui.label("Frame rate");
             ui.horizontal(|ui| {
                 let mut fps = seq.safe().fps;

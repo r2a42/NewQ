@@ -546,7 +546,7 @@ pub struct UiState {
     missing_check: Option<std::sync::mpsc::Receiver<MissingChecked>>,
     /// Image sequences' folders as the check last listed them (listed
     /// again only when a folder changes), and each sequence's frames on
-    /// the disk then, by its first frame (`relink::handle`).
+    /// the disk then, by its pattern (its cue's `file`).
     seq_listing: std::sync::Arc<parking_lot::Mutex<crate::media::sequence::Listing>>,
     /// A picked picture is a frame of an image sequence: the question up.
     seq_question: Option<sequence_ui::SeqQuestion>,
@@ -2933,7 +2933,7 @@ fn cue_list(
                 }
                 let weak = v.weak_text_color();
                 let missing = c.kind.media().is_some_and(|m| {
-                    !m.file.as_os_str().is_empty() && st.missing.contains(&relink::handle(m))
+                    !m.file.as_os_str().is_empty() && st.missing.contains(&m.file)
                 });
                 // In a show network: not on every computer yet.
                 let lack = net_media::cue_mark(show, st, c);
@@ -3210,10 +3210,17 @@ fn start_dialog(st: &mut UiState, show: &Show, purpose: DialogFor) {
         DialogFor::OpenShow => show_dialog().pick_file(),
         // An image sequence's cue is found again, or changed, by one of
         // its pictures (any of them).
-        DialogFor::BrowseFile(..) | DialogFor::LocateFile(..) if a_frame => rfd::FileDialog::new()
-            .set_title("Choose one picture of the sequence")
-            .add_filter("Numbered pictures", crate::media::sequence::EXTENSIONS)
-            .pick_file(),
+        // (Its folder is read here, on the dialog's thread, for the action.)
+        DialogFor::BrowseFile(..) | DialogFor::LocateFile(..) if a_frame => {
+            let picked = rfd::FileDialog::new()
+                .set_title("Choose one picture of the sequence")
+                .add_filter("Numbered pictures", crate::media::sequence::EXTENSIONS)
+                .pick_file();
+            if let Some(p) = &picked {
+                sequence_ui::look_beside(&offer, p, false);
+            }
+            picked
+        }
         // A picture may be a frame of a numbered sequence: its folder is
         // read here, on the dialog's thread, for the question.
         DialogFor::AddCue(ty @ (CueType::Image | CueType::Video)) => {
@@ -3362,13 +3369,7 @@ fn refresh_missing(ctx: &egui::Context, show: &Show, st: &mut UiState) {
         .iter()
         .filter_map(|c| c.kind.linked_media())
         .filter(|m| !m.file.as_os_str().is_empty())
-        .filter_map(|m| {
-            Some((
-                relink::handle(m),
-                m.file.clone(),
-                m.sequence_here().copied()?,
-            ))
-        })
+        .filter_map(|m| Some((m.file.clone(), m.file.clone(), m.sequence_here().copied()?)))
         .collect();
     let listing = st.seq_listing.clone();
     // The venue model, and (listed there, from the model) what it reads.
@@ -4043,8 +4044,10 @@ fn media_window(ctx: &egui::Context, show: &Show, st: &mut UiState, actions: &mu
                             // What the background check last found: asking the
                             // disk here, for every file every frame, would hold
                             // the show up on a slow or unplugged drive.
-                            let handle = relink::handle(m);
-                            let gone = st.missing.contains(&handle);
+                            // (A sequence is missing by its pattern, looked
+                            // for and suggested by its first frame.)
+                            let handle = relink::sought(m);
+                            let gone = st.missing.contains(&m.file);
                             ui.label(if gone {
                                 RichText::new("⚠").color(STOP_RED)
                             } else {
@@ -4076,7 +4079,7 @@ fn media_window(ctx: &egui::Context, show: &Show, st: &mut UiState, actions: &mu
                                         egui::Label::new(
                                             RichText::new(sequence_row_words(
                                                 seq,
-                                                st.seq_disk.get(&handle),
+                                                st.seq_disk.get(&m.file),
                                             ))
                                             .small()
                                             .color(path_color),
@@ -12734,6 +12737,21 @@ fn add_cue(
     show.insert_cue(slot, cue);
 }
 
+/// What to look for by name: the missing files (`relink::missing_files`),
+/// and the image sequences the check on its thread found a frame missing
+/// from (by their first frames: no folder is listed here).
+fn wanted_files(show: &Show, st: &UiState) -> Vec<PathBuf> {
+    let mut v = relink::missing_files(show);
+    v.extend(
+        relink::missing_among(show, &st.missing)
+            .into_iter()
+            .map(|m| m.1),
+    );
+    v.sort();
+    v.dedup();
+    v
+}
+
 /// A new video cue of an image sequence (`media::sequence`): added as any
 /// cue of a file is (on a timeline list, a clip at its playhead), then made
 /// the sequence's, named after its frames.
@@ -13000,14 +13018,8 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
         Action::AddCueFileAsIs(ty, file) => add_cue(show, st, engine, ty, Some(file)),
         Action::AddSequence(file, seq) => add_sequence(show, st, engine, file, seq),
         Action::AddSequenceFrom(picked) => {
-            // As the dialog's thread found it (else read now).
-            let found = sequence_ui::take_offer(&st.seq_offer, &picked).unwrap_or_else(|| {
-                if picked.is_dir() {
-                    crate::media::sequence::detect_in_folder(&picked)
-                } else {
-                    crate::media::sequence::detect(&picked)
-                }
-            });
+            // As the dialog's thread found it (no folder is read here).
+            let found = sequence_ui::take_offer(&st.seq_offer, &picked).flatten();
             match found {
                 Some(f) => {
                     if let Some(gaps) = f.gap_words() {
@@ -13151,16 +13163,26 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
                 engine.probe.invalidate(&file);
                 engine.waveforms.invalidate(&file);
                 // An image sequence's cue given a frame of another: that
-                // sequence (its rate kept); given anything else, it is no
-                // sequence any more.
+                // sequence (its rate kept), as the dialog's thread found it,
+                // else as the frame's name says (no folder is read here);
+                // given a file that isn't numbered, it is no sequence any more.
+                let offer = sequence_ui::take_offer(&st.seq_offer, &file).flatten();
+                let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
                 let file = match m.sequence.as_mut() {
-                    Some(seq) => match crate::media::sequence::detect(&file) {
-                        Some(f) => {
+                    Some(seq) => match (
+                        offer,
+                        name.as_deref()
+                            .and_then(crate::media::sequence::pattern_of_name),
+                    ) {
+                        (Some(f), _) => {
                             seq.start = f.start;
                             seq.count = f.count;
                             f.file
                         }
-                        None => {
+                        (None, Some(p)) if crate::media::sequence::is_still(&file) => {
+                            file.with_file_name(p.name())
+                        }
+                        _ => {
                             m.sequence = None;
                             file
                         }
@@ -13560,7 +13582,7 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
             // On its own thread: a big folder takes a while to read, and the
             // show must not freeze meanwhile. One search at a time.
             if st.folder_search.is_none() {
-                let wanted = relink::missing_files(show);
+                let wanted = wanted_files(show, st);
                 st.media_note = String::new();
                 st.folder_search = Some(relink::FolderSearch::start(
                     root,
@@ -13570,7 +13592,7 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
             }
         }
         Action::FindOnComputer => {
-            let names: std::collections::HashSet<std::ffi::OsString> = relink::missing_files(show)
+            let names: std::collections::HashSet<std::ffi::OsString> = wanted_files(show, st)
                 .iter()
                 .filter_map(|p| p.file_name().map(|n| n.to_os_string()))
                 .collect();
@@ -13637,9 +13659,17 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
             let old = show
                 .cue(id)
                 .and_then(|c| c.kind.linked_media())
-                .map(relink::handle);
+                .map(|m| m.file.clone());
             if let Some(old) = old {
-                let n = relink::apply(show, &HashMap::from([(old, new.clone())]));
+                // A sequence's new frame: what the dialog's thread found
+                // beside it (no folder is read here).
+                let found: HashMap<PathBuf, crate::media::sequence::Found> =
+                    sequence_ui::take_offer(&st.seq_offer, &new)
+                        .flatten()
+                        .map(|f| (new.clone(), f))
+                        .into_iter()
+                        .collect();
+                let n = relink::apply_found(show, &HashMap::from([(old, new.clone())]), &found);
                 st.media_note = format!(
                     "Linked {n} cue{} to {}.",
                     if n == 1 { "" } else { "s" },

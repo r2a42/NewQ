@@ -325,7 +325,7 @@ impl VideoPlayer {
         let make = {
             let (ff, path) = (ff.clone(), path.to_path_buf());
             let path = match &sequence {
-                Some(_) => super::sequence::ffmpeg_path(&path),
+                Some(_) => super::sequence::ffmpeg_path(&path).map_err(|e| anyhow::anyhow!(e))?,
                 None => path,
             };
             // The first pass of a jump into a loop starts part way in.
