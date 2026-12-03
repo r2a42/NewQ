@@ -1250,6 +1250,35 @@ stays on the computer until you send it yourself.
   A bus's sound goes through its audio output's processing too. All of it is off
   until set, and off it changes nothing. LTC goes past an output's processing
   untouched. Tried only in simulation: no real speakers or interface.
+- **Sound placed in the room (object audio).** Each audio output's channels can
+  be **speakers in the room**: *Settings ▸ Audio outputs* ▸ an output's
+  *Speakers in the room* ▸ *+ Add speaker*, then its channel, a name, and where
+  it is in metres (x across, y up, z deep: the 3D stage's own, so with a venue
+  they stand in the 3D view as small boxes), in the table or by dragging it on
+  the plan (seen from above, the stage at the top). A bus ticked **Placed in the
+  room** (on its row under *Buses*) pans each cue sent to it over its audio
+  output's speakers by where the cue's sound is: the cue's **Place** (x, y, z
+  and a spread, in the inspector, or by dragging its dot on the little plan
+  there). Two ways to pan: **By distance (DBAP)**, the default, for any layout
+  (speakers hung where the rig allows): the speakers nearest the sound are
+  loudest, each falling by the *Rolloff* (6 dB each time it is twice as far, as
+  in the open air); and **By direction (VBAP)**, from the middle of the
+  speakers, between the two (a ring or a wall) or three (a dome) around the
+  sound, best with the audience in the middle. Either way the sound is as loud
+  wherever it is (the speakers' gains keep its power), a sound right at a
+  speaker plays on that speaker, and the spread blurs it over more speakers. A
+  file with two or more channels is summed to one first. A **fade cue** can move
+  a sound (*Move its sound in the room*, and drag *To* on its plan): it keeps
+  to the fade cue's time as a bus fade does (it waits while the show is paused
+  or its timeline's clock stands, *Stop all* leaves it where it had got to, a
+  timeline jumped past or into a move has the sound where the move puts it),
+  and the sound stays where it was moved for as long as it plays. The plan on
+  the *Audio outputs* page shows the sounds playing where they are now. A bus
+  placed in the room whose output has no speakers plays as an ordinary bus.
+  Moves glide over one buffer of the sound card, so they never click. In a show
+  network each computer pans its own sound by the show's speakers, and a
+  computer that joins after a move has the sound moved too. Tried only in
+  simulation: no real speakers have been used with it.
 - **Arm and disarm cues:** untick *Armed* in a cue's inspector (or press A, or
   use the right-click menu) to skip it without deleting it, which is handy in
   rehearsal. A disarmed cue is passed over as if it weren't in the list: GO

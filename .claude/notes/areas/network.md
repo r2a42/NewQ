@@ -443,3 +443,10 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
   wait before a retry), `net/store/tests.rs` (`a_stores_sequence_folders_go_with_its_objects`,
   `two_hundred_frames_changed_at_once_…`), `engine/sequence_tests.rs` (a fake finder: the card
   stays until the last frame comes; frames never looked at one by one on the main thread).
+
+
+- Object audio: `PlayState::places` (`PlaceNow`: cue, at [x,y,z,spread], to, left, curve; lenient,
+  unwritten when empty) lists the playing cues (not a timeline's clips, which the chase covers) a
+  fade cue has moved: `Engine::places_correct` gives a late joiner the move where no fade here is
+  moving it. Each computer pans its own sound by the show's speakers (R21: nothing waits for the
+  primary).

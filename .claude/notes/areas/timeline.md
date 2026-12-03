@@ -161,3 +161,7 @@ is a piece of a longer entry that covered several areas.
   locate), `engine/timeline/tests/follow.rs` (LTC frames through `on_code`, `tick`/`tick_shared` at
   60 Hz, `ALWAYS_CUED` so cueing takes one tick; a real video clip on a slewed clock),
   `ui/follow_timecode_tests.rs`. Only tried in simulation.
+
+- Object audio: the chase follows a fade cue's `place` like its geometry (`Clip::place`, four
+  `Track`s from the clip's own place); `Alive::place` (`PlaceRamp`) is put on the cue by
+  `chase_levels` as a `LivePlace` going on with the run's clock.
