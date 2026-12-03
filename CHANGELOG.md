@@ -6,6 +6,8 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+## 0.34.0
+
 - **Sound placed in the room (object audio).** An audio output's channels can be speakers with
   places in the room (*Settings ▸ Audio outputs* ▸ *Speakers in the room*: a table, and a plan
   seen from above where they are dragged; boxes in the 3D view). A bus *Placed in the room* pans
