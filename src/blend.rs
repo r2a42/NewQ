@@ -14,11 +14,16 @@
 //! lift raises the floor of the rest of the picture (outside every faded
 //! edge) by the light of one more projector's black: with the light of a
 //! signal `s` modelled as `b + (1 - b) s^gamma`, adding `l = b / (1 - b)` of
-//! light at black gives `2b`, what the overlap shows. It is drawn as
-//! `k + (1 - k) s` with `k = l^(1/gamma)` (the same gamma-correct space as
-//! the fade): exactly `l` of light at black, white stays white, and in
-//! between the lift fades out (a blend state can't read the picture to add
-//! light exactly, and above black the lift is lost in the picture anyway).
+//! light at black gives `2b`, what the overlap shows. It is added in light,
+//! not in signal: a pixel of signal `s` is drawn as
+//! `s' = (l + (1 - l) s^gamma)^(1/gamma)`, so its light is
+//! `2b + (1 - 2b) s^gamma` where the overlap's is `2b + (1 - b) s^gamma`: the
+//! same at black, and never more than `b s^gamma` apart (the overlap's white
+//! is `1 + b`, which one projector can't reach; white stays white). (0.30's
+//! first lift, `k + (1 - k) s` in signal, matched only at black: a mid grey
+//! came out 12% brighter than the overlap at a 0.2% black.) It needs the
+//! picture read, so the gpu draws it in its own pass (`gpu.rs`, the lift
+//! pass reads the composite and fades and lifts it).
 //! Inside a faded edge there is no lift: the other projector's black is
 //! there. Where four projectors overlap (a corner of a 2 × 2 grid) there
 //! are four blacks, which one level per display can't match: the lift
@@ -61,8 +66,8 @@ pub fn lift_light(black: f32) -> f32 {
     b / (1.0 - b)
 }
 
-/// The signal floor `k` at a point `(x, y)` of the display: the picture is
-/// drawn as `k + (1 - k) s`. 0 inside any faded edge, and with no lift.
+/// The light `l` the lift adds at a point `(x, y)` of the display (see
+/// `lifted`). 0 inside any faded edge, and with no lift.
 pub fn lift(b: &EdgeBlend, x: f32, y: f32) -> f32 {
     let b = b.clamped();
     if b.is_off() || b.black <= 0.0 {
@@ -76,19 +81,24 @@ pub fn lift(b: &EdgeBlend, x: f32, y: f32) -> f32 {
     {
         return 0.0;
     }
-    lift_floor(&b)
+    lift_light(b.black)
 }
 
-/// The floor outside the fades, `k`, for a clamped blend.
-pub fn lift_floor(b: &EdgeBlend) -> f32 {
-    lift_light(b.black).powf(1.0 / b.gamma.max(1.0))
+/// A signal `s` lifted by `l` of light for a projector of `gamma`:
+/// `(l + (1 - l) s^gamma)^(1/gamma)`; `s` itself with no lift.
+pub fn lifted(s: f32, l: f32, gamma: f32) -> f32 {
+    if l <= 0.0 {
+        return s;
+    }
+    let g = gamma.max(1.0);
+    (l + (1.0 - l) * s.max(0.0).powf(g)).powf(1.0 / g)
 }
 
 /// The signal a pixel of `signal` is drawn with at `(x, y)`: faded, then
-/// lifted (what the blend pass and the lift pass do between them).
+/// lifted (what the blend pass, or with a lift the lift pass, does).
 pub fn drawn(b: &EdgeBlend, x: f32, y: f32, signal: f32) -> f32 {
-    let k = lift(b, x, y);
-    k + (1.0 - k) * signal * mask(&b.clamped(), x, y)
+    let c = b.clamped();
+    lifted(signal * mask(&c, x, y), lift(b, x, y), c.gamma)
 }
 
 #[cfg(test)]
@@ -152,6 +162,47 @@ mod tests {
         }
     }
 
+    /// Above black too: at every signal level the lifted part of the
+    /// picture gives the light the overlap gives, within `b · s^gamma` (the
+    /// overlap's white is `1 + b`, which one projector can't reach), plus
+    /// 1e-5 for the sums. (0.30's first lift, in signal, was 12% brighter
+    /// at a mid grey and 40% at 0.2 with a 0.2% black.)
+    #[test]
+    fn the_lifted_picture_gives_the_overlaps_light_at_every_level() {
+        for (black, gamma) in [(0.002f32, 2.2f32), (0.01, 2.4), (0.03, 1.8)] {
+            let a = EdgeBlend {
+                right: 0.2,
+                gamma,
+                black,
+                ..EdgeBlend::default()
+            };
+            let b = EdgeBlend {
+                left: 0.2,
+                gamma,
+                black,
+                ..EdgeBlend::default()
+            };
+            for s in [0.0f32, 0.05, 0.2, 0.5, 1.0] {
+                // The lifted part: A alone, at x = 0.5.
+                let outside = light(black, gamma, drawn(&a, 0.5, 0.5, s));
+                let tolerance = black * s.powf(gamma) + 1e-5;
+                // Across the overlap (A's last 200 pixels, B's first).
+                for px in 800..1000 {
+                    let x = px as f32 + 0.5;
+                    let overlap = light(black, gamma, drawn(&a, x / 1000.0, 0.5, s))
+                        + light(black, gamma, drawn(&b, (x - 800.0) / 1000.0, 0.5, s));
+                    assert!(
+                        (outside - overlap).abs() <= tolerance,
+                        "black {black} gamma {gamma} signal {s} pixel {px}: lifted {outside}, \
+                         overlap {overlap}"
+                    );
+                }
+            }
+            // White stays white (within a rounding).
+            assert!((drawn(&a, 0.5, 0.5, 1.0) - 1.0).abs() < 1e-6);
+        }
+    }
+
     #[test]
     fn the_lift_leaves_white_white_and_is_off_by_default() {
         let b = EdgeBlend {
@@ -159,7 +210,7 @@ mod tests {
             black: 0.02,
             ..EdgeBlend::default()
         };
-        assert_eq!(drawn(&b, 0.5, 0.5, 1.0), 1.0);
+        assert!((drawn(&b, 0.5, 0.5, 1.0) - 1.0).abs() < 1e-6);
         assert!(drawn(&b, 0.5, 0.5, 0.0) > 0.0);
         // Inside the fade, none.
         assert_eq!(lift(&b, 0.05, 0.5), 0.0);
