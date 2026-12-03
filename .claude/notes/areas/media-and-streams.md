@@ -277,25 +277,33 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   g ∝ d^-a, a = rolloff/6.02, d² = dist² + spread² + `FLOOR`² (1 mm); in logs, so nothing
   overflows. VBAP (Pulkki 1997) from the speakers' centroid: `vbap_shape` finds a line (equal-power
   pan between neighbours along it), a plane (pairs by angle, any plane: a ring or a wall) or a solid
-  (faces of the directions' hull, brute force, fine for 64); a direction outside every pair/face
-  takes the closest (negatives 0), nothing left falls back to DBAP; spread mixes in all evenly by
+  (faces of the directions' hull, brute force, fine for 64; where four or more speakers share a
+  face, one triangulation of it is kept, `overlap` dropping a triangle that overlaps one kept, so
+  a sound crossing a box's side never jumps); a direction outside every pair/face takes the
+  closest (negatives 0); the middle, or straight off a flat layout's plane, is all alike; DBAP only
+  when VBAP has no speaker; shares under 1e-7 are 0; spread mixes in all evenly by
   spread / (spread + mean radius). Non-numbers: a speaker is left out, a source is the centroid, a
   spread/rolloff the default. Tests `pan_tests.rs` (power 1 within 1e-6 over 300 sources × 5
   layouts × 3 spreads; at a speaker VBAP > 1 - 1e-6 and DBAP > 1 - N·(FLOOR/2 m)²; mirrored
-  layouts mirrored within 1e-5; DBAP's rolloff within 0.01 dB; degenerate layouts never NaN).
-- Mixer: a voice whose `VoiceShared::pan_on` is set is summed to one channel (a pair after its
-  effects, averaged; a wider file averaged) and added to each device (or placed bus) channel at
-  `PanNow::now[c]`, which goes from where it was to `pan_target[c]` linearly across the frames
-  mixed (no allocation; `[f32; PAN_CHANNELS]` on the stack); a first buffer starts at the targets.
-  Off, nothing of it runs (`mixing_without_buses_…` golden hash unchanged). `Voice::set_pan(Some/None)`,
-  `is_panned`, `id` (a seek's new voice is a new one). A voice spawned for a placed bus
-  (`AudioOut::placed`, from `BusPlan::placed`) starts panned to silence (`voice_shared`), so it never
-  plays a buffer on its bus's first channel before the engine places it; it glides in from there.
+  layouts mirrored within 1e-5; DBAP's rolloff within 0.01 dB; degenerate layouts never NaN; a
+  sweep across a box's side and top changes no gain by more than 0.02 a 0.1° step).
+- Mixer: a voice whose `VoiceShared::pan_on` is set is summed to one channel at equal power
+  (`to_one`: sum / √n; a mono file's pair, after its effects, is averaged back to one) and added to
+  each device (or placed bus) channel at `PanNow::now[c]`, which glides linearly to new targets over
+  `PAN_GLIDE` (15 ms) whatever the buffer, carried across buffers (`PanNow::step`, `left`); a first
+  buffer starts at the targets. Targets are read under a sequence number (`pan_seq`, odd while
+  `set_pan` writes): a half-written set is never taken. Off, nothing of it runs
+  (`mixing_without_buses_…` golden hash unchanged). `Voice::set_pan(Some/None)`, `is_panned`, `id`
+  (a serial, never reused: a seek's new voice is a new one), `bus` (the bus it was made for). A voice
+  spawned for a placed bus (`AudioOut::placed`, from `BusPlan::placed`) starts panned and not
+  `placed_once`: the mixer neither mixes it nor takes its sound until the engine places it, so its
+  attack is never lost to a buffer at gain 0.
 - `MixPlan::of`: a placed bus whose output has speakers (`Show::room_of`) is as wide as its highest
   speaker channel + 1 with a one-to-one matrix; the speakers' places are not in the plan (dragging
   one never rebuilds strips). Speakers alone build nothing.
 - Tests `room_tests.rs` (`with_manual_device_of(4)`, made voices): a tone moved between speakers
   over 2 s, each speaker's RMS within 0.5 dB of DBAP's designed gains at each quarter; a jump
-  never moves a sample more than level/frames (256); a placed voice starts where it is; `set_pan(None)`
-  goes back to its route.
+  never moves a sample more than level/256, at 256- and 64-frame buffers; a placed voice starts
+  where it is; one let play before it is placed loses none of its first samples; the equal-power
+  sum; `set_pan(None)` goes back to its route.
 - Not tried with real speakers or an interface.

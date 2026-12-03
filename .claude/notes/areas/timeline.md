@@ -163,5 +163,6 @@ is a piece of a longer entry that covered several areas.
   `ui/follow_timecode_tests.rs`. Only tried in simulation.
 
 - Object audio: the chase follows a fade cue's `place` like its geometry (`Clip::place`, four
-  `Track`s from the clip's own place); `Alive::place` (`PlaceRamp`) is put on the cue by
-  `chase_levels` as a `LivePlace` going on with the run's clock.
+  `Track`s from the clip's own place); `Alive::place` (`PlaceRamp`: each part's own `PartMove`,
+  so each arrives on its own time and curve) is put on the cue by `chase_levels` as a `LivePlace`
+  going on with the run's clock.

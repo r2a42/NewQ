@@ -168,7 +168,10 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   channel < 64 once.
 - Engine (`engine/place.rs`, run in `tick` after `screens_tick`, before `buses_tick`): `Rooms`
   keeps a `Panner` per placed bus, rebuilt only when its speakers or panning change (compared by
-  bits); per `ActiveCue`, `pan_sent` (place bits, bus, layout generation, `Voice::id`, a serial
+  bits; VBAP's at most every `REBUILD_EVERY`, 200 ms, while a speaker is dragged), without the
+  speakers on channels the device lacks; `pan_one` pans one cue by the bus its voice was made for
+  (`Voice::bus`: an edit of the cue's bus while it plays doesn't move its sound, and a cue taken out
+  of the show keeps its place); per `ActiveCue`, `pan_sent` (place bits, bus, layout generation, `Voice::id`, a serial
   never reused) so gains are worked out only when something changed. `live_place:
   Option<LivePlace>` once a fade cue moved it (four `Param`s, each with its own `owners[k]`, so a
   fade of z doesn't rewind another fade's move of x); the bus pattern: owner (the fade cue's
@@ -181,4 +184,6 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   what the decoder queued): a 1 s move across two speakers (half way, each speaker as DBAP
   designs it for where the sound is, within 0.5 dB), paused/Stop all, two fades moving different
   parts at once, a timeline's pause and GO (its sound started before its clock runs), a seek past
-  and into a move, a late joiner.
+  and into a move and into two moves of different lengths, a late joiner (each part on its own
+  time; back at its own place when the primary has it there), a bus edited while it plays (both
+  ways), a speaker on a channel the device lacks (no share lost).

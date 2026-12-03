@@ -220,10 +220,11 @@ mixer's load, `media-and-streams.md`'s area).
   page; points dragged in x/z, a click takes the first movable non-speaker there; the view frozen
   while dragging) used by `speakers_editor` (the table and plan, in each output's *Speakers in the
   room*), `place_editor` (a cue's *Place*, on a placed bus), `fade_place` (a fade cue's *Move its
-  sound in the room*), `bus_placement` (under each bus row; a placed bus with speakers hides its
+  sound in the room*: a tick per part, written only where the user changes it), `bus_placement`
+  (under each bus row; a placed bus with speakers hides its
   channels and matrix, `bus_rows`' `room`, and meters each speaker channel). The live sounds on
   the Audio outputs plan (`live_sounds`, `PreviewId::Other("room plan", n)`) and the cue page's
-  "Now" dot (`live_place`, `Other("cue place", 0)`) come through `governed`: asked anew only when
+  "Now" dot (`live_place`, `Other("cue place", cue id)`) come through `governed`: asked anew only when
   the governor lets the plan draw (else the last answer), repainted at its pace while moving, at
-  4 a second while standing, never while paused; neither asks when nothing is placed. Tests
+  4 a second while standing, never while paused; neither asks when nothing is placed, nor a closed plan (`plan_open`). Tests
   `room_audio_tests.rs` (both interfaces, by mouse).
