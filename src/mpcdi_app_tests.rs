@@ -111,7 +111,7 @@ fn a_known_warp_moves_known_pixels_and_shows_nothing_past_the_picture() {
     ));
     let a = picture(90);
     let pics = pictures_of(id, &layer(&gpu, &a));
-    let frames = mpcdi_frames(&show, &maps, &pics);
+    let frames = mpcdi_frames(&show, &maps, &pics, &HashMap::new());
     let frame = frames[&(id, crate::mapped::MapUse::Window)].clone();
     assert_eq!(frame.map.feeds, vec![id], "its own picture is its feed");
     assert!(!frame.beta && !frame.shares);
@@ -176,7 +176,7 @@ fn the_files_blend_and_black_level_are_applied() {
     let b = (f32::from(beta) / 255.0).powf(1.0 / 2.2);
     for (what, value) in [("white", 255u8), ("black", 0u8)] {
         let tex = layer(&gpu, &[value, value, value, 255].repeat((W * H) as usize));
-        let frames = mpcdi_frames(&show, &maps, &pictures_of(id, &tex));
+        let frames = mpcdi_frames(&show, &maps, &pictures_of(id, &tex), &HashMap::new());
         let frame = frames[&(id, crate::mapped::MapUse::Window)].clone();
         assert!(frame.beta);
         let out = drawn(&gpu, frame);
@@ -227,7 +227,7 @@ fn off_wants_no_map_and_makes_no_frame_so_the_display_is_its_own() {
     live.look_after(&show, &wants(&show));
     let maps = mpcdi_targets(&gpu, live.maps(&gpu), &mut targets);
     assert!(maps.is_empty() && targets.is_empty());
-    assert!(mpcdi_frames(&show, &maps, &HashMap::new()).is_empty());
+    assert!(mpcdi_frames(&show, &maps, &HashMap::new(), &HashMap::new()).is_empty());
     // Nothing of the display's own was changed by it.
     let mut back = show.outputs[0].clone();
     back.mpcdi = own.mpcdi.clone();
@@ -282,11 +282,35 @@ fn window_of(
     maps: &MpcdiMaps,
     pic: &Arc<LayerTexture>,
 ) -> Vec<u8> {
+    window_with(
+        gpu,
+        show,
+        id,
+        maps,
+        vec![stretched(pic.clone())],
+        (W, H),
+        &[],
+    )
+}
+
+/// The same with the display's `layers` given (on `canvas`: with a part,
+/// the whole picture's) and its sub displays' pictures, each drawn in its
+/// area of the window as `update_outputs` does (`display_group` with its
+/// area, no warp of its own) and handed to `mpcdi_frames` as `pictures`.
+fn window_with(
+    gpu: &Gpu,
+    show: &Show,
+    id: OutputId,
+    maps: &MpcdiMaps,
+    layers: Vec<OutputLayer>,
+    canvas: (u32, u32),
+    subs: &[(OutputId, crate::stage_live::PictureLayers)],
+) -> Vec<u8> {
     let o = show.output(id).unwrap();
     let mesh = o.mesh.clone().filter(|m| m.is_valid()).map(Arc::new);
     let (group, content) = display_group(
-        vec![stretched(pic.clone())],
-        (W, H),
+        layers,
+        canvas,
         (W, H),
         &o.corners,
         mesh,
@@ -294,12 +318,42 @@ fn window_of(
         Some(Corners::default()),
         maps.get(&id).map(|(t, ..)| t),
     );
-    let content: HashMap<OutputId, Vec<OutputLayer>> =
-        content.map(|c| (id, c)).into_iter().collect();
-    let groups = HashMap::from([(id, group)]);
-    let list = screen_list(show, &[id], &groups, &content);
-    let blend = screen_blend(show, &[id], &content);
-    let frames: Vec<crate::mapped::MappedFrame> = mpcdi_frames(show, maps, &pictures_of(id, pic))
+    let mut own = HashMap::new();
+    let content: HashMap<OutputId, Vec<OutputLayer>> = content
+        .map(|c| {
+            own.insert(
+                id,
+                crate::stage_live::PictureLayers {
+                    layers: c.clone(),
+                    canvas,
+                },
+            );
+            (id, c)
+        })
+        .into_iter()
+        .collect();
+    let mut groups = HashMap::from([(id, group)]);
+    let mut pictures = HashMap::new();
+    let mut outputs = vec![id];
+    for (sub, p) in subs {
+        let area = show.output(*sub).unwrap().area;
+        let (g, _) = display_group(
+            p.layers.clone(),
+            p.canvas,
+            p.canvas,
+            &Corners::default(),
+            None,
+            None,
+            Some(area),
+            None,
+        );
+        groups.insert(*sub, g);
+        pictures.insert(*sub, p.clone());
+        outputs.push(*sub);
+    }
+    let list = screen_list(show, &outputs, &groups, &content);
+    let blend = screen_blend(show, &outputs, &content);
+    let frames: Vec<crate::mapped::MappedFrame> = mpcdi_frames(show, maps, &own, &pictures)
         .into_values()
         .collect();
     let (tex, view) = crate::mapped::gpu_tests::window_target(gpu);
@@ -454,4 +508,145 @@ fn a_sub_display_of_a_display_showing_its_mpcdi_picture_is_not_drawn_again() {
     let showing = HashMap::from([(id, Vec::new())]);
     assert_eq!(screen_list(&show, &[id, sub], &groups, &showing).len(), 1);
     assert!(screen_blend(&show, &[id, sub], &showing).is_off());
+}
+
+/// A display showing part of a wider picture whose source display is
+/// switched off (so not in `pictures`), with its own test pattern over the
+/// part and a sub display of its own: its window shows the same picture
+/// once its MPCDI map is ready as before (the file's warp here is exactly
+/// its part, so nothing moves), within 2 steps away from the sub display's
+/// edges. Its map's feed is what it drew unwarped (the source's layers, its
+/// pattern, its sub display), never the source's sub displays or black.
+#[test]
+fn a_part_displays_picture_is_the_same_whether_its_map_is_ready_or_not() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter here; skipping the MPCDI part test");
+        return;
+    };
+    let dir = scratch("app-part");
+    let file = dir.join("part.mpcdi");
+    // Its part, [0.25, 0.5] across the whole picture: the file's places.
+    let r = TestRegion::new("L", (W, H), (5, 5), |u, v| [0.25 + 0.5 * u, v, 0.0]);
+    write_file(&file, "2d", &[r]);
+    let mut show = Show::default();
+    let source = show.outputs[0].id;
+    let id = show.add_display();
+    let sub = show.add_display();
+    let other_sub = show.add_display();
+    for o in &mut show.outputs {
+        if o.id == source {
+            o.enabled = false;
+            o.picture = Some((2 * W, H));
+        } else if o.id == id {
+            o.part_of = Some(crate::show::PartOf {
+                display: source,
+                area: [0.25, 0.0, 0.5, 1.0],
+            });
+            o.monitor = Some(DisplayRef {
+                name: "Left".into(),
+                index: 0,
+                hardware: None,
+            });
+            o.mpcdi = Some(MpcdiRef::new(file.clone(), "L".into()));
+        } else if o.id == sub {
+            o.within = Some(id);
+            o.area = Corners::rect(0.5, 0.5, 0.375, 0.375);
+        } else if o.id == other_sub {
+            // The source's own sub display: not in this display's picture.
+            o.within = Some(source);
+        }
+    }
+    assert_eq!(wants(&show)[0].content, crate::mpcdi::Content::Buffer);
+    // The source's layers (a picture of ramps, stretched on the whole
+    // picture), and its own pattern at half strength over its part.
+    let source_layer = stretched(layer(&gpu, &picture(40)));
+    let pattern: Vec<u8> = (0..H)
+        .flat_map(|y| (0..W).flat_map(move |x| [(y * 6) as u8, 250 - (x * 3) as u8, 120, 255]))
+        .collect();
+    let mut own_pattern = stretched(layer(&gpu, &pattern));
+    own_pattern.opacity = 0.5;
+    own_pattern.transform = LayerTransform {
+        x: 0.25 + 0.25 - 0.5,
+        y: 0.0,
+        scale_x: 0.5,
+        scale_y: 1.0,
+        ..LayerTransform::default()
+    };
+    let layers = vec![source_layer, own_pattern];
+    let flat = |c: [u8; 4]| crate::stage_live::PictureLayers {
+        layers: vec![stretched(layer(&gpu, &c.repeat((W * H) as usize)))],
+        canvas: (W, H),
+    };
+    let subs = [
+        (sub, flat([10, 200, 30, 255])),
+        (other_sub, flat([250, 0, 250, 255])),
+    ];
+    let canvas = (2 * W, H);
+    let none: MpcdiMaps = HashMap::new();
+    let before = window_with(&gpu, &show, id, &none, layers.clone(), canvas, &subs[..1]);
+    let mut live = MpcdiLive::default();
+    live.locate = here;
+    live.watch_every = Duration::ZERO;
+    let maps = ready(&gpu, &mut live, &show, id);
+    // (The other sub display is given as a picture too: it must not show.)
+    let after = {
+        let o = show.output(id).unwrap();
+        let (_, content) = display_group(
+            layers.clone(),
+            canvas,
+            (W, H),
+            &o.corners,
+            None,
+            show.part_of(id),
+            Some(Corners::default()),
+            maps.get(&id).map(|(t, ..)| t),
+        );
+        let own = HashMap::from([(
+            id,
+            crate::stage_live::PictureLayers {
+                layers: content.unwrap(),
+                canvas,
+            },
+        )]);
+        let pictures: HashMap<_, _> = subs.iter().cloned().collect();
+        let frame = mpcdi_frames(&show, &maps, &own, &pictures)
+            .remove(&(id, crate::mapped::MapUse::Window))
+            .unwrap();
+        assert_eq!(frame.map.feeds, vec![source], "the source's output work");
+        assert_eq!(frame.feeds[0].groups.len(), 2, "its picture and its sub");
+        drawn(&gpu, frame)
+    };
+    let also = window_with(&gpu, &show, id, &maps, layers, canvas, &subs[..1]);
+    assert!(also == after, "window_with draws the same frame");
+    // The sub display's edges, in window pixels: (32..56) both ways at H.
+    let near_edge = |x: u32, y: u32| {
+        let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+        let edge = |p: f32, lo: f32, hi: f32| (p - lo).abs() < 1.5 || (p - hi).abs() < 1.5;
+        let (x0, x1) = (0.5 * W as f32, 0.875 * W as f32);
+        let (y0, y1) = (0.5 * H as f32, 0.875 * H as f32);
+        (edge(x, x0, x1) && y > y0 - 1.5 && y < y1 + 1.5)
+            || (edge(y, y0, y1) && x > x0 - 1.5 && x < x1 + 1.5)
+    };
+    let mut compared = 0;
+    for y in 0..H {
+        for x in 0..W {
+            if near_edge(x, y) {
+                continue;
+            }
+            compared += 1;
+            near(
+                pixel(&after, x, y),
+                pixel(&before, x, y),
+                2,
+                &format!("ready against not ready at ({x},{y})"),
+            );
+        }
+    }
+    assert!(compared > (W * H * 3 / 4) as usize, "{compared} compared");
+    // What was compared isn't black: the source's picture, the pattern over
+    // it, and its own sub display (not the source's).
+    near(pixel(&after, 40, 24), [10, 200, 30, 255], 2, "its sub display");
+    let p = pixel(&after, 8, 8);
+    assert!(p[0] > 20 && p[2] > 20, "the picture and its pattern: {p:?}");
+    std::fs::remove_dir_all(&dir).ok();
 }
