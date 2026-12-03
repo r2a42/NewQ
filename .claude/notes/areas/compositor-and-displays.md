@@ -194,7 +194,8 @@ restart and `adapters::look_every`.
   `src/mpcdi_live.rs`: `MpcdiLive` (in `App`): every display naming a file has it read on an
   "mpcdi-read" thread through `stage_live::locate` (R20), kept by `Stood` (located path, length,
   mtime), read again when two looks (`watch_every`, an "mpcdi-watch" thread) agree on a change, at
-  once when it comes or goes; `Status` per display (`words`, said on the row) and regions per file
+  once when it comes or goes (a new copy arriving on a follower keeps the last whole read till it
+  is here; a panic is a failure of the file as it stood); `Status` per display (`words`, said on the row) and regions per file
   for the UI (`UiState::mpcdi`); `Want`s (`app::mpcdi_wants`: an enabled display here with a
   monitor and a window, `Show::mpcdi_of` = on, a file and region, not a sub display, not a mapped
   projector's) bake on "mpcdi-bake" threads keyed by read, region, size, gamma, content and feed,
@@ -204,17 +205,23 @@ restart and `adapters::look_every`.
   targets, by display), `OutputSetup::mpcdi`; a display whose map is ready keeps its own layers as
   its picture in `pictures` (the feed: its own, or with `part_of` the whole picture, read as
   `Content::Buffer`), and its group becomes the target (`whole_layer`, its own canvas, pin
-  identity, no mesh or slice); `mpcdi_frames` (lens identity, no moving screens, `shares` off,
+  identity, no mesh or slice: `display_group`, pure, which with no target is the 0.29 sums);
+  `mpcdi_frames` (lens identity, no moving screens, `shares` off,
   `beta`) join the mapped frames, so the window thread draws them as mapped pictures
   (`maps_sent` sees a new map). Its edge blend isn't drawn (the screen's `blend`), its sub
-  displays aren't drawn again (they are in its feed), its stream sends its picture before the
+  displays aren't drawn again (they are in its feed; `screen_list`, `screen_blend`, pure), its stream sends its picture before the
   warp (`mpcdi_content`), a 3D view's throw of it has no blend; its feeds are output work
   (`map_feeds`). Not ready (reading, arriving, missing, broken, off): `setup.mpcdi` is None and the
   display is drawn by the unchanged code, with its own corner pin, mesh and blend: the follower's
   rule chosen here. Tests: `mpcdi_tests.rs` (reader, every error's words, bake), `mpcdi_live_tests.rs`
   (follower arriving late, broken/missing/no region on the row, changed on disk and put back, a
   new size, off), `mpcdi_app_tests.rs` (a module of `app`) on lavapipe (a known warp within 1 step, blend and
-  black level within 2, off wants and makes nothing, a part's feed is the whole picture),
-  `net/store/tests.rs` (travels, read from the store's copy), `show.rs` (compat). Not done: the
-  window thread itself isn't driven by a test (`update_outputs` needs windows); tried only in
-  simulation.
+  black level within 2, off wants and makes nothing, a part's feed is the whole picture; and
+  `off_or_not_ready_draws_…`: through `display_group`/`screen_list`/`screen_blend` and the blend
+  pass, no file, arriving and off after ready are byte for byte the display's own pin, mesh and
+  blend, ready is the file's flip within 1 step),
+  `net/store/tests.rs` (travels, read from the store's copy), `show.rs` (compat), `ui.rs`
+  `a_missing_mpcdi_file_is_in_the_media_window_…`. A part display's own test pattern isn't in the
+  feed (the whole picture's is). Not done: `update_outputs` itself isn't driven by a test (it
+  needs windows; its pieces are the pure functions above); the app was run headless only to see
+  the row read the file (no output window); tried only in simulation.

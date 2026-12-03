@@ -242,3 +242,62 @@ fn a_display_turned_off_bakes_nothing_and_keeps_nothing() {
     assert!(live.files.is_empty() && live.status.is_empty());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+static REPLACING: AtomicBool = AtomicBool::new(false);
+
+/// A follower whose file was replaced on the primary: the new copy is on
+/// its way while `REPLACING`.
+fn replacing(p: &Path) -> Found {
+    if REPLACING.load(Ordering::SeqCst) {
+        Found::Arriving
+    } else {
+        here(p)
+    }
+}
+
+/// A file replaced on the primary while a follower shows it: the last
+/// whole read and its picture are kept while the new copy comes (no drop
+/// to the display's own warp mid-show), and the new one is read once whole.
+#[test]
+fn a_replaced_file_keeps_its_last_picture_while_the_new_copy_comes() {
+    let dir = scratch("live-replaced");
+    let file = dir.join("wall.mpcdi");
+    one_region_file(&file);
+    let (show, id) = show_with(&file, "proj1");
+    let mut live = MpcdiLive {
+        locate: replacing,
+        watch_every: Duration::ZERO,
+        ..Default::default()
+    };
+    let wants = [want(id, (16, 9))];
+    until(&mut live, &show, &wants, "baked", |l| {
+        l.bakes.get(&id).is_some_and(|b| b.done.is_some())
+    });
+    let first = live.bakes[&id].done.as_ref().unwrap().0.clone();
+    REPLACING.store(true, Ordering::SeqCst);
+    until(&mut live, &show, &wants, "the copy seen coming", |l| {
+        l.files[&file].stood == Some(Stood::Arriving)
+    });
+    for _ in 0..20 {
+        live.look_after(&show, &wants);
+    }
+    assert!(
+        matches!(live.status[&id], Status::Read { .. }),
+        "{:?}",
+        live.status
+    );
+    assert_eq!(live.bakes[&id].done.as_ref().unwrap().0, first, "kept");
+    let r = TestRegion::new("proj1", (128, 72), (9, 9), |u, v| [u, v, 0.0]);
+    write_file(&file, "2d", &[r]);
+    REPLACING.store(false, Ordering::SeqCst);
+    until(&mut live, &show, &wants, "the new copy read", |l| {
+        matches!(
+            l.status.get(&id),
+            Some(Status::Read {
+                resolution: (128, 72),
+                ..
+            })
+        ) && l.bakes[&id].done.as_ref().unwrap().0.1 > first.1
+    });
+    std::fs::remove_dir_all(&dir).ok();
+}
