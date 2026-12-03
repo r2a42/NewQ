@@ -3351,7 +3351,7 @@ fn refresh_missing(ctx: &egui::Context, show: &Show, st: &mut UiState) {
         .cues
         .iter()
         .filter_map(|c| c.kind.media())
-        .filter(|m| m.sequence.is_none())
+        .filter(|m| m.sequence_here().is_none())
         .map(|m| m.file.clone())
         .filter(|f| !f.as_os_str().is_empty())
         .collect();
@@ -3362,7 +3362,13 @@ fn refresh_missing(ctx: &egui::Context, show: &Show, st: &mut UiState) {
         .iter()
         .filter_map(|c| c.kind.linked_media())
         .filter(|m| !m.file.as_os_str().is_empty())
-        .filter_map(|m| Some((relink::handle(m), m.file.clone(), m.sequence?)))
+        .filter_map(|m| {
+            Some((
+                relink::handle(m),
+                m.file.clone(),
+                m.sequence_here().copied()?,
+            ))
+        })
         .collect();
     let listing = st.seq_listing.clone();
     // The venue model, and (listed there, from the model) what it reads.
@@ -13648,7 +13654,7 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
                     .cues
                     .iter()
                     .filter_map(|c| c.kind.linked_media())
-                    .filter(|m| m.sequence.is_none())
+                    .filter(|m| m.sequence_here().is_none())
                     .map(|m| m.file.clone())
                     .filter(|f| !f.as_os_str().is_empty())
                     .collect();

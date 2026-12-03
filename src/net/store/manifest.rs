@@ -362,7 +362,7 @@ pub fn media_paths(show: &Show) -> Vec<PathBuf> {
 pub fn sequences(show: &Show) -> Vec<(PathBuf, crate::show::ImageSequence)> {
     let mut v: Vec<(PathBuf, crate::show::ImageSequence)> = Vec::new();
     for m in show.cues.iter().filter_map(|c| c.kind.linked_media()) {
-        if let Some(seq) = m.sequence
+        if let Some(&seq) = m.sequence_here()
             && !m.file.as_os_str().is_empty()
             && !v
                 .iter()
@@ -426,7 +426,7 @@ fn listed_paths(show: &Show, frames: bool) -> Vec<PathBuf> {
     show.cues
         .iter()
         .filter_map(|c| c.kind.linked_media())
-        .flat_map(|m| match m.sequence {
+        .flat_map(|m| match m.sequence_here() {
             Some(_) if !frames => Vec::new(),
             _ => m.files_used(),
         })

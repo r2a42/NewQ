@@ -1680,7 +1680,7 @@ impl Engine {
     /// image sequence's first frame with the sequence's length and rate put
     /// in (`MediaCue::as_read`).
     pub fn media_probe(&mut self, m: &MediaCue) -> ProbeState {
-        if m.sequence.is_none() {
+        if m.sequence_here().is_none() {
             return self.probe_state(&m.file).clone();
         }
         match self.probe.get(self.ff.as_ref(), &m.probe_file()) {
@@ -1721,7 +1721,7 @@ impl Engine {
         match &cue.kind {
             CueKind::Video(m) | CueKind::Audio(m) => {
                 // (An image sequence's length is its own: no file to read.)
-                let total = match &m.sequence {
+                let total = match m.sequence_here() {
                     Some(seq) => Some(seq.duration()),
                     None => match self.probe_state(&m.file) {
                         ProbeState::Ready(info) => info.duration,
@@ -2875,6 +2875,17 @@ impl Engine {
         lead: f64,
     ) -> Result<Prepared, String> {
         let ff = self.ff.as_ref().ok_or("ffmpeg not found")?;
+        if cue
+            .kind
+            .file_media()
+            .is_some_and(MediaCue::unreadable_sequence)
+        {
+            return Err(
+                "its image sequence names no numbered pictures this NewQ can read (a newer \
+                 NewQ's, or edited by hand): it isn't played"
+                    .into(),
+            );
+        }
         let sig = self.signature(cue).ok_or("not a media cue")?;
         let mut shifted = sig.media.clone();
         let shift = if shift.is_finite() {

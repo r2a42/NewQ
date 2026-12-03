@@ -134,3 +134,53 @@ fn the_sequence_is_part_of_what_a_preload_was_made_for() {
     b.sequence.as_mut().unwrap().fps = 30.0;
     assert!(!a.decodes_like(&b));
 }
+
+#[test]
+fn a_sequence_whose_file_is_no_pattern_is_kept_and_never_read_as_one() {
+    // A hand-edited file, or a newer NewQ's other form: the cue is kept as
+    // written, its file is the one it names, and it is not taken for frames.
+    let mut show = Show::default();
+    let mut cue = sequence_cue(&mut show);
+    cue.kind.media_mut().unwrap().file = "/m/render_folder".into();
+    let v = serde_json::to_value(&cue).unwrap();
+    let back: Cue = serde_json::from_value(v.clone()).unwrap();
+    assert_eq!(
+        serde_json::to_value(&back).unwrap(),
+        v,
+        "written back as read"
+    );
+    let m = back.kind.media().unwrap();
+    assert!(m.unreadable_sequence());
+    assert_eq!(m.sequence_here(), None);
+    assert_eq!(m.files_used(), vec![PathBuf::from("/m/render_folder")]);
+    assert_eq!(m.probe_file(), PathBuf::from("/m/render_folder"));
+    assert!(
+        crate::net::store::manifest::sequences(&{
+            let mut s = Show::default();
+            s.cues.push(back.clone());
+            s
+        })
+        .is_empty()
+    );
+    // A pattern is read as one.
+    assert!(
+        !sequence_cue(&mut show)
+            .kind
+            .media()
+            .unwrap()
+            .unreadable_sequence()
+    );
+}
+
+#[test]
+fn the_first_number_stays_within_what_ffmpeg_takes() {
+    // `-start_number` is a signed 32-bit number.
+    let s = ImageSequence {
+        start: u32::MAX - 10,
+        count: 50,
+        fps: 25.0,
+    }
+    .safe();
+    assert!(u64::from(s.start) + u64::from(s.count) <= i32::MAX as u64);
+    assert_eq!(s.count, 50);
+}

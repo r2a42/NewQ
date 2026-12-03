@@ -178,7 +178,8 @@ fn a_sequence_from_a_file_is_made_safe_before_it_is_used() {
     };
     let s = wild.safe();
     assert!(s.count <= MAX_FRAMES);
-    assert!(u64::from(s.start) + u64::from(s.count) <= u64::from(u32::MAX));
+    // FFmpeg's `-start_number` is a signed 32-bit number.
+    assert!(u64::from(s.start) + u64::from(s.count) <= i32::MAX as u64);
     assert_eq!(s.fps, DEFAULT_FPS);
     for (fps, want) in [
         (0.0, DEFAULT_FPS),

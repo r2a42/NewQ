@@ -2779,12 +2779,13 @@ fn sequence_fps() -> f64 {
 impl ImageSequence {
     /// The sequence made safe to play, whatever the file said: at least one
     /// frame and at most `MAX_FRAMES`, numbers that don't run past the
-    /// largest, a finite rate within `MIN_FPS`..=`MAX_FPS` (else the default).
+    /// largest FFmpeg takes (`-start_number` is a signed 32-bit number), a
+    /// finite rate within `MIN_FPS`..=`MAX_FPS` (else the default).
     pub fn safe(&self) -> ImageSequence {
         use crate::media::sequence::{DEFAULT_FPS, MAX_FPS, MAX_FRAMES, MIN_FPS};
-        let room = u32::MAX - self.start;
-        let count = self.count.clamp(1, MAX_FRAMES).min(room.max(1));
-        let start = self.start.min(u32::MAX - count);
+        const LARGEST: u32 = i32::MAX as u32;
+        let count = self.count.clamp(1, MAX_FRAMES);
+        let start = self.start.min(LARGEST - count);
         let fps = if self.fps.is_finite() && self.fps > 0.0 {
             self.fps.clamp(MIN_FPS, MAX_FPS)
         } else {
@@ -2935,10 +2936,25 @@ impl MediaCue {
         if self.file.as_os_str().is_empty() {
             return Vec::new();
         }
-        match &self.sequence {
+        match self.sequence_here() {
             Some(seq) => crate::media::sequence::frame_paths(&self.file, seq),
             None => vec![self.file.clone()],
         }
+    }
+
+    /// The image sequence this NewQ plays: `sequence` when `file` is a
+    /// pattern it reads (`media::sequence::pattern_of`).
+    pub fn sequence_here(&self) -> Option<&ImageSequence> {
+        self.sequence
+            .as_ref()
+            .filter(|_| crate::media::sequence::pattern_of(&self.file).is_some())
+    }
+
+    /// A sequence whose file is no pattern this NewQ reads (a hand-edited
+    /// file, or a newer NewQ's other form): kept as written and never played
+    /// (`Engine::prepare_from` refuses it), not played as a film of its file.
+    pub fn unreadable_sequence(&self) -> bool {
+        self.sequence.is_some() && self.sequence_here().is_none()
     }
 
     /// What the cue's media is, from what FFprobe read of `probe_file`:
@@ -2947,7 +2963,7 @@ impl MediaCue {
         &self,
         info: &crate::media::ffmpeg::MediaInfo,
     ) -> crate::media::ffmpeg::MediaInfo {
-        match &self.sequence {
+        match self.sequence_here() {
             Some(seq) => crate::media::sequence::info(info, seq),
             None => info.clone(),
         }
@@ -2956,7 +2972,7 @@ impl MediaCue {
     /// The file FFprobe reads for this cue: the file, or the first frame
     /// of its sequence.
     pub fn probe_file(&self) -> PathBuf {
-        match &self.sequence {
+        match self.sequence_here() {
             Some(seq) => crate::media::sequence::frame_path(&self.file, seq.safe().start)
                 .unwrap_or_else(|| self.file.clone()),
             None => self.file.clone(),
