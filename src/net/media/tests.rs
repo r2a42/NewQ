@@ -1142,9 +1142,7 @@ fn only_a_sequences_first_frame_is_read_for_its_facts() {
     assert!(later.contains(Path::new("/m/shot_0007.png")));
     assert!(!later.contains(Path::new("/m/other_0006.png")));
     assert!(!later.contains(Path::new("/elsewhere/shot_0006.png")));
-    assert!(
-        !crate::net::store::manifest::LaterFrames::default().contains(Path::new("/m/a.png"))
-    );
+    assert!(!crate::net::store::manifest::LaterFrames::default().contains(Path::new("/m/a.png")));
 }
 
 #[test]

@@ -115,7 +115,9 @@ impl Pattern {
 
     /// The number a file name of this sequence has (None: not one of its).
     pub fn number_of(&self, name: &str) -> Option<u32> {
-        let digits = name.strip_prefix(&self.prefix)?.strip_suffix(&self.suffix)?;
+        let digits = name
+            .strip_prefix(&self.prefix)?
+            .strip_suffix(&self.suffix)?;
         if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
@@ -296,7 +298,11 @@ impl Found {
             listed.push(format!("{} more gaps", gaps.len() - 4));
         }
         let missing: u64 = gaps.iter().map(|&(a, b)| u64::from(b - a) + 1).sum();
-        let frames = if missing == 1 { "frame is" } else { "frames are" };
+        let frames = if missing == 1 {
+            "frame is"
+        } else {
+            "frames are"
+        };
         let left = self.left_out();
         let others = if left == 1 {
             "1 frame past a gap is left out".to_string()
@@ -341,9 +347,7 @@ fn pattern_for(name: &str, names: &[String]) -> Option<Pattern> {
         names
             .iter()
             .filter_map(|n| split_number(n))
-            .filter(|(p, d, s)| {
-                *p == prefix && *s == suffix && d.len() > 1 && d.starts_with('0')
-            })
+            .filter(|(p, d, s)| *p == prefix && *s == suffix && d.len() > 1 && d.starts_with('0'))
             .map(|(_, d, _)| d.len())
             .filter(|w| *w <= digits.len())
             .max()

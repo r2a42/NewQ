@@ -32,10 +32,7 @@ pub(super) fn colour(i: u32) -> [u8; 4] {
 /// A folder of its own for a test.
 pub(super) fn folder(name: &str) -> PathBuf {
     let n = format!("{:?}", std::thread::current().id()).replace(['(', ')'], "");
-    let d = std::env::temp_dir().join(format!(
-        "newq_seq_{name}_{}_{n}",
-        std::process::id()
-    ));
+    let d = std::env::temp_dir().join(format!("newq_seq_{name}_{}_{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
@@ -43,7 +40,14 @@ pub(super) fn folder(name: &str) -> PathBuf {
 
 /// `count` PNG frames from number `first`, `w` x `h`, each of `colour(i)`
 /// (with its transparency when `alpha`): `shot_%04d.png` in `dir`.
-pub(super) fn make_frames(dir: &Path, first: u32, count: u32, alpha: bool, w: u32, h: u32) -> PathBuf {
+pub(super) fn make_frames(
+    dir: &Path,
+    first: u32,
+    count: u32,
+    alpha: bool,
+    w: u32,
+    h: u32,
+) -> PathBuf {
     for i in 0..count {
         let c = colour(i);
         let name = dir.join(format!("shot_{:04}.png", first + i));
@@ -154,7 +158,10 @@ fn a_sequence_plays_its_frames_in_order_at_its_rate_with_their_transparency() {
         },
     );
     let (mut e, out) = engine_on(ff, &show, (320, 180));
-    assert_eq!(e.cue_duration(&show, show.cue(id).unwrap()), Some(Some(1.2)));
+    assert_eq!(
+        e.cue_duration(&show, show.cue(id).unwrap()),
+        Some(Some(1.2))
+    );
     let base = 50.0;
     e.tick_shared(&show, base);
     e.playhead = Some(id);

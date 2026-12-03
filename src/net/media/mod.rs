@@ -261,7 +261,10 @@ pub fn linked(
                 }
                 Err(e) => {
                     // Asked again, it is tried again.
-                    log::warn!("media: the frames of {} couldn't be put together: {e}", d.display());
+                    log::warn!(
+                        "media: the frames of {} couldn't be put together: {e}",
+                        d.display()
+                    );
                     m.remove(&d);
                 }
             }

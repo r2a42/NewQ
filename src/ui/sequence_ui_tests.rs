@@ -89,7 +89,10 @@ impl Win {
 
     fn click(&mut self, show: &mut Show, st: &mut UiState, words: &str) {
         let p = self.at(words);
-        assert!(Rect::from_min_size(Pos2::ZERO, SIZE).contains(p), "{words} in the window");
+        assert!(
+            Rect::from_min_size(Pos2::ZERO, SIZE).contains(p),
+            "{words} in the window"
+        );
         let b = |pressed| Event::PointerButton {
             pos: p,
             button: PointerButton::Primary,
@@ -103,7 +106,13 @@ impl Win {
     }
 
     /// Frames until `cond` holds (a thread reads a folder meanwhile).
-    fn until(&mut self, show: &mut Show, st: &mut UiState, what: &str, cond: impl Fn(&Win) -> bool) {
+    fn until(
+        &mut self,
+        show: &mut Show,
+        st: &mut UiState,
+        what: &str,
+        cond: impl Fn(&Win) -> bool,
+    ) {
         let t0 = Instant::now();
         while !cond(self) {
             assert!(
@@ -132,7 +141,12 @@ impl Win {
     fn picked(&mut self, show: &mut Show, st: &mut UiState, dialog: DialogFor, path: &Path) {
         let folder = matches!(dialog, DialogFor::AddSequenceFolder);
         look_beside(&st.seq_offer, path, folder);
-        apply(dialog.answer(path.to_path_buf(), false), show, &mut self.e, st);
+        apply(
+            dialog.answer(path.to_path_buf(), false),
+            show,
+            &mut self.e,
+            st,
+        );
         self.settle(show, st);
     }
 }
@@ -187,14 +201,21 @@ fn an_image_sequence_is_added_from_the_cue_menu_and_its_rate_is_set_on_its_page(
             let (file, seq) = sequence_of(&show).expect("a sequence cue");
             assert_eq!(file, d.join("shot_%04d.png"), "modern {modern}");
             assert_eq!((seq.start, seq.count, seq.fps), (1, 6, 25.0));
-            let c = show.cues.iter().find(|c| c.kind.file_media().is_some()).unwrap();
+            let c = show
+                .cues
+                .iter()
+                .find(|c| c.kind.file_media().is_some())
+                .unwrap();
             assert_eq!(c.kind.cue_type(), CueType::Video);
             assert_eq!(c.name, "shot_####.png");
             assert_eq!(st.selected, Some(c.id), "the new cue is picked");
             // Its page: what it is, and its rate.
             let summary = "shot_####.png: 6 frames (0001 to 0006) at 25 a second, 0:00.2";
             w.until(&mut show, &mut st, "its page", |w| w.has(summary));
-            assert!(w.has("Image sequence") && w.has("Frame rate"), "modern {modern}");
+            assert!(
+                w.has("Image sequence") && w.has("Frame rate"),
+                "modern {modern}"
+            );
             w.click(&mut show, &mut st, "30");
             assert_eq!(sequence_of(&show).unwrap().1.fps, 30.0, "modern {modern}");
             w.until(&mut show, &mut st, "the new rate said", |w| {

@@ -165,8 +165,12 @@ impl Engine {
         }
         let now = Instant::now();
         let black = !self.transfer_cards;
-        let mut due: Vec<(u64, crate::show::CueId, PathBuf, Option<crate::show::OutputId>)> =
-            Vec::new();
+        let mut due: Vec<(
+            u64,
+            crate::show::CueId,
+            PathBuf,
+            Option<crate::show::OutputId>,
+        )> = Vec::new();
         for a in &mut self.active {
             let Some(c) = a.card.as_mut() else {
                 continue;
