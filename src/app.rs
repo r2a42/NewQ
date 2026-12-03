@@ -2089,11 +2089,13 @@ impl App {
             sizes.entry(*id).or_insert(*size);
         }
         self.engine.output_sizes = sizes;
+        // (None on a card that reads no 16-bit textures: 8 bits, as always.)
+        let reads_deep = self.gpu.as_ref().is_some_and(Gpu::reads_deep);
         self.engine.deep_outputs = self
             .show
             .outputs
             .iter()
-            .filter(|o| self.show.decodes_deep(o.id))
+            .filter(|o| reads_deep && self.show.decodes_deep(o.id))
             .map(|o| o.id)
             .collect();
         // Release windows once their render thread has dropped the surface.
@@ -4828,6 +4830,17 @@ fn picture_layers(
         let entry = match &l.source {
             LayerSource::Video(p) => {
                 let Some(frame) = p.current() else { continue };
+                // 10-bit frames on a card that reads no 16-bit textures (one
+                // rebuilt after a loss): not shown, said once. A cue started
+                // from now is decoded at 8 (`Engine::deep_outputs`).
+                if p.deep && !gpu.reads_deep() {
+                    if !WIDE_REFUSED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        log::warn!(
+                            "a film decoded at 10 bits can't be shown: this graphics card reads no 16-bit textures; start its cue again to play it at 8"
+                        );
+                    }
+                    continue;
+                }
                 let kind = match frame.hap {
                     Some(_) => upload::Kind::Bc,
                     None if p.rgba => upload::Kind::Rgba,
@@ -4840,7 +4853,7 @@ fn picture_layers(
                 let fits = |t: &LayerTexture| {
                     let right_kind = match frame.hap {
                         Some(f) => t.is_bc(f),
-                        None => !t.is_bc_any() && p.rgba == t.is_rgba() && p.deep == t.is_deep(),
+                        None => !t.is_bc_any() && p.rgba == t.is_rgba() && p.deep == t.is_wide(),
                     };
                     (t.width, t.height) == (p.width, p.height) && right_kind
                 };
@@ -5059,7 +5072,7 @@ fn lens_maps(
         let deep =
             w.use_ == crate::mapped::MapUse::Window && show.precision_of(w.display).is_deep();
         let target = match targets.get(&key) {
-            Some(t) if (t.width, t.height) == map.size && t.is_deep() == deep => t.clone(),
+            Some(t) if (t.width, t.height) == map.size && t.is_deep_target() == deep => t.clone(),
             _ => {
                 let t = Arc::new(target_at(gpu, map.size, deep));
                 targets.insert(key, t.clone());
@@ -5237,6 +5250,9 @@ fn screen_blend(
         .unwrap_or_default()
 }
 
+/// A 10-bit film met a card that can't take it (`picture_layers`), said once.
+static WIDE_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// A texture for a player's frames: RGBA or YUV, of 8 or 16-bit samples.
 fn video_texture(gpu: &Gpu, p: &crate::media::video::VideoPlayer) -> LayerTexture {
     match (p.rgba, p.deep) {
@@ -5344,7 +5360,7 @@ fn mpcdi_targets_at(
     for (id, (map, black)) in maps {
         let deep = deep(id);
         let target = match targets.get(&id) {
-            Some(t) if (t.width, t.height) == map.size && t.is_deep() == deep => t.clone(),
+            Some(t) if (t.width, t.height) == map.size && t.is_deep_target() == deep => t.clone(),
             _ => {
                 let t = Arc::new(target_at(gpu, map.size, deep));
                 targets.insert(id, t.clone());
@@ -6687,6 +6703,37 @@ mod tests {
             let bigger = ShaderPlay::for_test(src, (64, 36), u, 3);
             let _ = run(&mut textures, &bigger);
             assert_eq!((textures[&7].0.width, textures[&7].0.height), (64, 36));
+        }
+
+        /// A film decoded at 10 bits meeting a card that reads no 16-bit
+        /// textures (a device rebuilt on another adapter) is left out of
+        /// the picture, not made a texture the card refuses; an 8-bit film
+        /// beside it is shown.
+        #[test]
+        fn a_10_bit_film_on_a_card_without_16_bit_textures_is_left_out() {
+            let Some(gpu) = Gpu::headless_without_deep() else {
+                assert!(std::env::var_os("NEWQ_REQUIRE_GPU").is_none(), "no GPU");
+                return;
+            };
+            assert!(!gpu.reads_deep());
+            let up = upload::Uploader::start(gpu.clone()).expect("thread");
+            let mut textures = Textures::new();
+            let (w, h) = (8u32, 8u32);
+            let yuv = (w * h + 2 * (w / 2) * (h / 2)) as usize;
+            let mut wide = crate::media::video::VideoPlayer::showing(w, h, vec![0; yuv * 2]);
+            wide.deep = true;
+            let plain = crate::media::video::VideoPlayer::showing(w, h, vec![16; yuv]);
+            let (out, _) = pass(
+                &mut textures,
+                &gpu,
+                &up,
+                vec![
+                    layer(1, LayerSource::Video(&wide)),
+                    layer(2, LayerSource::Video(&plain)),
+                ],
+            );
+            assert!(!textures.contains_key(&1), "no texture for the 10-bit film");
+            assert!(shows(&out, &textures, 2), "the 8-bit film is shown");
         }
 
         /// B1: with the uploads thread held up (as a Mac's driver held it 100

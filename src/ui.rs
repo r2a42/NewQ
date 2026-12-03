@@ -8053,7 +8053,7 @@ fn draw_qr(ui: &mut Ui, text: &str) {
 /// A display's *Picture precision* (`deep.rs`): 8-bit (as always) or 16-bit.
 /// A sub display is drawn at its display's, so has none of its own.
 fn precision_row(ui: &mut Ui, d: &mut OutputConfig) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label("Picture precision");
         for p in crate::show::Precision::ALL {
             let r = ui
@@ -8061,11 +8061,18 @@ fn precision_row(ui: &mut Ui, d: &mut OutputConfig) {
                 .on_hover_text(match p {
                     crate::show::Precision::Sixteen => {
                         "Composite this display at 16 bits a channel, so dark gradients don't \
-                         band through fades, the edge blend and the black-level lift. Sent to a \
-                         10-bit monitor where it takes one, else dithered to 8 bits. Films of \
-                         more than 8 bits (ProRes, HEVC Main 10, DNxHR HQX, 16-bit image \
-                         sequences) are decoded at 10: twice the memory and upload of 8-bit \
-                         video, and the display's picture takes twice the graphics memory."
+                         band through fades, the edge blend and the black-level lift, and send \
+                         it to the monitor at 8 bits with a fine fixed dither. Films of more \
+                         than 8 bits (ProRes, HEVC Main 10, DNxHR HQX, 16-bit image sequences) \
+                         are decoded at 10: twice the memory and upload of 8-bit video, and the \
+                         display's picture takes twice the graphics memory."
+                    }
+                    crate::show::Precision::SixteenTo10 => {
+                        "As 16-bit, but sent to the monitor at 10 bits where the computer offers \
+                         a 10-bit output for the window (else dithered to 8, as 16-bit). Only for \
+                         a monitor or projector known to take 10 bits over its cable: the \
+                         computer offers 10 bits whatever the cable carries, and its own step \
+                         down to 8 may band."
                     }
                     _ => "Composite this display at 8 bits a channel, as always.",
                 });

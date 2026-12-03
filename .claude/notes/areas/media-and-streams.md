@@ -311,13 +311,14 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
 
   `VideoInfo::bits` (`ffmpeg::pix_fmt_bits`, pure, table-tested: `yuv420p10le` 10, `p010le` 10,
   `yuva444p12le` 12, `rgb48be` 16, floats 16, anything unknown 8; cards' `info_from` say 8).
-  `VideoPlayer::spawn_decoding(.., deep)`: `video::decodes_deep(info, deep)` (asked for, more than 8
-  bits, the card reads 16-bit textures) asks FFmpeg for `yuv420p10le` (with transparency
+  `VideoPlayer::spawn_decoding(.., deep)`: `video::decodes_deep(info, deep)` (asked for, and more
+  than 8 bits; the card's 16-bit textures are checked by `app.rs` filling `deep_outputs`) asks FFmpeg for `yuv420p10le` (with transparency
   `rgba64le`) instead of `yuv420p`/`rgba`; `VideoPlayer::deep`, `start(.., deep, ..)` doubles
   `frame_len`. Hap, cameras, NDI, stills and `spawn_at_rate` (bench, tests) stay 8-bit.
   `engine.rs`: `Engine::deep_outputs` (set by `app.rs` beside `output_sizes`, from
-  `Show::decodes_deep`), `PrepSig::deep` (a video cue whose display or `also_on` is in it; a change
-  prepares again). Found: FFmpeg's scaler dithers when it drops a 10-bit film to 8, so an 8-bit
+  `Show::decodes_deep`), `PrepSig::deep` (a video cue whose display or `also_on` is in it and whose
+  probe, when in, says more than 8 bits: `Engine::may_be_wide`, so a change of precision leaves an
+  8-bit film's preload alone; `a_16_bit_display_remakes_only_the_preloads_of_films_of_more_than_8_bits`). Found: FFmpeg's scaler dithers when it drops a 10-bit film to 8, so an 8-bit
   display's plain film doesn't band; what bands is the compositor's maths on it. Test:
   `engine/sequence_tests.rs::a_16_bit_sequence_is_decoded_at_10_bits_for_a_16_bit_display` (16-bit
   PNGs; for an 8-bit display, and an 8-bit sequence, 8 bits).

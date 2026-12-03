@@ -698,25 +698,34 @@ stays on the computer until you send it yourself.
   in simulation (the sums, and a software GPU).
 - **Picture precision (8-bit / 16-bit):** a display's *Picture precision* in
   *Settings ▸ Displays* (8-bit unless you change it; a sub display follows its
-  display). At 16-bit the display's picture is composited at 16 bits a
+  display). At *16-bit* the display's picture is composited at 16 bits a
   channel: fades and crossfades, the edge blend, the black-level lift, the
-  corner pin and mesh, its MPCDI or mapped projector's picture and a 3D view
-  it shows are all worked out without rounding to 8 bits on the way, so a
-  dark gradient doesn't band where they stretch it. The picture goes to the
-  monitor at 10 bits where the computer offers a 10-bit output for the
-  window, otherwise at 8 bits with a fine, fixed dither pattern (the same
-  every frame, so a still picture doesn't shimmer on a projector) that hides
-  the steps. Films of more than 8 bits (ProRes 422/4444, HEVC Main 10, DNxHR
-  HQX/444, 16-bit PNG or TIFF sequences) shown on a 16-bit display are
-  decoded at 10 bits rather than 8. *Cost:* such a film takes twice the
-  memory and twice the upload of an 8-bit one (a 4K frame is about 25 MB
-  instead of 12, with transparency 66 MB instead of 33), and the display's
-  picture takes 8 bytes a pixel of graphics memory instead of 4 (16 MB more
-  at 1080p, 66 MB at 4K) plus one more pass a frame. Previews in the main
-  window, streams (*Send out*) and Hap stay 8-bit. At 8-bit every pixel is
-  drawn exactly as before. Tried only on a software graphics card: no real
-  10-bit monitor, projector or HDR display has been used with it. HDR
-  output (PQ or HLG) is not offered yet.
+  corner pin and mesh, and its MPCDI or mapped projector's picture are
+  worked out without rounding to 8 bits on the way, so a dark gradient
+  doesn't band where they stretch it. It goes to the monitor at 8 bits with
+  a fine, fixed dither pattern (the same every frame, so a still picture
+  doesn't shimmer on a projector) that hides the steps. *16-bit, to a 10-bit
+  monitor* sends 10 bits instead where the computer offers a 10-bit output
+  for the window (else it dithers to 8 as *16-bit* does): use it only for a
+  monitor or projector you know takes 10 bits over its cable, as the
+  computer offers 10 bits whatever the cable carries and its own step down
+  to 8 may band. Films of more than 8 bits (ProRes 422/4444, HEVC Main 10,
+  DNxHR HQX/444, 16-bit PNG or TIFF sequences) sent to a 16-bit display (or
+  to a picture 16-bit projectors share) are decoded at 10 bits rather than
+  8. *Cost:* such a film takes twice the memory and twice the upload of an
+  8-bit one (a 4K frame is about 25 MB instead of 12, with transparency 66
+  MB instead of 33), and the display's picture takes 8 bytes a pixel of
+  graphics memory instead of 4 (16 MB more at 1080p, 66 MB at 4K) plus one
+  more pass a frame. Not at 16 bits: previews in the main window, streams
+  (*Send out*), Hap, cameras, NDI and stills; a canvas's films (the 3D
+  stage's screens show canvases through 8-bit pictures, so a 3D view a
+  display shows is drawn at 16 bits from 8-bit screens); a computer whose
+  window only offers an sRGB format isn't dithered. At 8-bit every pixel is
+  drawn exactly as before, with one exception: an 8-bit display showing the
+  same film as a 16-bit one shows the film's 10-bit frames rounded to 8
+  bits (without the dither) rather than FFmpeg's 8-bit decode. Tried only on
+  a software graphics card: no real 10-bit monitor, projector or HDR display
+  has been used with it. HDR output (PQ or HLG) is not offered yet.
 - **MPCDI files (a camera line-up's warp and blend):** camera line-up systems
   (VIOSO, Scalable and others) write each projector's warp, blend and black
   level into an `.mpcdi` file (VESA MPCDI version 2). On a display's row in

@@ -2621,6 +2621,18 @@ impl Engine {
             .unwrap_or(DEFAULT_OUTPUT_SIZE)
     }
 
+    /// Whether `m`'s file may have more than 8 bits: not when its probe is
+    /// in and says 8 (so a change of precision leaves an 8-bit film's
+    /// preload alone), else yes (a film not read yet is decided once it is).
+    fn may_be_wide(&self, m: &MediaCue) -> bool {
+        match self.probe.peek(&m.probe_file()) {
+            Some(crate::media::ProbeState::Ready(info)) => {
+                info.video.as_ref().is_some_and(|v| v.bits > 8)
+            }
+            _ => true,
+        }
+    }
+
     /// Whether a picture sent to `m`'s displays is seen on a 16-bit one
     /// (`deep_outputs`).
     fn shown_deep(&self, m: &MediaCue) -> bool {
@@ -2689,7 +2701,7 @@ impl Engine {
                 self.picture_size(m)
             },
             camera: None,
-            deep: matches!(cue.kind, CueKind::Video(_)) && self.shown_deep(m),
+            deep: matches!(cue.kind, CueKind::Video(_)) && self.shown_deep(m) && self.may_be_wide(m),
         })
     }
 
@@ -8778,6 +8790,57 @@ mod tests {
         assert!(base != sig_after(&|m| m.loop_media = true));
         assert!(base != sig_after(&|m| m.file = std::path::PathBuf::from("other.mp4")));
         assert!(base != sig_after(&|m| m.audio_channel = 3));
+    }
+
+    /// A film's preload is made again when a 16-bit display comes to show
+    /// it only if the film may have more than 8 bits: an 8-bit film read
+    /// already keeps its preload (its decode wouldn't change); a 10-bit one,
+    /// or one not read yet, doesn't.
+    #[test]
+    fn a_16_bit_display_remakes_only_the_preloads_of_films_of_more_than_8_bits() {
+        use crate::media::ffmpeg::{ColorMatrix, MediaInfo, VideoInfo};
+        let mut show = Show::default();
+        let out = show.outputs[0].id;
+        let cue = |file: &str, show: &mut Show| {
+            show.make_cue(CueType::Video, Some(std::path::PathBuf::from(file)), 0)
+        };
+        let (eight, ten, unread) = (
+            cue("eight.mp4", &mut show),
+            cue("ten.mov", &mut show),
+            cue("unread.mov", &mut show),
+        );
+        let info = |bits: u8| MediaInfo {
+            duration: Some(4.0),
+            video: Some(VideoInfo {
+                width: 64,
+                height: 36,
+                fps: 25.0,
+                matrix: ColorMatrix::Bt709,
+                has_alpha: false,
+                bits,
+                codec: "test".into(),
+                coded: (64, 36),
+                interlaced: false,
+                sequence: None,
+            }),
+            has_audio: false,
+            audio_channels: 0,
+            is_still: false,
+        };
+        let mut e = engine_without_media();
+        e.probe.put(std::path::Path::new("eight.mp4"), info(8));
+        e.probe.put(std::path::Path::new("ten.mov"), info(10));
+        let before: Vec<_> = [&eight, &ten, &unread]
+            .map(|c| e.signature(c).unwrap())
+            .into();
+        e.deep_outputs.insert(out);
+        let after: Vec<_> = [&eight, &ten, &unread]
+            .map(|c| e.signature(c).unwrap())
+            .into();
+        assert!(before[0] == after[0], "an 8-bit film's preload is kept");
+        assert!(before[1] != after[1], "a 10-bit film's is made again");
+        assert!(before[2] != after[2], "a film not read yet: made again");
+        assert!(after[1].deep && !after[0].deep);
     }
 
     #[test]

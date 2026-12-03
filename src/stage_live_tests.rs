@@ -1295,7 +1295,7 @@ fn a_16_bit_display_that_shows_the_stage_is_drawn_at_16_bits() {
     live.begin(&show, &mut shared, &mut said);
     let eight = live.output_layer_at(&gpu, b, (320, 180), false);
     let deep = live.output_layer_at(&gpu, c, (320, 180), true);
-    assert!(!eight.texture.is_deep());
+    assert!(!eight.texture.is_deep_target() && !eight.texture.is_wide());
     assert_eq!(deep.texture.target_format(), Some(crate::deep::DEEP));
     // Asked again at 16 bits: the same target.
     let again = live.output_layer_at(&gpu, c, (320, 180), true);
