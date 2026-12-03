@@ -235,6 +235,10 @@ impl Param {
             self.advance(t.max(0.0));
         }
     }
+    /// Stop its ramp where it is.
+    pub(super) fn hold_here(&mut self) {
+        self.ramp = None;
+    }
     /// Its ramp under way: (from, to, duration, curve).
     pub(super) fn ramp_parts(&self) -> Option<(f32, f32, f64, Curve)> {
         self.ramp
@@ -3679,7 +3683,7 @@ impl Engine {
                 hit |= self.timeline_wake(show, f, &targets);
                 // A bus's level (`engine/buses.rs`), which keeps what it is faded to.
                 if let Some(b) = f.bus {
-                    hit |= self.bus_fade(show, b, f);
+                    hit |= self.bus_fade(show, b, f, instance, active.elapsed);
                 }
                 for t in &mut self.active {
                     if !targets.contains(&t.cue_id) || t.stopping {
@@ -4172,6 +4176,8 @@ impl Engine {
         // How far each run's clock moved: the ramps they started move as far,
         // so they wait while it stands (ruling L2).
         let steps = self.runs.steps(&before, dt);
+        // (The buses' ramps a seek left go with these too: `buses_tick`.)
+        self.buses.steps = steps.clone();
         let on_clock_of = |run: Option<u64>| run.and_then(|r| clocks.get(&r).map(|p| (r, *p)));
         // Pictures of a timeline that the next clip on their track abuts: they
         // stay up until it comes in, so the join never shows nothing.

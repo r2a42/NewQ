@@ -267,3 +267,112 @@ fn an_equal_power_fade_in_is_three_db_down_half_way_on_the_card() {
     // A linear fade in dB would be 30 dB down there: this is not that.
     assert!(half.iter().all(|d| *d > -6.0), "{half:?}");
 }
+
+#[test]
+fn stop_all_or_panic_part_way_through_a_bus_fade_leaves_the_bus_where_it_got_to() {
+    for panic in [false, true] {
+        let mut show = Show::default();
+        let bus = show.add_bus();
+        let fade = bus_fade(&mut show, bus, -30.0, 30.0, Curve::Linear);
+        let mut e = Engine::for_tests();
+        e.fire(&show, fade);
+        for _ in 0..500 {
+            e.tick(&show, 0.01);
+        }
+        let at = e.bus_level(bus).unwrap();
+        assert!((at + 5.0).abs() < 0.1, "5 s of 30 s: {at}");
+        if panic {
+            e.panic(&show);
+        } else {
+            e.stop_all(0.0);
+        }
+        for _ in 0..500 {
+            e.tick(&show, 0.01);
+        }
+        let now = e.bus_level(bus).unwrap();
+        assert!((now - at).abs() < 0.05, "panic {panic}: {at} then {now}");
+    }
+}
+
+/// A timeline group: a long wait to keep it running, a fade of `bus` to
+/// -20 dB at 2 s over 2 s (linear), and (`pause`) a pause cue at 3 s.
+fn timeline_with_a_bus_fade(pause: bool) -> (Show, CueId, BusId) {
+    let mut show = Show::default();
+    let bus = show.add_bus();
+    let mut g = show.make_cue(CueType::Group, None, 0);
+    if let CueKind::Group(gc) = &mut g.kind {
+        gc.mode = GroupMode::Timeline;
+    }
+    let gid = g.id;
+    show.cues.push(g);
+    let mut w = show.make_cue(CueType::Wait, None, show.cues.len());
+    if let CueKind::Wait(x) = &mut w.kind {
+        x.duration = 20.0;
+    }
+    w.parent = Some(gid);
+    show.cues.push(w);
+    let f = bus_fade(&mut show, bus, -20.0, 2.0, Curve::Linear);
+    let c = show.cue_mut(f).unwrap();
+    c.parent = Some(gid);
+    c.pre_wait = 2.0;
+    if pause {
+        let mut p = show.make_cue(CueType::Control, None, show.cues.len());
+        if let CueKind::Control(cc) = &mut p.kind {
+            cc.action = ControlAction::TimelinePause;
+        }
+        p.parent = Some(gid);
+        p.pre_wait = 3.0;
+        show.cues.push(p);
+    }
+    (show, gid, bus)
+}
+
+#[test]
+fn a_bus_fade_on_a_timeline_waits_while_its_clock_stands() {
+    let (show, g, bus) = timeline_with_a_bus_fade(true);
+    let mut e = Engine::for_tests();
+    e.fire(&show, g);
+    for _ in 0..40 {
+        e.tick(&show, 0.1);
+    }
+    // Paused at 3 s, half way through the fade.
+    let at = e.bus_level(bus).unwrap();
+    assert!((at + 10.0).abs() < 1.1, "half way at the pause: {at}");
+    for _ in 0..30 {
+        e.tick(&show, 0.1);
+    }
+    assert_eq!(e.bus_level(bus), Some(at), "it waits with the clock");
+    e.go(&show);
+    for _ in 0..20 {
+        e.tick(&show, 0.1);
+    }
+    assert_eq!(e.bus_level(bus), Some(-20.0), "and goes on after GO");
+}
+
+#[test]
+fn a_seek_past_a_bus_fade_leaves_the_bus_faded_and_into_one_goes_on_from_there() {
+    let (show, g, bus) = timeline_with_a_bus_fade(false);
+    let k = TimelineKey::Group(g);
+    // Past it: faded.
+    let mut e = Engine::for_tests();
+    e.timeline_seek(&show, k, 10.0, true);
+    e.tick(&show, 0.0);
+    assert_eq!(e.bus_level(bus), Some(-20.0));
+    assert!(e.bus_faded(bus));
+    // Into it (3 s, half way), running: from half way to the end with the clock.
+    let mut e = Engine::for_tests();
+    e.timeline_run_from(&show, k, 3.0);
+    e.tick(&show, 0.0);
+    let at = e.bus_level(bus).unwrap();
+    assert!((at + 10.0).abs() < 0.1, "half way: {at}");
+    for _ in 0..12 {
+        e.tick(&show, 0.1);
+    }
+    assert_eq!(e.bus_level(bus), Some(-20.0));
+    // Before it: as the show has it.
+    let mut e = Engine::for_tests();
+    e.timeline_seek(&show, k, 1.0, true);
+    e.tick(&show, 0.0);
+    assert_eq!(e.bus_level(bus), Some(0.0));
+    assert!(!e.bus_faded(bus));
+}
