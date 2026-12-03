@@ -20,6 +20,8 @@ pub use screen::{ScreenCue, ScreenTarget};
 pub mod shader;
 pub use shader::{ParamValue, ShaderCue};
 pub mod buses;
+pub mod room;
+pub use room::{Panning, Place, PlaceTarget, Placed, Speaker};
 #[cfg(test)]
 mod pictures_tests;
 pub use buses::{AudioBus, BusId, Duck, EqBand, EqKind, Limiter, Processing};
@@ -211,6 +213,10 @@ pub struct AudioOutputConfig {
     /// (`show::buses`); all off unless set.
     #[serde(default, skip_serializing_if = "Processing::is_default")]
     pub processing: Processing,
+    /// Its device channels placed in the room (`show::room`), for the buses
+    /// whose cues are placed in the room. None unless set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speakers: Vec<Speaker>,
 }
 
 impl AudioOutputConfig {
@@ -2651,6 +2657,10 @@ pub struct MediaCue {
     /// the bus's channels. None = straight to the output, as before buses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_bus: Option<BusId>,
+    /// Where its sound is in the room, on a bus placed in the room
+    /// (`show::room`); None = at 0, 0, 0. Not used on any other bus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<Place>,
     /// The first device channel the sound goes to, counting from 0: the left
     /// channel plays there and the right on the next.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -2838,6 +2848,7 @@ impl MediaCue {
             opacity: 1.0,
             audio_output: None,
             audio_bus: None,
+            place: None,
             audio_channel: 0,
             matrix: Vec::new(),
             play_on: false,
@@ -3038,6 +3049,10 @@ pub struct FadeCue {
     /// is then not used. The bus keeps the level it is faded to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bus: Option<BusId>,
+    /// Where to move the target's sound in the room (a cue on a bus placed
+    /// in the room, `show::room`); what is not given is left.
+    #[serde(default, skip_serializing_if = "PlaceTarget::is_empty")]
+    pub place: PlaceTarget,
 }
 
 /// The position, scale and rotation a fade cue moves a picture to.
@@ -4600,6 +4615,7 @@ impl Show {
             computers: Vec::new(),
             devices_on: BTreeMap::new(),
             processing: Processing::default(),
+            speakers: Vec::new(),
         });
         id
     }
@@ -4668,6 +4684,7 @@ impl Show {
                     matrix: Vec::new(),
                     shader: BTreeMap::new(),
                     bus: None,
+                    place: PlaceTarget::default(),
                 }),
             ),
             CueType::Stop => (
