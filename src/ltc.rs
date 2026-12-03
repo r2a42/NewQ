@@ -499,6 +499,16 @@ impl Decoder {
     /// the rate is known and it is where the clock should be (or the frame
     /// before it, held back, is confirmed by it).
     fn frame(&mut self, tc: Timecode, flag: bool, end: f64) -> Option<Read> {
+        // After a silence (longer than a dropout ridden through), what was
+        // learnt is forgotten: the next source may run at another rate.
+        if let Some((last_end, _)) = self.last {
+            let len = self
+                .frame_len
+                .unwrap_or(self.sample_rate / self.nominal_guess());
+            if end - last_end > (MOST_ON + 1) as f64 * len {
+                self.forget();
+            }
+        }
         // In a row with the last read (the next frame number, or a wrap to 0
         // a second on): its length counts.
         if let Some((last_end, last_tc)) = self.last {
@@ -572,6 +582,20 @@ impl Decoder {
             drop,
             end,
         })
+    }
+
+    /// Start learning the rate again, as at first.
+    fn forget(&mut self) {
+        self.frame_len = None;
+        self.lengths = 0;
+        self.last_len = None;
+        self.known = false;
+        self.counted = None;
+        self.highest = 0;
+        self.is_2997 = None;
+        self.flip = 0;
+        self.taken = None;
+        self.doubt = None;
     }
 
     /// Whether `tc`, ending at `end`, is where a clock that was at `was`
