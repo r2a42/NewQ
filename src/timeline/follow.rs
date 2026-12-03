@@ -201,12 +201,18 @@ impl Chase {
         // anchor while it cued, so it has nothing to catch up, and moving its
         // anchor at once would jump every computer's picture uncommanded, R21:
         // what is left is a jump, commanded, or the slew.)
+        // Only a start or jump of the last `CATCH_UP` is caught up: one
+        // older (a run stopped by hand while it cued, and put somewhere much
+        // later) is not moved at once.
+        let recent = self.jumped_at.is_some_and(|j| self.now - j <= CATCH_UP);
         if let Some(was) = self.sent
             && was != Some(mark)
-            && dt > 0.0
         {
+            if dt <= 0.0 && recent {
+                return Steer::Rate(1.0);
+            }
             self.sent = None;
-            if err > 0.0 && err < CATCH_UP && !anchored {
+            if err > 0.0 && err < CATCH_UP && !anchored && recent {
                 return Steer::Rate(1.0 + err / dt);
             }
         }
@@ -661,10 +667,7 @@ mod tests {
         let mut c = started_and_cued(0.3);
         // Let go at 10 s (a new mark), first on a tick of no time.
         let first = c.steer(clock(10.0, 1, false), &f, 0.0);
-        assert!(
-            matches!(first, Steer::Rate(r) if (r - 1.0).abs() <= MAX_SLEW),
-            "{first:?}"
-        );
+        assert_eq!(first, Steer::Rate(1.0));
         // The next tick that moves catches up what the code ran on, at once.
         c.hear(DT, Some((10.3 + DT, 0.0)));
         let Steer::Rate(r) = c.steer(clock(10.0, 1, false), &f, DT) else {
@@ -684,6 +687,20 @@ mod tests {
         // slew, not moved at once.
         c.hear(DT, Some((10.3 + DT, 0.0)));
         let s = c.steer(clock(10.0, 7, false), &f, DT);
+        assert!(
+            matches!(s, Steer::Rate(r) if (r - 1.0).abs() <= MAX_SLEW + 1e-9),
+            "{s:?}"
+        );
+    }
+
+    #[test]
+    fn a_start_long_ago_is_not_caught_up() {
+        // Stopped by hand while it cued, say, and put somewhere by hand five
+        // seconds later: followed by the slew, not moved at once.
+        let f = FollowTimecode::default();
+        let mut c = started_and_cued(5.0);
+        c.hear(DT, Some((15.0 + DT, 0.0)));
+        let s = c.steer(clock(14.8, 3, false), &f, DT);
         assert!(
             matches!(s, Steer::Rate(r) if (r - 1.0).abs() <= MAX_SLEW + 1e-9),
             "{s:?}"
