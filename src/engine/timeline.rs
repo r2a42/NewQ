@@ -371,16 +371,18 @@ impl Runs {
     }
 
     /// A follower's run that follows timecode: its anchor is moved to
-    /// `anchor` a little at a time (`ease`), not at once.
-    pub(super) fn ease_to(&mut self, key: TimelineKey, anchor: f64) {
+    /// `anchor` a little at a time (`ease`), not at once. True when it begins
+    /// to be eased (it wasn't already).
+    pub(super) fn ease_to(&mut self, key: TimelineKey, anchor: f64) -> bool {
         if anchor.is_finite()
             && self
                 .map
                 .get(&key)
                 .is_some_and(|r| r.state == RunState::Running && r.anchor.is_some())
         {
-            self.easing.insert(key, anchor);
+            return self.easing.insert(key, anchor).is_none();
         }
+        false
     }
 
     /// Each tick (by `dt`): a running clock's anchor moved towards where it is

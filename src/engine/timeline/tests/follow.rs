@@ -436,6 +436,59 @@ fn a_follower_eases_its_clock_to_the_primarys_rather_than_jumping() {
     assert!(f.runs.easing.is_empty());
 }
 
+/// Heartbeats from a primary whose timecode-following clock is 0.2 s on: the
+/// follower eases there, and is in step all the while (no doubt raised, no
+/// correction counted, beat after beat).
+#[test]
+fn a_follower_easing_to_the_primary_is_in_step_and_counts_no_corrections() {
+    let (show, g) = following(FollowTimecode::default());
+    let mut f = Engine::for_tests();
+    f.net_set_mode(NetMode::Follower);
+    let mut now = 500.0;
+    f.tick_shared(&show, now);
+    f.net_apply(
+        &show,
+        &NetCommand::TimelineRunFrom {
+            key: key(g),
+            pos: 10.0,
+        },
+        0.0,
+    );
+    for _ in 0..30 {
+        now += DT;
+        f.tick_shared(&show, now);
+    }
+    let mine = |f: &Engine| {
+        f.runs
+            .net_runs()
+            .into_iter()
+            .find(|r| r.0 == key(g))
+            .and_then(|r| r.3)
+            .unwrap()
+    };
+    let theirs = mine(&f) - 0.2;
+    let mut doubts = crate::engine::NetCorrection::default();
+    let mut done = Vec::new();
+    for beat in 0..12 {
+        // The primary's heartbeat: as this computer is, but its clock on.
+        let mut s = f.net_state(now);
+        for r in &mut s.runs {
+            if r.key == key(g) {
+                r.anchor = Some(theirs);
+                r.pos = now - theirs;
+            }
+        }
+        done.extend(f.net_correct(&show, &s, now, &mut doubts));
+        assert!(doubts.is_empty(), "beat {beat}: a doubt while easing");
+        for _ in 0..30 {
+            now += DT;
+            f.tick_shared(&show, now);
+        }
+    }
+    assert!(done.is_empty(), "{done:?}");
+    assert!((mine(&f) - theirs).abs() < 1e-9, "eased there");
+}
+
 #[test]
 fn a_locate_past_the_end_stops_the_timeline_once_and_a_locate_back_runs_it() {
     let (show, g) = following(FollowTimecode::default());
