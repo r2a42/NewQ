@@ -211,6 +211,18 @@ impl Link {
     }
 }
 
+/// An image sequence in a `Msg::MediaOrder`: its frames go where `paths`
+/// has its first (`at`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OrderedSequence {
+    pub at: u32,
+    /// The pattern, as the show names it.
+    pub file: String,
+    pub start: u32,
+    pub count: u32,
+}
+
 /// Everything sent over a session.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
@@ -286,8 +298,14 @@ pub enum Msg {
         sources: Vec<String>,
     },
     /// Primary to a computer: the show's files, nearest the playheads first.
+    /// An image sequence is its first frame in `paths`, and in `sequences`
+    /// its pattern and frames, which the computer puts in its place (an
+    /// older NewQ reads `paths` alone and fetches the other frames after the
+    /// files named: it still gets them all).
     MediaOrder {
         paths: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sequences: Vec<OrderedSequence>,
     },
     /// Primary to a computer: how it keeps versions (kept on that computer).
     MediaPolicy {
