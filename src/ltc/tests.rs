@@ -17,6 +17,17 @@ impl Noise {
     }
 }
 
+/// Frames a decoder reads and then holds back at the start, until the rate
+/// is known: two frame lengths in a row that agree (the first two frames),
+/// and for 30 counted non-drop (29.97 or 30) `THIRTY_LENGTHS` of them.
+fn warm_up(rate: Rate, drop: bool) -> usize {
+    if rate.nominal() == 30 && !drop {
+        THIRTY_LENGTHS as usize + 1
+    } else {
+        2
+    }
+}
+
 /// Bits as text, bit 0 first.
 fn bits_text(bits: &[bool; BITS]) -> String {
     bits.iter().map(|b| if *b { '1' } else { '0' }).collect()
@@ -27,6 +38,8 @@ fn bits_text(bits: &[bool; BITS]) -> String {
 struct Take {
     samples: Vec<f32>,
     ends: Vec<(u64, Timecode)>,
+    /// The rate and counting it was recorded at (the last encoder's).
+    rate: (Rate, bool),
 }
 
 impl Take {
@@ -34,12 +47,14 @@ impl Take {
         Take {
             samples: Vec::new(),
             ends: Vec::new(),
+            rate: (Rate::Fps25, false),
         }
     }
 
     /// `n` more samples from `e`, each put through `shape` (its index in the
     /// take, the sample).
     fn record(&mut self, e: &mut Encoder, n: usize, mut shape: impl FnMut(usize, f32) -> f32) {
+        self.rate = (e.rate, e.drop);
         for _ in 0..n {
             let i = self.samples.len();
             let before = (e.frames_sent(), e.position());
@@ -60,7 +75,8 @@ impl Take {
     }
 
     /// Every read is a frame that ended there (within two samples), saying
-    /// what it said; at most `lost` frames are not read. Returns the reads.
+    /// what it said; at most `lost` frames are not read, besides those held
+    /// back at the start (`warm_up`).
     fn check(&self, reads: &[Read], lost: usize, what: &str) {
         for r in reads {
             let near = self
@@ -77,7 +93,7 @@ impl Take {
         let ends = self.ends.iter().filter(|(i, _)| *i < whole).count();
         let missed = ends.saturating_sub(reads.len());
         assert!(
-            missed <= lost + 1,
+            missed <= lost + 1 + warm_up(self.rate.0, self.rate.1),
             "{what}: {missed} of {} frames not read",
             self.ends.len()
         );
@@ -175,30 +191,23 @@ fn a_frame_modulated_by_hand_is_read() {
     .chars()
     .map(|c| c == '1')
     .collect();
-    // 48 kHz at 25 fps: 24 samples a bit, so a half is 12.
-    let mut level = 0.7f32;
-    let mut samples = Vec::new();
-    for _ in 0..3 {
-        for &one in &bits {
-            level = -level;
-            samples.extend(std::iter::repeat_n(level, 12));
-            if one {
-                level = -level;
-            }
-            samples.extend(std::iter::repeat_n(level, 12));
-        }
-    }
+    // 48 kHz at 25 fps: 24 samples a bit, so a half is 12. The frames before
+    // and after it (made by `frame_bits`) let the decoder learn the rate and
+    // see it is where the clock is: the frame by hand is read between them.
+    let mut hand = [false; BITS];
+    hand.copy_from_slice(&bits);
+    let at = |f: u8| frame_bits(tc(1, 23, 45, f), Rate::Fps25, false);
+    let samples = modulate(&[at(9), at(10), at(11), hand, at(13), at(14)]);
     let mut d = Decoder::new(48_000);
     let mut reads = Vec::new();
     d.feed(&samples, &mut |r| reads.push(r));
-    assert!(!reads.is_empty());
-    for r in &reads {
-        assert_eq!(r.tc, tc(1, 23, 45, 12));
-        assert!(!r.drop);
-        // A frame ends on a whole frame of samples (1920 at 25 fps).
-        let frames = r.end / 1920.0;
-        assert!((frames - frames.round()).abs() * 1920.0 < 1.5, "{}", r.end);
-    }
+    let r = reads
+        .iter()
+        .find(|r| r.tc == tc(1, 23, 45, 12))
+        .expect("the frame by hand is read");
+    assert!(!r.drop && r.rate == Rate::Fps25);
+    // It ends on a whole frame of samples (1920 at 25 fps): the fourth.
+    assert!((r.end - 4.0 * 1920.0).abs() < 1.5, "{}", r.end);
 }
 
 #[test]
@@ -346,4 +355,231 @@ fn a_dropout_and_a_jump_are_read_through() {
     let after = reads.iter().filter(|r| r.tc.hours == 5).count();
     assert!(after >= 2 * 25 - 3, "{after} frames read after the jump");
     assert_eq!(reads.last().unwrap().tc.hours, 5);
+}
+
+/// The rate known before the first frame is handed on: at every rate, the
+/// first frame read is counted as the rest are, so a timeline following it
+/// never starts and then jumps (at 29.97 non-drop a frame counted at 30
+/// would be 3.6 s off at 10 hours).
+#[test]
+fn the_first_frame_read_is_at_the_rate_of_the_rest() {
+    let rates = [
+        (Rate::Fps24, false),
+        (Rate::Fps25, false),
+        (Rate::Fps2997, true),
+        (Rate::Fps2997, false),
+        (Rate::Fps30, false),
+    ];
+    for sr in [44_100, 48_000] {
+        for (rate, drop) in rates {
+            let what = format!("{} at {sr}", rate.label_drop(drop));
+            // Rolling in from silence, as a desk starts.
+            let mut e = Encoder::new(tc(10, 0, 0, 0), rate, drop, sr);
+            let mut take = Take::new();
+            take.record(&mut e, sr as usize / 5, |_, _| 0.0);
+            take.record(&mut e, sr as usize * 2, |_, s| s);
+            let reads = take.decode(sr);
+            // (The frames in the silence, and one it cut short.)
+            let silent = rate.nominal() as usize / 5 + 1;
+            take.check(&reads, silent, &what);
+            assert!(!reads.is_empty(), "{what}");
+            for r in &reads {
+                assert_eq!((r.rate, r.drop), (rate, drop), "{what}: {:?}", r.tc);
+            }
+            // So the time each says runs on frame by frame from the first.
+            let first = reads[0].tc.seconds(rate, drop);
+            for (i, r) in reads.iter().enumerate() {
+                let want = first + i as f64 * rate.frame_seconds();
+                assert!((r.tc.seconds(r.rate, r.drop) - want).abs() < 1e-6, "{what}");
+            }
+        }
+    }
+}
+
+/// A 29.97 source a little fast and unsteady (as a tape is): its length sits
+/// near the middle between 29.97 and 30 and wanders across it. Once chosen,
+/// 29.97 is kept.
+#[test]
+fn a_wavering_2997_source_is_not_read_as_30_now_and_then() {
+    let sr = 48_000;
+    let mut e = Encoder::new(tc(1, 0, 0, 0), Rate::Fps2997, false, sr);
+    let mut noise = Noise(7);
+    let mut take = Take::new();
+    for _ in 0..900 {
+        // 0.02% fast (29.976 fps), give or take 0.06%, changing every frame.
+        e.set_speed(1.0002 + 0.0006 * f64::from(noise.next()));
+        take.record(&mut e, 1600, |_, s| s);
+    }
+    let reads = take.decode(sr);
+    assert!(reads.len() > 850, "{} read", reads.len());
+    let thirty = reads.iter().filter(|r| r.rate != Rate::Fps2997).count();
+    assert_eq!(thirty, 0, "{thirty} of {} read as 30", reads.len());
+    // A plain choice by the middle (29.985) of the frames' running average
+    // length would have flipped to 30 and back: this source is one that
+    // tests the hysteresis.
+    let mut avg = None;
+    let mut crossings = 0;
+    let mut above = false;
+    for w in reads.windows(2) {
+        let len = w[1].end - w[0].end;
+        let a = avg.map_or(len, |a: f64| a + 0.05 * (len - a));
+        avg = Some(a);
+        let now = f64::from(sr) / a > 29.985;
+        crossings += usize::from(now != above);
+        above = now;
+    }
+    assert!(crossings >= 2, "{crossings}: not a test of the hysteresis");
+    // A real 30 is still 30, and a source that goes from one to the other
+    // is followed once it has said so for a while.
+    let mut e = Encoder::new(tc(1, 0, 0, 0), Rate::Fps30, false, sr);
+    let mut take = Take::new();
+    take.record(&mut e, sr as usize * 3, |_, s| s);
+    e.set_speed(30_000.0 / 1001.0 / 30.0);
+    take.record(&mut e, sr as usize * 12, |_, s| s);
+    let reads = take.decode(sr);
+    assert!(reads[..60].iter().all(|r| r.rate == Rate::Fps30));
+    assert_eq!(reads.last().unwrap().rate, Rate::Fps2997);
+    let flips = reads.windows(2).filter(|w| w[0].rate != w[1].rate).count();
+    assert_eq!(flips, 1);
+}
+
+/// Biphase mark of `frames` by the textbook, at 25 fps and 48 kHz (12
+/// samples a half bit), starting low.
+fn modulate(frames: &[[bool; BITS]]) -> Vec<f32> {
+    let mut level = 0.7f32;
+    let mut samples = Vec::new();
+    for bits in frames {
+        for &one in bits {
+            level = -level;
+            samples.extend(std::iter::repeat_n(level, 12));
+            if one {
+                level = -level;
+            }
+            samples.extend(std::iter::repeat_n(level, 12));
+        }
+    }
+    samples
+}
+
+/// Two seconds of 25 fps frames from 01:00:00:00, frame 30 (01:00:01:05)
+/// spoiled by `spoil`, and what the decoder reads of them, with where each
+/// one ended.
+fn spoiled_take(spoil: impl Fn(&mut [bool; BITS])) -> Vec<Read> {
+    let frames: Vec<[bool; BITS]> = (0..50)
+        .map(|i| {
+            let t = tc(1, 0, 0, 0).later(i, Rate::Fps25, false);
+            let mut bits = frame_bits(t, Rate::Fps25, false);
+            if i == 30 {
+                spoil(&mut bits);
+            }
+            bits
+        })
+        .collect();
+    let mut d = Decoder::new(48_000);
+    let mut reads = Vec::new();
+    d.feed(&modulate(&frames), &mut |r| reads.push(r));
+    reads
+}
+
+/// No read ever says a time the source didn't, and each is where the clock
+/// is: a misread frame is not handed on, neither jumping a timeline nor
+/// firing a trigger set for the time it would have said.
+fn nothing_misread(reads: &[Read], wrong: Timecode) {
+    assert!(reads.len() >= 40, "{} read", reads.len());
+    for r in reads {
+        assert_ne!(r.tc, wrong);
+        // 1920 samples a frame: the frame read ended where that frame did.
+        let n = (r.end / 1920.0).round() as u64 - 1;
+        assert_eq!(
+            r.tc,
+            tc(1, 0, 0, 0).later(n, Rate::Fps25, false),
+            "at {}",
+            r.end
+        );
+    }
+    let id = crate::show::CueId(9);
+    let mut f = crate::timecode::Follower::default();
+    for r in reads {
+        let fired = f.advance(&[(id, wrong.later(1, Rate::Fps25, false))], r.now(), r.rate);
+        assert!(fired.is_empty(), "fired at {}", r.tc);
+    }
+}
+
+#[test]
+fn a_frame_with_a_bit_flipped_is_not_read() {
+    // Bit 41 (the second bit of the minutes' tens): 01:20:01:05. The count of
+    // ones is odd: a misread.
+    let reads = spoiled_take(|b| b[41] = !b[41]);
+    nothing_misread(&reads, tc(1, 20, 1, 5));
+}
+
+#[test]
+fn a_frame_with_two_bits_flipped_is_held_back_and_dropped() {
+    // The hours' 1 and the minutes' 1 both flipped: 00:01:01:05, the count of
+    // ones even. It is not where the clock should be, and the next frame
+    // doesn't confirm it.
+    let reads = spoiled_take(|b| {
+        b[48] = !b[48];
+        b[32] = !b[32];
+    });
+    nothing_misread(&reads, tc(0, 1, 1, 5));
+}
+
+#[test]
+fn a_real_jump_is_followed_one_frame_later() {
+    let mut frames: Vec<[bool; BITS]> = (0..30)
+        .map(|i| {
+            frame_bits(
+                tc(1, 0, 0, 0).later(i, Rate::Fps25, false),
+                Rate::Fps25,
+                false,
+            )
+        })
+        .collect();
+    frames.extend((0..20).map(|i| {
+        frame_bits(
+            tc(5, 0, 0, 0).later(i, Rate::Fps25, false),
+            Rate::Fps25,
+            false,
+        )
+    }));
+    let mut d = Decoder::new(48_000);
+    let mut reads = Vec::new();
+    d.feed(&modulate(&frames), &mut |r| reads.push(r));
+    let first = reads
+        .iter()
+        .find(|r| r.tc.hours == 5)
+        .expect("the jump read");
+    // 05:00:00:00 is held back; 05:00:00:01 confirms it and is read.
+    assert_eq!(first.tc, tc(5, 0, 0, 1));
+    assert!((first.end - 32.0 * 1920.0).abs() < 2.0, "{}", first.end);
+    let after = reads.iter().filter(|r| r.tc.hours == 5).count();
+    assert!(after >= 18, "{after}");
+}
+
+/// A source that doesn't keep the polarity bit (it leaves it at 0, so half
+/// its frames have an odd count of ones) is still read, every frame of it
+/// once that is seen.
+#[test]
+fn a_source_that_leaves_the_polarity_bit_alone_is_read() {
+    let frames: Vec<[bool; BITS]> = (0..100)
+        .map(|i| {
+            let mut bits = frame_bits(
+                tc(2, 0, 0, 0).later(i, Rate::Fps25, false),
+                Rate::Fps25,
+                false,
+            );
+            bits[59] = false;
+            bits
+        })
+        .collect();
+    let mut d = Decoder::new(48_000);
+    let mut reads = Vec::new();
+    d.feed(&modulate(&frames), &mut |r| reads.push(r));
+    assert!(reads.len() >= 85, "{} read", reads.len());
+    // Once it has shown itself, every frame after.
+    let tail: Vec<_> = reads.iter().filter(|r| r.end > 30.0 * 1920.0).collect();
+    for w in tail.windows(2) {
+        assert_eq!(w[1].tc, w[0].tc.later(1, Rate::Fps25, false));
+    }
 }

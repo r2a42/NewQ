@@ -7550,10 +7550,11 @@ mod tests {
         reads.extend(take(&mut card, 400));
         assert!(reads.len() >= 95, "{} frames read", reads.len());
         // From its start (a decoder that has heard nothing before needs the
-        // first frame's edges to learn the bit length, so may read from the second).
+        // first frame's edges to learn the bit length, so may read from the
+        // second, and holds back two more until it knows the rate).
         let start = Timecode::new(0, 59, 59, 20);
         assert!(
-            reads[0].0 == start || reads[0].0 == start.later(1, Rate::Fps25, false),
+            (0..=3).any(|n| reads[0].0 == start.later(n, Rate::Fps25, false)),
             "first read {:?}",
             reads[0].0
         );
@@ -7587,7 +7588,7 @@ mod tests {
         assert!(!after.is_empty());
         let next = last.0.later(1, Rate::Fps25, false);
         assert!(
-            after[0].0 == next || after[0].0 == next.later(1, Rate::Fps25, false),
+            (0..=2).any(|n| after[0].0 == next.later(n, Rate::Fps25, false)),
             "after {:?} came {:?}",
             last.0,
             after[0].0
