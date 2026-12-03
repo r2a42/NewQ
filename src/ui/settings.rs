@@ -260,12 +260,18 @@ pub const STAGE_PROJECTORS: Section = section_of(SettingsPage::Stage3d, "Project
 pub const STAGE_VIEWPOINTS: Section = section_of(SettingsPage::Stage3d, "Viewpoints", false);
 /// The displays that show the stage, each with the way to it on Displays.
 pub const STAGE_DISPLAYS: Section = section_of(SettingsPage::Stage3d, "Displays", false);
+/// Camera alignment (`align_ui`), last on the Displays page.
+pub const ALIGN_CAMERA: Section = section_of(
+    SettingsPage::Displays,
+    "Align projectors with a camera",
+    false,
+);
 
 /// Every section the pages draw, each page's in its order (the tests' list;
 /// the presenter remote's is left out while it is switched off). A tab of
 /// the 3D stage page counts as drawn by its label, whichever tab is chosen.
 #[cfg(test)]
-pub const SECTIONS: [Section; 21] = [
+pub const SECTIONS: [Section; 22] = [
     NAME_AND_FILE,
     STOP_ALL,
     GO_GUARD,
@@ -287,6 +293,7 @@ pub const SECTIONS: [Section; 21] = [
     STAGE_PROJECTORS,
     STAGE_VIEWPOINTS,
     STAGE_DISPLAYS,
+    ALIGN_CAMERA,
 ];
 
 /// An item of the menu bar that a pointer names: "Tools ▸ Test Mode". The

@@ -333,7 +333,7 @@ fn a_projector_the_camera_cant_see_is_named_not_a_crash() {
         "{}",
         solved.unseen[0].1
     );
-    assert!(solved.words.iter().any(|w| w.contains("Display 3")));
+    assert!(!solved.words.iter().any(|w| w.contains("Display 3")));
     // None seen at all: an error in words, not a panic.
     let mut dark = rig.clone();
     dark.projectors = vec![rig.projectors[2].clone()];
@@ -460,8 +460,8 @@ fn the_sequencer_with_a_late_camera_captures_what_solves() {
     assert!(c.finished());
     assert_eq!(displays.restored.get(), 1);
     assert!(displays.showing.get().is_none());
-    // The finest stripes of a 480-wide projector over ~300 camera pixels
-    // can't be seen: their axes ended early.
+    // (The finest stripes of a 480-wide projector over ~300 camera pixels
+    // look the same as their inverse: the decode stops before them.)
     let decoded: Vec<Decoded> = c
         .captures
         .iter()
@@ -472,4 +472,77 @@ fn the_sequencer_with_a_late_camera_captures_what_solves() {
     let m = measure(&rig, &solved, &|_| false);
     eprintln!("through the sequencer: {m:?}");
     check(&m, 1.0, 3.0, 0.02);
+}
+
+/// A small solved alignment of two simulated projectors, for displays
+/// `left` and `right` (the UI's tests use it too).
+pub(crate) fn outcome_for(
+    left: crate::show::OutputId,
+    right: crate::show::OutputId,
+) -> super::session::Outcome {
+    let camera = (640, 360);
+    let rig = two(camera, (480, 270), 0.02);
+    let decoded = decode_all(&rig, &capture(&rig));
+    let solved = solve_all(&decoded, CanvasChoice::Largest).expect("solved");
+    super::session::Outcome {
+        solved,
+        still: Frame::flat(camera.0, camera.1, 0),
+        displays: vec![(left, "Left".into()), (right, "Right".into())],
+        decoded,
+    }
+}
+
+/// Apply writes each display's part of one picture, its mesh and its blend
+/// map (keeping its corner pin, gamma and black level, its faded edges set
+/// to none); with no picture shared it makes one; nothing else changes; and
+/// the show round-trips through its file.
+#[test]
+fn apply_writes_parts_meshes_and_blend_maps_and_nothing_else() {
+    use super::session::{apply, shared_picture};
+    use crate::show::Show;
+    let mut show = Show::default();
+    let left = show.outputs[0].id;
+    let right = show.add_display();
+    show.outputs[0].blend.right = 0.15;
+    show.outputs[0].blend.black = 0.01;
+    show.outputs[0].blend.gamma = 2.4;
+    let outcome = outcome_for(left, right);
+    let before = show.clone();
+    // Not sharing a picture: one is made.
+    assert_eq!(shared_picture(&show, &[left, right]), None);
+    let (picture, words) = apply(&mut show, &outcome);
+    assert!(words.contains("Aligned picture"), "{words}");
+    assert_eq!(show.outputs.len(), before.outputs.len() + 1);
+    let pic = show.output(picture).unwrap();
+    assert_eq!(pic.name, "Aligned picture");
+    assert_eq!(pic.picture, Some(outcome.solved.picture));
+    for (id, out) in [
+        (left, &outcome.solved.projectors[0]),
+        (right, &outcome.solved.projectors[1]),
+    ] {
+        let o = show.output(id).unwrap();
+        assert_eq!(show.part_of(id).map(|p| p.display), Some(picture));
+        assert_eq!(o.part_of.unwrap().area, out.part);
+        assert!(
+            o.mesh
+                .as_ref()
+                .is_some_and(|m| m.is_valid() && m.cols() == 33)
+        );
+        assert!(o.blend.edges_off());
+        assert_eq!(o.blend.map.as_deref(), Some(&out.blend));
+        let was = before.output(id).unwrap();
+        assert_eq!(o.corners, was.corners);
+        assert_eq!(o.blend.gamma, was.blend.gamma);
+        assert_eq!(o.blend.black, was.blend.black);
+    }
+    // Through the file and back, the same.
+    let text = serde_json::to_string(&show).unwrap();
+    let back: Show = serde_json::from_str(&text).unwrap();
+    assert_eq!(serde_json::to_string(&back).unwrap(), text);
+    // Again, now that they share it: no new display.
+    let n = show.outputs.len();
+    assert_eq!(shared_picture(&show, &[left, right]), Some(picture));
+    let (again, words) = apply(&mut show, &outcome);
+    assert_eq!((again, show.outputs.len()), (picture, n));
+    assert!(!words.contains("new display"), "{words}");
 }

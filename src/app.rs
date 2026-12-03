@@ -27,6 +27,8 @@ use crate::upload;
 // Line-up across the show network (mapping plan 4.4).
 mod lineup;
 mod play;
+// Camera alignment (`align/`): the camera, the patterns on the monitors.
+mod align;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -364,6 +366,8 @@ pub struct App {
     movable: MovablePieces,
     /// Line-up's crosses: shown here, and the primary's sender (`app/lineup.rs`).
     line_up: lineup::LineUpState,
+    /// Camera alignment's camera, capture and solve (`app/align.rs`).
+    align: align::AlignState,
     /// Windows whose render thread is shutting down; kept alive until it exits.
     closing: Vec<(Arc<Window>, JoinHandle<()>)>,
     /// GPU textures for playing layers, with the serial of the uploaded frame.
@@ -674,6 +678,7 @@ impl App {
             mpcdi_targets: HashMap::new(),
             movable: MovablePieces::default(),
             line_up: Default::default(),
+            align: Default::default(),
             closing: Vec::new(),
             popouts: Vec::new(),
             popout_stopping: Vec::new(),
@@ -953,6 +958,8 @@ impl App {
         self.play_send_show();
         // ---- Line-up's crosses (`app/lineup.rs`) ----
         self.line_up_pass();
+        // ---- Camera alignment (`app/align.rs`) ----
+        self.align_pass();
         if let Some(on) = self.ui.start_at_login_request.take() {
             self.set_start_at_login(on);
         }
@@ -3188,9 +3195,11 @@ impl App {
             .collect();
         let mut waiting = false;
         let (mut crosses, crosses_changed) = self.line_up_groups(gpu, &shapes, &mut waiting);
+        // Camera alignment's patterns, full screen over black (`app/align.rs`).
+        let (mut aligning, align_changed) = self.align_lists(gpu, &shapes, &mut waiting);
         self.uploads_waiting |= waiting;
         for (m, screen) in &mut self.screens {
-            if crosses_changed.contains(m) {
+            if crosses_changed.contains(m) || align_changed.contains(m) {
                 screen.needs_redraw = true;
             }
             // (A sub display of a display showing its MPCDI picture is in that
@@ -3263,6 +3272,13 @@ impl App {
                 if under != crate::net::lineup::Under::Dimmed {
                     mapped.clear();
                 }
+                blend = EdgeBlend::default();
+            }
+            // Camera alignment: its pattern alone, or black; nothing of the
+            // show, no fade.
+            if let Some(only) = aligning.remove(m) {
+                list = only;
+                mapped.clear();
                 blend = EdgeBlend::default();
             }
             let maps_sent = maps_sent(&mapped);
@@ -4557,6 +4573,9 @@ impl App {
             next = next.min(t);
         }
         if let Some(t) = self.line_up_wake(now) {
+            next = next.min(t);
+        }
+        if let Some(t) = self.align_wake(now) {
             next = next.min(t);
         }
         if let Some(s) = &self.splash {

@@ -11,6 +11,8 @@
 use super::Frame;
 use super::fit::Homography;
 use super::patterns::{Axis, Pattern};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Debug)]
 pub struct SimProjector {
@@ -171,6 +173,7 @@ impl Rig {
     }
 
     /// Whether projector `k`'s place `p` is inside its picture.
+    #[cfg(test)]
     pub fn inside(&self, k: usize, p: [f64; 2]) -> bool {
         let (w, h) = self.projectors[k].size;
         p[0] >= 0.0 && p[1] >= 0.0 && p[0] < w as f64 && p[1] < h as f64
@@ -291,5 +294,103 @@ impl Rig {
             }
         }
         Frame::new(cw, ch, luma)
+    }
+
+    /// A rig for trying the steps (`NEWQ_ALIGN_SIMULATE=1`): projectors of
+    /// `sizes` side by side across a `camera`-sized view, each overlapping
+    /// the next by about a fifth, at slightly different angles, on a gently
+    /// curved screen.
+    pub fn demo(camera: (u32, u32), sizes: &[(u32, u32)]) -> Rig {
+        let n = sizes.len().max(1) as f64;
+        // Each projector's width as a share of the camera's, overlaps of a
+        // fifth of it, inside 6%..94%.
+        let each = 0.88 / (n - (n - 1.0) * 0.2);
+        let projectors = sizes
+            .iter()
+            .enumerate()
+            .map(|(i, &size)| {
+                let left = 0.06 + i as f64 * each * 0.8;
+                let tilt = if i % 2 == 0 { 0.015 } else { -0.015 };
+                let aspect = size.1 as f64 / size.0.max(1) as f64;
+                let high = (each * aspect * camera.0 as f64 / camera.1 as f64).min(0.8);
+                let top = 0.5 - high / 2.0;
+                let corners = [
+                    [left, top + tilt],
+                    [left + each, top - tilt],
+                    [left + each * 1.01, top + high + tilt],
+                    [left - each * 0.01, top + high - tilt],
+                ]
+                .map(|c| [c[0] * camera.0 as f64, c[1] * camera.1 as f64]);
+                SimProjector { size, corners }
+            })
+            .collect();
+        let mut rig = Rig::new(camera, projectors);
+        rig.bow = 0.02 * camera.1 as f64;
+        rig.prepare();
+        rig
+    }
+}
+
+/// The simulated rig as a camera: a thread renders what the projectors are
+/// shown (`show`), a frame every 40 ms, one frame late as a real camera is.
+pub struct SimFeed {
+    shared: Arc<Mutex<SimShared>>,
+    stop: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct SimShared {
+    shown: Option<(usize, Pattern)>,
+    latest: Option<(u64, Frame)>,
+}
+
+impl SimFeed {
+    pub fn start(rig: Rig) -> SimFeed {
+        let shared = Arc::new(Mutex::new(SimShared::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (s, st) = (shared.clone(), stop.clone());
+        let _ = std::thread::Builder::new()
+            .name("align-sim-camera".into())
+            .spawn(move || {
+                let _said =
+                    crate::crash::OnPanic(|| log::warn!("align: the simulated camera stopped"));
+                let mut n = 0u64;
+                let mut before: Option<(usize, Pattern)> = None;
+                while !st.load(Ordering::Relaxed) {
+                    let mut shown = vec![None; rig.projectors.len()];
+                    if let Some((d, p)) = before
+                        && d < shown.len()
+                    {
+                        shown[d] = Some(p);
+                    }
+                    n += 1;
+                    let frame = rig.render(&shown, n);
+                    let Ok(mut g) = s.lock() else { break };
+                    g.latest = Some((n, frame));
+                    before = g.shown;
+                    drop(g);
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                }
+            });
+        SimFeed { shared, stop }
+    }
+
+    /// What the projectors show now (None: all black).
+    pub fn show(&self, shown: Option<(usize, Pattern)>) {
+        if let Ok(mut g) = self.shared.lock() {
+            g.shown = shown;
+        }
+    }
+}
+
+impl super::capture::Camera for SimFeed {
+    fn latest(&self) -> Option<(u64, Frame)> {
+        self.shared.lock().ok()?.latest.clone()
+    }
+}
+
+impl Drop for SimFeed {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
     }
 }

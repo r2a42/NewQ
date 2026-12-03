@@ -242,23 +242,14 @@ pub struct ProjectorOut {
     pub blend: BlendMap,
     /// Its picture's edge as the camera saw it (camera pixels, closed).
     pub outline: Vec<[f64; 2]>,
-    /// The fit's error on its readings, in its pixels (RMS).
-    pub rms: f64,
-    /// Readings used, and the share left out as outliers.
-    pub readings: usize,
-    pub outliers: f64,
-    /// Whether the mesh had to be smoothed to keep it from folding.
-    pub smoothed: bool,
-    pub fitted: Fitted,
 }
 
 /// The result.
 #[derive(Clone, Debug)]
 pub struct Solved {
-    pub camera: (u32, u32),
     pub canvas: Quad,
     pub projectors: Vec<ProjectorOut>,
-    /// The inputs the camera didn't see (index, words).
+    /// The inputs the camera didn't see (index, words; not in `words`).
     pub unseen: Vec<(usize, String)>,
     /// How many projectors light each cell of the camera's picture
     /// (`COVER_CELL` pixels a side), for the result view's overlap.
@@ -466,7 +457,11 @@ pub fn solve(inputs: &[ProjectorIn], s: &SolveSettings) -> Result<Solved, String
     let mut fitted: Vec<(usize, Fitted)> = Vec::new();
     for (i, p) in inputs.iter().enumerate() {
         let d = p.decoded;
-        if d.camera != camera || d.samples.len() < s.min_samples || d.lit.is_empty() {
+        if d.camera != camera
+            || d.samples.len() < s.min_samples
+            || d.lit.is_empty()
+            || d.seen < 0.0005
+        {
             unseen.push((
                 i,
                 format!(
@@ -708,19 +703,13 @@ pub fn solve(inputs: &[ProjectorIn], s: &SolveSettings) -> Result<Solved, String
             mesh,
             blend,
             outline,
-            rms: f.to_projector.rms,
-            readings,
-            outliers: f.to_projector.outliers,
-            smoothed,
-            fitted: f.clone(),
         });
     }
-    words.extend(unseen.iter().map(|(_, w)| w.clone()));
     if projectors.is_empty() {
+        words.extend(unseen.iter().map(|(_, w)| w.clone()));
         return Err(words.join(" "));
     }
     Ok(Solved {
-        camera,
         canvas,
         projectors,
         unseen,

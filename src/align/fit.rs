@@ -18,8 +18,6 @@ pub type Weighted = ([f64; 2], [f64; 2], f64);
 pub struct Homography(pub [f64; 9]);
 
 impl Homography {
-    pub const IDENTITY: Homography = Homography([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
-
     /// Where `p` goes, and the denominator (its sign says which side of the
     /// horizon `p` is on).
     pub fn apply_w(&self, p: [f64; 2]) -> ([f64; 2], f64) {
@@ -231,8 +229,6 @@ pub struct SmoothMap {
     pub grid: Grid,
     /// The left-over at each node, row by row.
     left: Vec<[f64; 2]>,
-    /// Whether each node had samples of its own (before the fill).
-    pub known: Vec<bool>,
     /// The fit's error on its own samples (RMS, in `to`'s units), outliers
     /// left out.
     pub rms: f64,
@@ -422,7 +418,6 @@ impl SmoothMap {
             base,
             grid,
             left,
-            known,
             rms: 0.0,
             outliers: trimmed as f64 / counted.max(1) as f64,
         };
@@ -489,11 +484,6 @@ impl SmoothMap {
         let gy = (p[1] - self.grid.origin[1]) / self.grid.step;
         let l = self.left_at(gx, gy);
         Some([q[0] + l[0], q[1] + l[1]])
-    }
-
-    /// The share of the grid's nodes that had samples of their own.
-    pub fn known_share(&self) -> f64 {
-        self.known.iter().filter(|k| **k).count() as f64 / self.known.len().max(1) as f64
     }
 }
 
