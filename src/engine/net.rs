@@ -756,7 +756,7 @@ impl Engine {
                 && crate::timeline::model::settings(show, key).is_some_and(|s| s.timecode.is_some())
             {
                 if self.runs.ease_to(key, anchor) {
-                    log::info!(
+                    log::debug!(
                         "show network: a timeline following timecode is eased to the primary's clock ({:+.0} ms)",
                         (mine.map_or(0.0, |m| m.1) - (now - anchor)) * 1000.0
                     );
