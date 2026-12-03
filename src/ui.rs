@@ -1,5 +1,6 @@
 //! The control window UI: transport, cue list, inspector, active cues and outputs.
 
+mod align_ui;
 mod audio_buses;
 mod canvas_layout;
 mod keys;
@@ -418,6 +419,9 @@ pub struct UiState {
     /// the show until *Done*. The app sends its crosses to the computer that
     /// drives the projector, and `End` once it is gone.
     pub line_up: Option<stage_lineup::LineUpDraft>,
+    /// Camera alignment's window (`align_ui`) and what the app tells it
+    /// (`app/align.rs`): UI state, never in the show until *Apply*.
+    pub align: crate::align::session::AlignUi,
     /// The one governor of every preview (`preview_pace`): the app tells it
     /// how the outputs are doing each pass; each preview asks it
     /// (`preview_budget`) before it draws.
@@ -1121,6 +1125,10 @@ enum Action {
     OpenProjector(crate::stage3d::ProjectorId),
     /// Two projectors that share a wide picture, with fading edges.
     AddBlendedPair,
+    /// Open the camera alignment window (`align_ui`).
+    OpenAlign,
+    /// Write the solved camera alignment into the show (`align::session::apply`).
+    ApplyAlignment,
     /// Make a display show part of another's picture (or its own again).
     ShowPartOf(OutputId, Option<OutputId>),
     SetTransition(CueId, Transition),
@@ -1223,6 +1231,7 @@ impl Action {
                 | Action::AddCanvas
                 | Action::PutOnScreen(..)
                 | Action::AddBlendedPair
+                | Action::ApplyAlignment
                 | Action::ShowPartOf(..)
                 | Action::SetTransition(..)
                 | Action::GroupCue(_)
@@ -1451,6 +1460,7 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
         dock_area(ui, show, engine, st, &mut actions);
     }
     media_window(ui.ctx(), show, st, &mut actions);
+    align_ui::window(ui.ctx(), show, engine, st, &mut actions);
     about_window(ui.ctx(), st);
     keys::window(ui.ctx(), st);
     crate::testmode::gui::window(ui.ctx(), engine, st);
@@ -6885,6 +6895,7 @@ fn displays_panel(
                 .push((d.id.0, framed.response.rect))
         });
     }
+    align_ui::section(ui, actions);
 }
 
 /// The words of a display's *Shows* row.
@@ -8296,6 +8307,26 @@ fn edge_blend_editor(ui: &mut Ui, d: &mut OutputConfig, size: (u32, u32)) {
                     ui.end_row();
                     black_level_row(ui, d);
                 });
+            if let Some(map) = d.blend.map.clone() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!(
+                        "Blend map ({} × {} points), from {}: it fades the overlap however \
+                         it lies, as well as the edges above. No black-level lift with it.",
+                        map.cols(),
+                        map.rows(),
+                        settings::ALIGN_CAMERA.path()
+                    ));
+                    let r = ui.small_button("Remove");
+                    stage_edit::note(
+                        ui,
+                        &format!("Displays ▸ {} ▸ Remove the blend map", d.name),
+                        &r,
+                    );
+                    if r.clicked() {
+                        d.blend.map = None;
+                    }
+                });
+            }
             ui.label(
                 RichText::new(
                     "Fade the picture to black this far in from an edge, where another \
@@ -14272,6 +14303,20 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
             let (picture, _, _) = show.add_blended_pair(1920, 1080, 0.15);
             st.reveal_display.set(Some(picture));
         }
+        Action::OpenAlign => {
+            st.align.open = true;
+            st.align.applied = None;
+        }
+        Action::ApplyAlignment => {
+            if let crate::align::session::Status::Solved(o) = &st.align.status {
+                let o = o.clone();
+                let (_, words) = crate::align::session::apply(show, &o);
+                log::info!("align: {words}");
+                st.align.applied = Some(words);
+                st.align.status = crate::align::session::Status::Idle;
+                st.align.corners = None;
+            }
+        }
         Action::ShowPartOf(id, source) => match source {
             None => {
                 if let Some(o) = show.outputs.iter_mut().find(|o| o.id == id) {
@@ -15268,6 +15313,45 @@ mod tests {
         assert_eq!(other.cues.len(), 1);
         apply(Action::Copy, &mut other, &mut e2, &mut st2);
         assert_eq!(st2.clipboard.len(), 1);
+    }
+
+    #[test]
+    fn the_alignment_window_writes_nothing_until_apply_and_apply_is_one_undo_step() {
+        use crate::align::session::Status;
+        let (mut show, mut e, mut st) = running();
+        let left = show.outputs[0].id;
+        let right = show.add_display();
+        apply(Action::OpenAlign, &mut show, &mut e, &mut st);
+        assert!(st.align.open);
+        let before = serde_json::to_string(&show).unwrap();
+        st.history.reset(before.clone());
+        // A solved result in the window changes nothing in the show.
+        st.align.status = Status::Solved(std::sync::Arc::new(crate::align::tests::outcome_for(
+            left, right,
+        )));
+        assert_eq!(serde_json::to_string(&show).unwrap(), before);
+        apply(Action::ApplyAlignment, &mut show, &mut e, &mut st);
+        assert!(matches!(st.align.status, Status::Idle));
+        assert!(
+            st.align
+                .applied
+                .as_ref()
+                .is_some_and(|w| w.contains("Aligned"))
+        );
+        for id in [left, right] {
+            let o = show.output(id).unwrap();
+            assert!(o.mesh.is_some() && o.blend.map.is_some() && o.part_of.is_some());
+        }
+        // One step back to the show as it was.
+        let after = serde_json::to_string(&show).unwrap();
+        st.history.observe(&after, 1.0);
+        st.history
+            .observe(&after, 1.0 + crate::history::SETTLE + 0.1);
+        assert_eq!(st.history.undo().as_deref(), Some(before.as_str()));
+        // Applying with nothing solved does nothing.
+        let mut again: Show = serde_json::from_str(&before).unwrap();
+        apply(Action::ApplyAlignment, &mut again, &mut e, &mut st);
+        assert_eq!(serde_json::to_string(&again).unwrap(), before);
     }
 
     #[test]

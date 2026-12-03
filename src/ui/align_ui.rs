@@ -1,0 +1,516 @@
+//! Camera alignment on the Displays page (`settings::ALIGN_CAMERA`): the
+//! section's button, and the window it opens: choose the camera and the
+//! displays, look through the camera, start (the displays show stripes, the
+//! camera watches), then the result on the camera's still (each projector's
+//! outline, the overlaps, the canvas, its corners draggable), and Apply,
+//! which writes the meshes and blend maps into the show as one undo step.
+//! The run itself is the app's (`app/align.rs`); `align::session` is what
+//! the two share.
+
+use super::{Action, UiState, settings, stage_edit};
+use crate::align::Frame;
+use crate::align::session::{Outcome, Request, SIMULATED_CAMERA, Status, simulate};
+use crate::align::solve::{COVER_CELL, CanvasChoice, Quad};
+use crate::engine::Engine;
+use crate::show::{OutputId, Show};
+use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
+use std::sync::Arc;
+
+/// The window's title (and the section's button, with "…").
+pub(super) const TITLE: &str = "Align projectors with a camera";
+
+/// The preview governor's name for the camera picture.
+const PREVIEW: crate::preview_pace::PreviewId =
+    crate::preview_pace::PreviewId::Other("align camera", 0);
+
+/// Each projector's outline colour, in turn.
+const COLOURS: [Color32; 6] = [
+    Color32::from_rgb(80, 200, 255),
+    Color32::from_rgb(255, 120, 200),
+    Color32::from_rgb(140, 255, 120),
+    Color32::from_rgb(255, 200, 80),
+    Color32::from_rgb(190, 150, 255),
+    Color32::from_rgb(255, 255, 255),
+];
+const CANVAS: Color32 = Color32::from_rgb(255, 230, 0);
+
+/// The Displays page's section.
+pub(super) fn section(ui: &mut Ui, actions: &mut Vec<Action>) {
+    settings::section(ui, &settings::ALIGN_CAMERA.heading(), |ui| {
+        ui.label(
+            RichText::new(
+                "A camera that sees the whole screen lines up projectors that overlap: each \
+                 shows stripes in turn while the camera watches, and NewQ works out each one's \
+                 warp and the blend between them. Nothing in the show changes until you apply \
+                 the result. (So far tried only in simulation, not with a real camera.)",
+            )
+            .weak()
+            .small(),
+        );
+        let r = ui.button(format!("{TITLE}…"));
+        stage_edit::note(ui, &format!("Displays ▸ {TITLE}…"), &r);
+        if r.clicked() {
+            actions.push(Action::OpenAlign);
+        }
+    });
+}
+
+/// The displays of this computer that can be aligned: whole displays, on
+/// this computer, with a monitor (with the simulated camera, any).
+fn candidates(show: &Show, st: &UiState) -> Vec<(OutputId, String, bool)> {
+    show.outputs
+        .iter()
+        .filter(|o| !o.is_sub_display() && o.is_on(st.net.me.id) && o.enabled)
+        .filter(|o| show.mapped_projector(o.id).is_none() && !show.is_shared(o.id))
+        .map(|o| {
+            let here = matches!(
+                st.display_states.get(&o.id),
+                Some(crate::show::DisplayState::Connected(_))
+            );
+            (o.id, o.name.clone(), here)
+        })
+        .collect()
+}
+
+/// The window, while open.
+pub(super) fn window(
+    ctx: &egui::Context,
+    show: &Show,
+    engine: &mut Engine,
+    st: &mut UiState,
+    actions: &mut Vec<Action>,
+) {
+    if !st.align.open {
+        return;
+    }
+    let mut open = true;
+    egui::Window::new(TITLE)
+        .open(&mut open)
+        .default_width(760.0)
+        .resizable(true)
+        .show(ctx, |ui| body(ui, show, engine, st, actions));
+    if !open {
+        st.align.open = false;
+        st.align.request = Some(Request::Cancel);
+        st.align.looking = false;
+    }
+}
+
+fn body(
+    ui: &mut Ui,
+    show: &Show,
+    engine: &mut Engine,
+    st: &mut UiState,
+    actions: &mut Vec<Action>,
+) {
+    if let Some(words) = &st.align.applied {
+        ui.label(RichText::new(words).color(Color32::from_rgb(120, 220, 120)));
+        ui.separator();
+    }
+    match st.align.status.clone() {
+        Status::Idle | Status::Failed(_) => setup(ui, show, engine, st),
+        Status::Capturing(p) => {
+            ui.label(RichText::new("Capturing").strong());
+            ui.add(
+                egui::ProgressBar::new(p.done as f32 / p.of.max(1) as f32)
+                    .text(format!("{} of {}", p.done, p.of)),
+            );
+            ui.label(&p.words);
+            ui.label(
+                RichText::new(
+                    "The displays being aligned show the patterns instead of the show; they go \
+                     back as they were when it ends or is cancelled.",
+                )
+                .weak()
+                .small(),
+            );
+            live_picture(ui, st);
+            let r = ui.button("Cancel");
+            stage_edit::note(ui, &format!("{TITLE} ▸ Cancel"), &r);
+            if r.clicked() {
+                st.align.request = Some(Request::Cancel);
+            }
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        Status::Solving => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Working out each projector's warp and blend…");
+            });
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        Status::Solved(o) => result(ui, &o, st, actions),
+    }
+}
+
+/// Choosing, before a capture.
+fn setup(ui: &mut Ui, show: &Show, engine: &mut Engine, st: &mut UiState) {
+    if let Status::Failed(e) = &st.align.status {
+        settings::warning(ui, e);
+    }
+    let a = &mut st.align;
+    egui::Grid::new("align_setup")
+        .num_columns(2)
+        .spacing([10.0, 6.0])
+        .show(ui, |ui| {
+            ui.label("Camera");
+            ui.horizontal(|ui| {
+                let mut names: Vec<String> = engine.cameras().to_vec();
+                if simulate() {
+                    names.insert(0, SIMULATED_CAMERA.to_string());
+                }
+                let shown = if a.settings.camera.is_empty() {
+                    "Choose a camera".to_string()
+                } else {
+                    a.settings.camera.clone()
+                };
+                let r = egui::ComboBox::from_id_salt("align_camera")
+                    .selected_text(shown)
+                    .width(280.0)
+                    .show_ui(ui, |ui| {
+                        if names.is_empty() {
+                            ui.label("Looking for cameras…");
+                        }
+                        for n in names {
+                            let r = ui.selectable_label(a.settings.camera == n, &n);
+                            stage_edit::note(ui, &format!("{TITLE} ▸ Camera ▸ {n}"), &r);
+                            if r.clicked() {
+                                a.settings.camera = n;
+                                if a.looking {
+                                    a.request = Some(Request::Look(true));
+                                }
+                            }
+                        }
+                    });
+                stage_edit::note(ui, &format!("{TITLE} ▸ Camera"), &r.response);
+                if ui
+                    .small_button("⟳")
+                    .on_hover_text("Look for cameras again")
+                    .clicked()
+                {
+                    engine.refresh_cameras();
+                }
+            });
+            ui.end_row();
+            ui.label("Its picture");
+            egui::ComboBox::from_id_salt("align_camera_size")
+                .selected_text(format!("{} × {}", a.settings.size.0, a.settings.size.1))
+                .show_ui(ui, |ui| {
+                    for size in [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)] {
+                        ui.selectable_value(
+                            &mut a.settings.size,
+                            size,
+                            format!("{} × {}", size.0, size.1),
+                        );
+                    }
+                });
+            ui.end_row();
+            ui.label("Wait after a change");
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::DragValue::new(&mut a.settings.latency_ms)
+                        .range(0..=5000)
+                        .suffix(" ms"),
+                );
+                ui.label(
+                    RichText::new(
+                        "after the camera sees a pattern change, before its picture is taken \
+                         (the camera's and projectors' own delay)",
+                    )
+                    .weak()
+                    .small(),
+                );
+            });
+            ui.end_row();
+            ui.label("Give up after");
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::DragValue::new(&mut a.settings.wait_s)
+                        .range(0.5..=30.0)
+                        .speed(0.1)
+                        .fixed_decimals(1)
+                        .suffix(" s"),
+                );
+                ui.label(
+                    RichText::new("if the camera sees no change when a projector goes white")
+                        .weak()
+                        .small(),
+                );
+            });
+            ui.end_row();
+        });
+    ui.add_space(6.0);
+    ui.label(RichText::new("Displays to align").strong());
+    let choices = candidates(show, st);
+    let sim = simulate() && st.align.settings.camera == SIMULATED_CAMERA;
+    let a = &mut st.align;
+    if choices.is_empty() {
+        ui.label(RichText::new("This computer has no displays to align.").weak());
+    }
+    for (id, name, here) in &choices {
+        let usable = *here || sim;
+        let mut on = a.settings.displays.contains(id);
+        let r = ui.add_enabled(usable, egui::Checkbox::new(&mut on, name));
+        stage_edit::note(ui, &format!("{TITLE} ▸ {name}"), &r);
+        let r = if usable {
+            r
+        } else {
+            r.on_disabled_hover_text(
+                "Not shown on a monitor of this computer: choose its monitor first.",
+            )
+        };
+        if r.changed() {
+            if on {
+                a.settings.displays.push(*id);
+            } else {
+                a.settings.displays.retain(|d| d != id);
+            }
+        }
+    }
+    a.settings
+        .displays
+        .retain(|d| choices.iter().any(|(c, _, here)| c == d && (*here || sim)));
+    ui.label(
+        RichText::new(
+            "Only this computer's displays can be aligned here. Each shows its patterns full \
+             screen in turn, the others black; the camera must see all of them at once.",
+        )
+        .weak()
+        .small(),
+    );
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        let mut look = a.looking;
+        let r = ui.add_enabled(
+            !a.settings.camera.is_empty(),
+            egui::Checkbox::new(&mut look, "Look through the camera"),
+        );
+        stage_edit::note(ui, &format!("{TITLE} ▸ Look through the camera"), &r);
+        if r.changed() {
+            a.request = Some(Request::Look(look));
+            a.looking = look;
+        }
+    });
+    if let Some(e) = &st.align.camera_error {
+        settings::warning(ui, e);
+    }
+    if st.align.looking {
+        live_picture(ui, st);
+    }
+    let a = &mut st.align;
+    let ready = !a.settings.camera.is_empty() && !a.settings.displays.is_empty();
+    let r = ui
+        .add_enabled(ready, egui::Button::new(RichText::new("Start").strong()))
+        .on_disabled_hover_text("Choose a camera and at least one display.");
+    stage_edit::note(ui, &format!("{TITLE} ▸ Start"), &r);
+    if r.clicked() {
+        a.applied = None;
+        a.request = Some(Request::Start);
+        a.status = Status::Capturing(crate::align::capture::Progress {
+            done: 0,
+            of: 1,
+            words: "Starting…".into(),
+            finished: false,
+            cancelled: false,
+        });
+    }
+}
+
+/// A grey frame as a texture of at most `most` pixels across.
+fn texture_of(
+    ctx: &egui::Context,
+    name: &str,
+    frame: &Frame,
+    most: u32,
+    tint: Option<&dyn Fn(u32, u32) -> Option<Color32>>,
+) -> egui::TextureHandle {
+    let step = frame.width.div_ceil(most.max(16)).max(1);
+    let (w, h) = (frame.width / step, frame.height / step);
+    let mut pixels = Vec::with_capacity((w * h) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let (cx, cy) = (x * step, y * step);
+            let v = frame.at(cx.min(frame.width - 1), cy.min(frame.height - 1));
+            let grey = Color32::from_gray(v);
+            pixels.push(match tint.and_then(|t| t(cx, cy)) {
+                Some(c) => Color32::from_rgb(
+                    ((grey.r() as u32 + c.r() as u32) / 2) as u8,
+                    ((grey.g() as u32 + c.g() as u32) / 2) as u8,
+                    ((grey.b() as u32 + c.b() as u32) / 2) as u8,
+                ),
+                None => grey,
+            });
+        }
+    }
+    let image = egui::ColorImage::new([w as usize, h as usize], pixels);
+    ctx.load_texture(name, image, egui::TextureOptions::LINEAR)
+}
+
+/// The camera's live picture, drawn as the preview governor allows.
+fn live_picture(ui: &mut Ui, st: &UiState) {
+    let Some((n, frame)) = st.align.live.clone() else {
+        ui.label(RichText::new("Waiting for the camera…").weak());
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(100));
+        return;
+    };
+    let budget = st.preview_budget(PREVIEW);
+    let key = egui::Id::new("align_live_texture");
+    let kept: Option<(u64, egui::TextureHandle)> = ui.data(|d| d.get_temp(key));
+    let tex = match kept {
+        Some((k, t)) if k == n || !budget.draw => t,
+        _ => {
+            let most = (640.0 * budget.scale.clamp(0.1, 1.0)) as u32;
+            let t = texture_of(ui.ctx(), "align live", &frame, most, None);
+            ui.data_mut(|d| d.insert_temp(key, (n, t.clone())));
+            t
+        }
+    };
+    let width = ui.available_width().min(640.0);
+    let size = Vec2::new(
+        width,
+        width * frame.height as f32 / frame.width.max(1) as f32,
+    );
+    ui.add(egui::Image::new(&tex).fit_to_exact_size(size));
+    if !budget.paused {
+        ui.ctx()
+            .request_repaint_after(budget.every.max(std::time::Duration::from_millis(33)));
+    }
+}
+
+/// The result: the still with the outlines, overlaps and canvas; Apply.
+fn result(ui: &mut Ui, o: &Arc<Outcome>, st: &mut UiState, actions: &mut Vec<Action>) {
+    let solved = &o.solved;
+    let (cw, ch) = (o.still.width as f32, o.still.height as f32);
+    let key = egui::Id::new("align_still_texture");
+    let stamp = Arc::as_ptr(o) as usize;
+    let kept: Option<(usize, egui::TextureHandle)> = ui.data(|d| d.get_temp(key));
+    let tex = match kept {
+        Some((k, t)) if k == stamp => t,
+        _ => {
+            let (cols, rows) = solved.cover_size;
+            let cover = solved.cover.clone();
+            let tint = move |x: u32, y: u32| {
+                let (cx, cy) = (x as usize / COVER_CELL, y as usize / COVER_CELL);
+                if cx >= cols || cy >= rows {
+                    return None;
+                }
+                (cover[cy * cols + cx] >= 2).then_some(Color32::from_rgb(255, 140, 0))
+            };
+            let t = texture_of(ui.ctx(), "align still", &o.still, 960, Some(&tint));
+            ui.data_mut(|d| d.insert_temp(key, (stamp, t.clone())));
+            t
+        }
+    };
+    ui.label(RichText::new("The result").strong());
+    ui.label(
+        RichText::new(
+            "What the camera saw with every projector white: each projector's outline, their \
+             overlaps in orange, and the canvas (the picture's place) in yellow. Drag the \
+             canvas's corners to put it somewhere else.",
+        )
+        .weak()
+        .small(),
+    );
+    let width = ui.available_width().min(900.0);
+    let size = Vec2::new(width, width * ch / cw.max(1.0));
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.image(
+        tex.id(),
+        rect,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        Color32::WHITE,
+    );
+    let to_screen = |c: [f64; 2]| {
+        Pos2::new(
+            rect.min.x + c[0] as f32 / cw * rect.width(),
+            rect.min.y + c[1] as f32 / ch * rect.height(),
+        )
+    };
+    let from_screen = |p: Pos2| {
+        [
+            ((p.x - rect.min.x) / rect.width() * cw) as f64,
+            ((p.y - rect.min.y) / rect.height() * ch) as f64,
+        ]
+    };
+    for (i, p) in solved.projectors.iter().enumerate() {
+        let colour = COLOURS[i % COLOURS.len()];
+        let points: Vec<Pos2> = p.outline.iter().map(|c| to_screen(*c)).collect();
+        painter.add(egui::Shape::closed_line(
+            points.clone(),
+            Stroke::new(2.0, colour),
+        ));
+        if !points.is_empty() {
+            let mid = points.iter().fold(Vec2::ZERO, |a, p| a + p.to_vec2()) / points.len() as f32;
+            painter.text(
+                mid.to_pos2(),
+                egui::Align2::CENTER_CENTER,
+                &p.name,
+                egui::FontId::proportional(14.0),
+                colour,
+            );
+        }
+    }
+    // The canvas, its corners draggable.
+    let mut quad: Quad = st.align.corners.unwrap_or(solved.canvas);
+    let corners: Vec<Pos2> = quad.iter().map(|c| to_screen(*c)).collect();
+    painter.add(egui::Shape::closed_line(
+        corners.clone(),
+        Stroke::new(2.0, CANVAS),
+    ));
+    let mut moved = false;
+    for (k, at) in corners.iter().enumerate() {
+        let handle = Rect::from_center_size(*at, Vec2::splat(14.0));
+        let r = ui.interact(handle, ui.id().with(("align_corner", k)), Sense::drag());
+        stage_edit::note(ui, &format!("{TITLE} ▸ Corner {}", k + 1), &r);
+        if r.dragged() {
+            let p = (*at + r.drag_delta()).clamp(rect.min, rect.max);
+            quad[k] = from_screen(p);
+            moved = true;
+        }
+        painter.circle_filled(*at, if r.hovered() { 7.0 } else { 5.0 }, CANVAS);
+    }
+    if moved {
+        st.align.corners = Some(quad);
+    }
+    for w in &solved.words {
+        ui.label(w);
+    }
+    for (_, w) in &solved.unseen {
+        settings::warning(ui, w);
+    }
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        let r = ui.button(RichText::new("Apply").strong()).on_hover_text(
+            "Write each display's warp and blend into the show (one step to undo). They stay \
+             ordinary warps you can still move by hand.",
+        );
+        stage_edit::note(ui, &format!("{TITLE} ▸ Apply"), &r);
+        if r.clicked() {
+            actions.push(Action::ApplyAlignment);
+        }
+        let r = ui.button("Cancel").on_hover_text("Leave the show as it is");
+        stage_edit::note(ui, &format!("{TITLE} ▸ Cancel"), &r);
+        if r.clicked() {
+            st.align.status = Status::Idle;
+            st.align.corners = None;
+        }
+        if st.align.corners.is_some() {
+            let r = ui.button("Use these corners");
+            stage_edit::note(ui, &format!("{TITLE} ▸ Use these corners"), &r);
+            if r.clicked() {
+                st.align.request = Some(Request::Resolve(CanvasChoice::Corners(quad)));
+            }
+        }
+        let r = ui.button("Largest rectangle").on_hover_text(
+            "Put the canvas back on the largest upright rectangle the projectors light",
+        );
+        stage_edit::note(ui, &format!("{TITLE} ▸ Largest rectangle"), &r);
+        if r.clicked() {
+            st.align.request = Some(Request::Resolve(CanvasChoice::Largest));
+        }
+    });
+}

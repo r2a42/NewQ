@@ -12,25 +12,26 @@
 //!   picture, mesh and blend map, and the words for the user;
 //! - `capture`: the sequencer that shows the patterns and waits for the
 //!   camera (a pure state machine, driven by the app or a test);
-//! - `camera`: the frames from a camera, through FFmpeg.
+//! - `camera`: the frames from a camera, through FFmpeg;
+//! - `session`: what the Displays page's window and the app share, and what
+//!   Apply writes;
+//! - `sim`: a simulated rig (the tests', and the simulated camera offered
+//!   with `NEWQ_ALIGN_SIMULATE=1`).
 //!
-//! Pure except `camera`. Tried only in simulation (`sim`, the tests): no real
-//! camera or projector has been near it.
-
-// (Until the app uses it, in the next commit.)
-#![allow(dead_code)]
+//! Pure except `camera`. Tried only in simulation: no real camera or
+//! projector has been near it.
 
 pub mod camera;
 pub mod capture;
 pub mod decode;
 pub mod fit;
 pub mod patterns;
+pub mod session;
+pub mod sim;
 pub mod solve;
 
 #[cfg(test)]
-pub mod sim;
-#[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::sync::Arc;
 
@@ -81,7 +82,3 @@ impl Frame {
         changed as f32 / seen.max(1) as f32
     }
 }
-
-/// A point in the camera's picture or a projector's, in pixels (x right, y
-/// down; a pixel's centre is at its index plus a half).
-pub type Px = [f64; 2];

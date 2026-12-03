@@ -26,7 +26,6 @@ pub struct CameraFeed {
     shared: Arc<Mutex<Shared>>,
     stop: Arc<AtomicBool>,
     child: Arc<Mutex<Option<Child>>>,
-    pub size: (u32, u32),
 }
 
 impl CameraFeed {
@@ -109,7 +108,6 @@ impl CameraFeed {
             shared,
             stop,
             child,
-            size,
         })
     }
 
