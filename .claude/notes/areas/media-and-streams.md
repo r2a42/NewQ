@@ -318,7 +318,9 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   `engine.rs`: `Engine::deep_outputs` (set by `app.rs` beside `output_sizes`, from
   `Show::decodes_deep`), `PrepSig::deep` (a video cue whose display or `also_on` is in it; a change
   prepares again). Found: FFmpeg's scaler dithers when it drops a 10-bit film to 8, so an 8-bit
-  display's plain film doesn't band; what bands is the compositor's maths on it.
+  display's plain film doesn't band; what bands is the compositor's maths on it. Test:
+  `engine/sequence_tests.rs::a_16_bit_sequence_is_decoded_at_10_bits_for_a_16_bit_display` (16-bit
+  PNGs; for an 8-bit display, and an 8-bit sequence, 8 bits).
   Streams (*Send out*, `render.rs::capture_loop`) stay 8-bit whatever the display's precision:
   they composite the layers into their own Rgba8 picture (16-bit layers sampled down; a mapped
   display's stream has its own 8-bit target, `MapUse::Stream`).
