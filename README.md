@@ -982,9 +982,11 @@ stays on the computer until you send it yourself.
   interlaced picture (1080i or 576i from a broadcast camera or a tape) shows
   combed edges on anything that moves. *Automatic* makes it whole when the
   source says it is interlaced: a file whose stream has a field order, a
-  Blackmagic card asked for an interlaced mode (*Hi50*, *pal* …), an NDI frame
-  sent as fields; a progressive picture is decoded exactly as before. *On*
-  always does (a source that is interlaced and doesn't say so), *Off* never.
+  Blackmagic card asked for an interlaced mode (*Hi50*, *pal* …); a
+  progressive picture is decoded exactly as before. *On* always does (a source
+  that is interlaced and doesn't say so), *Off* never. For an NDI source
+  *Automatic* is *Off*: NDI's own "interleaved" flag is what many senders send
+  for any picture, so set *On* for an interlaced NDI source.
   Files and cameras use FFmpeg's `bwdif` (or `yadif` where it is missing), one
   picture a frame at the frame rate; an NDI source uses NewQ's own line
   doubling (less sharp than `bwdif`). A camera left on Automatic that isn't a

@@ -1447,8 +1447,9 @@ impl ContinueMode {
 pub enum Deinterlace {
     Off,
     /// When the source says it is interlaced: a file whose stream has a field
-    /// order, a Blackmagic card asked for an interlaced mode, an NDI frame
-    /// sent as fields. A progressive source is decoded exactly as before.
+    /// order, a Blackmagic card asked for an interlaced mode. A progressive
+    /// source is decoded exactly as before. For an NDI source it is Off: its
+    /// frames' own flag can't be trusted (`ndi::ndi_deinterlaces`).
     #[default]
     Auto,
     /// Always (a source that is interlaced and doesn't say so).
