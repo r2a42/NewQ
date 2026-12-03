@@ -526,6 +526,7 @@ pub fn rescan(file: &Path) -> Option<Found> {
 
 /// Which of a sequence's frames are missing, from one listing of its
 /// folder (`names`). At most `limit` are listed.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn missing_among(file: &Path, seq: &ImageSequence, names: &[String], limit: usize) -> Vec<u32> {
     let Some(p) = pattern_of(file) else {
         return Vec::new();
@@ -554,6 +555,7 @@ struct Listed {
     /// When it was listed (a folder's time can be too coarse to show a
     /// frame written just after it was listed: `RELIST_INCOMPLETE`).
     at: std::time::Instant,
+    #[cfg_attr(not(test), allow(dead_code))]
     names: std::sync::Arc<Vec<String>>,
     sizes: std::sync::Arc<HashMap<String, u64>>,
 }
@@ -613,11 +615,13 @@ impl Listing {
 
     /// The still names in `dir`, from the last listing while the folder's
     /// time is the same.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn names(&mut self, dir: &Path) -> std::sync::Arc<Vec<String>> {
         self.listed(dir).names.clone()
     }
 
     /// Whether all of a sequence's frames are there.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn all_there(&mut self, file: &Path, seq: &ImageSequence) -> bool {
         let Some(dir) = file.parent() else {
             return false;

@@ -396,7 +396,7 @@ impl LaterFrames {
 
     /// The sequences `path` (as the show names it) is a frame of: each one's
     /// first number, and `path`'s.
-    fn of_path<'a>(&'a self, path: &Path) -> impl Iterator<Item = (usize, u32, u32)> + 'a {
+    fn of_path<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = (usize, u32, u32)> + 'a {
         let parts = path
             .parent()
             .zip(path.file_name().map(|n| n.to_string_lossy().into_owned()));

@@ -163,6 +163,7 @@ fn split_timeline(
 
 /// The show's used files, nearest the playheads first, as the show names
 /// them (the primary's spelling). Every file the show uses is in it.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn order(
     show: &Show,
     at: &Positions,
