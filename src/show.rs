@@ -332,6 +332,11 @@ pub struct RemoteSettings {
     /// computer's, `Prefs::ltc_device`). With `mtc` too, whichever is running.
     #[serde(skip_serializing_if = "is_false")]
     pub ltc: bool,
+    /// MIDI Time Code at 29.97 counts as drop frame. MTC's rate says 29.97
+    /// and nothing of how its frames are numbered; NewQ's own timecode cue
+    /// numbers 29.97 non-drop unless asked, so off (non-drop) by default.
+    #[serde(skip_serializing_if = "is_false")]
+    pub mtc_drop: bool,
     /// Serve the web remote (a page for a phone or tablet) on `web_port`.
     pub web: bool,
     pub web_port: u16,
@@ -352,6 +357,7 @@ impl Default for RemoteSettings {
             msc_device: None,
             mtc: false,
             ltc: false,
+            mtc_drop: false,
             web: false,
             web_port: 8080,
             web_pin: String::new(),
@@ -7490,6 +7496,17 @@ mod tests {
         v["remote"] = serde_json::json!({"osc": true});
         let part: Show = serde_json::from_value(v).unwrap();
         assert!(part.remote.osc && !part.remote.midi && part.remote.osc_port == 53000);
+        // MTC's 29.97 is non-drop unless set, and written only when set.
+        assert!(!part.remote.mtc_drop);
+        let mut mtc = Show::default();
+        mtc.remote.mtc = true;
+        let json = serde_json::to_string(&mtc).unwrap();
+        assert!(!json.contains("mtc_drop"), "{json}");
+        mtc.remote.mtc_drop = true;
+        let json = serde_json::to_string(&mtc).unwrap();
+        assert!(json.contains(r#""mtc_drop":true"#), "{json}");
+        let back: Show = serde_json::from_str(&json).unwrap();
+        assert!(back.remote.mtc_drop);
     }
 
     #[test]
