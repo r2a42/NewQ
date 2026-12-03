@@ -474,10 +474,11 @@ restart and `adapters::look_every`.
   that display is left as it was in words. The blend map: each point's canvas point is found
   through the mesh the display draws (`drawn_from`, Newton on `Mesh::eval`; else where its light
   lands), clamped into the canvas (else an edge just outside bent the last cell); points with no
-  reading take their neighbours' (`fill_grid`); a ramp across fewer than `NARROW_CELLS` (4) points
-  is named in the words (`narrowest_ramp`).
-  `capture.rs`: the sequencer (pure; `Camera`, `Displays`). `NotStarted` keeps the camera's
-  picture of the show as the reference, so the first black waits for a change. `Showing` until
+  reading take their neighbours' (`fill_grid`); a ramp spanning fewer than `NARROW_CELLS` (4)
+  points (one over its steepest step) is named in the words (`narrowest_ramp`).
+  `capture.rs`: the sequencer (pure; `Camera`, `Displays`). `NotStarted` waits for the camera's
+  first frame (a camera just opened sends nothing yet; `camera_wait` at most) and keeps it, the
+  show's picture, as the reference, so the first black waits for a change. `Showing` until
   `Displays::shown` (presented), else `show_wait` (5 s) stops it in words. `Changing`: `Blocks`
   (8 × 8 means, every other pixel) against the reference; a block counts past
   `max(Timing::noise (= decode min_contrast), 3 × floor)`, the floor the 99th percentile of block
@@ -498,8 +499,11 @@ restart and `adapters::look_every`.
   App (`app/align.rs`): `align_pass` (requests; `align_stop_reason`: `align_ui::refused`, another
   show (`UiState::show_epoch`), a display's monitor gone, changed or resized; the step; each
   handed-over display decoded on an "align-decode" thread; the solve on "align-solve" waiting for
-  the decodes; the live frame to the UI). `align_lists`: a covered monitor's list is only its
-  pattern (a new texture per pattern) or nothing, mapped cleared, blend off (after the line-up
+  the decodes; the live frame to the UI; the reasons are the pure `stop_reason`). The camera is
+  opened again when its `FeedKey` (camera, frame size, and for the simulated rig the displays'
+  sizes) changes. `align_lists`: a covered monitor's list is only its pattern (a new texture per
+  pattern; the one before is `held` on the monitor until it is in, so no black flash reads as a
+  change) or nothing, mapped cleared, blend off (after the line-up
   crosses); it records each monitor's render slot and top-layer stamp (0 for black), and
   `Displays::shown` is every one of them `render::presented_top` (the stamp of the top layer of
   the picture that window's render thread last presented). Only this computer's displays with a
@@ -512,7 +516,8 @@ restart and `adapters::look_every`.
   `edges_off` doesn't, `is_unset` keeps a kept one; no lift with a map (the slider is greyed,
   `black_level_usable`). `BlendPass`'s map pipeline, shader and uniform are made at the first map
   (`map_kit`, a `OnceLock`): without one nothing new is compiled and the commands are 0.36's.
-  `EdgeBlend::key` (bits and the map's `Arc` pointer) keys a blend per pass (`stage_live`).
+  `EdgeBlend::key` (bits and the map's `stamp`, from a counter: an address could be reused after
+  Undo and Apply) keys a blend per pass (`stage_live`).
   `ui/network.rs` names a computer whose NewQ is `blend::MAPS_AFTER` (0.36.0) or older when the
   show has a map.
   Tests: `align/tests.rs` (through `Mesh::eval`/`share_at` against the rig's truth, up to the
@@ -526,6 +531,10 @@ restart and `adapters::look_every`.
   one says FFmpeg's words), `blend.rs`/`show.rs` (map maths, kept maps), gpu.rs
   `a_blend_map_fades_as_the_reference_says` (lavapipe: within 2 steps; two complementary maps'
   light through gamma and 8 bits sums to 1 within 0.012; no map kit made without a map), ui
-  tests (refused, asked, closed; Apply one undo step; the black-level slider). Not tested: a real
-  camera or projector, the patterns on a real monitor and `presented_top` there (Xvfb offers one
-  monitor; `xrandr --setmonitor` doesn't add one), auto exposure.
+  tests (refused, asked, closed; Apply one undo step; the black-level slider), app/align.rs
+  (`stop_reason`, `FeedKey`, each pattern's strip stretched over a 64 × 36 window on lavapipe
+  pixel for pixel), deep_tests `a_window_says_which_top_layer_it_presented` (ignored: a real
+  window under `xvfb-run`, its render thread's `presented_top` for a pattern, black, the pattern
+  again). Not tested: a real camera or projector, `align_lists` itself in a running app with a
+  projector monitor (Xvfb offers one monitor; `xrandr --setmonitor` doesn't add one), auto
+  exposure.

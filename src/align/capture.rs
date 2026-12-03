@@ -162,7 +162,11 @@ const ALIKE: f32 = 0.002;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Phase {
-    NotStarted,
+    /// Waiting (since the first step, `since`) for the camera's first
+    /// frame: what it sees of the show before anything is shown.
+    NotStarted {
+        since: Option<Instant>,
+    },
     /// Asked the displays at `since`; waiting for them to present it.
     Showing {
         since: Instant,
@@ -237,7 +241,7 @@ impl Capture {
             timing,
             todo,
             at: 0,
-            phase: Phase::NotStarted,
+            phase: Phase::NotStarted { since: None },
             reference: None,
             floor: None,
             cache: None,
@@ -372,17 +376,27 @@ impl Capture {
         camera: &dyn Camera,
         displays: &mut dyn Displays,
     ) -> Progress {
-        if self.phase == Phase::NotStarted {
+        if let Phase::NotStarted { since } = self.phase {
             // What the camera sees before anything is shown (the show's
-            // picture): the first picture waits for a change from it.
-            self.reference = self.latest(camera).map(|(_, _, b)| b);
-            self.ask(now, displays);
+            // picture): the first picture waits for a change from it. A
+            // camera just opened may have sent nothing yet: wait for it.
+            let since = since.unwrap_or(now);
+            match self.latest(camera) {
+                Some((_, _, b)) => {
+                    self.reference = Some(b);
+                    self.ask(now, displays);
+                }
+                None if now >= since + self.timing.camera_wait => {
+                    self.fail(displays, "The camera sent no picture.".into());
+                }
+                None => self.phase = Phase::NotStarted { since: Some(since) },
+            }
             return self.progress();
         }
         // A few transitions can happen in one step.
         for _ in 0..6 {
             match self.phase.clone() {
-                Phase::NotStarted | Phase::Finished | Phase::Cancelled => break,
+                Phase::NotStarted { .. } | Phase::Finished | Phase::Cancelled => break,
                 Phase::Showing { since } => {
                     if displays.shown() {
                         self.phase = Phase::Changing { since: now };
@@ -598,12 +612,14 @@ mod tests {
         seen: Vec<u8>,
         latency: usize,
         noise: f64,
+        /// It sends nothing until it has this many frames.
+        silent: usize,
     }
 
     impl Camera for FakeCamera {
         fn latest(&self) -> Option<(u64, Frame)> {
             let n = self.seen.len();
-            if n == 0 {
+            if n == 0 || n <= self.silent {
                 return None;
             }
             let v = self.seen[n.saturating_sub(1 + self.latency)] as f64;
@@ -633,6 +649,8 @@ mod tests {
         stop_after: Option<usize>,
         /// The level the camera sees before anything is shown (the show).
         before: u8,
+        /// Ticks before the camera sends its first frame.
+        silent: usize,
         noise: f64,
         timing: Timing,
     }
@@ -645,6 +663,7 @@ mod tests {
                 blur_from: 99,
                 stop_after: None,
                 before: 0,
+                silent: 0,
                 noise: 0.0,
                 timing: Timing::default(),
             }
@@ -660,6 +679,7 @@ mod tests {
             seen: Vec::new(),
             latency: r.latency,
             noise: r.noise,
+            silent: r.silent,
         };
         let names = (0..sizes.len())
             .map(|i| format!("Display {}", i + 1))
@@ -743,6 +763,28 @@ mod tests {
             },
         );
         assert!(c.finished());
+        each_of_its_own(&c, &sizes, 0.0);
+    }
+
+    /// A camera just opened, that sends nothing for its first half second,
+    /// then the show's picture for longer than the allowance: the first
+    /// picture still waits for a change from the show's picture (before,
+    /// with no frame at the first step, it had nothing to change from).
+    #[test]
+    fn a_camera_slow_to_send_its_first_frame_is_waited_for() {
+        let sizes = vec![(64, 32)];
+        let (c, shared, _) = run(
+            sizes.clone(),
+            Run {
+                latency: 30,
+                before: 128,
+                silent: 15,
+                ..Run::default()
+            },
+        );
+        assert!(c.finished());
+        // Nothing was asked of the displays until the camera's first frame.
+        assert!(!shared.borrow().asked.is_empty());
         each_of_its_own(&c, &sizes, 0.0);
     }
 
@@ -848,6 +890,7 @@ mod tests {
             seen: Vec::new(),
             latency: 1,
             noise: 0.0,
+            silent: 0,
         };
         let names = vec!["A".to_string(), "B".to_string()];
         let mut c = Capture::new(vec![(64, 32), (64, 32)], names, Timing::default());
@@ -890,6 +933,7 @@ mod tests {
             seen: vec![0],
             latency: 0,
             noise: 0.0,
+            silent: 0,
         };
         let mut c = Capture::new(vec![(64, 32)], vec!["Display 1".into()], Timing::default());
         let start = Instant::now();
@@ -929,6 +973,7 @@ mod tests {
             seen: vec![0, 0],
             latency: 0,
             noise: 0.0,
+            silent: 0,
         };
         let mut c = Capture::new(vec![(64, 32)], vec!["Left".into()], Timing::default());
         let start = Instant::now();
@@ -974,6 +1019,7 @@ mod tests {
             seen: vec![0],
             latency: 0,
             noise: 0.0,
+            silent: 0,
         };
         let p = c.step(Instant::now(), &camera, &mut displays);
         assert!(p.cancelled);

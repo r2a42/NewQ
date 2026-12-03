@@ -64,14 +64,76 @@ impl Feed {
             s.show(shown);
         }
     }
+}
 
-    /// The size its frames come at.
-    fn size(&self) -> Option<(u32, u32)> {
-        match self {
-            Feed::Camera(c) => Some(c.size()),
-            Feed::Sim(_) => None,
+/// What a camera was opened for: the camera, its frames' size, and (for
+/// the simulated rig, which is made for them) the displays' sizes. Any
+/// difference opens it again.
+#[derive(Clone, Debug, PartialEq)]
+struct FeedKey {
+    camera: String,
+    size: (u32, u32),
+    displays: Vec<(u32, u32)>,
+}
+
+impl FeedKey {
+    fn of(camera: &str, size: (u32, u32), simulated: bool, displays: Vec<(u32, u32)>) -> FeedKey {
+        FeedKey {
+            camera: camera.to_string(),
+            size,
+            displays: if simulated { displays } else { Vec::new() },
         }
     }
+}
+
+/// What a chosen display was when a capture started and is now: its name,
+/// its monitor then (None: windowless) and its size then, and its monitor
+/// and size now (None: no monitor here).
+struct DisplayThen<'a> {
+    name: &'a str,
+    was: Option<usize>,
+    size: (u32, u32),
+    now: Option<(usize, (u32, u32))>,
+}
+
+/// Why a capture must stop, in words, if it must (pure: `align_stop_reason`
+/// gathers the values): a refusal, another show, or a display's monitor
+/// gone, changed or resized.
+fn stop_reason(
+    refusal: Option<&str>,
+    epoch: (u64, u64),
+    displays: &[DisplayThen],
+) -> Option<String> {
+    if let Some(w) = refusal {
+        return Some(w.to_string());
+    }
+    if epoch.0 != epoch.1 {
+        return Some("Another show was opened.".into());
+    }
+    for d in displays {
+        let Some(was) = d.was else {
+            continue;
+        };
+        let name = d.name;
+        match d.now {
+            None => {
+                return Some(format!(
+                    "{name} isn't on a monitor of this computer any more."
+                ));
+            }
+            Some((m, _)) if m != was => {
+                return Some(format!("{name} was moved to another monitor."));
+            }
+            Some((_, size)) if size != d.size => {
+                return Some(format!(
+                    "{name}'s monitor changed size ({} × {} now): start again.",
+                    size.0, size.1
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    None
 }
 
 /// A capture under way.
@@ -153,6 +215,12 @@ pub(super) struct AlignState {
     textures: HashMap<usize, ((usize, Pattern), Arc<LayerTexture>)>,
     /// The monitors the overlay covered at the last pass.
     covered: HashSet<usize>,
+    /// A monitor's previous pattern, shown until its new one is in (so the
+    /// monitor doesn't flash black between patterns: a flash the camera
+    /// could take for a change).
+    held: HashMap<usize, Arc<LayerTexture>>,
+    /// What the open camera was opened for.
+    opened: Option<FeedKey>,
 }
 
 impl App {
@@ -171,21 +239,23 @@ impl App {
     /// displays chosen). False, with the reason in the window, if it can't.
     fn align_open(&mut self) -> bool {
         let s = self.ui.align.settings.clone();
-        // A camera open at another size is opened again.
-        if let Some(f) = &self.align.feed
-            && f.size().is_none_or(|size| size == s.size)
-        {
+        let simulated = s.camera == SIMULATED_CAMERA && simulate();
+        let sizes: Vec<(u32, u32)> = s.displays.iter().map(|d| self.align_size(*d)).collect();
+        let key = FeedKey::of(&s.camera, s.size, simulated, sizes.clone());
+        // Open for these: kept. Another camera, size or rig: opened again.
+        if self.align.feed.is_some() && self.align.opened.as_ref() == Some(&key) {
             return true;
         }
         self.align.feed = None;
-        if s.camera == SIMULATED_CAMERA && simulate() {
-            let sizes: Vec<(u32, u32)> = s.displays.iter().map(|d| self.align_size(*d)).collect();
+        self.align.opened = None;
+        if simulated {
             let sizes = if sizes.is_empty() {
                 vec![(1280, 720), (1280, 720)]
             } else {
                 sizes
             };
             self.align.feed = Some(Feed::Sim(SimFeed::start(Rig::demo((960, 540), &sizes))));
+            self.align.opened = Some(key);
             return true;
         }
         let Some(ff) = self.engine.ff.clone() else {
@@ -197,6 +267,7 @@ impl App {
             Ok(f) => {
                 self.ui.align.camera_error = None;
                 self.align.feed = Some(Feed::Camera(f));
+                self.align.opened = Some(key);
                 true
             }
             Err(e) => {
@@ -260,10 +331,6 @@ impl App {
                 }
             }
             names.push(name);
-        }
-        if simulated {
-            // The rig is made for these displays.
-            self.align.feed = None;
         }
         if !self.align_open() {
             self.ui.align.status = Status::Failed(
@@ -366,36 +433,22 @@ impl App {
     /// Why a running capture must stop now (another show, a display's
     /// monitor gone, moved or resized, a refusal), if it must.
     fn align_stop_reason(&self, run: &Running) -> Option<String> {
-        if let Some(w) = crate::ui::align_ui::refused(&self.ui) {
-            return Some(w.to_string());
-        }
-        if self.ui.show_epoch() != run.epoch {
-            return Some("Another show was opened.".into());
-        }
-        for (i, d) in run.displays.iter().enumerate() {
-            let Some(was) = run.monitors[i] else {
-                continue;
-            };
-            let name = &run.names[i];
-            match self.align_monitor(*d) {
-                None => {
-                    return Some(format!(
-                        "{name} isn't on a monitor of this computer any more."
-                    ));
-                }
-                Some((m, _)) if m != was => {
-                    return Some(format!("{name} was moved to another monitor."));
-                }
-                Some((_, size)) if size != run.sizes[i] => {
-                    return Some(format!(
-                        "{name}'s monitor changed size ({} × {} now): start again.",
-                        size.0, size.1
-                    ));
-                }
-                Some(_) => {}
-            }
-        }
-        None
+        let displays: Vec<DisplayThen> = run
+            .displays
+            .iter()
+            .enumerate()
+            .map(|(i, d)| DisplayThen {
+                name: &run.names[i],
+                was: run.monitors[i],
+                size: run.sizes[i],
+                now: self.align_monitor(*d),
+            })
+            .collect();
+        stop_reason(
+            crate::ui::align_ui::refused(&self.ui),
+            (self.ui.show_epoch(), run.epoch),
+            &displays,
+        )
     }
 
     /// Each pass: the window's request, the capture's next step, the
@@ -571,6 +624,7 @@ impl App {
         let Some(run) = self.align.run.as_mut() else {
             changed.extend(self.align.covered.drain());
             self.align.textures.clear();
+            self.align.held.clear();
             return (out, changed);
         };
         let mut all_in = true;
@@ -605,20 +659,30 @@ impl App {
                             data,
                         };
                         let tex = super::renew_rgba(gpu, self.uploader.as_ref(), None, img);
-                        self.align.textures.insert(*m, ((w, p), tex));
+                        if let Some((_, old)) = self.align.textures.insert(*m, ((w, p), tex))
+                            && old.is_filled()
+                        {
+                            self.align.held.insert(*m, old);
+                        }
                         changed.push(*m);
                     }
                     let tex = self.align.textures[m].1.clone();
                     if tex.is_filled() {
+                        self.align.held.remove(m);
                         expect.insert(*m, (slot, tex.stamp()));
                         vec![whole(tex, *size)]
                     } else {
+                        // The pattern before until this one is in.
                         all_in = false;
                         *waiting = true;
-                        Vec::new()
+                        self.align
+                            .held
+                            .get(m)
+                            .map_or_else(Vec::new, |t| vec![whole(t.clone(), *size)])
                     }
                 }
                 _ => {
+                    self.align.held.remove(m);
                     if self.align.textures.remove(m).is_some() || !self.align.covered.contains(m) {
                         changed.push(*m);
                     }
@@ -679,5 +743,104 @@ fn whole(texture: Arc<LayerTexture>, size: (u32, u32)) -> OutputGroup {
             mesh: None,
             slice: Geometry::WHOLE,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::align::patterns::{Axis, bits, sequence};
+    use crate::mapped::gpu_tests::{H, W, gpu, pixel, window};
+
+    #[test]
+    fn a_capture_stops_for_a_refusal_another_show_or_a_display_that_changed() {
+        let d = |was, now| DisplayThen {
+            name: "Left",
+            was,
+            size: (1920, 1080),
+            now,
+        };
+        let same = [d(Some(1), Some((1, (1920, 1080))))];
+        assert_eq!(stop_reason(None, (3, 3), &same), None);
+        assert_eq!(
+            stop_reason(Some("Not in Show mode."), (3, 3), &same).as_deref(),
+            Some("Not in Show mode.")
+        );
+        assert_eq!(
+            stop_reason(None, (4, 3), &same).as_deref(),
+            Some("Another show was opened.")
+        );
+        let gone = stop_reason(None, (3, 3), &[d(Some(1), None)]).unwrap();
+        assert!(gone.contains("Left isn't on a monitor"), "{gone}");
+        let moved = stop_reason(None, (3, 3), &[d(Some(1), Some((2, (1920, 1080))))]).unwrap();
+        assert!(moved.contains("moved to another monitor"), "{moved}");
+        let resized = stop_reason(None, (3, 3), &[d(Some(1), Some((1, (1280, 720))))]).unwrap();
+        assert!(resized.contains("changed size (1280 × 720"), "{resized}");
+        // A windowless display (the simulated camera's) has nothing to lose.
+        assert_eq!(stop_reason(None, (3, 3), &[d(None, None)]), None);
+    }
+
+    #[test]
+    fn the_camera_is_opened_again_for_another_camera_size_or_rig() {
+        let a = FeedKey::of("Cam A", (1920, 1080), false, vec![(1280, 720)]);
+        assert_eq!(
+            a,
+            FeedKey::of("Cam A", (1920, 1080), false, vec![(800, 600)])
+        );
+        assert_ne!(
+            a,
+            FeedKey::of("Cam B", (1920, 1080), false, vec![(1280, 720)])
+        );
+        assert_ne!(
+            a,
+            FeedKey::of("Cam A", (1280, 720), false, vec![(1280, 720)])
+        );
+        let sim = FeedKey::of(SIMULATED_CAMERA, (1920, 1080), true, vec![(1280, 720)]);
+        assert_ne!(
+            sim,
+            FeedKey::of(
+                SIMULATED_CAMERA,
+                (1920, 1080),
+                true,
+                vec![(1280, 720), (1280, 720)]
+            )
+        );
+        assert_ne!(sim, a);
+    }
+
+    /// On a card (lavapipe): each pattern sent as its strip, stretched over
+    /// a 64 × 36 window as the overlay draws it (`whole`), lights exactly the
+    /// pixels `Pattern::lit` says, the finest stripes included (a half-texel
+    /// slip would grey them).
+    #[test]
+    fn a_patterns_strip_stretched_over_the_monitor_is_the_pattern() {
+        let Some(gpu) = gpu() else { return };
+        let size = (W, H);
+        let mut drawn = 0;
+        for p in sequence(size) {
+            if let Pattern::Stripes { axis, bit, .. } = p {
+                let n = bits(if axis == Axis::Columns { W } else { H });
+                if bit + 2 < n {
+                    continue;
+                }
+            }
+            let (w, h, data) = p.strip(size);
+            let tex = LayerTexture::new_rgba(&gpu, w, h);
+            tex.upload_rgba(&gpu.queue, &data);
+            let got = window(&gpu, &mut None, 0, &[whole(Arc::new(tex), size)], &[]);
+            for y in 0..H {
+                for x in 0..W {
+                    let want = if p.lit(x, y, size) { 255 } else { 0 };
+                    let v = pixel(&got, x, y)[0];
+                    assert!(
+                        (v as i32 - want).abs() <= 1,
+                        "{p:?} at {x},{y}: {v}, not {want}"
+                    );
+                }
+            }
+            drawn += 1;
+        }
+        // Black, white and the two finest bits each way, with inverses.
+        assert_eq!(drawn, 10);
     }
 }

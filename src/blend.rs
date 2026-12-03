@@ -49,7 +49,7 @@ pub const MAPS_AFTER: &str = "0.36.0";
 /// `1 / gamma`, as the edges' fade is, and multiplies with the edges' fades.
 /// Kept as 16-bit numbers, written as base64 in the show file (80 × 45 is
 /// about 10 KB).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct BlendMap {
     cols: u16,
     rows: u16,
@@ -58,6 +58,25 @@ pub struct BlendMap {
     /// A map this NewQ couldn't read (a later NewQ's, or broken), kept as it
     /// was written and written back so: never drawn (`is_valid` is false).
     kept: Option<serde_json::Value>,
+    /// Which map this is, of every map made while NewQ runs (never reused:
+    /// a key that changes with the map, `EdgeBlend::key`).
+    stamp: u64,
+}
+
+/// The next map's stamp.
+fn next_stamp() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Two maps are alike when their sizes and shares are (whichever stamp).
+impl PartialEq for BlendMap {
+    fn eq(&self, other: &Self) -> bool {
+        self.cols == other.cols
+            && self.rows == other.rows
+            && self.shares == other.shares
+            && self.kept == other.kept
+    }
 }
 
 impl BlendMap {
@@ -70,6 +89,7 @@ impl BlendMap {
             && shares.len() == cols * rows;
         ok.then(|| BlendMap {
             kept: None,
+            stamp: next_stamp(),
             cols: cols as u16,
             rows: rows as u16,
             shares: shares
@@ -111,7 +131,13 @@ impl BlendMap {
             rows: 0,
             shares: Vec::new(),
             kept: Some(value),
+            stamp: next_stamp(),
         }
+    }
+
+    /// Which map this is (see `stamp`).
+    pub fn stamp(&self) -> u64 {
+        self.stamp
     }
 
     /// Whether it is one this NewQ couldn't read (kept, not drawn).
@@ -189,6 +215,7 @@ impl<'de> Deserialize<'de> for BlendMap {
             .map_err(serde::de::Error::custom)?;
         let map = BlendMap {
             kept: None,
+            stamp: next_stamp(),
             cols: w.cols,
             rows: w.rows,
             shares: bytes
