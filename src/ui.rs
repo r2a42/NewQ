@@ -6264,6 +6264,9 @@ fn audio_panel(
         .audio_outputs
         .iter()
         .enumerate()
+        .filter(|(_, o)| {
+            !o.speakers.is_empty() && show.audio_buses.iter().any(|b| b.placed.is_some())
+        })
         .map(|(n, o)| {
             let v = room_audio::live_sounds(ui, st, n as u32, || {
                 show.audio_buses
@@ -9347,7 +9350,17 @@ fn inspector_one(
                 .map(|(_, sp)| (b.id, sp.into_iter().cloned().collect()))
         })
         .collect();
-    let place_now = engine.place_now(show, show.cues[idx].id);
+    // (Asked as often as the preview governor lets the plan draw anew.)
+    let placed = show.cues[idx]
+        .kind
+        .media()
+        .and_then(|m| m.audio_bus)
+        .is_some_and(|b| cue_rooms.iter().any(|r| r.0 == b));
+    let place_now = if placed {
+        room_audio::live_place(ui, st, || engine.place_now(show, show.cues[idx].id))
+    } else {
+        None
+    };
     let fade_room: Option<(Vec<crate::show::Speaker>, crate::show::Place)> =
         match &show.cues[idx].kind {
             CueKind::Fade(f) if f.bus.is_none() => f

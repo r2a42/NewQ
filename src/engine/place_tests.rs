@@ -194,6 +194,14 @@ fn a_move_on_a_timeline_keeps_to_its_clock_and_is_chased_on_a_seek() {
     let g = on_a_timeline(&mut show, sound, fade);
     let (mut e, _card) = on_card(&show, ff.clone());
     e.fire(&show, g);
+    // Its sound under way before the clock is let run (a loaded machine can
+    // take a while to start FFmpeg; the clock here moves only by the test).
+    let began = std::time::Instant::now();
+    while !e.active.iter().any(|a| a.cue_id == sound && a.started) {
+        assert!(began.elapsed().as_secs() < 60, "the sound never started");
+        e.tick(&show, 0.0);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     // Cued (the tone read ahead), then running to its pause at 3 s.
     let began = std::time::Instant::now();
     while !(matches!(clock(&e, g).0, RunState::Paused { .. }) && clock(&e, g).1 > 2.9) {
@@ -252,8 +260,9 @@ fn a_move_on_a_timeline_keeps_to_its_clock_and_is_chased_on_a_seek() {
             clock(&e, g)
         );
         let (state, pos) = clock(&e, g);
-        let at = x(&e, &show, sound);
-        if pos > 2.0 && pos < 3.9 {
+        // (The clip can be between its old and new decoders a moment.)
+        let at = e.place_now(&show, sound).map_or(f32::NAN, |p| p.at[0]);
+        if pos > 2.0 && pos < 3.9 && !at.is_nan() {
             let want = -3.0 + 6.0 * ((pos - 2.0) / 2.0) as f32;
             assert!(
                 (at - want).abs() < 0.2,
@@ -302,4 +311,44 @@ fn a_computer_that_joins_late_has_the_sound_where_the_primary_moved_it() {
         late.tick(&show, 0.01);
     }
     assert_eq!(x(&late, &show, sound), 3.0, "and on to its end");
+}
+
+/// A second fade cue moving another part (z) while the first still moves x:
+/// x goes on with its own fade (not back to where it began), z with its own.
+#[test]
+fn a_fade_of_one_part_leaves_another_fades_move_of_another_going() {
+    let Some((mut show, ff, sound, fade, _)) = room(4.0) else {
+        return;
+    };
+    let mut f = show.make_cue(CueType::Fade, None, show.cues.len());
+    let deep = f.id;
+    if let CueKind::Fade(x) = &mut f.kind {
+        x.target = Some(sound);
+        x.opacity = None;
+        x.volume_db = None;
+        x.stop_target = false;
+        x.duration = 1.0;
+        x.curve = Curve::Linear;
+        x.place.z = Some(5.0);
+    }
+    show.cues.push(f);
+    let (mut e, _card) = start(&show, ff, sound);
+    e.fire(&show, fade);
+    for _ in 0..100 {
+        e.tick(&show, 0.01);
+    }
+    let at = x(&e, &show, sound);
+    assert!((at + 1.5).abs() < 0.05, "a quarter of the way: {at}");
+    e.fire(&show, deep);
+    for _ in 0..50 {
+        e.tick(&show, 0.01);
+    }
+    let p = e.place_now(&show, sound).unwrap();
+    assert!((p.at[0] + 0.75).abs() < 0.05, "x went on: {p:?}");
+    assert!((p.at[2] - 2.5).abs() < 0.1, "z half way: {p:?}");
+    for _ in 0..300 {
+        e.tick(&show, 0.01);
+    }
+    let p = e.place_now(&show, sound).unwrap();
+    assert_eq!((p.at[0], p.at[2]), (3.0, 5.0));
 }

@@ -220,20 +220,45 @@ pub(super) fn live_sounds(
     n: u32,
     now: impl FnOnce() -> Vec<(String, Place)>,
 ) -> Vec<(String, Place)> {
-    let pid = crate::preview_pace::PreviewId::Other("room plan", n);
-    let budget = st.preview_budget(pid);
-    let key = egui::Id::new(("room_plan_sounds", n));
-    let kept: Option<Vec<(String, Place)>> = ui.data(|d| d.get_temp(key));
-    let fresh = if budget.draw || kept.is_none() {
-        let v = now();
-        ui.data_mut(|d| d.insert_temp(key, v.clone()));
-        v
-    } else {
-        kept.unwrap_or_default()
+    governed(ui, st, ("room plan", n), now, |v| !v.is_empty())
+}
+
+/// Where the selected cue's sound is now (`Engine::place_now`), as often as
+/// the governor lets the cue page's plan be drawn anew.
+pub(super) fn live_place(
+    ui: &Ui,
+    st: &UiState,
+    now: impl FnOnce() -> Option<Place>,
+) -> Option<Place> {
+    governed(ui, st, ("cue place", 0), now, Option::is_some)
+}
+
+/// What a live plan shows: asked for anew (`now`) only when the preview
+/// governor lets plan `id` draw (else the last answer), and the window drawn
+/// again at the governor's pace while it moves, slowly while it stands
+/// (`live`: there is something to watch), not at all while paused.
+fn governed<T: Clone + PartialEq + Send + Sync + 'static>(
+    ui: &Ui,
+    st: &UiState,
+    id: (&'static str, u32),
+    now: impl FnOnce() -> T,
+    live: impl Fn(&T) -> bool,
+) -> T {
+    let budget = st.preview_budget(crate::preview_pace::PreviewId::Other(id.0, id.1));
+    let key = egui::Id::new(("room_live", id.0, id.1));
+    let kept: Option<T> = ui.data(|d| d.get_temp(key));
+    let (fresh, moved) = match kept {
+        Some(k) if !budget.draw => (k, false),
+        kept => {
+            let v = now();
+            let moved = kept.as_ref() != Some(&v);
+            ui.data_mut(|d| d.insert_temp(key, v.clone()));
+            (v, moved)
+        }
     };
-    if !fresh.is_empty() && !budget.paused {
-        ui.ctx()
-            .request_repaint_after(budget.every.max(std::time::Duration::from_millis(33)));
+    if live(&fresh) && !budget.paused {
+        let least = std::time::Duration::from_millis(if moved { 33 } else { 250 });
+        ui.ctx().request_repaint_after(budget.every.max(least));
     }
     fresh
 }
@@ -488,8 +513,6 @@ pub(super) fn place_editor(
                 mark: Mark::Sound,
                 movable: false,
             });
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(50));
         }
         if plan(ui, "Cue ▸ Place", &mut points)
             && let Some(own) = points.iter().find(|q| q.mark == Mark::Own)
