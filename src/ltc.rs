@@ -14,7 +14,19 @@
 //!
 //! What the bits leave open: 29.97 non-drop and 30 are the same bits, told
 //! apart only by the frame's measured length (0.1% apart); a source playing
-//! off-speed reads as whichever its frames' length is nearer.
+//! off-speed reads as whichever its frames' length is nearer, and the choice
+//! once made changes only when the length has said the other for
+//! `FLIP_AFTER` frames in a row, well past the middle (jitter never flips it).
+//!
+//! What is handed on is checked first: no frame is read until the rate is
+//! known (two frame lengths in a row that agree), so the first frame read
+//! is never counted at a guessed rate; a frame whose count of ones is odd is
+//! a misread (the encoder's polarity bit, 27 or 59, makes it even), unless
+//! the source is one that doesn't keep that bit (`PARITY_OFF_AFTER`); and a
+//! frame that isn't where the clock should be by now, from the last one read
+//! (a bit flipped in the hours, say, that kept the count even), is held back
+//! until the next frame confirms it: a real jump is followed one frame late,
+//! a misread never.
 
 use crate::timecode::{Rate, Timecode};
 
@@ -250,6 +262,25 @@ impl Read {
 
 /// The fastest and slowest a source may run against its rate.
 const SPEED_RANGE: (f64, f64) = (0.88, 1.12);
+/// Frame lengths measured before a source counting 30 a second is read: their
+/// mean says whether it is 29.97 or 30.
+const THIRTY_LENGTHS: u32 = 8;
+/// 30 and 29.97 counted alike: which it is changes only after this many
+/// frames in a row measured past the far side of the middle.
+const FLIP_AFTER: u32 = 12;
+/// Frames a second either side of which the measure says 29.97 or 30 again
+/// once one of them has been chosen (the middle being 29.985).
+const SAY_2997: f64 = 29.976;
+const SAY_30: f64 = 29.994;
+/// A source with this many of its last 16 frames' counts of ones odd doesn't
+/// keep the polarity bit (a misread is far rarer): the count is not checked,
+/// until `PARITY_ON_AFTER` even ones in a row say it does after all.
+const PARITY_OFF_AFTER: u32 = 4;
+const PARITY_ON_AFTER: u32 = 50;
+/// The most frames on from the last one read that a frame may be, by the
+/// time between them, and still be taken as where the clock is now (a
+/// dropout of up to about a second); further, it needs confirming.
+const MOST_ON: u64 = 30;
 
 /// Reads LTC from a channel's samples.
 pub struct Decoder {
@@ -280,10 +311,30 @@ pub struct Decoder {
     last: Option<(f64, Timecode)>,
     /// A frame's length in samples, averaged over frames read in a row.
     frame_len: Option<f64>,
+    /// Frame lengths measured, the last of them, and whether two in a row
+    /// have agreed (the rate is known).
+    lengths: u32,
+    last_len: Option<f64>,
+    known: bool,
     /// Frames a second as the frame numbers count (seen at a wrap to 0).
     counted: Option<u8>,
-    /// The highest frame number seen.
+    /// The highest frame number read.
     highest: u8,
+    /// 30 counted is 29.97 (once chosen), and the frames in a row that have
+    /// measured as the other.
+    is_2997: Option<bool>,
+    flip: u32,
+    /// The count of ones is checked; which of the last 16 frames' counts
+    /// were odd (a bit each, the newest at the bottom), and the even ones in
+    /// a row.
+    parity_on: bool,
+    odd_ones: u16,
+    evens: u32,
+    /// The last frame read (handed on, or held back for want of the rate),
+    /// and one that wasn't where the clock should be, waiting for the next
+    /// to confirm it.
+    taken: Option<(f64, Timecode)>,
+    doubt: Option<(f64, Timecode)>,
 }
 
 impl Decoder {
@@ -314,9 +365,25 @@ impl Decoder {
             good: 0,
             last: None,
             frame_len: None,
+            lengths: 0,
+            last_len: None,
+            known: false,
             counted: None,
             highest: 0,
+            is_2997: None,
+            flip: 0,
+            parity_on: true,
+            odd_ones: 0,
+            evens: 0,
+            taken: None,
+            doubt: None,
         }
+    }
+
+    /// Samples read since it began (a `Read::end` this far back was this
+    /// many samples ago).
+    pub fn samples_seen(&self) -> u64 {
+        self.n
     }
 
     /// Read `samples`, handing each frame read to `out`.
@@ -407,44 +474,132 @@ impl Decoder {
         if flag && !tc.possible(Rate::Fps2997, true) {
             return None;
         }
-        Some(self.frame(tc, flag, at))
+        let odd = bits.iter().filter(|b| **b).count() % 2 == 1;
+        if !self.parity(odd) {
+            return None;
+        }
+        self.frame(tc, flag, at)
     }
 
-    /// A frame read: work out the rate it runs at and remember it.
-    fn frame(&mut self, tc: Timecode, flag: bool, end: f64) -> Read {
-        self.highest = self.highest.max(tc.frames);
-        // In a row with the last (the next frame number, or a wrap to 0 a
-        // second on): its length counts, and a wrap says how many a second.
+    /// Whether a frame whose count of ones is `odd` (or not) is taken. The
+    /// count is even (the polarity bit makes it so) unless the source is one
+    /// that doesn't keep that bit, which its frames show.
+    fn parity(&mut self, odd: bool) -> bool {
+        self.odd_ones = (self.odd_ones << 1) | u16::from(odd);
+        self.evens = if odd { 0 } else { self.evens.saturating_add(1) };
+        if self.odd_ones.count_ones() >= PARITY_OFF_AFTER {
+            self.parity_on = false;
+        } else if self.evens >= PARITY_ON_AFTER {
+            self.parity_on = true;
+        }
+        !(odd && self.parity_on)
+    }
+
+    /// A frame read: learn the rate it runs at from it, and hand it on if
+    /// the rate is known and it is where the clock should be (or the frame
+    /// before it, held back, is confirmed by it).
+    fn frame(&mut self, tc: Timecode, flag: bool, end: f64) -> Option<Read> {
+        // In a row with the last read (the next frame number, or a wrap to 0
+        // a second on): its length counts.
         if let Some((last_end, last_tc)) = self.last {
             let len = end - last_end;
-            let next_second = Timecode::new(last_tc.hours, last_tc.minutes, last_tc.seconds, 0)
-                .later(30, Rate::Fps30, false);
-            let in_row_same = tc.frames == last_tc.frames + 1
-                && (tc.hours, tc.minutes, tc.seconds)
-                    == (last_tc.hours, last_tc.minutes, last_tc.seconds);
-            let wrapped = tc.frames <= 2
-                && (tc.hours, tc.minutes, tc.seconds)
-                    == (next_second.hours, next_second.minutes, next_second.seconds);
-            if wrapped && tc.frames == 0 {
-                self.counted = Some(last_tc.frames + 1);
-            }
-            let ratio = len * self.nominal_guess() / self.sample_rate;
-            if (in_row_same || wrapped) && ratio > 0.8 && ratio < 1.25 {
+            // A length a frame can have: near the lengths so far, or before
+            // there are any, one of any rate at any speed allowed.
+            let likely = match self.frame_len {
+                Some(f) => len > 0.8 * f && len < 1.25 * f,
+                None => {
+                    let fps = self.sample_rate / len;
+                    fps > 24.0 * SPEED_RANGE.0 && fps < 30.0 * SPEED_RANGE.1
+                }
+            };
+            if next_or_wrap(last_tc, tc) && likely {
+                // The mean of the lengths so far, then a running average
+                // (that follows varispeed).
+                self.lengths = self.lengths.saturating_add(1);
+                let weight = (1.0 / f64::from(self.lengths)).max(0.05);
                 self.frame_len = Some(match self.frame_len {
                     None => len,
-                    Some(f) => f + 0.05 * (len - f),
+                    Some(f) => f + weight * (len - f),
                 });
+                // Two in a row that agree say the rate is known; for 30
+                // counted (29.97 non-drop or 30, 0.1% apart) the mean of
+                // `THIRTY_LENGTHS` says which.
+                let agree = self.last_len.is_some_and(|l| (len - l).abs() <= 0.01 * l);
+                let thirty = !flag && self.measured().is_some_and(|fps| fps > 27.5);
+                if agree && (!thirty || self.lengths >= THIRTY_LENGTHS) {
+                    self.known = true;
+                }
+                self.last_len = Some(len);
+            } else {
+                self.last_len = None;
             }
+        }
+        self.last = Some((end, tc));
+        // Where the clock should be: on from the last frame taken by the
+        // time between them, or from one held back that this confirms.
+        let from = [self.taken, self.doubt]
+            .into_iter()
+            .flatten()
+            .find(|(e, t)| self.on_from(*e, *t, end, tc, flag));
+        let Some((before_end, before)) = from else {
+            self.doubt = Some((end, tc));
+            return None;
+        };
+        self.doubt = None;
+        self.taken = Some((end, tc));
+        // A wrap to 0 from the frame just before says how many a second
+        // (only a rate there is: a misread says nothing).
+        let one_on = self
+            .frame_len
+            .is_some_and(|l| ((end - before_end) / l).round() == 1.0);
+        if tc.frames == 0 && tc.seconds != before.seconds && one_on && next_or_wrap(before, tc) {
+            let n = before.frames + 1;
+            if [24, 25, 30].contains(&n) {
+                self.counted = Some(n);
+            }
+        }
+        self.highest = self.highest.max(tc.frames);
+        // Not handed on until the rate is known: the first frame read at a
+        // guessed rate would be off by the guess.
+        if !self.known {
+            return None;
         }
         let rate = self.rate_now(flag);
         let drop = flag && rate == Rate::Fps2997;
-        self.last = Some((end, tc));
-        Read {
+        Some(Read {
             tc,
             rate,
             drop,
             end,
+        })
+    }
+
+    /// Whether `tc`, ending at `end`, is where a clock that was at `was`
+    /// (ending at `was_end`) is by now: as many frames on as the time
+    /// between them holds, counted at any rate it may be (before the rate is
+    /// known: 24, 25 or 30; drop frame by its flag).
+    fn on_from(&self, was_end: f64, was: Timecode, end: f64, tc: Timecode, flag: bool) -> bool {
+        let len = self
+            .frame_len
+            .unwrap_or(self.sample_rate / self.nominal_guess());
+        let k = ((end - was_end) / len).round();
+        if !(1.0..=MOST_ON as f64).contains(&k) {
+            return false;
         }
+        let k = k as u64;
+        let known = self.counted.is_some() || self.highest >= 25;
+        let rates: &[Rate] = if flag {
+            &[Rate::Fps2997]
+        } else if known {
+            &[Rate::Fps24, Rate::Fps25, Rate::Fps30][match self.counted {
+                Some(24) => 0..1,
+                Some(25) => 1..2,
+                _ => 2..3,
+            }]
+        } else {
+            &[Rate::Fps24, Rate::Fps25, Rate::Fps30]
+        };
+        rates.iter().any(|r| was.later(k, *r, flag) == tc)
     }
 
     /// Frames a second as far as is known (for judging a frame's length).
@@ -463,31 +618,61 @@ impl Decoder {
     }
 
     /// The rate: drop frame is 29.97 whatever else; the count of frames a
-    /// second once a wrap has shown it (else the highest frame number seen
+    /// second once a wrap has shown it (else the highest frame number read
     /// and the frames' length); 30 counted is 29.97 if the frames are 0.1%
-    /// long.
-    fn rate_now(&self, drop: bool) -> Rate {
+    /// long (`thirty`).
+    fn rate_now(&mut self, drop: bool) -> Rate {
         if drop {
             return Rate::Fps2997;
         }
         let measured = self.measured();
-        let thirty = || match measured {
-            Some(fps) if fps < 29.985 => Rate::Fps2997,
-            _ => Rate::Fps30,
-        };
         match self.counted {
             Some(24) => Rate::Fps24,
             Some(25) => Rate::Fps25,
-            Some(_) => thirty(),
-            None if self.highest >= 25 => thirty(),
+            Some(_) => self.thirty(),
+            None if self.highest >= 25 => self.thirty(),
             None => match measured {
                 Some(fps) if fps < 24.5 => Rate::Fps24,
                 Some(fps) if fps < 27.5 => Rate::Fps25,
-                Some(_) => thirty(),
-                None => Rate::Fps25,
+                _ => self.thirty(),
             },
         }
     }
+
+    /// 30 counted: 29.97 or 30 by the frames' length, the choice kept until
+    /// the length has said the other, well past the middle, `FLIP_AFTER`
+    /// frames in a row.
+    fn thirty(&mut self) -> Rate {
+        let fps = self.measured().unwrap_or(30.0);
+        let is_2997 = match self.is_2997 {
+            None => fps < (SAY_2997 + SAY_30) / 2.0,
+            Some(now) => {
+                let other = if now { fps > SAY_30 } else { fps < SAY_2997 };
+                self.flip = if other { self.flip + 1 } else { 0 };
+                if self.flip >= FLIP_AFTER {
+                    self.flip = 0;
+                    !now
+                } else {
+                    now
+                }
+            }
+        };
+        self.is_2997 = Some(is_2997);
+        if is_2997 { Rate::Fps2997 } else { Rate::Fps30 }
+    }
+}
+
+/// Whether `tc` is the frame after `was` as any rate counts: the next
+/// frame number in the same second, or a wrap to 0 (or to 2, where drop frame
+/// leaves 0 and 1 out) a second on.
+fn next_or_wrap(was: Timecode, tc: Timecode) -> bool {
+    let next_second =
+        Timecode::new(was.hours, was.minutes, was.seconds, 0).later(30, Rate::Fps30, false);
+    let same = (tc.hours, tc.minutes, tc.seconds) == (was.hours, was.minutes, was.seconds);
+    (same && tc.frames == was.frames + 1)
+        || (tc.frames <= 2
+            && (tc.hours, tc.minutes, tc.seconds)
+                == (next_second.hours, next_second.minutes, next_second.seconds))
 }
 
 #[cfg(test)]
