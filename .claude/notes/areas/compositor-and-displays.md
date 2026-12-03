@@ -353,65 +353,98 @@ restart and `adapters::look_every`.
 
   `OutputConfig::range` (`show::DynamicRange`: `Sdr` default and unwritten, `HdrPq`, `HdrHlg`, a
   newer NewQ's in `Other(Kept)` sent as SDR) and `OutputConfig::sdr_white` (nits, `SDR_WHITE` =
-  203, BT.2408, unwritten at 203; read through `sdr_white_nits`, within `SDR_WHITE_RANGE` 80-1000
-  without a clamp, NaN → 203). `Show::range_of` (pure): HDR only while `precision_of` is 16-bit,
-  a sub display's its display's; `sdr_white_of` likewise. `show/range_tests.rs`.
-  **The window** (`render.rs::output_loop`): `app.rs::screen_hdr` sends a `deep::Hdr` (range,
-  white) with each frame (`OutputThread::submit_mapped`, `ScreenWindow::hdr` a redraw like
-  `precision`). The loop reads `format_capabilities` once at its start (`deep::hdr_offered`: the
-  pairs of `HDR_FORMATS` = `Rgb10a2Unorm`, `Rgba16Float` with `Bt2100Pq`/`Bt2100Hlg`; a format
-  offered only in an HDR space is in `format_capabilities`, not `formats`; an OS HDR switch made
-  later is not seen until the window opens again) and chooses a `deep::Surface` (format and
-  colour space) a frame with `surface_choice` (pure: the range's pair, 10 bits first, else SDR as
-  `surface_format`); a change of either reconfigures through `Ready::configure` (→
+  203, BT.2408, unwritten at 203; read leniently, `sdr_white_lenient`: any number within
+  `SDR_WHITE_RANGE` 80-1000 without a clamp, ±1e39 (an `f32` infinity, which JSON would write
+  back as `null`) to the end it is beyond, NaN or no number 203). `Show::range_of` (pure): HDR
+  only while `precision_of` is 16-bit, a sub display's its display's; `sdr_white_of` likewise.
+  `show/range_tests.rs`.
+  **The monitor's state.** A surface's offer is not the monitor's: wgpu 30's Direct3D 12 offers
+  `Rgb10a2Unorm` + PQ unconditionally (Windows tone-maps PQ to an SDR monitor) and never HLG;
+  Metal offers PQ and HLG on any macOS 11+. So `app.rs` reads `Surface::display_hdr_info` (the
+  surface is shared, `Arc`, with `OutputThread::monitor_hdr`; Metal answers only on the main
+  thread) every `HDR_READ_EVERY` (2 s) while the display asks for HDR, and sends
+  `deep::MonitorHdr::of` it with the job (`deep::Hdr::monitor`): a Mac's headroom (`On` when the
+  current or the potential EDR headroom is over 1: the current one stays 1.0 until a window on
+  the screen asks for EDR, which a PQ window only does once configured, so it alone would never
+  start; `Off` when read and not over 1), else Windows' `coarse.high_dynamic_range` (the
+  output's colour space is PQ: *Use HDR* on), else `Unknown` (Vulkan on Linux, off screen).
+  `Off` sends SDR whatever is offered; `Unknown` sends the pair and says it can't be confirmed.
+  A change of it makes the window read its capabilities again (`Asking::restore`).
+  **The window** (`render.rs::output_loop`): `app.rs::screen_hdr` (for `screen_display`, the
+  first display that isn't a sub display; the page's note is given only for it) sends a
+  `deep::Hdr` (range, white, monitor) with each frame (`OutputThread::submit_mapped`,
+  `ScreenWindow::hdr` a redraw like `precision`). The loop keeps a `deep::Asking` (pure: what it
+  asks for beyond its first format, from `format_capabilities` via `hdr_offered`, the pairs of
+  `HDR_FORMATS` = `Rgb10a2Unorm`, `Rgba16Float` with `Bt2100Pq`/`Bt2100Hlg`; a format offered
+  only in an HDR space is in `format_capabilities`, not `formats`) and draws in
+  `Asking::want` (`surface_choice`: the range's pair, 10 bits first, unless the monitor is
+  `Off`; else SDR as `surface_format`); a change reconfigures through `Ready::configure` (→
   `Gpu::try_configure` → `Gpu::configure`; wgpu-core refuses an unoffered colour space as a
-  validation error, not a panic). `deep::Asking` (pure) keeps what the window asks for and gives
-  up, over the generic `after_configure` (format, or `Surface`): a refused HDR pair falls back to
-  the first SDR surface at once, is retried after `RETRY_CONFIGURE`, and after a second refusal
-  leaves the window's HDR list, counted apart from the 10-bit format, so `SixteenTo10` keeps its
-  10-bit SDR. A surface other than the first that configured and later stops (`acquire` finding
-  `Ready` not ok, the device not lost: the OS's HDR switched off, a resize refused) counts as a
-  refusal too, rather than skipping frames on it for ever (a display rearrangement that refuses
-  it twice gives it up for the window's life, as for 10 bits). What the display shows of it
-  (`deep::HdrShown::of`: `Sdr`, `Hdr(range)`, `NotOffered`, `Refused`) is logged once on a change
-  (a warning for the two fallbacks, naming what was offered) and stored per slot
-  (`render::HDR`, `output_hdr`, zeroed when the thread ends); `app.rs` copies it into
-  `UiState::output_hdr` by display, as `output_fps`. Only this computer's windows: a display on
-  another computer of a show network gets no note on the main computer (its own page and log
-  have it). **The present pass** encodes for the colour space as configured, never as asked
+  validation error, not a panic). **Refusals** (`render.rs::to_first`): a surface other than the
+  first refused when asked for, or an HDR pair that stops configuring later (`acquire` finding
+  `Ready` not ok, the device not lost: the system's HDR switched off), is swapped for the first;
+  only where the first then configures is it counted (`Asking::struck`; a refusal of the
+  surface, not of the window), the first drawn in until `RETRY_OTHER` (3 s) has passed. Where
+  the first won't configure either (a display rearranging), nothing is counted and the surface
+  stays in `config` for `Ready` to retry. A frame presented forgets a surface's refusals
+  (`Asking::presented`), so only two refusals with no frame between give it up; choosing the
+  range again on the page (`restore(None)`) or a new offer (`restore(Some(caps))`) asks for
+  everything again. A 10-bit SDR surface that stops (a refused resize) is `Ready`'s to retry,
+  as before HDR (`tries_first(.., stopped)` false); HDR refusals and the 10-bit format's are
+  counted apart, so `SixteenTo10` keeps its 10-bit SDR. After the stopped-pair fallback the
+  page's state is told and the job drawn on the SDR surface (no frame lost). What the display
+  shows (`HdrShown`: `Sdr`, `Hdr(range)` (the monitor says HDR), `Unconfirmed(range)` (sent, the
+  system can't say), `MonitorSdr`, `NotOffered`, `Refused`) is logged once on a change (a
+  warning for the three fallbacks; a change of white level is logged too) and stored per slot
+  (`render::HDR`, `output_hdr`, zeroed when a window starts); `app.rs` copies it into
+  `UiState::output_hdr`, as `output_fps`. Only this computer's windows: a display on another
+  computer of a show network gets no note on the main computer (its own page and log have it).
+  **The present pass** encodes for the colour space as configured, never as asked
   (`Encode::of(config.color_space, white)`; `WindowKit::set_encode`, the uniform's z, w = mode,
   scale, rewritten on a change; `Shot::encode` a new picture): `clamp(v, 0, 1)`, the sRGB curve
   (IEC 61966-2-1; the composite holds sRGB-encoded values, which is what a non-sRGB surface
-  format means and how the system shows SDR on the same monitor; BT.2408's display-referred
-  mapping would use BT.1886's 2.4 instead, a difference only in the deep shadows), BT.709 →
-  BT.2020 (`BT709_TO_2020`, BT.2087, rows; negative results zeroed), times the scale, then PQ
-  (ST 2084, scale = white / 10000) or HLG's OETF (BT.2100, scale = `hlg_scale` = (white /
-  1000)^(1/1.2): scene light for a 1000-nit HLG monitor with system gamma 1.2, so 203 nits is
-  75% of the signal (BT.2408) and the monitor's own OOTF makes it 203 nits; greys below white
-  get HLG's system gamma, as scene-referred SDR in HLG does; no OOTF of ours). Then the dither
-  as at 10 bits (dead zone 0) on `Rgb10a2Unorm`, none on `Rgba16Float`. Mode 0 (SDR) takes the
-  old shader path unchanged. No scRGB (`ExtendedSrgbLinear`), no HDR metadata (wgpu sets none),
-  nothing brighter than SDR white is made. **UI**: `ui.rs::range_row` below *Picture precision*
+  format means and how Windows and macOS show SDR on the same monitor), BT.709 → BT.2020
+  (`BT709_TO_2020`, BT.2087, rows; negative results zeroed), then PQ (ST 2084, light × white /
+  10000) or HLG display-referred (BT.2408): display light E_d = light × white / 1000 for a
+  1000-nit HLG monitor, BT.2100's inverse OOTF E_s = E_d · Y_d^((1 − 1.2)/1.2) (Y_d the BT.2020
+  luma of E_d; black at Y_d = 0), then the OETF, so the monitor's own OOTF shows the same nits as
+  PQ (203 nits is still 75% of the signal; sRGB 0.5 is 43.45 nits in both). The sRGB curve, not
+  BT.1886's 2.4 (which BT.2408's mapping assumes for video): kept deliberately (the owner's
+  ruling), and it lifts the deep shadows against a 2.4 reading: sRGB's linear toe gives code 5
+  0.0015 of white where 2.4 gives 0.00008, so near-blacks come out brighter in HDR than a
+  2.4-calibrated SDR monitor shows them; mid-tones and up differ little. Then the dither as at
+  10 bits (dead zone 0) on `Rgb10a2Unorm`, none on `Rgba16Float`. Mode 0 (SDR) takes the old
+  shader path unchanged. No scRGB (`ExtendedSrgbLinear`), no HDR metadata (wgpu sets none),
+  nothing brighter than SDR white is made. Where a Mac shows PQ's SDR white (EDR maps the
+  screen's own white) is unverified. **UI**: `ui.rs::range_row` below *Picture precision*
   ("Displays ▸ {name} ▸ Dynamic range ▸ {label}"), `add_enabled` only at 16 bits with
   `HDR_NEEDS_16_BITS` as hover and note, *SDR white* a `DragValue` (via `within`) and a "203"
-  reset, the window's note (`HdrShown::note`, a warning colour for the fallbacks, noted as
-  "Displays ▸ {name} ▸ {note}").
+  reset, the window's note (`HdrShown::note`, a warning colour where SDR is sent,
+  `fell_back`, noted as "Displays ▸ {name} ▸ {note}").
   Tests: `deep_hdr_tests.rs`: PQ at 0/100/203/1000/10000 nits (0, 0.508078, 0.580690,
-  0.751827, 1; codes 520, 594) and rising; HLG at 0, 1/12, 1, out of range, BT.2408's 75% from
-  the OETF's inverse; the sRGB curve, the matrix's rows summing to 1 and 709 red being its first
-  column (a transposed matrix fails); `surface_choice` over none / PQ only / HLG only / both /
-  half float only, never at 8 bits or for `Other`; refused → retried → given up, the 10-bit SDR
-  kept, `Encode::of` following the surface; `Asking` over a window's life (PQ taken, then
-  stopping: SDR, retried, given up, 10-bit SDR kept; the 10-bit format's refusals leaving HDR);
-  `app::tests::a_monitors_window_is_asked_for_its_displays_hdr` (`screen_hdr`); and on lavapipe the present pass into
-  `Rgb10a2Unorm` (PQ 203, HLG 203, PQ 1000, HLG 80) every pixel of a 256-code ramp and 16 colour
-  patches within a 10-bit code of `encoded` of the picture read back, and of `dithered` (worst
-  0.99 of a code), SDR white at its level, back to SDR byte for byte the window's first picture,
-  and `Rgba16Float` undithered within 1e-3. `ui/projection_tests.rs::dynamic_range_is_offered_at_16_bits_and_set_by_mouse`
-  (both interfaces: greyed at 8, set at 16, written, the white level dragged and reset, the not-offered note
-  shown from `UiState::output_hdr`, SDR unwritten). The ignored window test asks a real Xvfb
-  window for PQ and HLG: told "not offered", SDR sent, thread alive. Only simulated: no surface
-  here offers HDR (Xvfb + lavapipe: `Bgra8Unorm` sRGB only), so a PQ/HLG configure, a refusal by
-  a real driver and how a real monitor shows the signal have never run. The page's note follows
-  the control window's own redraws (nothing wakes an idle control window when the window's state
-  changes).
+  0.751827, 1; codes 520, 594), rising, and its EOTF undoing it; HLG at 0, 1/12, 1, out of
+  range, 75% at 203 nits; HLG greys and colours shown at PQ's nits after the monitor's OOTF
+  (mid grey 43.45, not the scene-referred 31.9); the sRGB curve, matrix entries pinned (0.6274,
+  0.3293, 0.0691, 0.8956), rows summing to 1, 709 red its first column; `MonitorHdr::of` over
+  Windows on/off, a Mac's headroom (current 1 with potential 16 is on), nothing; the surface
+  choice over offered lists (none, PQ only, HLG only, both, half float only) × the monitor's
+  state, never at 8 bits or for `Other`, the notes; `Asking` over a window's life (struck,
+  waiting, retried, forgotten once presented, given up after two in a row with 10-bit SDR kept,
+  restored by the range and by a new offer, a stopped 10-bit surface left to `Ready`); on
+  lavapipe the present pass into `Rgb10a2Unorm` (PQ 203, HLG 203, PQ 1000, HLG 80): every
+  channel of a 256-code ramp and 16 colour patches the CPU reference's dithered code exactly,
+  except within 0.01 of a rounding edge (and there within one; ties under 10%), SDR white at its
+  level, back to SDR byte for byte; `Rgba16Float` undithered within 1e-3; the SDR present pass
+  (8-bit with `DEAD`, 10-bit with none, a fade for fractions) code for code `dithered`, the same
+  bytes after PQ and back. (Checked: a dither that rounds instead, and HLG without the inverse
+  OOTF, each fail them.) `app::tests::a_monitors_window_is_asked_for_its_displays_hdr`;
+  `ui/projection_tests.rs::dynamic_range_is_offered_at_16_bits_and_set_by_mouse` (both
+  interfaces: greyed at 8, set at 16, written, the white level dragged and reset, the
+  not-offered note shown from `UiState::output_hdr`, SDR unwritten). The ignored window test
+  reads a real Xvfb window's `monitor_hdr` (`Unknown`) and asks it for PQ and HLG (told "not
+  offered") and PQ on a monitor said to be out of HDR (told so), SDR sent, thread alive. Only
+  simulated: no surface here offers HDR (Xvfb + lavapipe: `Bgra8Unorm` sRGB only) and no system
+  here says a monitor is in HDR, so a PQ/HLG configure, a refusal by a real driver, the readings
+  of Windows and a Mac, and how a real monitor shows the signal have never run. The page's note
+  follows the control window's own redraws (nothing wakes an idle control window when the
+  window's state changes).

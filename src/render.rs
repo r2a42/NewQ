@@ -655,7 +655,8 @@ fn output_loop(
     let mut waits = WaitLog::default();
     // What the last frame presented showed (`Shot`).
     let mut last_shot: Option<Shot> = None;
-    let mut ready = Ready::new(format!("output {slot:?} on {monitor}"));
+    let place = format!("output {slot:?} on {monitor}");
+    let mut ready = Ready::new(place.clone());
     ready.configure(&gpu, &surface, &config, "it would not configure at start");
     // Made at the first mapped frame (a window that shows none never makes it).
     let mut drawer: Option<crate::mapped::Drawer> = None;
@@ -677,7 +678,6 @@ fn output_loop(
         };
         let started = Instant::now();
         crate::crash::test_panic("render");
-        let place = format!("output {slot:?} on {monitor}");
         // The monitor's HDR changed (the system's switch): what the window
         // offers is read again and everything asked for again; the range
         // chosen again on the page: everything asked for again.

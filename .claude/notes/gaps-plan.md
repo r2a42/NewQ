@@ -21,16 +21,19 @@ unless one can't be reasoned out. This file holds the order, the rules of each p
 then built to be right by its sums: a per-display *Dynamic range: SDR / HDR (PQ) / HDR (HLG)* beside
 *Picture precision* (16-bit only) with an *SDR white* level (203 nits, BT.2408); the window choosing
 a format and colour space pair from `SurfaceCapabilities::format_capabilities` (`Rgb10a2Unorm`, else
-`Rgba16Float`, with `Bt2100Pq` or `Bt2100Hlg`) through `Gpu::configure`, falling back to SDR and
-saying so (log and Displays page) when none is offered or it is refused; the present pass of
-`deep.rs` encoding for the colour space actually configured (sRGB curve to linear, BT.709 to
-BT.2020, white level, PQ or HLG's OETF). Checked against the published PQ and HLG values and, on
+`Rgba16Float`, with `Bt2100Pq` or `Bt2100Hlg`) through `Gpu::configure`, only while the
+monitor's system doesn't say it is out of HDR (`display_hdr_info`: Direct3D 12 offers PQ and Metal
+PQ and HLG whatever the monitor), falling back to SDR and saying so (log and Displays page) when
+the monitor isn't in HDR, none is offered or it is refused; the present pass of `deep.rs` encoding
+for the colour space actually configured (sRGB curve to linear, BT.709 to BT.2020, white level, PQ,
+or HLG display-referred through the inverse OOTF). Checked against the published PQ and HLG values and, on
 lavapipe, drawn into `Rgb10a2Unorm`/`Rgba16Float` textures standing for the surface. Details and
 what was chosen: "HDR output" in `areas/compositor-and-displays.md`. Still to do with an HDR
 display: try it (Windows' *Use HDR*, a Mac's EDR display, a projector taking HLG), read the
-"surface colour spaces" and HDR log lines, and check how SDR white looks; not done: scRGB
-(`ExtendedSrgbLinear`), HDR metadata (wgpu sets none), seeing an OS HDR switch while a window is
-open, the note for displays on other computers of a show network.
+"surface colour spaces" and HDR log lines, check how SDR white looks (on a Mac in particular,
+where EDR places it), and that a Mac's headroom reading starts PQ; not done: scRGB
+(`ExtendedSrgbLinear`), HDR metadata (wgpu sets none), the note for displays on other computers
+of a show network.
 
 **Parked, because nothing here can build or try them:** ASIO (needs the ASIO SDK at build time on
 Windows and its licence checked against `LICENSE-*`; it would also change the release build, which the

@@ -103,7 +103,7 @@ fn hlg_matches_bt2100_and_bt2408() {
 
 /// HLG is placed display-referred: what a 1000-nit HLG monitor shows of a
 /// value (after its own OOTF) is what PQ sends for it, in nits, grey or
-/// colour: sRGB 0.5 is 0.214 of 203 nits (43.45) in both, not the 37.6 a
+/// colour: sRGB 0.5 is 0.214 of 203 nits (43.45) in both, not the 31.9 a
 /// scene-referred placing (white scaled, the OOTF's gamma on the greys)
 /// would show.
 #[test]
