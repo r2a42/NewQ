@@ -9,7 +9,8 @@ use crate::show::MpcdiRef;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Passes of `live` until `done` says so (each pass looks after the reads
-/// and bakes), failing at once on a status `bad` names.
+/// and bakes), failing at once on a `Failed` status (no test here waits
+/// for one through this).
 fn until(
     live: &mut MpcdiLive,
     show: &Show,
@@ -22,6 +23,13 @@ fn until(
         live.look_after(show, wants);
         if done(live) {
             return;
+        }
+        if let Some(s) = live
+            .status
+            .values()
+            .find(|s| matches!(s, Status::Failed(_)))
+        {
+            panic!("waiting for {what}: {s:?}");
         }
         assert!(
             start.elapsed() < Duration::from_secs(20),
@@ -129,11 +137,20 @@ fn a_broken_or_missing_file_or_region_says_what_is_wrong_on_the_row() {
         ..Default::default()
     };
     let wants = [want(a, (8, 8)), want(b, (8, 8)), want(c, (8, 8))];
-    until(&mut live, &show, &wants, "all three said", |l| {
-        [a, b, c]
-            .iter()
-            .all(|d| l.status.get(d).is_some_and(Status::is_failure))
-    });
+    // (Failures are what is waited for here: each is said, then stays.)
+    let start = Instant::now();
+    while ![a, b, c]
+        .iter()
+        .all(|d| live.status.get(d).is_some_and(Status::is_failure))
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            live.status
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        live.look_after(&show, &wants);
+    }
     assert_eq!(live.status[&a], Status::Missing);
     let words = live.status[&a].words("gone.mpcdi", "x");
     assert!(words.contains("can't be found"), "{words}");

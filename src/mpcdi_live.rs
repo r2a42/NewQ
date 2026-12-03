@@ -540,16 +540,19 @@ fn start_read(e: &mut FileEntry, path: &Path, locate: fn(&Path) -> Found) {
     let spawned = std::thread::Builder::new()
         .name("mpcdi-read".into())
         .spawn(move || {
-            let said = tx.clone();
-            let _said = crate::crash::OnPanic(move || {
-                let _ = said.send((
-                    Stood::Here(PathBuf::new(), 0, None),
-                    Err("reading it stopped unexpectedly".into()),
-                ));
-            });
             // How it stands just before it is read: a change while reading
             // is seen by a later look.
             let now = stood(&path, locate);
+            // A panic reading it is a failure of the file as it stands: read
+            // again only once it changes.
+            let said = tx.clone();
+            let as_it_stands = now.clone();
+            let _said = crate::crash::OnPanic(move || {
+                let _ = said.send((
+                    as_it_stands.clone(),
+                    Err("reading it stopped unexpectedly".into()),
+                ));
+            });
             let Stood::Here(at, ..) = &now else {
                 let _ = tx.send((now, Err(String::new())));
                 return;

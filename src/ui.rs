@@ -16221,6 +16221,94 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// A display's MPCDI file missing from here is in the media window once
+    /// (with the displays using it), found again by hand (*Locate…*) or by a
+    /// folder search for every display using it, and copied with the media.
+    #[test]
+    fn a_missing_mpcdi_file_is_in_the_media_window_found_again_and_collected() {
+        let d = media_dir("mpcdi");
+        let mut show = Show::default();
+        video_cue(&mut show, d.join("new/a.mp4"));
+        let old = PathBuf::from("/old/place/cal/wall.mpcdi");
+        let second = show.add_display();
+        show.outputs[0].name = "Left".into();
+        show.outputs[0].mpcdi = Some(crate::show::MpcdiRef::new(old.clone(), "L".into()));
+        let o = show.outputs.iter_mut().find(|o| o.id == second).unwrap();
+        o.name = "Right".into();
+        o.mpcdi = Some(crate::show::MpcdiRef::new(old.clone(), "R".into()));
+        let found = d.join("new/cal/wall.mpcdi");
+        std::fs::create_dir_all(found.parent().unwrap()).unwrap();
+        std::fs::write(&found, b"a line-up").unwrap();
+        let mut e = Engine::for_tests();
+        let mut st = UiState::default();
+        st.check_media(&show);
+        assert!(
+            st.show_media,
+            "only the MPCDI file is missing: the window opens"
+        );
+        let ctx = egui::Context::default();
+        st.missing_asked = None;
+        refresh_missing(&ctx, &show, &mut st);
+        let t0 = std::time::Instant::now();
+        while st.missing_check.is_some() {
+            assert!(t0.elapsed().as_secs() < 10, "the check never finished");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            refresh_missing(&ctx, &show, &mut st);
+        }
+        assert_eq!(st.missing_count(&show), 1, "once for both displays");
+        let mut words = String::new();
+        for _ in 0..3 {
+            words = media_frame(&show, &mut st, &ctx, None).0;
+        }
+        assert!(words.contains("1 of 2 files can't be found."), "{words}");
+        assert!(
+            words
+                .contains("The MPCDI file of displays \u{201c}Left\u{201d}, \u{201c}Right\u{201d}"),
+            "{words}"
+        );
+        // By hand: Locate… asks where it is now.
+        let at = where_words(&show, &mut st, &ctx, "Locate…").expect("a Locate button");
+        let (_, actions) = media_frame(&show, &mut st, &ctx, Some(at));
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, Action::AskFile(DialogFor::LocateMpcdi(p)) if *p == old)),
+            "{}",
+            actions.len()
+        );
+        let answer = DialogFor::LocateMpcdi(old.clone()).answer(found.clone(), false);
+        assert!(matches!(&answer, Action::RelinkMpcdi(o, p) if *o == old && *p == found));
+        assert!(answer.edits_the_show(), "not in show mode");
+        // A folder search finds it too, for both displays.
+        apply(
+            Action::RelinkFolder(d.join("new")),
+            &mut show,
+            &mut e,
+            &mut st,
+        );
+        wait_for_folder_search(&mut show, &mut st);
+        assert_eq!(show.mpcdi_paths(), vec![found.clone()]);
+        assert_eq!(
+            show.output(second).unwrap().mpcdi.as_ref().unwrap().region,
+            "R"
+        );
+        // Copied with the media, and both displays follow the copy.
+        apply(
+            Action::CollectMedia(d.join("together")),
+            &mut show,
+            &mut e,
+            &mut st,
+        );
+        let t0 = std::time::Instant::now();
+        while st.collect_job.is_some() {
+            assert!(t0.elapsed().as_secs() < 10, "the copy never finished");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            poll_collect(&ctx, &mut show, &mut st);
+        }
+        assert!(d.join("together/wall.mpcdi").is_file(), "{}", st.media_note);
+        assert_eq!(show.mpcdi_paths(), vec![d.join("together/wall.mpcdi")]);
+    }
+
     /// A show moved without the model file two screens are made of: the
     /// media window opens by itself, lists it once (by its screens' names)
     /// with what it reads beside it, and it is found again by a folder

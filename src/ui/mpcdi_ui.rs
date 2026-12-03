@@ -32,8 +32,10 @@ pub struct MpcdiShared {
     /// Files being read for *Use an MPCDI file…*: the show it was asked in,
     /// the display, the file.
     pub imports: Vec<(u64, OutputId, PathBuf, Receiver<Imported>)>,
-    /// Why the last file chosen for a display wasn't used.
+    /// Why the last file chosen for a display wasn't used, in the show
+    /// `refused_in` (another show's are let go: ids repeat across shows).
     pub refused: HashMap<OutputId, String>,
+    pub refused_in: u64,
 }
 
 /// The row's controls' names (for the tests' clicks).
@@ -82,6 +84,10 @@ pub(super) fn start_import(
 pub(super) fn take_imports(st: &mut UiState, show: &crate::show::Show) -> Vec<Action> {
     let epoch = st.show_epoch;
     st.mpcdi.imports.retain(|(asked_in, ..)| *asked_in == epoch);
+    if st.mpcdi.refused_in != epoch {
+        st.mpcdi.refused.clear();
+        st.mpcdi.refused_in = epoch;
+    }
     let mut out = Vec::new();
     st.mpcdi.imports.retain(|(_, display, path, rx)| {
         let answer = match rx.try_recv() {

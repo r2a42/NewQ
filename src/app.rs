@@ -2771,37 +2771,6 @@ impl App {
                 Some(p) => (p.display, self.picture_size(p.display)),
                 None => (id, own_canvas),
             };
-            let (part_hom, slice) = match part {
-                Some(p) => {
-                    let [x, y, w, h] = p.area;
-                    let (w, h) = (w.max(0.01), h.max(0.01));
-                    (
-                        [
-                            [1.0 / w, 0.0, -x / w, 0.0],
-                            [0.0, 1.0 / h, -y / h, 0.0],
-                            [0.0, 0.0, 1.0, 0.0],
-                        ],
-                        [x, y, 1.0 / w, 1.0 / h],
-                    )
-                }
-                None => (gpu::IDENTITY, Geometry::WHOLE),
-            };
-            let (pin, slice) = if mpcdi.is_some() {
-                // Its MPCDI picture is already warped, at its window's size.
-                (gpu::IDENTITY, Geometry::WHOLE)
-            } else if mesh.is_some() {
-                (gpu::IDENTITY, slice)
-            } else {
-                (
-                    gpu::compose(&gpu::corner_pin(&corners.0), &part_hom),
-                    Geometry::WHOLE,
-                )
-            };
-            let warp = match screen {
-                Some((t, _)) => gpu::compose(&gpu::corner_pin(&t.area.0), &pin),
-                None => pin,
-            };
-
             let engine_layers = self.engine.layers(source);
             // A display that shows the 3D stage (or whose whole picture does)
             // has the stage's picture in place of its cues.
@@ -3012,31 +2981,31 @@ impl App {
                     },
                 );
             }
-            // A display whose MPCDI picture is ready shows that, at its
-            // window's size, with no corner pin or mesh of its own; what it
-            // would have shown is its map's feed (above, in `pictures`), and
-            // what its stream sends.
-            let (canvas, mesh) = match &mpcdi {
-                Some(target) => {
-                    mpcdi_content.insert(id, layers.clone());
-                    layers = vec![whole_layer(target.clone())];
-                    (own_canvas, None)
-                }
-                None => (canvas, mesh),
-            };
-            groups.insert(
-                id,
-                OutputGroup {
-                    layers: layers.clone(),
-                    geometry: Geometry {
-                        canvas,
-                        warp,
-                        pin,
-                        mesh: mesh.clone(),
-                        slice,
-                    },
-                },
+            // What its window draws: its picture through its own warp, or
+            // its MPCDI picture once ready (then its own picture is the map's
+            // feed, above in `pictures`, and what its stream sends).
+            let (group, content) = display_group(
+                layers,
+                canvas,
+                own_canvas,
+                &corners,
+                mesh,
+                part,
+                screen.map(|(t, _)| t.area),
+                mpcdi.as_ref(),
             );
+            if let Some(content) = content {
+                mpcdi_content.insert(id, content);
+            }
+            let Geometry {
+                canvas,
+                pin,
+                mesh,
+                slice,
+                ..
+            } = group.geometry.clone();
+            let layers = group.layers.clone();
+            groups.insert(id, group);
             // The preview is the shape of what the display shows: the part of
             // the picture, not all of it.
             let preview_canvas = match part {
@@ -3144,17 +3113,7 @@ impl App {
             }
             // (A sub display of a display showing its MPCDI picture is in that
             // picture already.)
-            let mut list: Vec<OutputGroup> = screen
-                .outputs
-                .iter()
-                .filter(|id| {
-                    self.show
-                        .output(**id)
-                        .and_then(|o| o.within)
-                        .is_none_or(|w| !mpcdi_content.contains_key(&w))
-                })
-                .filter_map(|id| groups.get(id).cloned())
-                .collect();
+            let mut list = screen_list(&self.show, &screen.outputs, &groups, &mpcdi_content);
             match cards.remove(m).flatten() {
                 Some(card) => {
                     let fresh = self.play.cards.get(m).is_none_or(|(c, _)| *c != card);
@@ -3196,15 +3155,7 @@ impl App {
                 .collect();
             // The fade at the edges is the display's own, whatever sub displays
             // share its monitor.
-            let mut blend = screen
-                .outputs
-                .iter()
-                .filter_map(|id| self.show.output(*id))
-                .find(|o| !o.is_sub_display())
-                // Its MPCDI picture has its blend in it.
-                .filter(|o| !mpcdi_content.contains_key(&o.id))
-                .map(|o| o.blend.clamped())
-                .unwrap_or_default();
+            let mut blend = screen_blend(&self.show, &screen.outputs, &mpcdi_content);
             // A line-up's crosses: in raw monitor pixels, last, the edge blend
             // off, over black (nothing mapped is drawn) or the picture dimmed.
             if let Some((group, under)) = crosses.remove(m) {
@@ -5093,6 +5044,115 @@ fn mapped_frames(
             };
             Some((*key, frame))
         })
+        .collect()
+}
+
+/// A display's group as its window draws it (pure): its `layers` (its own
+/// picture, on `canvas`) through its corner pin, `mesh` and `part` of a
+/// picture, placed in `area` of its monitor (a sub display's); or, with its
+/// MPCDI picture ready (`mpcdi`, the target it is drawn into), that target
+/// on its own canvas with none of its own warp, and its own layers handed
+/// back (its map's feed, its stream's picture). With `mpcdi` None this is
+/// what 0.29 drew.
+#[allow(clippy::too_many_arguments)]
+fn display_group(
+    layers: Vec<OutputLayer>,
+    canvas: (u32, u32),
+    own_canvas: (u32, u32),
+    corners: &Corners,
+    mesh: Option<Arc<Mesh>>,
+    part: Option<PartOf>,
+    area: Option<Corners>,
+    mpcdi: Option<&Arc<LayerTexture>>,
+) -> (OutputGroup, Option<Vec<OutputLayer>>) {
+    let placed = |pin: gpu::Homography| match &area {
+        Some(a) => gpu::compose(&gpu::corner_pin(&a.0), &pin),
+        None => pin,
+    };
+    if let Some(target) = mpcdi {
+        // Its MPCDI picture is already warped, at its window's size.
+        let group = OutputGroup {
+            layers: vec![whole_layer(target.clone())],
+            geometry: Geometry {
+                canvas: own_canvas,
+                warp: placed(gpu::IDENTITY),
+                pin: gpu::IDENTITY,
+                mesh: None,
+                slice: Geometry::WHOLE,
+            },
+        };
+        return (group, Some(layers));
+    }
+    let (part_hom, slice) = match part {
+        Some(p) => {
+            let [x, y, w, h] = p.area;
+            let (w, h) = (w.max(0.01), h.max(0.01));
+            (
+                [
+                    [1.0 / w, 0.0, -x / w, 0.0],
+                    [0.0, 1.0 / h, -y / h, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                ],
+                [x, y, 1.0 / w, 1.0 / h],
+            )
+        }
+        None => (gpu::IDENTITY, Geometry::WHOLE),
+    };
+    let (pin, slice) = if mesh.is_some() {
+        (gpu::IDENTITY, slice)
+    } else {
+        (
+            gpu::compose(&gpu::corner_pin(&corners.0), &part_hom),
+            Geometry::WHOLE,
+        )
+    };
+    let group = OutputGroup {
+        layers,
+        geometry: Geometry {
+            canvas,
+            warp: placed(pin),
+            pin,
+            mesh,
+            slice,
+        },
+    };
+    (group, None)
+}
+
+/// The edge blend a monitor's window draws: its display's own (whatever
+/// sub displays share the monitor), none while that display shows its MPCDI
+/// picture (whose blend is in it).
+fn screen_blend(
+    show: &Show,
+    outputs: &[OutputId],
+    mpcdi_content: &HashMap<OutputId, Vec<OutputLayer>>,
+) -> EdgeBlend {
+    outputs
+        .iter()
+        .filter_map(|id| show.output(*id))
+        .find(|o| !o.is_sub_display())
+        .filter(|o| !mpcdi_content.contains_key(&o.id))
+        .map(|o| o.blend.clamped())
+        .unwrap_or_default()
+}
+
+/// The groups a monitor's window draws, in its outputs' order; a sub
+/// display of a display showing its MPCDI picture is in that picture
+/// already, so isn't drawn again.
+fn screen_list(
+    show: &Show,
+    outputs: &[OutputId],
+    groups: &HashMap<OutputId, OutputGroup>,
+    mpcdi_content: &HashMap<OutputId, Vec<OutputLayer>>,
+) -> Vec<OutputGroup> {
+    outputs
+        .iter()
+        .filter(|id| {
+            show.output(**id)
+                .and_then(|o| o.within)
+                .is_none_or(|w| !mpcdi_content.contains_key(&w))
+        })
+        .filter_map(|id| groups.get(id).cloned())
         .collect()
 }
 
