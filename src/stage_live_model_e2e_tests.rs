@@ -195,6 +195,7 @@ fn live_against_reference(
         lens,
         shares: false,
         gamma: 2.2,
+        beta: false,
     };
     let baked = reference(
         &still_with(&standing(show, places), &shared.models),

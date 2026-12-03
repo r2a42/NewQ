@@ -481,6 +481,10 @@ pub struct MappedFrame {
     pub shares: bool,
     /// The projector's gamma, for the shares.
     pub gamma: f32,
+    /// A black level in `how.a` (as `1 - beta`), drawn as
+    /// `beta + (1 - beta) * picture`: an MPCDI file's beta map. False for
+    /// every map NewQ makes itself (their `how.a` is 255 anyway).
+    pub beta: bool,
 }
 
 /// The map pass's shader (with `WGSL_UNPACK` in front): one triangle over
@@ -494,7 +498,7 @@ struct MapUniform {
     target_size: vec2<f32>,
     shares: u32,
     inv_gamma: f32,
-    _a: u32,
+    beta: u32,
     _b: u32,
 };
 @group(0) @binding(0) var<uniform> u: MapUniform;
@@ -527,13 +531,20 @@ fn fs_map(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
         case 2u: { c = textureSampleLevel(feed1, samp, uv, 0.0); }
         case 3u: { c = textureSampleLevel(feed2, samp, uv, 0.0); }
         case 4u: { c = textureSampleLevel(feed3, samp, uv, 0.0); }
-        default: { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+        default: {}
     }
     var k = how.b;
     if (u.shares != 0u) {
         k = k * pow(max(how.r, 0.0), u.inv_gamma);
     }
-    return vec4<f32>(c.rgb * k, 1.0);
+    // No feed: c is black, so is this.
+    var rgb = c.rgb * k;
+    if (u.beta != 0u) {
+        // An MPCDI file's black level: `how.a` is 1 - beta.
+        let b = 1.0 - how.a;
+        rgb = vec3<f32>(b) + (1.0 - b) * rgb;
+    }
+    return vec4<f32>(rgb, 1.0);
 }
 "#;
 
@@ -549,7 +560,8 @@ struct MapUniform {
     target_size: [f32; 2],
     shares: u32,
     inv_gamma: f32,
-    _pad: [u32; 2],
+    beta: u32,
+    _pad: u32,
 }
 
 /// What a drawer makes once: the map pass and the compositor's pipeline for
@@ -698,7 +710,8 @@ impl Drawer {
                 target_size: [target_size.0 as f32, target_size.1 as f32],
                 shares: u32::from(frame.shares),
                 inv_gamma: 1.0 / gamma,
-                _pad: [0; 2],
+                beta: u32::from(frame.beta),
+                _pad: 0,
             };
             gpu.queue.write_buffer(uniform, 0, bytemuck::bytes_of(&u));
             // The feeds the frame has, in the map's order; any it lacks blank.

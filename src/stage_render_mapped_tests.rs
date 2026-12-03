@@ -140,6 +140,7 @@ fn content_mapped_and_thrown_back_is_the_content_laid_straight_on_a_curved_scree
         lens: crate::render3d::maths::IDENTITY,
         shares: false,
         gamma: pr.lens.gamma(),
+        beta: false,
     };
     let mut scene = show
         .stage3d

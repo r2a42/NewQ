@@ -108,6 +108,7 @@ pub(crate) fn frame(gpu: &Gpu, map: &CpuMap, feeds: Vec<FeedFrame>) -> MappedFra
         lens: [[0.0; 4]; 4],
         shares: false,
         gamma: 2.2,
+        beta: false,
     }
 }
 
