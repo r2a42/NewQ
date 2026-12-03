@@ -459,6 +459,30 @@ mod tests {
     }
 
     #[test]
+    fn an_image_sequences_frames_and_rate_stay_its_own() {
+        let all = cues();
+        let mut before = all[3].clone();
+        before.kind.media_mut().unwrap().sequence = Some(crate::show::ImageSequence {
+            start: 1,
+            count: 100,
+            fps: 25.0,
+        });
+        let mut after = before.clone();
+        let m = after.kind.media_mut().unwrap();
+        m.sequence.as_mut().unwrap().fps = 30.0;
+        m.fade_in = 1.5;
+        // To another video (a film): the fade, never a sequence.
+        let film = all[3].clone();
+        let moved = spread(&before, &after, &film).unwrap();
+        let m = moved.kind.media().unwrap();
+        assert_eq!(m.fade_in, 1.5);
+        assert_eq!(m.sequence, None);
+        // Made a sequence: nothing of that reaches the others either.
+        let plain = all[3].clone();
+        assert!(spread(&plain, &before, &film).is_none());
+    }
+
+    #[test]
     fn the_playback_settings_reach_text_shape_and_camera_cues_and_back() {
         let all = cues();
         // From a video to a shape and a text.
