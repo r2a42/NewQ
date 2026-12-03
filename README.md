@@ -1165,7 +1165,11 @@ stays on the computer until you send it yourself.
   cue set for that very frame. Disarmed cues are skipped. The current time
   shows in the status bar while it runs. A group's children measure their
   pre-waits from when the group fires. 29.97 drop-frame times are compared by
-  their numbers on the clock, which is how MIDI Time Code counts them.
+  their numbers on the clock, which is how MIDI Time Code counts them. MIDI Time
+  Code says a source is at 29.97 but not whether it numbers its frames drop frame:
+  NewQ counts it non-drop (as its own timecode cue sends it unless set to drop
+  frame) unless *MTC at 29.97 is drop frame* is ticked on the same page, for a
+  sender that drops.
 - **LTC triggers:** timecode can also come in as LTC, the time as sound, on a
   channel of an audio input: turn on *Follow LTC* in *Settings ▸ MIDI ▸ Timecode*
   and choose the input and channel under *LTC input (this computer)* (kept on this
@@ -1173,13 +1177,20 @@ stays on the computer until you send it yourself.
   fps, either polarity, and a tape running up to 10% fast or slow. With both MTC
   and LTC followed, whichever is running is used, and the other is ignored until
   it has been quiet for half a second. LTC fires the same cues and shows in the
-  status bar as MTC does. In a show network only the primary reads timecode; a
+  status bar as MTC does. Nothing is read until the rate is known (the first few
+  frames; about a third of a second for 29.97 non-drop and 30, which only the
+  frames' length tells apart), and a frame that isn't where the clock should be
+  (a misread, a bit lost in a dropout) is held back until the next frame confirms
+  it: a real jump in the code is followed a frame late, a misread never fires a
+  cue or moves a timeline. In a show network only the primary reads timecode; a
   follower says its own is ignored. (Tried with LTC made by NewQ's own encoder,
   not with a real source.)
 - **A timeline that follows timecode:** tick *Follows timecode* in a timeline
   group's inspector. Its clock is then the incoming code (MTC or LTC, as the show
   follows), counted from *Code at its start* (01:00:00 means the code 01:00:00:00
-  is the timeline's 0; before it, the timeline waits). The code starting starts
+  is the timeline's 0, exactly, at every rate, 29.97 non-drop included; before it,
+  the timeline waits; a start with frames is typed 01:00:00:12, at the rate coming
+  in). The code starting starts
   it; a jump in the code (a locate) jumps it once; a code running a little fast
   or slow is followed by running the timeline up to 15% faster or slower, so
   jitter and drift never make the picture jump. When the code stops, the timeline
