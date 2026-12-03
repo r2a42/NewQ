@@ -150,6 +150,20 @@ mixer's load, `media-and-streams.md`'s area).
   "… ▸ Reset". Tests: `ui/fine_tune_tests.rs` (both interfaces, by mouse; a display that isn't
   mapped keeps its own mesh).
 
+- `ui/align_ui.rs`: camera alignment (`settings::ALIGN_CAMERA`, last section of the Displays
+  page; its button `Action::OpenAlign`). The window (`window`, drawn by `ui::draw` beside the
+  Media manager): camera (`Engine::cameras`, plus `SIMULATED_CAMERA` with
+  `NEWQ_ALIGN_SIMULATE=1`), frame size, *Wait after a change* (latency ms), *Give up after* (s),
+  this computer's displays (`candidates`: on a monitor here, not shared or mapped), *Look through
+  the camera*; requests go to the app through `UiState::align.request` (`align::session`). The
+  live camera picture asks the governor (`PreviewId::Other("align camera", 0)`) before uploading
+  a new frame. The result: the still with each projector's outline, overlaps tinted from
+  `Solved::cover`, the canvas with four draggable corners (`AlignUi::corners`, *Use these
+  corners*, *Largest rectangle*), the words, unseen displays as warnings, *Apply*
+  (`Action::ApplyAlignment` -> `session::apply`, an ordinary show edit so one history step) and
+  *Cancel*. Closing the window cancels a capture. The *Edge blend* section says when a blend map
+  is on, with *Remove*. Screenshots of the flow (simulated camera, Xvfb) were taken; the patterns
+  on real monitors were not seen.
 - `ui/mpcdi_ui.rs` (0.30): a display's *MPCDI* rows on the Displays page (not for a mapped
   projector's display or a sub display), before *Corner pin…*: *Use an MPCDI file…*
   (`DialogFor::MpcdiFile` -> `Action::UseMpcdi` -> `start_import`, the layout read on an
