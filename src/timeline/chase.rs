@@ -107,6 +107,8 @@ pub struct Waiting {
 pub struct Chase {
     /// In the order they came in.
     pub alive: Vec<Alive>,
+    /// Each bus a fade cue before the place moved: its level there (`Level`).
+    pub buses: Vec<(crate::show::BusId, Level)>,
     /// In time order.
     pub upcoming: Vec<Waiting>,
     pub passed: Vec<CueId>,
@@ -602,9 +604,23 @@ pub fn chase(show: &Show, key: TimelineKey, pos: f64, dur: Dur) -> Chase {
             .then(a.3.cmp(&b.3))
     });
 
+    let mut buses: Vec<(crate::show::BusId, Track)> = Vec::new();
     for ((t, ..), ev) in events {
         match ev {
             Event::Enter(i) => enter(show, key, &mut clips, i, t, dur),
+            // A bus's fade (`engine/buses.rs`): from where the bus is then.
+            Event::Fade(f) if f.bus.is_some() => {
+                let (Some(b), Some(to)) = (f.bus.and_then(|b| show.bus(b)), f.volume_db) else {
+                    continue;
+                };
+                let at = buses.iter().position(|x| x.0 == b.id);
+                let from = at.map_or(b.level_db, |i| buses[i].1.at(t));
+                let tr = Track::level_db(from, to, t, f.duration, f.curve);
+                match at {
+                    Some(i) => buses[i].1 = tr,
+                    None => buses.push((b.id, tr)),
+                }
+            }
             Event::Fade(f) => {
                 for c in clips.iter_mut() {
                     if !c.aimed(f.target) {
@@ -760,6 +776,7 @@ pub fn chase(show: &Show, key: TimelineKey, pos: f64, dur: Dur) -> Chase {
                 .collect(),
         });
     }
+    out.buses = buses.iter().map(|(b, tr)| (*b, tr.level(pos))).collect();
     out.upcoming.sort_by(|a, b| {
         a.at.unwrap_or(f64::INFINITY)
             .total_cmp(&b.at.unwrap_or(f64::INFINITY))

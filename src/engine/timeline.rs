@@ -1054,6 +1054,8 @@ impl Engine {
         let mut olds = vec![instance];
         olds.extend(old.as_ref().map(|o| o.instance).filter(|i| *i != instance));
         let ch = chase::chase(show, key, pos, &mut |c| self.cue_duration(show, c));
+        // The buses its fade cues before `pos` moved.
+        self.chase_buses(show, &ch, Some((instance, pos)));
         let run = then == Then::Run;
         if run && ch.alive.is_empty() && ch.upcoming.is_empty() {
             for &i in &olds {
