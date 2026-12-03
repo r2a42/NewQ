@@ -684,7 +684,11 @@ pub fn chase(show: &Show, key: TimelineKey, pos: f64, dur: Dur) -> Chase {
                     }
                     // Its sound in the room: from where it is (its own place,
                     // all four parts, as `engine/place.rs` takes it).
-                    if f.place.parts().iter().any(|v| v.is_some_and(f32::is_finite)) {
+                    if f.place
+                        .parts()
+                        .iter()
+                        .any(|v| v.is_some_and(f32::is_finite))
+                    {
                         let own = c.m.place.unwrap_or_default().parts();
                         if c.place.iter().all(Option::is_none) {
                             for (k, p) in c.place.iter_mut().enumerate() {

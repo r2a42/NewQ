@@ -252,7 +252,9 @@ mod tests {
         let (placed, sp) = back.room_of(b).unwrap();
         assert_eq!((placed.panning, sp.len()), (Panning::Vbap, 2));
         assert_eq!(
-            back.place_of(back.cues[0].kind.media().unwrap()).unwrap().at,
+            back.place_of(back.cues[0].kind.media().unwrap())
+                .unwrap()
+                .at,
             [1.0, 1.5, 2.0]
         );
         // A bus at its defaults writes only that it is placed.

@@ -76,7 +76,10 @@ fn speakers_alone_ask_the_mixer_for_nothing_and_a_placed_bus_for_a_channel_each(
     let (mut show, _, b) = room();
     show.bus_mut(b).unwrap().placed = None;
     show.audio_buses.clear();
-    assert!(MixPlan::of(&show).is_empty(), "speakers alone build nothing");
+    assert!(
+        MixPlan::of(&show).is_empty(),
+        "speakers alone build nothing"
+    );
     let (show, _, _) = room();
     let plan = MixPlan::of(&show);
     assert_eq!(plan.buses[0].width, 4);
@@ -98,7 +101,10 @@ fn speakers_alone_ask_the_mixer_for_nothing_and_a_placed_bus_for_a_channel_each(
 fn a_moving_source_follows_the_designed_curve_on_each_speaker() {
     let (show, out, b) = room();
     let (audio, mut card) = card(&show);
-    let p = Panner::new(&[[-3.0, 2.0, 0.0], [3.0, 2.0, 0.0]], Method::Dbap { rolloff_db: 6.0 });
+    let p = Panner::new(
+        &[[-3.0, 2.0, 0.0], [3.0, 2.0, 0.0]],
+        Method::Dbap { rolloff_db: 6.0 },
+    );
     let amp = 0.5;
     let v = audio
         .spawn_made_voice(
@@ -171,7 +177,7 @@ fn a_jump_in_place_glides_over_a_buffer_without_a_click() {
             v.set_pan(Some(&[0.7, 0.0, 0.0, 0.7]));
         }
         card.mix(frames);
-        for f in card.last().chunks_exact(4) {
+        for f in card.last().as_chunks::<4>().0 {
             if !first {
                 for c in 0..4 {
                     assert!(

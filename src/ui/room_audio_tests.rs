@@ -3,11 +3,11 @@
 //! output's plan, a bus placed in the room, a cue's place dragged, a fade
 //! cue moving it.
 
-use crate::ui::audio_buses::{control, control_full, forget_controls};
 use crate::dock::Pane;
 use crate::engine::Engine;
 use crate::media::audio::MixPlan;
 use crate::show::{CueKind, CueType, Show};
+use crate::ui::audio_buses::{control, control_full, forget_controls};
 use crate::ui::{SettingsPage, UiState, draw};
 use egui::{Event, PointerButton, Pos2, RawInput, Rect, vec2};
 
@@ -139,7 +139,6 @@ fn audio_page(modern: bool, show: &mut Show) -> (Win, UiState) {
     (w, st)
 }
 
-
 fn speaker(channel: u16, x: f32) -> crate::show::Speaker {
     crate::show::Speaker {
         channel,
@@ -164,12 +163,21 @@ fn speakers_are_added_and_dragged_on_the_plan_and_a_bus_placed_in_the_room_by_mo
         // Dragged to the right on the plan: further across, no deeper.
         w.drag(&mut show, &mut st, "Audio 1 ▸ 1", 40.0);
         let after = show.audio_outputs[0].speakers[0].at;
-        assert!(after[0] > before[0] + 0.3, "modern {modern}: {before:?} -> {after:?}");
-        assert!((after[2] - before[2]).abs() < 0.05, "{before:?} -> {after:?}");
+        assert!(
+            after[0] > before[0] + 0.3,
+            "modern {modern}: {before:?} -> {after:?}"
+        );
+        assert!(
+            (after[2] - before[2]).abs() < 0.05,
+            "{before:?} -> {after:?}"
+        );
         assert_eq!(after[1], before[1], "the height is the table's");
         // Its height in the table.
         w.drag(&mut show, &mut st, "Audio 1 ▸ speaker 2 ▸ y", 30.0);
-        assert!(show.audio_outputs[0].speakers[1].at[1] > 2.0, "modern {modern}");
+        assert!(
+            show.audio_outputs[0].speakers[1].at[1] > 2.0,
+            "modern {modern}"
+        );
         // A bus, placed in the room, panning by direction.
         w.press(&mut show, &mut st, "Buses ▸ + Add bus");
         assert!(MixPlan::of(&show).buses[0].matrix.len() == 2);
@@ -232,7 +240,11 @@ fn a_cues_place_is_dragged_and_a_fade_cue_moves_it_by_mouse() {
             panic!("a fade cue")
         };
         let x = f.place.x.expect("a place to go to");
-        assert!(x < p.at[0] - 1.0, "modern {modern}: {:?} from {p:?}", f.place);
+        assert!(
+            x < p.at[0] - 1.0,
+            "modern {modern}: {:?} from {p:?}",
+            f.place
+        );
         assert_eq!(f.place.spread, Some(p.spread), "the rest as it was");
         // And off again.
         w.press(&mut show, &mut st, "Fade ▸ Move in the room");

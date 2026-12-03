@@ -59,9 +59,10 @@ pub(super) fn plan(ui: &mut Ui, tag: &str, points: &mut [PlanPoint]) -> bool {
     // The view: every point and the middle of the room, with a metre round
     // them; kept as it was while something is being dragged, so what is
     // dragged doesn't run away from the pointer.
-    let dragging = ui.ctx().dragged_id().is_some_and(|d| {
-        (0..points.len()).any(|i| d == id.with(i))
-    });
+    let dragging = ui
+        .ctx()
+        .dragged_id()
+        .is_some_and(|d| (0..points.len()).any(|i| d == id.with(i)));
     let bounds = if dragging {
         ui.data(|d| d.get_temp::<[f32; 4]>(id))
     } else {
@@ -178,7 +179,9 @@ pub(super) fn plan(ui: &mut Ui, tag: &str, points: &mut [PlanPoint]) -> bool {
     if !taken
         && response.clicked()
         && let Some(at) = response.interact_pointer_pos()
-        && let Some(p) = points.iter_mut().find(|p| p.movable && p.mark != Mark::Speaker)
+        && let Some(p) = points
+            .iter_mut()
+            .find(|p| p.movable && p.mark != Mark::Speaker)
     {
         let (x, z) = to_room(at);
         p.at[0] = round_cm(x);
@@ -502,16 +505,13 @@ pub(super) fn place_editor(
 /// A fade cue's move of its target's sound: which parts move, where to, and
 /// the plan of the target's speakers where the place is dragged (`from`:
 /// the target's own place).
-pub(super) fn fade_place(
-    ui: &mut Ui,
-    target: &mut PlaceTarget,
-    speakers: &[Speaker],
-    from: Place,
-) {
+pub(super) fn fade_place(ui: &mut Ui, target: &mut PlaceTarget, speakers: &[Speaker], from: Place) {
     let mut on = !target.is_empty();
     let r = ui
         .checkbox(&mut on, "Move its sound in the room")
-        .on_hover_text("Move the target's sound (a cue on a bus placed in the room) here over the duration");
+        .on_hover_text(
+            "Move the target's sound (a cue on a bus placed in the room) here over the duration",
+        );
     note_control(ui, "Fade ▸ Move in the room", &r);
     if on && target.is_empty() {
         *target = PlaceTarget::to(from);

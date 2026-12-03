@@ -46,7 +46,9 @@ pub const DEFAULT_ROLLOFF: f32 = 6.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Method {
     /// Rolloff in dB per doubling of distance.
-    Dbap { rolloff_db: f32 },
+    Dbap {
+        rolloff_db: f32,
+    },
     Vbap,
 }
 
@@ -232,7 +234,11 @@ impl Panner {
             return false;
         }
         for v in g.iter_mut() {
-            *v = if v.is_finite() { (*v - most).exp() } else { 0.0 };
+            *v = if v.is_finite() {
+                (*v - most).exp()
+            } else {
+                0.0
+            };
         }
         normalise(g)
     }
