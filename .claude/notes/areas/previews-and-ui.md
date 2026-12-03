@@ -202,7 +202,10 @@ mixer's load, `media-and-streams.md`'s area).
   `UiState::seq_disk`); `relink::handle` (the first frame) is what is missing, suggested and
   relinked; `refresh_missing` checks sequences through `UiState::seq_listing` (one listing per
   folder, again when it changes) on its thread. `relink::apply` re-detects a sequence from the
-  new frame; `relink::collect_sequences` copies each whole into `dest/<prefix>` (`_2`… when taken
+  new frame but never shortens it (a run that holds only part of it moves the pattern and keeps
+  start and count; *Use them* is the deliberate way), and `suggestions`/`search_within` never offer
+  the handle itself (a sequence's first frame is there while another is missing); *Locate…* and
+  *Browse…* on a sequence's cue ask for a picture (`picks_a_frame`); `relink::collect_sequences` copies each whole into `dest/<prefix>` (`_2`… when taken
   by something else). Convert to Hap and the waveform are not offered for a sequence. Tests:
   `ui/sequence_ui_tests.rs` (both interfaces by mouse: the menu items, the question both ways, a
   lone picture, the rate, an older NewQ's pattern), `relink.rs` (`a_sequence_is_missing_…`,

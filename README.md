@@ -190,7 +190,8 @@ stays on the computer until you send it yourself.
   whether to use the whole sequence. A sequence is one unbroken run of
   numbers, with or without leading zeros, and only pictures named exactly
   alike (the same start and the same ending, `.png` with `.png`) belong to it;
-  where numbers are missing, NewQ says which and plays the run you picked.
+  where numbers are missing, NewQ says which and plays the run you picked
+  (at most 100,000 pictures).
   It plays like any video cue: in and out points, loops, speed (keyframed
   too), timelines, fades and jumps. PNG and TIFF with transparency keep it.
   The cue's page shows its pictures (`shot_####.png`), how many, the rate,

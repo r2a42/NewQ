@@ -27,8 +27,9 @@ pub(super) struct SeqFrames(pub parking_lot::Mutex<std::collections::HashMap<Seq
 
 /// (pattern, first number, count).
 type SeqKey = (PathBuf, u32, u32);
-/// (the finder's generation, the frames' objects or what stands in the way).
-type SeqKept = (u64, Result<Vec<PathBuf>, Local>);
+/// (the finder's generation, the frames' objects or what stands in the way,
+/// and the answer once it is `Here`: kept, not worked out again each time).
+type SeqKept = (u64, Result<Vec<PathBuf>, Local>, Option<Local>);
 
 /// How many sequences' answers are kept (more are forgotten all at once).
 const SEQ_FRAMES_KEPT: usize = 64;
@@ -121,21 +122,25 @@ impl Engine {
         let generation = f.generation();
         let safe = seq.safe();
         let key = (m.file.clone(), safe.start, safe.count);
-        let frames = {
-            let mut c = self.seq_frames.0.lock();
-            match c.get(&key) {
-                Some((g, r)) if *g == generation => r.clone(),
-                _ => {
-                    let r = crate::net::media::frames_here(&*f, &m.file, seq);
-                    if c.len() >= SEQ_FRAMES_KEPT {
-                        c.clear();
-                    }
-                    c.insert(key, (generation, r.clone()));
-                    r
-                }
+        let mut c = self.seq_frames.0.lock();
+        if !c.get(&key).is_some_and(|k| k.0 == generation) {
+            if c.len() >= SEQ_FRAMES_KEPT {
+                c.clear();
             }
+            let r = crate::net::media::frames_here(&*f, &m.file, seq);
+            c.insert(key.clone(), (generation, r, None));
+        }
+        let Some(kept) = c.get_mut(&key) else {
+            return Local::Transferring(crate::net::media::Transfer::WAITING);
         };
-        crate::net::media::settle(&*f, &m.file, seq, frames)
+        if let Some(here) = &kept.2 {
+            return here.clone();
+        }
+        let answer = crate::net::media::settle(&*f, &m.file, seq, &kept.1);
+        if answer.is_here() {
+            kept.2 = Some(answer.clone());
+        }
+        answer
     }
 
     /// Where this computer has the file a cue names (`net::media::local_path`).

@@ -3177,6 +3177,19 @@ fn start_dialog_with(
     }
 }
 
+/// Whether the dialog `purpose` asks for one picture of an image sequence
+/// (*Browse…* or *Locate…* for a sequence's cue), not a file of its type.
+fn picks_a_frame(show: &Show, purpose: &DialogFor) -> bool {
+    match purpose {
+        DialogFor::BrowseFile(id, _) | DialogFor::LocateFile(id, _) => show
+            .cue(*id)
+            .and_then(|c| c.kind.file_media())
+            .is_some_and(|m| m.sequence.is_some()),
+        DialogFor::AddSequence => true,
+        _ => false,
+    }
+}
+
 /// Open the dialog `purpose` asks for.
 fn start_dialog(st: &mut UiState, show: &Show, purpose: DialogFor) {
     #[cfg(test)]
@@ -3192,8 +3205,15 @@ fn start_dialog(st: &mut UiState, show: &Show, purpose: DialogFor) {
         .map(PathBuf::from);
     let kind = purpose.clone();
     let offer = st.seq_offer.clone();
+    let a_frame = picks_a_frame(show, &purpose);
     start_dialog_with(st, show, purpose, move || match kind {
         DialogFor::OpenShow => show_dialog().pick_file(),
+        // An image sequence's cue is found again, or changed, by one of
+        // its pictures (any of them).
+        DialogFor::BrowseFile(..) | DialogFor::LocateFile(..) if a_frame => rfd::FileDialog::new()
+            .set_title("Choose one picture of the sequence")
+            .add_filter("Numbered pictures", crate::media::sequence::EXTENSIONS)
+            .pick_file(),
         // A picture may be a frame of a numbered sequence: its folder is
         // read here, on the dialog's thread, for the question.
         DialogFor::AddCue(ty @ (CueType::Image | CueType::Video)) => {

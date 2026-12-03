@@ -496,7 +496,7 @@ pub fn search_within(
         let Some(candidates) = want.file_name().and_then(|n| by_name.get(n)) else {
             continue;
         };
-        if let Some(best) = rank(want, candidates).into_iter().next() {
+        if let Some(best) = rank(want, candidates).into_iter().find(|c| c != want) {
             found.insert(want.clone(), best);
         }
     }
@@ -785,7 +785,13 @@ pub fn suggestions(
         .iter()
         .filter_map(|want| {
             let found = hits.get(want.file_name()?)?;
-            Some((want.clone(), rank(want, found)))
+            // (A sequence's first frame is there when another frame is
+            // missing: it is no suggestion for itself.)
+            let ranked: Vec<PathBuf> = rank(want, found)
+                .into_iter()
+                .filter(|c| c != want)
+                .collect();
+            (!ranked.is_empty()).then(|| (want.clone(), ranked))
         })
         .collect()
 }
@@ -814,10 +820,24 @@ pub fn apply(show: &mut Show, moved: &HashMap<PathBuf, PathBuf>) -> usize {
                     .entry(new.clone())
                     .or_insert_with(|| sequence::detect(new));
                 match f {
+                    // The run found holds the sequence's (or more), or is
+                    // another sequence altogether: it is the sequence now.
+                    // One that holds only part of it (a frame missing there
+                    // too) moves the pattern and keeps the frames, so the
+                    // missing frames stay said; *Use them* on the cue's page
+                    // takes the shorter run on purpose.
                     Some(f) => {
+                        let (a, n) = (seq.start, seq.count);
+                        let holds = f.start <= a
+                            && u64::from(f.start) + u64::from(f.count)
+                                >= u64::from(a) + u64::from(n);
+                        let apart = u64::from(f.start) + u64::from(f.count) <= u64::from(a)
+                            || u64::from(a) + u64::from(n) <= u64::from(f.start);
                         m.file = f.file.clone();
-                        seq.start = f.start;
-                        seq.count = f.count;
+                        if holds || apart {
+                            seq.start = f.start;
+                            seq.count = f.count;
+                        }
                     }
                     None => {
                         if let Some(name) = m.file.file_name().map(|n| n.to_os_string()) {
@@ -2125,6 +2145,35 @@ mod tests {
             &Arc::new(AtomicUsize::new(0)),
         );
         assert_eq!(out, Collected::default());
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn a_sequence_with_a_frame_gone_is_never_its_own_suggestion_nor_cut_short() {
+        let d = dir("seq_gap");
+        let file = frames(&d.join("render"), 1, 6);
+        let mut show = sequence_show(&file, 1, 6);
+        std::fs::remove_file(d.join("render/shot_0004.png")).unwrap();
+        let first = d.join("render/shot_0001.png");
+        assert_eq!(missing_files(&show), vec![first.clone()]);
+        // Its first frame is still there: found, but no suggestion for itself.
+        let hits = HashMap::from([(OsString::from("shot_0001.png"), vec![first.clone()])]);
+        assert!(suggestions(&hits, std::slice::from_ref(&first)).is_empty());
+        assert!(search_all(&d, std::slice::from_ref(&first)).is_empty());
+        // Pointed at a copy that lacks a frame too: the pattern moves, the
+        // frames stay six, and it is still said to be missing.
+        let elsewhere = frames(&d.join("copy"), 1, 6);
+        std::fs::remove_file(d.join("copy/shot_0005.png")).unwrap();
+        let moved = HashMap::from([(first.clone(), d.join("copy/shot_0002.png"))]);
+        assert_eq!(apply(&mut show, &moved), 1);
+        let m = show.cues[0].kind.media().unwrap();
+        assert_eq!(m.file, elsewhere);
+        assert_eq!(
+            m.sequence.unwrap().count,
+            6,
+            "not cut to the run before the gap"
+        );
+        assert_eq!(missing(&show).len(), 1);
         std::fs::remove_dir_all(&d).ok();
     }
 }

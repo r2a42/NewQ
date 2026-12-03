@@ -98,6 +98,20 @@ fn close(a: &[u8], b: &[u8], by: u8) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.abs_diff(*y) <= by)
 }
 
+/// What went wrong, for a test's panic: the engine's messages and each
+/// playing picture's FFmpeg error (its stderr).
+fn why(e: &Engine) -> String {
+    let errors: Vec<String> = e
+        .active
+        .iter()
+        .filter_map(|a| match &a.kind {
+            ActiveKind::Video(v) => v.player.error(),
+            _ => None,
+        })
+        .collect();
+    format!("messages {:?}; FFmpeg {errors:?}", e.messages)
+}
+
 /// Hold the test's clock at `now` and tick (in real time, the decoders run
 /// on threads) until the picture is frame `want`. While waiting it may be
 /// any of `allowed` (the frame before it, not yet replaced); any other
@@ -127,7 +141,8 @@ fn wait_for_frame(
         }
         assert!(
             t0.elapsed() < Duration::from_secs(30),
-            "frame {want} never came at {now}"
+            "frame {want} never came at {now}: {}",
+            why(e)
         );
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -186,7 +201,11 @@ fn a_sequence_plays_its_frames_in_order_at_its_rate_with_their_transparency() {
         if let Some((_, _, px, _)) = shown(&e, out) {
             assert!(close(&px, &colour(11), 1), "only the last frame: {px:?}");
         }
-        assert!(t0.elapsed() < Duration::from_secs(30), "it never ended");
+        assert!(
+            t0.elapsed() < Duration::from_secs(30),
+            "it never ended: {}",
+            why(&e)
+        );
         now += 0.01;
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -285,7 +304,11 @@ fn an_opaque_sequence_keeps_its_colours() {
             if let Some((rgba, m, px, _)) = shown(&e, out) {
                 break (rgba, m, px);
             }
-            assert!(t0.elapsed() < Duration::from_secs(30), "no picture");
+            assert!(
+                t0.elapsed() < Duration::from_secs(30),
+                "no picture: {}",
+                why(&e)
+            );
             std::thread::sleep(Duration::from_millis(2));
         };
         assert!(!rgba, "an opaque sequence comes as YUV");
@@ -320,6 +343,42 @@ fn an_opaque_sequence_keeps_its_colours() {
         e.stop_all(0.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+#[test]
+fn sixteen_bit_pictures_with_transparency_keep_it() {
+    // Render output is often 16 bits a channel: each value here is an 8-bit
+    // one times 257, so it comes to that 8-bit value exactly.
+    let Some(ff) = ffmpeg() else { return };
+    let dir = folder("sixteen");
+    for i in 0..3u32 {
+        let c = colour(i).map(|v| u16::from(v) * 257);
+        image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::from_pixel(320, 180, image::Rgba(c))
+            .save(dir.join(format!("shot_{:04}.png", i + 1)))
+            .unwrap();
+    }
+    let mut show = Show::default();
+    let id = sequence_cue(
+        &mut show,
+        &dir.join("shot_%04d.png"),
+        ImageSequence {
+            start: 1,
+            count: 3,
+            fps: 10.0,
+        },
+    );
+    let (mut e, out) = engine_on(ff, &show, (320, 180));
+    let base = 30.0;
+    e.tick_shared(&show, base);
+    e.playhead = Some(id);
+    e.go(&show);
+    for k in 0..3u32 {
+        let now = base + (f64::from(k) + 0.5) / 10.0;
+        let before: Vec<u32> = k.checked_sub(1).into_iter().collect();
+        wait_for_frame(&mut e, &show, out, now, k, &before);
+    }
+    e.stop_all(0.0);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -430,7 +489,11 @@ fn on_a_follower_a_sequence_waits_with_its_card_until_every_frame_is_here() {
     let tick = |e: &mut Engine| {
         e.tick(&show, 0.01);
         std::thread::sleep(Duration::from_millis(2));
-        assert!(t0.elapsed() < Duration::from_secs(60), "timed out");
+        assert!(
+            t0.elapsed() < Duration::from_secs(60),
+            "timed out: {}",
+            why(e)
+        );
     };
     while !e.cards().iter().any(|(c, t)| *c == id && t.is_some()) {
         tick(&mut e);
