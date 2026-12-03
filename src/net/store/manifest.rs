@@ -364,7 +364,9 @@ pub fn sequences(show: &Show) -> Vec<(PathBuf, crate::show::ImageSequence)> {
     for m in show.cues.iter().filter_map(|c| c.kind.linked_media()) {
         if let Some(seq) = m.sequence
             && !m.file.as_os_str().is_empty()
-            && !v.iter().any(|(f, s)| *f == m.file && s.safe() == seq.safe())
+            && !v
+                .iter()
+                .any(|(f, s)| *f == m.file && s.safe() == seq.safe())
         {
             v.push((m.file.clone(), seq));
         }
@@ -401,9 +403,9 @@ impl LaterFrames {
             return false;
         };
         let name = name.to_string_lossy();
-        self.0.iter().any(|(d, p, start)| {
-            d == dir && p.number_of(&name).is_some_and(|n| n != *start)
-        })
+        self.0
+            .iter()
+            .any(|(d, p, start)| d == dir && p.number_of(&name).is_some_and(|n| n != *start))
     }
 }
 

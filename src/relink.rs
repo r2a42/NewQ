@@ -857,7 +857,11 @@ pub fn collect_sequences(
                 .prefix
                 .trim_end_matches(|c: char| !c.is_alphanumeric())
                 .to_string();
-            if b.is_empty() { "sequence".to_string() } else { b }
+            if b.is_empty() {
+                "sequence".to_string()
+            } else {
+                b
+            }
         };
         let first_name = first.file_name().map(PathBuf::from).unwrap_or_default();
         let mut k = 1;
@@ -870,12 +874,12 @@ pub fn collect_sequences(
             // Its own copy already there, or a folder no other sequence took
             // that is empty or not there yet.
             let own = same_file(&f.join(&first_name), first)
-                || (f.join(&first_name).is_file() && sequence::frame_paths(&f.join(pattern.name()), seq)
-                    .iter()
-                    .zip(&frames)
-                    .all(|(a, b)| same_size(a, b)));
-            let free = !f.exists()
-                || std::fs::read_dir(&f).is_ok_and(|mut d| d.next().is_none());
+                || (f.join(&first_name).is_file()
+                    && sequence::frame_paths(&f.join(pattern.name()), seq)
+                        .iter()
+                        .zip(&frames)
+                        .all(|(a, b)| same_size(a, b)));
+            let free = !f.exists() || std::fs::read_dir(&f).is_ok_and(|mut d| d.next().is_none());
             if !used.contains(&f) && (own || free) {
                 break f;
             }
@@ -1977,7 +1981,10 @@ mod tests {
     /// `count` frames `shot_0001.png …` in `folder`, each a little different.
     fn frames(folder: &Path, first: u32, count: u32) -> PathBuf {
         for n in first..first + count {
-            touch(&folder.join(format!("shot_{n:04}.png")), &format!("frame {n}"));
+            touch(
+                &folder.join(format!("shot_{n:04}.png")),
+                &format!("frame {n}"),
+            );
         }
         folder.join("shot_%04d.png")
     }
@@ -2111,7 +2118,12 @@ mod tests {
         assert_eq!(file_of(&show, 1), d.join("new/gone.mp4"));
         assert!(crate::net::store::manifest::sequences(&show).is_empty());
         let mut out = Collected::default();
-        collect_sequences(&mut out, &d.join("dest"), &[], &Arc::new(AtomicUsize::new(0)));
+        collect_sequences(
+            &mut out,
+            &d.join("dest"),
+            &[],
+            &Arc::new(AtomicUsize::new(0)),
+        );
         assert_eq!(out, Collected::default());
         std::fs::remove_dir_all(&d).ok();
     }

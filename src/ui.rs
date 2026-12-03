@@ -207,9 +207,7 @@ impl DialogFor {
             DialogFor::RecordFolder(id) => Action::SetRecordFolder(id, path),
             DialogFor::MpcdiFile(id) => Action::UseMpcdi(id, path),
             DialogFor::LocateMpcdi(old) => Action::RelinkMpcdi(old, path),
-            DialogFor::AddSequence | DialogFor::AddSequenceFolder => {
-                Action::AddSequenceFrom(path)
-            }
+            DialogFor::AddSequence | DialogFor::AddSequenceFolder => Action::AddSequenceFrom(path),
         }
     }
 }
@@ -11997,7 +11995,11 @@ fn waveform_trim(ui: &mut Ui, m: &mut MediaCue, engine: &mut Engine) {
         return;
     }
     if m.sequence.is_some() {
-        ui.label(RichText::new("An image sequence has no sound.").weak().small());
+        ui.label(
+            RichText::new("An image sequence has no sound.")
+                .weak()
+                .small(),
+        );
         return;
     }
     let hint = match engine.probe_state(&m.file) {

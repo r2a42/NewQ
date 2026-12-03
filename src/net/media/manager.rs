@@ -201,11 +201,7 @@ impl MediaView {
     /// Who lacks any frame of an image sequence (primary), each computer
     /// once, at the least its frames have come to. Matched by the pattern,
     /// never by listing the frames.
-    pub fn lacks_sequence(
-        &self,
-        file: &Path,
-        seq: &crate::show::ImageSequence,
-    ) -> Vec<CueLack> {
+    pub fn lacks_sequence(&self, file: &Path, seq: &crate::show::ImageSequence) -> Vec<CueLack> {
         let mut out: Vec<CueLack> = Vec::new();
         if self.lacking.is_empty() {
             return out;
@@ -223,8 +219,7 @@ impl MediaView {
                 continue;
             };
             let ours = d == dir
-                && p
-                    .number_of(n)
+                && p.number_of(n)
                     .is_some_and(|v| v >= s.start && v - s.start < s.count);
             if !ours {
                 continue;

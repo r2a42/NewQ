@@ -24,7 +24,11 @@ fn a_cue_that_is_no_sequence_writes_nothing_for_it_and_old_files_load_as_they_di
     // What every NewQ before this one wrote reads with no sequence.
     let back: Cue = serde_json::from_value(v.clone()).unwrap();
     assert_eq!(back.kind.media().unwrap().sequence, None);
-    assert_eq!(serde_json::to_value(&back).unwrap(), v, "written back as read");
+    assert_eq!(
+        serde_json::to_value(&back).unwrap(),
+        v,
+        "written back as read"
+    );
     let m = back.kind.media().unwrap();
     assert_eq!(m.files_used(), vec![PathBuf::from("a.mp4")]);
     assert_eq!(m.probe_file(), PathBuf::from("a.mp4"));
@@ -68,7 +72,10 @@ fn the_pattern_is_saved_beside_the_show_and_read_back_whole() {
     show.save(&path).unwrap();
     let raw: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     let written = raw["cues"][0]["kind"]["Video"]["file"].as_str().unwrap();
-    assert_eq!(Path::new(written), Path::new("frames").join("shot_%04d.png"));
+    assert_eq!(
+        Path::new(written),
+        Path::new("frames").join("shot_%04d.png")
+    );
     let back = Show::load(&path).unwrap();
     let m = back.cues[0].kind.media().unwrap();
     assert_eq!(m.file, dir.join("frames").join("shot_%04d.png"));
@@ -91,7 +98,11 @@ fn a_newer_newqs_sequence_fields_are_passed_over_and_an_unreadable_one_keeps_the
     v["kind"]["Video"]["sequence"]["fps"] = json!({"num": 24000, "den": 1001});
     let odd: Cue = serde_json::from_value(v.clone()).unwrap();
     assert!(matches!(odd.kind, CueKind::Unknown(_)), "{:?}", odd.kind);
-    assert_eq!(serde_json::to_value(&odd).unwrap(), v, "written back as read");
+    assert_eq!(
+        serde_json::to_value(&odd).unwrap(),
+        v,
+        "written back as read"
+    );
 }
 
 #[test]

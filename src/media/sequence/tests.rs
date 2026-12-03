@@ -121,10 +121,7 @@ fn a_percent_in_a_name_or_a_folder_is_doubled_for_ffmpeg() {
     assert_eq!(f.file, Path::new("/r/50%%_%02d.png"));
     let p = pattern_of(&f.file).unwrap();
     assert_eq!(p.frame_name(3), "50%_03.png");
-    assert_eq!(
-        frame_path(&f.file, 1).unwrap(),
-        Path::new("/r/50%_01.png")
-    );
+    assert_eq!(frame_path(&f.file, 1).unwrap(), Path::new("/r/50%_01.png"));
     assert_eq!(
         ffmpeg_path(Path::new("/media/100%/shot_%04d.png")),
         Path::new("/media/100%%/shot_%04d.png")
