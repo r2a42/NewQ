@@ -250,10 +250,10 @@ pub fn inspector(ui: &mut Ui, m: &mut MediaCue, scans: &mut Scans) {
                         fps = common;
                     }
                 }
-                if r.changed() || (fps - seq.safe().fps).abs() > 1e-9 {
-                    if let Some(s) = &mut m.sequence {
-                        s.fps = fps;
-                    }
+                if (r.changed() || (fps - seq.safe().fps).abs() > 1e-9)
+                    && let Some(s) = &mut m.sequence
+                {
+                    s.fps = fps;
                 }
             });
             ui.end_row();
