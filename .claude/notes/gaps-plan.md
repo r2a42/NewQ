@@ -14,7 +14,7 @@ unless one can't be reasoned out. This file holds the order, the rules of each p
 | next | **Audio buses and speaker processing**: named buses between cues and device outputs, a matrix per bus, EQ/delay/limiter per output, ducking, more fade curves; files with more than 8 channels. | Large. Rewrites the mix path: starts from LTC's merged result. |
 | next | **Live and generated pictures**: sound from NDI and cameras, deinterlace, a shader (WGSL/ISF) cue. | Medium, independent of buses. |
 | next | **Object audio**: sources placed in the room and panned over the speakers' positions (the 3D stage's or a 2D map), moved by fades. | Needs buses. |
-| later | **10-bit/HDR composite, image sequences, NotchLC.** | Large; the composite format ripples widely. |
+| later | **10-bit/HDR composite, NotchLC.** (Image sequences are in: `media/sequence.rs`, 8-bit, no EXR.) | Large; the composite format ripples widely. |
 
 **Parked, because nothing here can build or try them:** ASIO (needs the ASIO SDK at build time on
 Windows and its licence checked against `LICENSE-*`; it would also change the release build, which the
