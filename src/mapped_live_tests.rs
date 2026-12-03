@@ -735,7 +735,11 @@ fn moving_screens_each_their_part_draw_exactly_as_before() {
             lensmap::SCREEN_SLACK,
             include_str!("render3d/before_0_29/live.wgsl")
         );
-        old.live = Some(Some(super::live::LiveKit::with_source(&gpu, &source)));
+        old.live = Some(Some(super::live::LiveKit::with_source(
+            &gpu,
+            &source,
+            super::FORMAT,
+        )));
         let before = drawn(&gpu, &mut Some(old), MapOwner::Window(0), &frame);
         let lit = now.chunks(4).filter(|p| p[2] == 90).count();
         assert!(lit > 300, "faceted {faceted}: {lit}");

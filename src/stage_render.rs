@@ -596,7 +596,8 @@ impl StageDrawer {
             };
             let target = Target {
                 view: &view,
-                format: FORMAT,
+                // (A 16-bit display's view is drawn at 16 bits, `deep.rs`.)
+                format: v.target.target_format().unwrap_or(FORMAT),
                 size: (v.target.width, v.target.height),
                 owner: v.key,
             };

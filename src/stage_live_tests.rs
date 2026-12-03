@@ -1266,3 +1266,105 @@ fn a_laid_out_canvas_made_a_sub_display_makes_the_scene_again() {
     live.begin(&show, &mut shared, &mut Vec::new());
     assert_eq!(thrown(&shared), 0, "each screen its part again");
 }
+
+/// A 16-bit display that shows the stage gets its picture drawn at 16 bits
+/// (`deep.rs`): its target is `Rgba16Float`, the 3D view is drawn into it
+/// as into an 8-bit one, and through a 16-bit window the two pictures are
+/// the same within a level on average.
+#[test]
+fn a_16_bit_display_that_shows_the_stage_is_drawn_at_16_bits() {
+    let Some(gpu) = crate::gpu::Gpu::headless() else {
+        assert!(std::env::var_os("NEWQ_REQUIRE_GPU").is_none(), "no GPU");
+        return;
+    };
+    let mut show = Show::default();
+    let a = show.outputs[0].id;
+    let b = show.add_display();
+    let c = show.add_display();
+    let s = show.add_surface(None);
+    show.stage3d.surface_mut(s).unwrap().feed = Feed::Display {
+        output: a,
+        region: WHOLE,
+    };
+    for id in [b, c] {
+        show.outputs.iter_mut().find(|o| o.id == id).unwrap().source = Some(StageSource::default());
+    }
+    let mut live = StageLive::default();
+    let mut shared = StageShared::default();
+    let mut said = Vec::new();
+    live.begin(&show, &mut shared, &mut said);
+    let eight = live.output_layer_at(&gpu, b, (320, 180), false);
+    let deep = live.output_layer_at(&gpu, c, (320, 180), true);
+    assert!(!eight.texture.is_deep());
+    assert_eq!(deep.texture.target_format(), Some(crate::deep::DEEP));
+    // Asked again at 16 bits: the same target.
+    let again = live.output_layer_at(&gpu, c, (320, 180), true);
+    assert!(Arc::ptr_eq(&deep.texture, &again.texture));
+    let camera = show.stage_camera(
+        &StageSource::default(),
+        shared.bounds.map(|b| (b.min, b.max)),
+        16.0 / 9.0,
+    );
+    let pictures: HashMap<OutputId, PictureLayers> = HashMap::new();
+    live.send(
+        &gpu,
+        &show,
+        &mut shared,
+        &[seen(b, camera), seen(c, camera)],
+        &pictures,
+        &[],
+        &[],
+        false,
+    );
+    wait(&mut live);
+    assert!(eight.texture.is_filled() && deep.texture.is_filled());
+    // Each through a 16-bit window.
+    let through = |layer: &OutputLayer| -> Vec<f32> {
+        let size = (320, 180);
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let t = crate::deep::tests::target_of(&gpu, format, size);
+        let mut kit = crate::deep::WindowKit::new(&gpu, format);
+        let groups = [OutputGroup {
+            layers: vec![layer.clone()],
+            geometry: crate::gpu::Geometry {
+                canvas: size,
+                warp: crate::gpu::IDENTITY,
+                pin: crate::gpu::IDENTITY,
+                mesh: None,
+                slice: crate::gpu::Geometry::WHOLE,
+            },
+        }];
+        let draw: Vec<_> = groups.iter().map(OutputGroup::draw).collect();
+        let cmds = kit.draw(
+            &gpu,
+            crate::gpu::Slot::Window(0),
+            &t.create_view(&Default::default()),
+            &draw,
+            &crate::show::EdgeBlend::default(),
+            crate::show::Precision::Sixteen,
+        );
+        let _ = crate::deep::tests::read(&gpu, &t, cmds);
+        crate::deep::tests::halves(&crate::deep::tests::read(
+            &gpu,
+            &kit.deep_texture().expect("16 bits"),
+            Vec::new(),
+        ))
+    };
+    let (p8, p16) = (through(&eight), through(&deep));
+    let lit = p16.chunks(4).filter(|p| p[0] + p[1] + p[2] > 0.02).count();
+    assert!(
+        lit > 1000,
+        "the stage is drawn at 16 bits ({lit} pixels lit)"
+    );
+    let mean = p8
+        .iter()
+        .zip(&p16)
+        .map(|(a, b)| f64::from((a - b).abs()))
+        .sum::<f64>()
+        / p8.len() as f64;
+    assert!(
+        mean * 255.0 < 1.0,
+        "on average {} levels apart",
+        mean * 255.0
+    );
+}
