@@ -216,6 +216,16 @@ fn live_output_args(w: u32, h: u32, deinterlace: Option<&str>) -> Vec<String> {
 /// FFmpeg's filter), its speed (`setpts`, empty at normal speed), then scaled
 /// to `w` x `h` and put in the format the pipe carries (`tail`). Without
 /// deinterlacing it is the chain it always was.
+/// The deinterlacer asked for (on a reader thread: it runs FFmpeg once);
+/// with none in this FFmpeg the picture plays as it is, and the log says so.
+fn wanted_deinterlacer(ff: &Ffmpeg) -> Option<&'static str> {
+    let d = ff.deinterlacer();
+    if d.is_none() {
+        log::warn!("this FFmpeg has neither bwdif nor yadif: an interlaced picture plays as it is");
+    }
+    d
+}
+
 fn file_filters(deinterlace: Option<&str>, setpts: &str, w: u32, h: u32, tail: &str) -> String {
     let first = deinterlace.map(|d| format!("{d},")).unwrap_or_default();
     format!("{first}{setpts}scale={w}:{h}:flags=bicubic:{tail}")
@@ -315,7 +325,11 @@ impl VideoPlayer {
                     playback.limit_args_at(rate)
                 });
                 // (Asked of FFmpeg once, here on the reader thread.)
-                let deint = if deinterlace { ff.deinterlacer() } else { None };
+                let deint = if deinterlace {
+                    wanted_deinterlacer(&ff)
+                } else {
+                    None
+                };
                 cmd.args([
                     "-map",
                     "0:v:0",
@@ -532,7 +546,11 @@ impl VideoPlayer {
                 let mut cmd = ff.command();
                 cmd.args(["-fflags", "nobuffer", "-flags", "low_delay"]);
                 cmd.args(&input);
-                let deint = if deinterlace { ff.deinterlacer() } else { None };
+                let deint = if deinterlace {
+                    wanted_deinterlacer(&ff)
+                } else {
+                    None
+                };
                 cmd.args(live_output_args(w, h, deint));
                 cmd.args(&more);
                 cmd
