@@ -1282,9 +1282,15 @@ fn a_sequences_frames_on_their_way_are_one_lack_and_overlapping_firsts_get_facts
         lacks.iter().map(|l| &l.path).collect::<Vec<_>>()
     );
     assert_eq!(lacks[0].path, "/m/film.mp4");
+    // The first frame's path is in this system's spelling; the network
+    // matches paths by their key, whichever way the slashes lean.
     assert_eq!(
-        (lacks[1].path.as_str(), lacks[1].done, lacks[1].total),
-        ("/m/s_0001.png", 30_000, 300_000)
+        (
+            crate::net::store::paths::path_key(&lacks[1].path),
+            lacks[1].done,
+            lacks[1].total
+        ),
+        ("/m/s_0001.png".to_string(), 30_000, 300_000)
     );
     // Frame 10 is the second sequence's first: read for its facts.
     assert!(!seqs.contains(Path::new("/m/s_0010.png")));
