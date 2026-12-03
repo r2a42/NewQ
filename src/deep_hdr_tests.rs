@@ -464,3 +464,62 @@ fn the_present_pass_encodes_pq_and_hlg_as_the_cpu_reference() {
         }
     }
 }
+
+/// A window's `Asking` over its life: PQ taken; later it stops configuring
+/// (the system's HDR switched off): SDR at once, PQ asked for again after
+/// the wait, refused again: given up, while the 10-bit SDR format of
+/// "to a 10-bit monitor" is still asked for (counted apart); the 10-bit
+/// format's own refusals leave HDR asked for; the first is never struck.
+#[test]
+fn a_window_that_worked_in_hdr_and_then_stopped_falls_back_to_sdr() {
+    use std::time::{Duration, Instant};
+    use wgpu::SurfaceColorSpaces as S;
+    let caps = [
+        cap(F::Bgra8Unorm, S::SRGB),
+        cap(F::Rgb10a2Unorm, S::SRGB | S::BT2100_PQ),
+    ];
+    let mut a = Asking::new(F::Bgra8Unorm, vec![F::Bgra8Unorm, F::Rgb10a2Unorm], &caps);
+    let (p, range) = (Precision::SixteenTo10, DynamicRange::HdrPq);
+    let t0 = Instant::now();
+    let later = |s: u64| t0 + Duration::from_secs(s);
+    let pq = a.want(t0, p, range);
+    assert_eq!(pq.space, Space::Bt2100Pq);
+    // Configured: kept.
+    assert_eq!(a.configured(pq, true, later(1)), None);
+    assert_eq!(a.want(t0, p, range), pq);
+    assert_eq!(a.shown(range, pq), HdrShown::Hdr(range));
+    // Then it stops: SDR now, PQ asked for again after the wait.
+    assert_eq!(
+        a.configured(pq, false, later(1)),
+        Some(FellBack {
+            failures: 1,
+            again: true
+        })
+    );
+    assert_eq!(a.want(t0, p, range), a.first, "SDR while it waits");
+    assert_eq!(a.shown(range, a.first), HdrShown::Refused);
+    assert_eq!(a.want(later(2), p, range), pq, "asked for again");
+    // Refused again: given up; 10-bit SDR still asked for.
+    assert_eq!(
+        a.configured(pq, false, later(3)),
+        Some(FellBack {
+            failures: 2,
+            again: false
+        })
+    );
+    let after = a.want(later(4), p, range);
+    assert_eq!(after, Surface::sdr(F::Rgb10a2Unorm));
+    assert_eq!(a.shown(range, after), HdrShown::Refused);
+    // The first's own failures are `Ready`'s: nothing struck.
+    assert_eq!(a.configured(a.first, false, later(5)), None);
+    assert_eq!(a.want(later(6), p, range), after);
+
+    // The 10-bit format refused twice leaves HDR asked for.
+    let mut b = Asking::new(F::Bgra8Unorm, vec![F::Bgra8Unorm, F::Rgb10a2Unorm], &caps);
+    let ten = Surface::sdr(F::Rgb10a2Unorm);
+    assert_eq!(b.want(t0, p, DynamicRange::Sdr), ten);
+    assert!(b.configured(ten, false, later(1)).is_some());
+    assert!(b.configured(ten, false, later(2)).is_some_and(|f| !f.again));
+    assert_eq!(b.want(later(3), p, DynamicRange::Sdr), b.first);
+    assert_eq!(b.want(later(3), p, range), pq);
+}

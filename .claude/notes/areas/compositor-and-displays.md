@@ -365,10 +365,14 @@ restart and `adapters::look_every`.
   colour space) a frame with `surface_choice` (pure: the range's pair, 10 bits first, else SDR as
   `surface_format`); a change of either reconfigures through `Ready::configure` (→
   `Gpu::try_configure` → `Gpu::configure`; wgpu-core refuses an unoffered colour space as a
-  validation error, not a panic). `after_configure` is generic (format, or `Surface`): a refused
-  HDR pair falls back to the first SDR surface at once, is retried after `RETRY_CONFIGURE`, and
-  after a second refusal leaves the window's HDR list, counted apart from the 10-bit format
-  (`hdr_failures`), so `SixteenTo10` keeps its 10-bit SDR. What the display shows of it
+  validation error, not a panic). `deep::Asking` (pure) keeps what the window asks for and gives
+  up, over the generic `after_configure` (format, or `Surface`): a refused HDR pair falls back to
+  the first SDR surface at once, is retried after `RETRY_CONFIGURE`, and after a second refusal
+  leaves the window's HDR list, counted apart from the 10-bit format, so `SixteenTo10` keeps its
+  10-bit SDR. A surface other than the first that configured and later stops (`acquire` finding
+  `Ready` not ok, the device not lost: the OS's HDR switched off, a resize refused) counts as a
+  refusal too, rather than skipping frames on it for ever (a display rearrangement that refuses
+  it twice gives it up for the window's life, as for 10 bits). What the display shows of it
   (`deep::HdrShown::of`: `Sdr`, `Hdr(range)`, `NotOffered`, `Refused`) is logged once on a change
   (a warning for the two fallbacks, naming what was offered) and stored per slot
   (`render::HDR`, `output_hdr`, zeroed when the thread ends); `app.rs` copies it into
@@ -397,13 +401,17 @@ restart and `adapters::look_every`.
   the OETF's inverse; the sRGB curve, the matrix's rows summing to 1 and 709 red being its first
   column (a transposed matrix fails); `surface_choice` over none / PQ only / HLG only / both /
   half float only, never at 8 bits or for `Other`; refused → retried → given up, the 10-bit SDR
-  kept, `Encode::of` following the surface; and on lavapipe the present pass into
+  kept, `Encode::of` following the surface; `Asking` over a window's life (PQ taken, then
+  stopping: SDR, retried, given up, 10-bit SDR kept; the 10-bit format's refusals leaving HDR);
+  `app::tests::a_monitors_window_is_asked_for_its_displays_hdr` (`screen_hdr`); and on lavapipe the present pass into
   `Rgb10a2Unorm` (PQ 203, HLG 203, PQ 1000, HLG 80) every pixel of a 256-code ramp and 16 colour
   patches within a 10-bit code of `encoded` of the picture read back, and of `dithered` (worst
   0.99 of a code), SDR white at its level, back to SDR byte for byte the window's first picture,
   and `Rgba16Float` undithered within 1e-3. `ui/projection_tests.rs::dynamic_range_is_offered_at_16_bits_and_set_by_mouse`
-  (both interfaces: greyed at 8, set at 16, written, the white level shown, the not-offered note
+  (both interfaces: greyed at 8, set at 16, written, the white level dragged and reset, the not-offered note
   shown from `UiState::output_hdr`, SDR unwritten). The ignored window test asks a real Xvfb
   window for PQ and HLG: told "not offered", SDR sent, thread alive. Only simulated: no surface
   here offers HDR (Xvfb + lavapipe: `Bgra8Unorm` sRGB only), so a PQ/HLG configure, a refusal by
-  a real driver and how a real monitor shows the signal have never run.
+  a real driver and how a real monitor shows the signal have never run. The page's note follows
+  the control window's own redraws (nothing wakes an idle control window when the window's state
+  changes).

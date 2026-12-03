@@ -227,6 +227,21 @@ fn dynamic_range_is_offered_at_16_bits_and_set_by_mouse() {
             "modern {modern}: {:?}",
             w.names()
         );
+        // The white level: dragged up, written; back to 203, unwritten.
+        let (r, seen) = w.find("Displays ▸ Left ▸ SDR white").expect("drawn");
+        assert!(seen, "modern {modern}");
+        w.drag(&mut show, &mut st, r.center(), r.center() + vec2(60.0, 0.0));
+        let white = show.output(display).unwrap().sdr_white;
+        assert!(
+            white > crate::show::SDR_WHITE && white <= crate::show::SDR_WHITE_RANGE.1,
+            "modern {modern}: dragged to {white}"
+        );
+        assert!(serde_json::to_string(&show).unwrap().contains("sdr_white"));
+        w.press(&mut show, &mut st, "Displays ▸ Left ▸ SDR white ▸ 203");
+        assert_eq!(
+            show.output(display).unwrap().sdr_white,
+            crate::show::SDR_WHITE
+        );
         // The window says it was offered none: the page says so.
         assert!(!w.names().contains(&not_offered));
         st.output_hdr

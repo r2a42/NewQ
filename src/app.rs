@@ -6215,6 +6215,33 @@ mod tests {
         o
     }
 
+    /// A monitor's window is asked for its display's HDR (not a sub
+    /// display's sharing the monitor, whatever order they come in), SDR at
+    /// 8 bits, with its white level kept in range.
+    #[test]
+    fn a_monitors_window_is_asked_for_its_displays_hdr() {
+        use crate::show::{DynamicRange, Precision, SDR_WHITE, SDR_WHITE_RANGE};
+        let mut wide = display(1, Some(("Left", 0)));
+        wide.range = DynamicRange::HdrHlg;
+        wide.sdr_white = 5000.0;
+        let mut inset = sub(2, 1, Corners::default());
+        inset.range = DynamicRange::HdrPq;
+        inset.precision = Precision::Sixteen;
+        let mut show = Show {
+            outputs: vec![wide, inset],
+            ..Default::default()
+        };
+        let on = [OutputId(2), OutputId(1)];
+        // 8 bits: SDR, though HLG is chosen (and the sub display's PQ).
+        assert_eq!(screen_hdr(&show, &on).range, DynamicRange::Sdr);
+        show.outputs[0].precision = Precision::SixteenTo10;
+        let hdr = screen_hdr(&show, &on);
+        assert_eq!(hdr.range, DynamicRange::HdrHlg);
+        assert_eq!(hdr.white, SDR_WHITE_RANGE.1);
+        assert_eq!(screen_hdr(&show, &[]), crate::deep::Hdr::default());
+        assert_eq!(crate::deep::Hdr::default().white, SDR_WHITE);
+    }
+
     /// Routes as monitor indices.
     fn route(
         outputs: &[OutputConfig],
