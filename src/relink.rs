@@ -884,6 +884,8 @@ pub fn collect_sequences(
             }
         };
         let first_name = first.file_name().map(PathBuf::from).unwrap_or_default();
+        // Whose copy a folder holds: the source pattern, in a note in it.
+        let whose = file.to_string_lossy().into_owned();
         let mut k = 1;
         let folder = loop {
             let f = if k == 1 {
@@ -891,14 +893,12 @@ pub fn collect_sequences(
             } else {
                 dest.join(format!("{base}_{k}"))
             };
-            // Its own copy already there, or a folder no other sequence took
-            // that is empty or not there yet.
+            // The sequence itself (copying a folder onto itself), its own
+            // copy made before (the note says so), or a folder no other
+            // sequence took that is empty or not there yet. Frames of the
+            // same length are no sign: uncompressed frames all have it.
             let own = same_file(&f.join(&first_name), first)
-                || (f.join(&first_name).is_file()
-                    && sequence::frame_paths(&f.join(pattern.name()), seq)
-                        .iter()
-                        .zip(&frames)
-                        .all(|(a, b)| same_size(a, b)));
+                || std::fs::read_to_string(f.join(COPY_NOTE)).is_ok_and(|w| w == whose);
             let free = !f.exists() || std::fs::read_dir(&f).is_ok_and(|mut d| d.next().is_none());
             if !used.contains(&f) && (own || free) {
                 break f;
@@ -911,13 +911,18 @@ pub fn collect_sequences(
             progress.fetch_add(frames.len(), Ordering::Relaxed);
             continue;
         }
+        if !same_file(&folder.join(&first_name), first) {
+            let _ = std::fs::write(folder.join(COPY_NOTE), &whose);
+        }
         let mut whole = true;
         for f in &frames {
             let target = folder.join(f.file_name().unwrap_or_default());
             if !f.is_file() {
                 out.failed.push((f.clone(), "the file is missing".into()));
                 whole = false;
-            } else if same_file(f, &target) || (target.is_file() && same_size(f, &target)) {
+            } else if same_file(f, &target) || same_bytes(f, &target) {
+                // (A frame rendered again since, of the same length, differs
+                // in its bytes: copied again.)
                 out.already_there += 1;
             } else {
                 match std::fs::copy(f, &target) {
@@ -936,11 +941,34 @@ pub fn collect_sequences(
     }
 }
 
-/// Whether two files are there and of the same length (a copy made before).
-fn same_size(a: &Path, b: &Path) -> bool {
-    match (std::fs::metadata(a), std::fs::metadata(b)) {
-        (Ok(x), Ok(y)) => x.is_file() && y.is_file() && x.len() == y.len(),
-        _ => false,
+/// The note in a sequence's folder made by *Copy all media into a folder…*:
+/// which sequence it is a copy of.
+const COPY_NOTE: &str = ".newq-sequence";
+
+/// Whether two files are there with the same bytes (a copy made before).
+fn same_bytes(a: &Path, b: &Path) -> bool {
+    use std::io::Read;
+    let (Ok(x), Ok(y)) = (std::fs::metadata(a), std::fs::metadata(b)) else {
+        return false;
+    };
+    if !x.is_file() || !y.is_file() || x.len() != y.len() {
+        return false;
+    }
+    let (Ok(mut fa), Ok(mut fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
+        return false;
+    };
+    let (mut ba, mut bb) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
+    loop {
+        let n = match fa.read(&mut ba) {
+            Ok(n) => n,
+            Err(_) => return false,
+        };
+        if n == 0 {
+            return true;
+        }
+        if fb.read_exact(&mut bb[..n]).is_err() || ba[..n] != bb[..n] {
+            return false;
+        }
     }
 }
 
@@ -2174,6 +2202,50 @@ mod tests {
             "not cut to the run before the gap"
         );
         assert_eq!(missing(&show).len(), 1);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn another_sequence_of_frames_the_same_length_is_never_taken_for_the_copy() {
+        // Uncompressed frames (DPX, TGA, BMP) are all the same length: two
+        // sequences whose frames are, go into two folders, and a frame
+        // rendered again since the last copy is copied again.
+        let d = dir("seq_same_len");
+        let a = d.join("a/shot_%04d.png");
+        let b = d.join("b/shot_%04d.png");
+        for n in 1..=3 {
+            touch(&d.join(format!("a/shot_{n:04}.png")), &format!("A{n}"));
+            touch(&d.join(format!("b/shot_{n:04}.png")), &format!("B{n}"));
+        }
+        let seq = crate::show::ImageSequence {
+            start: 1,
+            count: 3,
+            fps: 25.0,
+        };
+        let dest = d.join("together");
+        let p = Arc::new(AtomicUsize::new(0));
+        let mut out = Collected::default();
+        collect_sequences(&mut out, &dest, &[(a.clone(), seq)], &p);
+        let mut out = Collected::default();
+        collect_sequences(&mut out, &dest, &[(b.clone(), seq)], &p);
+        assert_eq!(out.copied, 3, "b is copied, not taken for a's copy");
+        assert_eq!(
+            out.moved[&d.join("b/shot_0001.png")],
+            dest.join("shot_2/shot_0001.png")
+        );
+        assert_eq!(
+            std::fs::read_to_string(dest.join("shot/shot_0002.png")).unwrap(),
+            "A2"
+        );
+        // a's frame 2 rendered again, the same length: copied again into a's.
+        touch(&d.join("a/shot_0002.png"), "Z2");
+        let mut out = Collected::default();
+        collect_sequences(&mut out, &dest, &[(a.clone(), seq)], &p);
+        assert_eq!((out.copied, out.already_there), (1, 2));
+        assert_eq!(
+            std::fs::read_to_string(dest.join("shot/shot_0002.png")).unwrap(),
+            "Z2"
+        );
         std::fs::remove_dir_all(&d).ok();
     }
 }
