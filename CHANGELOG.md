@@ -6,6 +6,12 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+## 0.30.0
+
+**Timecode as sound (LTC) in and out, a timeline that follows timecode, and projection line-up
+from MPCDI files, with a black level for edge blends.** All of it is tried only in simulation: no
+real LTC source, desk, audio interface, projector or line-up system has been used with it yet.
+
 - **LTC in.** Timecode can come in as LTC (the time as sound) on a channel of an audio input, as
   well as MIDI Time Code: *Settings ▸ MIDI ▸ Timecode* follows MTC, LTC or either (with both, the one
   running is kept). The input and channel are this computer's (*LTC input*). Every rate (24, 25,
@@ -15,7 +21,7 @@ release page, and a release is refused if it has none.
   as for MTC. Tried only in simulation (no real LTC source or desk).
 - **MIDI Time Code at 29.97** is counted non-drop, as NewQ's own timecode cue sends it, unless
   *Settings ▸ MIDI ▸ Timecode ▸ MTC at 29.97 is drop frame* is ticked (it was always counted drop
-  frame, so following another NewQ stepped at most minutes).
+  frame, so a timeline following another NewQ stepped back a little most minutes).
 - **LTC out.** A timecode cue can send LTC on one channel of an audio output, instead of MIDI Time
   Code or as well, from the same start, at the same rate, with a level; at 29.97 it can count drop
   frame. If its audio device is lost, it says so. Tried only in simulation (no real LTC source or
@@ -28,7 +34,6 @@ release page, and a release is refused if it has none.
   *Freewheel* (2 s), then pauses or carries on, as you choose. In a show network only the primary
   reads timecode; the other computers follow its timeline. Tried only in simulation (no real LTC
   source or desk).
-
 - A second GO that comes too soon after the first can be ignored: *Settings ▸ Show ▸ GO*. It
   covers the GO key, the GO button and GO from a remote (OSC, MIDI, the web remote) alike. Off
   unless you turn it on (300 ms when you do), and saved in the show.
