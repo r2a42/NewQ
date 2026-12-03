@@ -1,7 +1,8 @@
-//! A timeline group's "Follows timecode", in the whole window at 1280×760 in
-//! both interfaces, driven with the mouse and the keys: ticked, its start
-//! typed as a timecode, its "Then" chosen, and unticked again (the show then
-//! written as before).
+//! LTC's settings in a cue's inspector, in the whole window at 1280×760 in
+//! both interfaces, driven with the mouse and the keys: a timeline group's
+//! "Follows timecode" (ticked, its start typed as a timecode, its "Then"
+//! chosen, unticked again: the show then written as before), and a timecode
+//! cue sending LTC (its output's channel and drop frame).
 
 use super::timeline::{CODE_AT_START, FOLLOWS_TIMECODE};
 use crate::engine::Engine;
@@ -215,5 +216,64 @@ fn the_code_at_the_start_reads_and_prints_as_a_clock() {
     assert_eq!(parse_clock("90"), Some(90.0));
     for bad in ["", "a:b", "1:2:3:4", "-5", "25:00:00", "inf"] {
         assert_eq!(parse_clock(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn a_timecode_cue_is_set_to_send_ltc_with_the_mouse_in_both_interfaces() {
+    use crate::show::TimecodeSends;
+    use crate::timecode::Rate;
+    let tc = |show: &Show| -> crate::show::TimecodeCue {
+        show.cues
+            .iter()
+            .find_map(|c| match &c.kind {
+                CueKind::Timecode(t) => Some(t.clone()),
+                _ => None,
+            })
+            .expect("a timecode cue")
+    };
+    for modern in [false, true] {
+        let mut show = Show::default();
+        let c = show.make_cue(CueType::Timecode, None, 0);
+        let id = c.id;
+        show.cues.push(c);
+        let before = serde_json::to_string(&show).unwrap();
+        let mut st = UiState::default();
+        st.prefs.new_layout = modern;
+        st.selected = Some(id);
+        let mut w = Win::new(&mut show, &mut st);
+        let reveal = |w: &mut Win, show: &mut Show, st: &mut UiState, words: &str| {
+            for _ in 0..20 {
+                if w.has(words) && w.at(words).y < SIZE.y - 30.0 {
+                    return;
+                }
+                w.wheel(show, st, "Sends", -40.0);
+            }
+        };
+        reveal(&mut w, &mut show, &mut st, "Rate");
+        assert!(!w.has("LTC channel"), "modern {modern}: MTC alone at first");
+        w.click(&mut show, &mut st, "MIDI Time Code");
+        w.click(&mut show, &mut st, "Both");
+        assert_eq!(tc(&show).sends, TimecodeSends::Both, "modern {modern}");
+        reveal(&mut w, &mut show, &mut st, "LTC level");
+        for words in ["MIDI output", "LTC audio output", "LTC channel", "LTC level"] {
+            assert!(w.has(words), "modern {modern}: {words:?}");
+        }
+        // 29.97 counts drop frame when ticked.
+        reveal(&mut w, &mut show, &mut st, "Rate");
+        w.click(&mut show, &mut st, Rate::default().label());
+        w.click(&mut show, &mut st, Rate::Fps2997.label());
+        assert_eq!(tc(&show).rate, Rate::Fps2997, "modern {modern}");
+        reveal(&mut w, &mut show, &mut st, "Drop frame");
+        w.click(&mut show, &mut st, "Drop frame");
+        assert!(tc(&show).drop_frame, "modern {modern}");
+        // Back to MIDI Time Code alone at 25: nothing of LTC written.
+        w.click(&mut show, &mut st, "Drop frame");
+        w.click(&mut show, &mut st, Rate::Fps2997.label());
+        w.click(&mut show, &mut st, Rate::default().label());
+        w.click(&mut show, &mut st, "Both");
+        w.click(&mut show, &mut st, "MIDI Time Code");
+        assert!(!w.has("LTC channel"), "modern {modern}");
+        assert_eq!(serde_json::to_string(&show).unwrap(), before, "modern {modern}");
     }
 }
