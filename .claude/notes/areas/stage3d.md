@@ -627,3 +627,7 @@ is a piece of a longer entry that covered several areas.
   part alike (both marked blue 0.5 by `bake_at`; mode 0 resolves as 0.28):
   `bake_tests::a_silhouette_between_two_thrown_screens_bakes_no_line_of_the_wrong_part`. Lavapipe only; never a real
   projector, seat or room.
+
+- Object audio's speakers (`AudioOutputConfig::speakers`, stage coordinates) are drawn in the 3D
+  view as 30 cm wire boxes added to the view's `lines` (`stage_view::with_speakers`), so they come
+  with the governed picture; nothing when none is placed.

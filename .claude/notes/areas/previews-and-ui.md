@@ -215,3 +215,12 @@ mixer's load, `media-and-streams.md`'s area).
   `ui/sequence_ui_tests.rs` (both interfaces by mouse; the question, Esc; the rate; an older
   NewQ's pattern; which dialog; nothing listed on the main loop), `relink.rs` (sequence tests),
   `bulk_edit.rs`.
+
+- Object audio in the window: `ui/room_audio.rs`. `plan` (seen from above, x across, z down the
+  page; points dragged in x/z, a click takes the first movable non-speaker there; the view frozen
+  while dragging) used by `speakers_editor` (the table and plan, in each output's *Speakers in the
+  room*), `place_editor` (a cue's *Place*, on a placed bus), `fade_place` (a fade cue's *Move its
+  sound in the room*), `bus_placement` (under each bus row). The live sounds on the Audio outputs
+  plan come through `live_sounds`, which asks the governor (`PreviewId::Other("room plan", n)`)
+  and keeps the last ones while it may not draw. Tests `room_audio_tests.rs` (both interfaces,
+  by mouse).

@@ -6,6 +6,15 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+- **Sound placed in the room (object audio).** An audio output's channels can be speakers with
+  places in the room (*Settings ▸ Audio outputs* ▸ *Speakers in the room*: a table, and a plan
+  seen from above where they are dragged; boxes in the 3D view). A bus *Placed in the room* pans
+  each of its cues over those speakers by where the cue's sound is (its *Place* in the inspector,
+  dragged on a little plan), by distance (DBAP, for any theatre's layout) or by direction (VBAP,
+  for rings and domes), and a fade cue can move a sound there over time, keeping to the show's
+  pauses and a timeline's clock. Shows that don't use it play exactly as before. Tried only in
+  simulation: no real speakers have been used with it.
+
 ## 0.33.0
 
 - **Image sequences**: numbered pictures (a render's `shot_0001.png` to `shot_2400.png`; PNG,

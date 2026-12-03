@@ -156,3 +156,24 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   count) (`SeqFrames`, least used dropped past `SEQ_FRAMES_KEPT`; see `network.md`); `tend_cards`
   uses it for a sequence's card. `MediaCue::sequence_here` is the sequence played (its file a
   pattern); `prepare_from` refuses an `unreadable_sequence`. `bulk_edit`: `sequence` is in `OWN_WHOLE_IN_KIND` (never spread).
+
+## Object audio (gaps plan): `show/room.rs`, `engine/place.rs`
+
+- Model: `AudioOutputConfig::speakers` (`Speaker`: device channel, `at` [x, y up, z] metres, the
+  3D stage's coordinates, a name), `AudioBus::placed: Option<Placed>` (`Panning` Dbap/Vbap/untagged
+  `Other(Kept)` = DBAP here, `rolloff_db` default 6), `MediaCue::place: Option<Place>` (at, spread;
+  None = 0,0,0), `FadeCue::place: PlaceTarget` (x/y/z/spread each optional). All unwritten at
+  default (`show/room.rs` tests). `Show::room_of(bus)` is the one resolver (None when not placed or
+  its output, else the first, has no speakers: then an ordinary bus); `placed_speakers` keeps each
+  channel < 64 once.
+- Engine (`engine/place.rs`, run in `tick` after `screens_tick`, before `buses_tick`): `Rooms`
+  keeps a `Panner` per placed bus, rebuilt only when its speakers or panning change (compared by
+  bits); per `ActiveCue`, `pan_sent` (place bits, bus, layout generation, voice id) so gains are
+  worked out only when something changed. `live_place: Option<LivePlace>` once a fade cue moved
+  it (four `Param`s); the bus pattern: `owner` (the fade cue's instance) → `ramp_at(its elapsed)`
+  (pause, timeline and shared clocks for free); owner stopping → hold; owner gone → at its end if
+  it got there, else held. With no owner (a seek's chase, a heartbeat's), `Param::step` on the
+  run's clocks (`ActiveCue::follow` covers it). `place_now`, `places_on` for the UI.
+  Tests `engine/place_tests.rs` (real tone, `ManualMix`, 10 ms ticks): a move across two
+  speakers (equal power half way within 0.5 dB), paused/Stop all, a timeline's pause and GO, a
+  seek past and into a move, a late joiner.

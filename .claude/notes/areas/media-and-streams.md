@@ -267,3 +267,35 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   tolerance, transparency, the end, a jump, a loop, an opaque sequence's colours at 320×180 and
   1280×720 within 4 levels, frames gone, a follower that waits for every frame). No GPU test of
   its own: the RGBA and YUV pictures are the ones every video gives the compositor.
+
+
+## Object audio: sound placed in the room (gaps plan)
+
+- Panning sums: `src/media/audio/pan.rs` (pure, off the audio thread). `Panner::new(speakers,
+  Method)` sets the layout out once; `gains(source, spread, out)` gives each speaker's gain, squares
+  summing to 1 (0 everywhere only when no speaker has a place). DBAP (default; Lossius 2009):
+  g ∝ d^-a, a = rolloff/6.02, d² = dist² + spread² + `FLOOR`² (1 mm); in logs, so nothing
+  overflows. VBAP (Pulkki 1997) from the speakers' centroid: `vbap_shape` finds a line (equal-power
+  pan between neighbours along it), a plane (pairs by angle, any plane: a ring or a wall) or a solid
+  (faces of the directions' hull, brute force, fine for 64); a direction outside every pair/face
+  takes the closest (negatives 0), nothing left falls back to DBAP; spread mixes in all evenly by
+  spread / (spread + mean radius). Non-numbers: a speaker is left out, a source is the centroid, a
+  spread/rolloff the default. Tests `pan_tests.rs` (power 1 within 1e-6 over 300 sources × 5
+  layouts × 3 spreads; at a speaker VBAP > 1 - 1e-6 and DBAP > 1 - N·(FLOOR/2 m)²; mirrored
+  layouts mirrored within 1e-5; DBAP's rolloff within 0.01 dB; degenerate layouts never NaN).
+- Mixer: a voice whose `VoiceShared::pan_on` is set is summed to one channel (a pair after its
+  effects, averaged; a wider file averaged) and added to each device (or placed bus) channel at
+  `PanNow::now[c]`, which goes from where it was to `pan_target[c]` linearly across the frames
+  mixed (no allocation; `[f32; PAN_CHANNELS]` on the stack); a first buffer starts at the targets.
+  Off, nothing of it runs (`mixing_without_buses_…` golden hash unchanged). `Voice::set_pan(Some/None)`,
+  `is_panned`, `id` (a seek's new voice is a new one). A voice spawned for a placed bus
+  (`AudioOut::placed`, from `BusPlan::placed`) starts panned to silence (`voice_shared`), so it never
+  plays a buffer on its bus's first channel before the engine places it; it glides in from there.
+- `MixPlan::of`: a placed bus whose output has speakers (`Show::room_of`) is as wide as its highest
+  speaker channel + 1 with a one-to-one matrix; the speakers' places are not in the plan (dragging
+  one never rebuilds strips). Speakers alone build nothing.
+- Tests `room_tests.rs` (`with_manual_device_of(4)`, made voices): a tone moved between speakers
+  over 2 s, each speaker's RMS within 0.5 dB of DBAP's designed gains at each quarter; a jump
+  never moves a sample more than level/frames (256); a placed voice starts where it is; `set_pan(None)`
+  goes back to its route.
+- Not tried with real speakers or an interface.
