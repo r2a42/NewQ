@@ -6,6 +6,8 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+## 0.31.0
+
 **Live and generated pictures.** Shows that don't use these play exactly as before.
 
 - A camera cue can play its source's sound with its picture (*Play its sound*): an NDI source's,
@@ -16,7 +18,9 @@ release page, and a release is refused if it has none.
   card or NDI source.
 - *Deinterlace* (Automatic, Off, On) on video and camera cues: an interlaced picture (1080i, 576i)
   is made whole instead of showing combed edges. Automatic does it only when the file or source
-  says it is interlaced, so progressive pictures are untouched.
+  says it is interlaced, so progressive pictures are untouched; an NDI source is deinterlaced
+  only when the cue says On (NDI senders don't reliably say which they send). Tried only in
+  simulation for cameras and NDI.
 - A new **Shader cue** (*Cue ▸ Add ▸ Shader*) draws a picture with a WGSL shader file as a layer,
   with parameters set on the cue and moved by fade cues. A shader with a mistake says so in
   words on its page and draws nothing. Tried on a software graphics card only.
