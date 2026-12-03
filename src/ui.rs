@@ -9760,10 +9760,11 @@ struct OutputChoices<'a> {
 /// What the Deinterlace choice does, said where it is chosen.
 pub const DEINTERLACE_WORDS: &str = "An interlaced picture (1080i, 576i from a broadcast camera \
      or a tape) is two half-pictures woven together, and shows combed edges on anything that \
-     moves. Automatic makes it whole when the file says it is interlaced, a Blackmagic card \
-     is asked for an interlaced mode, or an NDI source sends fields; a progressive picture \
-     is left exactly as it was. On always does, Off never. One picture a frame, at the \
-     frame rate. (Not for Hap files, which go to the graphics card as they are.)";
+     moves. Automatic makes it whole when the file says it is interlaced or a Blackmagic \
+     card is asked for an interlaced mode; a progressive picture is left exactly as it was. \
+     For an NDI source Automatic is Off (NDI's own flag can't be trusted): set On for an \
+     interlaced one. On always does, Off never. One picture a frame, at the frame rate. \
+     (Not for Hap files, which go to the graphics card as they are.)";
 
 fn media_inspector(
     ui: &mut Ui,

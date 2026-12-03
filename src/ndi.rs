@@ -150,7 +150,10 @@ const COLOR_FORMAT_UYVY_BGRA: i32 = 1;
 const BANDWIDTH_HIGHEST: i32 = 100;
 const FRAME_FORMAT_PROGRESSIVE: i32 = 1;
 /// `NDIlib_frame_format_type_interleaved`: both fields in one frame, line
-/// by line (what an interlaced source sends with fields not allowed apart).
+/// by line. It is 0, which a sender that leaves its frame's fields at zero
+/// sends for a progressive picture too, so it says nothing to go by
+/// (`ndi_deinterlaces`).
+#[cfg(test)]
 const FRAME_FORMAT_INTERLEAVED: i32 = 0;
 const TIMECODE_SYNTHESIZE: i64 = i64::MAX;
 
@@ -373,9 +376,17 @@ pub fn run_list(out: &mut impl Write) -> i32 {
     0
 }
 
+/// Whether an NDI frame is deinterlaced: only when the cue says On.
+/// Automatic is Off for NDI, because the frame's own flag can't be trusted
+/// (`FRAME_FORMAT_INTERLEAVED` is 0, what a careless sender sends for any
+/// picture), and line doubling a progressive picture halves its detail.
+fn ndi_deinterlaces(mode: crate::show::Deinterlace) -> bool {
+    mode.here() == crate::show::Deinterlace::On
+}
+
 /// How the helper deinterlaces, from its arguments after the first four
-/// (`deint=off|on`; anything else, or none, is automatic: a frame NDI says is
-/// interleaved is).
+/// (`deint=off|on`; anything else, or none, is automatic, which for NDI is
+/// off: `ndi_deinterlaces`).
 fn deinterlace_arg(more: &[String]) -> crate::show::Deinterlace {
     use crate::show::Deinterlace;
     match more
@@ -552,7 +563,7 @@ pub fn run_receive(args: &[String], out: &mut impl Write) -> i32 {
         if kind != FRAME_TYPE_VIDEO {
             continue;
         }
-        let deint = deinterlace.wanted(video.frame_format_type == FRAME_FORMAT_INTERLEAVED);
+        let deint = ndi_deinterlaces(deinterlace);
         let ok = convert_frame(&video, w, h, bt709, deint, &mut frame);
         // SAFETY: the frame came from this receiver and is freed once.
         unsafe { (ndi.recv_free_video)(recv, &video) };
@@ -1064,6 +1075,14 @@ mod tests {
             assert_eq!(deinterlace_arg(&flag), d);
         }
         assert_eq!(deinterlace_arg(&[]), Deinterlace::Auto);
+        // For NDI, Automatic leaves a frame flagged interleaved (0, what any
+        // sender that zeroes its frame sends) as it is: only On doubles.
+        assert!(!ndi_deinterlaces(Deinterlace::Auto));
+        assert!(!ndi_deinterlaces(Deinterlace::Off));
+        assert!(ndi_deinterlaces(Deinterlace::On));
+        let auto = ndi_deinterlaces(deinterlace_arg(&[]));
+        assert!(convert_frame(&v, sw, sh, true, auto, &mut out));
+        assert_eq!(out[sw], 180, "Automatic: the second field is left");
         assert_eq!(
             deinterlace_arg(&["sound=1@48000".into(), "deint=on".into()]),
             Deinterlace::On
