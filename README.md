@@ -606,7 +606,7 @@ stays on the computer until you send it yourself.
 - **Mesh warp:** in the same editor, choose *Mesh* instead of *4 corners* for
   walls and screens that aren't flat or square (a curved cyclorama, a column,
   a corner, a dome segment). The picture is bent through a grid of points,
-  3 × 3 to start with and up to 9 × 9; drag any point on the preview (Shift
+  3 × 3 to start with and up to 33 × 33; drag any point on the preview (Shift
   for fine moves, arrow keys after a click, or type pixels). Between the points
   the picture follows a smooth curve that passes through every one. To put
   a point exactly where the surface bends, *Ctrl-click* (*Cmd* on a Mac) the
@@ -614,6 +614,9 @@ stays on the computer until you send it yourself.
   (give or take a little on a strongly bent mesh). A grid can't have a lone
   point, so a new column and a new row cross at it, unless one already runs
   close by. *Remove column* / *Remove row* takes one out. Changing the grid size keeps the shape.
+  On a fine grid the points crowd on the preview: a click takes the point nearest to it,
+  and the points are drawn smaller. A NewQ older than 0.30 shows a mesh finer than
+  9 × 9 as no mesh at all.
   *4 corners* goes back to a keystone using the mesh's corners, and *Flatten*
   puts every point back. Like the corner pin it applies to everything on a
   display and shows in the preview. A sub display is shaped by its area, not

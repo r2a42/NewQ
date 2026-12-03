@@ -32,6 +32,11 @@ release page, and a release is refused if it has none.
   band, because both projectors' black adds up there. *Edge blend ▸ Black level* on each display
   lifts the rest of its picture to match. Off unless you set it; shows that don't use it look
   exactly as before. Tried only in simulation.
+- **A finer mesh warp.** A display's mesh can now have up to 33 × 33 points (it was 9 × 9), for
+  curved screens that need more than a few points. Changing the grid size keeps the shape; on the
+  preview a click takes the nearest point, and the arrow keys move it as before. Existing meshes
+  look exactly as they did. A NewQ older than 0.30 shows a mesh finer than 9 × 9 as no mesh. Tried
+  only in simulation.
 
 ## 0.29.0
 
