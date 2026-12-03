@@ -113,6 +113,22 @@ pub(super) fn plan(ui: &mut Ui, tag: &str, points: &mut [PlanPoint]) -> bool {
     );
     let mut moved = false;
     let mut taken = false;
+    let dragged = ui
+        .ctx()
+        .dragged_id()
+        .and_then(|d| (0..points.len()).find(|i| d == id.with(*i)));
+    let pointer = ui.input(|i| i.pointer.hover_pos());
+    let grab = dragged.or_else(|| {
+        let at = pointer?;
+        points
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.movable && p.at.iter().all(|v| v.is_finite()))
+            .map(|(i, p)| (i, (to_screen(p.at[0], p.at[2]) - at).length()))
+            .filter(|(_, d)| *d <= DOT * 1.5 * 1.42)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    });
     for (i, p) in points.iter_mut().enumerate() {
         if !p.at.iter().all(|v| v.is_finite()) {
             continue;
@@ -156,10 +172,17 @@ pub(super) fn plan(ui: &mut Ui, tag: &str, points: &mut [PlanPoint]) -> bool {
         if !p.movable {
             continue;
         }
+        // Points stacked on one another: the one being dragged, else the
+        // one nearest the pointer, takes it; the others only note where they are.
+        let sense = if grab == Some(i) {
+            Sense::drag()
+        } else {
+            Sense::hover()
+        };
         let r = ui.interact(
             Rect::from_center_size(at, vec2(DOT * 3.0, DOT * 3.0)),
             id.with(i),
-            Sense::drag(),
+            sense,
         );
         note_control(ui, &format!("{tag} ▸ {}", p.label), &r);
         if r.hovered() || r.dragged() {
@@ -229,9 +252,25 @@ pub(super) fn live_sounds(
 pub(super) fn live_place(
     ui: &Ui,
     st: &UiState,
+    cue: crate::show::CueId,
     now: impl FnOnce() -> Option<Place>,
 ) -> Option<Place> {
-    governed(ui, st, ("cue place", 0), now, Option::is_some)
+    // (Kept by the cue: another cue selected never shows this one's.)
+    governed(ui, st, ("cue place", cue.0 as u32), now, Option::is_some)
+}
+
+/// Note that output `id`'s plan was drawn this frame (it is open).
+fn note_open(ui: &Ui, id: u64) {
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.data_mut(|d| d.insert_temp(egui::Id::new(("speakers_open", id)), pass));
+}
+
+/// Whether output `id`'s plan was drawn last frame (its section is open):
+/// a closed one's sounds aren't asked for, nor the window drawn again for them.
+pub(super) fn plan_open(ui: &Ui, id: u64) -> bool {
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.data(|d| d.get_temp::<u64>(egui::Id::new(("speakers_open", id))))
+        .is_some_and(|p| p + 1 >= pass)
 }
 
 /// What a live plan shows: asked for anew (`now`) only when the preview
@@ -273,7 +312,9 @@ pub(super) fn speakers_editor(
     speakers: &mut Vec<Speaker>,
     channels: usize,
     sounds: &[(String, Place)],
+    output: u64,
 ) {
+    note_open(ui, output);
     ui.label(
         RichText::new(
             "Each speaker is one of the device's channels, placed in the room (metres; the 3D \
@@ -395,10 +436,13 @@ fn new_speaker(speakers: &[Speaker]) -> Speaker {
     let channel = (0..MAX_SPEAKERS as u16)
         .find(|c| speakers.iter().all(|s| s.channel != *c))
         .unwrap_or(0);
-    let a = speakers.len() as f32 * std::f32::consts::TAU / 8.0 - std::f32::consts::FRAC_PI_2;
+    // (Each ring of eight a metre and a half wider, so none lands on another.)
+    let n = speakers.len();
+    let a = n as f32 * std::f32::consts::TAU / 8.0 - std::f32::consts::FRAC_PI_2;
+    let r = 4.0 + 1.5 * (n / 8) as f32;
     Speaker {
         channel,
-        at: [round_cm(4.0 * a.cos()), 2.0, round_cm(4.0 * a.sin())],
+        at: [round_cm(r * a.cos()), 2.0, round_cm(r * a.sin())],
         name: String::new(),
     }
 }
