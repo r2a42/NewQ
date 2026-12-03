@@ -81,6 +81,7 @@ impl Pattern {
     }
 
     /// Its picture at `size`, RGBA, row by row (white is 255, black 0).
+    #[cfg(test)]
     pub fn rgba(&self, size: (u32, u32)) -> Vec<u8> {
         let (w, h) = (size.0 as usize, size.1 as usize);
         let px = |on: bool| {
@@ -112,6 +113,38 @@ impl Pattern {
             }
         }
         out
+    }
+
+    /// Its picture at `size` as the smallest strip that stretched over the
+    /// whole of it is the same picture: `size.0 × 1` for columns, `1 ×
+    /// size.1` for rows, a pixel for white and black. RGBA, with its width
+    /// and height.
+    pub fn strip(&self, size: (u32, u32)) -> (u32, u32, Vec<u8>) {
+        let px = |on: bool| {
+            if on {
+                [255u8, 255, 255, 255]
+            } else {
+                [0, 0, 0, 255]
+            }
+        };
+        match *self {
+            Pattern::White | Pattern::Black => (1, 1, px(self.lit(0, 0, size)).to_vec()),
+            Pattern::Stripes {
+                axis: Axis::Columns,
+                ..
+            } => (
+                size.0,
+                1,
+                (0..size.0).flat_map(|x| px(self.lit(x, 0, size))).collect(),
+            ),
+            Pattern::Stripes {
+                axis: Axis::Rows, ..
+            } => (
+                1,
+                size.1,
+                (0..size.1).flat_map(|y| px(self.lit(0, y, size))).collect(),
+            ),
+        }
     }
 
     /// What it is, in words, for the progress line.
@@ -189,5 +222,19 @@ mod tests {
         }
         let pic = s[2].rgba((8, 2));
         assert_eq!(pic.len(), 8 * 2 * 4);
+        // A strip stretched over the picture is the picture.
+        for p in &s {
+            let size = (40u32, 24u32);
+            let (w, h, strip) = p.strip(size);
+            let full = p.rgba(size);
+            for y in 0..size.1 {
+                for x in 0..size.0 {
+                    let (sx, sy) = (x * w / size.0, y * h / size.1);
+                    let a = ((sy * w + sx) * 4) as usize;
+                    let b = ((y * size.0 + x) * 4) as usize;
+                    assert_eq!(strip[a..a + 4], full[b..b + 4], "{p:?} at {x},{y}");
+                }
+            }
+        }
     }
 }

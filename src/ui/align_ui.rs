@@ -39,7 +39,8 @@ pub(super) fn section(ui: &mut Ui, actions: &mut Vec<Action>) {
     settings::section(ui, &settings::ALIGN_CAMERA.heading(), |ui| {
         ui.label(
             RichText::new(
-                "A camera that sees the whole screen lines up projectors that overlap: each \
+                "A camera that sees the whole projection surface lines up projectors that \
+                 overlap: each \
                  shows stripes in turn while the camera watches, and NewQ works out each one's \
                  warp and the blend between them. Nothing in the show changes until you apply \
                  the result. (So far tried only in simulation, not with a real camera.)",
@@ -53,6 +54,40 @@ pub(super) fn section(ui: &mut Ui, actions: &mut Vec<Action>) {
             actions.push(Action::OpenAlign);
         }
     });
+}
+
+/// Why a capture can't start (or go on) now, in words: in Show mode, on a
+/// computer that follows a primary, or while Test Mode runs.
+pub fn refused(st: &UiState) -> Option<&'static str> {
+    if st.show_mode {
+        Some("Not in Show mode: the stripes would cover the show. Leave Show mode first.")
+    } else if super::network::locked(st) {
+        Some(
+            "This computer follows a primary, so its show is run from there: align its \
+             displays on this computer when it isn't following.",
+        )
+    } else if st.test_locked {
+        Some("Not while Test Mode runs.")
+    } else {
+        None
+    }
+}
+
+/// The window was closed: a capture or a solve under way is cancelled
+/// (the app puts the displays back), and a result not applied is let go.
+pub(super) fn closed(st: &mut UiState) {
+    st.align.open = false;
+    st.align.looking = false;
+    st.align.confirming = false;
+    match st.align.status {
+        Status::Capturing(_) | Status::Solving => st.align.request = Some(Request::Cancel),
+        Status::Solved(_) => {
+            log::info!("align: the window was closed with a result not applied; it is let go");
+            st.align.status = Status::Idle;
+            st.align.corners = None;
+        }
+        Status::Idle | Status::Failed(_) => {}
+    }
 }
 
 /// The displays of this computer that can be aligned: whole displays, on
@@ -92,9 +127,7 @@ pub(super) fn window(
         .resizable(true)
         .show(ctx, |ui| body(ui, show, engine, st, actions));
     if !open {
-        st.align.open = false;
-        st.align.request = Some(Request::Cancel);
-        st.align.looking = false;
+        closed(st);
     }
 }
 
@@ -157,6 +190,7 @@ fn setup(ui: &mut Ui, show: &Show, engine: &mut Engine, st: &mut UiState) {
     if let Status::Failed(e) = &st.align.status {
         settings::warning(ui, e);
     }
+    let size_before = st.align.settings.size;
     let a = &mut st.align;
     egui::Grid::new("align_setup")
         .num_columns(2)
@@ -214,6 +248,10 @@ fn setup(ui: &mut Ui, show: &Show, engine: &mut Engine, st: &mut UiState) {
                     }
                 });
             ui.end_row();
+            if a.settings.size != size_before && a.looking {
+                // The camera is opened again at the new size.
+                a.request = Some(Request::Look(true));
+            }
             ui.label("Wait after a change");
             ui.horizontal(|ui| {
                 ui.add(
@@ -307,14 +345,16 @@ fn setup(ui: &mut Ui, show: &Show, engine: &mut Engine, st: &mut UiState) {
         live_picture(ui, st);
     }
     let epoch = st.show_epoch;
+    let refusal = refused(st);
+    if let Some(w) = refusal {
+        settings::warning(ui, w);
+    }
+    let playing = engine.is_active();
     let a = &mut st.align;
     let ready = !a.settings.camera.is_empty() && !a.settings.displays.is_empty();
-    let r = ui
-        .add_enabled(ready, egui::Button::new(RichText::new("Start").strong()))
-        .on_disabled_hover_text("Choose a camera and at least one display.");
-    stage_edit::note(ui, &format!("{TITLE} ▸ Start"), &r);
-    if r.clicked() {
+    let start = |a: &mut crate::align::session::AlignUi| {
         a.applied = None;
+        a.confirming = false;
         a.epoch = epoch;
         a.request = Some(Request::Start);
         a.status = Status::Capturing(crate::align::capture::Progress {
@@ -324,6 +364,40 @@ fn setup(ui: &mut Ui, show: &Show, engine: &mut Engine, st: &mut UiState) {
             finished: false,
             cancelled: false,
         });
+    };
+    if a.confirming && refusal.is_none() {
+        settings::warning(
+            ui,
+            "Cues are playing: while it captures, the displays being aligned show stripes \
+             instead, which the audience would see.",
+        );
+        ui.horizontal(|ui| {
+            let r = ui.button("Start anyway");
+            stage_edit::note(ui, &format!("{TITLE} ▸ Start anyway"), &r);
+            if r.clicked() {
+                start(a);
+            }
+            let r = ui.button("Not now");
+            stage_edit::note(ui, &format!("{TITLE} ▸ Not now"), &r);
+            if r.clicked() {
+                a.confirming = false;
+            }
+        });
+        return;
+    }
+    let r = ui
+        .add_enabled(
+            ready && refusal.is_none(),
+            egui::Button::new(RichText::new("Start").strong()),
+        )
+        .on_disabled_hover_text(refusal.unwrap_or("Choose a camera and at least one display."));
+    stage_edit::note(ui, &format!("{TITLE} ▸ Start"), &r);
+    if r.clicked() {
+        if playing {
+            a.confirming = true;
+        } else {
+            start(a);
+        }
     }
 }
 
@@ -476,7 +550,11 @@ fn result(ui: &mut Ui, o: &Arc<Outcome>, st: &mut UiState, actions: &mut Vec<Act
         let r = ui.interact(handle, ui.id().with(("align_corner", k)), Sense::drag());
         stage_edit::note(ui, &format!("{TITLE} ▸ Corner {}", k + 1), &r);
         if r.dragged() {
-            let p = (*at + r.drag_delta()).clamp(rect.min, rect.max);
+            let p = *at + r.drag_delta();
+            let p = Pos2::new(
+                super::within(p.x, rect.min.x, rect.max.x),
+                super::within(p.y, rect.min.y, rect.max.y),
+            );
             quad[k] = from_screen(p);
             moved = true;
         }

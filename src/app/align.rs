@@ -3,14 +3,23 @@
 //! capture runs; the sequencer stepped each pass; its patterns drawn full
 //! screen on the aligned displays' monitors, over black (nothing of the
 //! show, no edge blend, no mapped or MPCDI picture: the show itself is not
-//! touched, and when the overlay goes the monitors draw what they did); and
-//! the decode and solve on a thread. Only this computer's displays.
+//! touched, and when the overlay goes the monitors draw what they did); each
+//! display's frames decoded on a thread as its sequence ends (then let go);
+//! and the solve on a thread. Only this computer's displays.
+//!
+//! A pattern is up when every covered monitor's render thread has presented
+//! the picture it was sent (`render::presented_top`: the stamp of the top
+//! layer it last presented, the pattern's own texture, made new for each
+//! pattern, or none for black). A capture stops, putting the displays back,
+//! in Show mode, on a follower, in Test Mode (`align_ui::refused`), when
+//! another show is opened, and when a chosen display loses its monitor, is
+//! moved to another or its monitor changes size.
 
 use super::App;
 use crate::align::Frame;
 use crate::align::camera::CameraFeed;
 use crate::align::capture::{Camera, Capture, Displays};
-use crate::align::decode::{Captures, Settings as DecodeSettings, decode};
+use crate::align::decode::{Decoded, Settings as DecodeSettings, decode};
 use crate::align::patterns::Pattern;
 use crate::align::session::{Outcome, Request, SIMULATED_CAMERA, Status, simulate};
 use crate::align::sim::{Rig, SimFeed};
@@ -18,12 +27,15 @@ use crate::align::solve::{CanvasChoice, ProjectorIn, SolveSettings, solve};
 use crate::gpu::{self, Geometry, LayerTexture};
 use crate::render::{OutputGroup, OutputLayer};
 use crate::show::{ColorAdjust, Fit, OutputId};
+use crossbeam_channel::Receiver;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How often the loop comes round while the camera is open.
 const ALIGN_TICK: Duration = Duration::from_millis(15);
+/// How long the solve waits for a display's decode.
+const DECODE_WAIT: Duration = Duration::from_secs(120);
 
 /// The camera: a real one, or the simulated rig.
 enum Feed {
@@ -52,6 +64,14 @@ impl Feed {
             s.show(shown);
         }
     }
+
+    /// The size its frames come at.
+    fn size(&self) -> Option<(u32, u32)> {
+        match self {
+            Feed::Camera(c) => Some(c.size()),
+            Feed::Sim(_) => None,
+        }
+    }
 }
 
 /// A capture under way.
@@ -60,32 +80,67 @@ struct Running {
     displays: Vec<OutputId>,
     names: Vec<String>,
     sizes: Vec<(u32, u32)>,
+    /// Each display's monitor when it started (None: windowless).
+    monitors: Vec<Option<usize>>,
+    /// The show it was started in (`UiState::show_epoch`).
+    epoch: u64,
     /// What the overlay shows: (which display, pattern); None, all black.
     asked: Option<(usize, Pattern)>,
-    /// Passes drawn with `asked` up on every monitor since it was asked.
-    drawn: u32,
+    /// What each covered monitor was last sent: its render slot and the
+    /// stamp of its top layer (0: black).
+    expect: HashMap<usize, (u8, u64)>,
+    /// Whether `expect` is of what is asked now (every pattern was in).
+    sent: bool,
     /// Displays here with no window (only with the simulated camera): a
     /// pattern is up as soon as it is asked.
     windowless: bool,
+    /// Each display's decode, once its frames are handed over.
+    decodes: Vec<Option<Receiver<Arc<Decoded>>>>,
+    /// Each display's white frame (for the result's still).
+    whites: Vec<Option<Frame>>,
 }
 
 /// The sequencer's view of the overlay.
 struct Overlay<'a> {
     asked: &'a mut Option<(usize, Pattern)>,
-    drawn: &'a mut u32,
+    sent: &'a mut bool,
+    /// Whether every monitor has presented what it was sent (worked out
+    /// before the step).
+    presented: bool,
     windowless: bool,
 }
 
 impl Displays for Overlay<'_> {
     fn show(&mut self, which: usize, pattern: Pattern) {
         *self.asked = Some((which, pattern));
-        *self.drawn = 0;
+        *self.sent = false;
     }
     fn shown(&self) -> bool {
-        self.windowless || *self.drawn >= 2
+        self.windowless || (*self.sent && self.presented)
     }
     fn restore(&mut self) {
         *self.asked = None;
+    }
+}
+
+impl Running {
+    /// Whether every covered monitor has presented what it was last sent.
+    fn presented(&self) -> bool {
+        self.expect
+            .values()
+            .all(|(slot, stamp)| crate::render::presented_top(*slot).0 == *stamp)
+    }
+
+    /// Stop with `words` (the displays are put back).
+    fn stop(&mut self, words: String) {
+        let presented = self.presented();
+        let mut o = Overlay {
+            asked: &mut self.asked,
+            sent: &mut self.sent,
+            presented,
+            windowless: self.windowless,
+        };
+        self.capture.fail(&mut o, words);
     }
 }
 
@@ -93,7 +148,7 @@ impl Displays for Overlay<'_> {
 pub(super) struct AlignState {
     feed: Option<Feed>,
     run: Option<Running>,
-    solving: Option<crossbeam_channel::Receiver<Result<Outcome, String>>>,
+    solving: Option<Receiver<Result<Outcome, String>>>,
     /// Each monitor's pattern texture, and what it shows.
     textures: HashMap<usize, ((usize, Pattern), Arc<LayerTexture>)>,
     /// The monitors the overlay covered at the last pass.
@@ -101,24 +156,28 @@ pub(super) struct AlignState {
 }
 
 impl App {
-    /// The size of the monitor display `id` is on here, if it is one of this
-    /// computer's whole displays with a window.
-    fn align_monitor(&self, id: OutputId) -> Option<(u32, u32)> {
+    /// The monitor display `id` is on here and its size, if it is one of
+    /// this computer's whole displays with a window.
+    fn align_monitor(&self, id: OutputId) -> Option<(usize, (u32, u32))> {
         let o = self.show.output(id)?;
         if !o.is_on(self.ui.net.me.id) || o.is_sub_display() {
             return None;
         }
         let t = self.targets.get(&id)?;
-        self.screens.get(&t.monitor).map(|s| s.size)
+        self.screens.get(&t.monitor).map(|s| (t.monitor, s.size))
     }
 
     /// Open the camera the window chose (or the simulated rig, for the
-    /// displays chosen). None, with the reason in the window, if it can't.
+    /// displays chosen). False, with the reason in the window, if it can't.
     fn align_open(&mut self) -> bool {
-        if self.align.feed.is_some() {
+        let s = self.ui.align.settings.clone();
+        // A camera open at another size is opened again.
+        if let Some(f) = &self.align.feed
+            && f.size().is_none_or(|size| size == s.size)
+        {
             return true;
         }
-        let s = self.ui.align.settings.clone();
+        self.align.feed = None;
         if s.camera == SIMULATED_CAMERA && simulate() {
             let sizes: Vec<(u32, u32)> = s.displays.iter().map(|d| self.align_size(*d)).collect();
             let sizes = if sizes.is_empty() {
@@ -150,16 +209,23 @@ impl App {
     /// A display's size for alignment: its monitor's, or (simulated, with
     /// no window) its picture's or 1280 × 720.
     fn align_size(&self, id: OutputId) -> (u32, u32) {
-        self.align_monitor(id).unwrap_or_else(|| {
-            self.show
-                .output(id)
-                .and_then(|o| o.picture)
-                .unwrap_or((1280, 720))
-        })
+        self.align_monitor(id).map_or_else(
+            || {
+                self.show
+                    .output(id)
+                    .and_then(|o| o.picture)
+                    .unwrap_or((1280, 720))
+            },
+            |(_, size)| size,
+        )
     }
 
     /// Start a capture of the chosen displays.
     fn align_start(&mut self) {
+        if let Some(w) = crate::ui::align_ui::refused(&self.ui) {
+            self.ui.align.status = Status::Failed(w.into());
+            return;
+        }
         let s = self.ui.align.settings.clone();
         if s.displays.is_empty() {
             self.ui.align.status = Status::Failed("Choose the displays to align first.".into());
@@ -168,6 +234,7 @@ impl App {
         let simulated = s.camera == SIMULATED_CAMERA && simulate();
         let mut names = Vec::new();
         let mut sizes = Vec::new();
+        let mut monitors = Vec::new();
         let mut windowless = false;
         for d in &s.displays {
             let name = self
@@ -175,10 +242,14 @@ impl App {
                 .output(*d)
                 .map_or_else(|| "A display".to_string(), |o| o.name.clone());
             match self.align_monitor(*d) {
-                Some(size) => sizes.push(size),
+                Some((m, size)) => {
+                    sizes.push(size);
+                    monitors.push(Some(m));
+                }
                 None if simulated => {
                     windowless = true;
                     sizes.push(self.align_size(*d));
+                    monitors.push(None);
                 }
                 None => {
                     self.ui.align.status = Status::Failed(format!(
@@ -209,19 +280,25 @@ impl App {
             names.len(),
             names.join(", ")
         );
+        let n = s.displays.len();
         self.align.run = Some(Running {
             capture: Capture::new(sizes.clone(), names.clone(), s.timing()),
             displays: s.displays.clone(),
             names,
             sizes,
+            monitors,
+            epoch: self.ui.show_epoch(),
             asked: None,
-            drawn: 0,
+            expect: HashMap::new(),
+            sent: false,
             windowless,
+            decodes: (0..n).map(|_| None).collect(),
+            whites: vec![None; n],
         });
     }
 
-    /// Solve `captures` (or decoded readings, to set the canvas again) on a
-    /// thread.
+    /// Solve on a thread, from the displays' decodes (waited for there) or
+    /// from what was decoded before (to set the canvas again).
     fn align_solve(&mut self, work: Work, displays: Vec<(OutputId, String)>, canvas: CanvasChoice) {
         let (tx, rx) = crossbeam_channel::bounded(1);
         let said = tx.clone();
@@ -235,13 +312,22 @@ impl App {
                     ));
                 });
                 let (decoded, still) = match work {
-                    Work::Captured(captures, sizes) => {
-                        let decoded: Vec<_> = captures
-                            .iter()
-                            .zip(&sizes)
-                            .map(|(c, size)| decode(c, *size, &DecodeSettings::default()))
-                            .collect();
-                        (decoded, still_of(&captures))
+                    Work::Captured(decodes, whites) => {
+                        let mut decoded = Vec::new();
+                        for (i, d) in decodes.into_iter().enumerate() {
+                            let got = d.and_then(|rx| rx.recv_timeout(DECODE_WAIT).ok());
+                            match got {
+                                Some(d) => decoded.push(d),
+                                None => {
+                                    let _ = tx.send(Err(format!(
+                                        "Reading what the camera saw of {} didn't finish.",
+                                        displays.get(i).map_or("a display", |d| d.1.as_str())
+                                    )));
+                                    return;
+                                }
+                            }
+                        }
+                        (decoded, still_of(&whites))
                     }
                     Work::Again(decoded, still) => (decoded, still),
                 };
@@ -277,15 +363,50 @@ impl App {
         }
     }
 
+    /// Why a running capture must stop now (another show, a display's
+    /// monitor gone, moved or resized, a refusal), if it must.
+    fn align_stop_reason(&self, run: &Running) -> Option<String> {
+        if let Some(w) = crate::ui::align_ui::refused(&self.ui) {
+            return Some(w.to_string());
+        }
+        if self.ui.show_epoch() != run.epoch {
+            return Some("Another show was opened.".into());
+        }
+        for (i, d) in run.displays.iter().enumerate() {
+            let Some(was) = run.monitors[i] else {
+                continue;
+            };
+            let name = &run.names[i];
+            match self.align_monitor(*d) {
+                None => {
+                    return Some(format!(
+                        "{name} isn't on a monitor of this computer any more."
+                    ));
+                }
+                Some((m, _)) if m != was => {
+                    return Some(format!("{name} was moved to another monitor."));
+                }
+                Some((_, size)) if size != run.sizes[i] => {
+                    return Some(format!(
+                        "{name}'s monitor changed size ({} × {} now): start again.",
+                        size.0, size.1
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        None
+    }
+
     /// Each pass: the window's request, the capture's next step, the
-    /// camera's latest frame for the window, and the solve's answer.
+    /// displays' frames handed to their decodes, the camera's latest frame
+    /// for the window, and the solve's answer.
     pub(super) fn align_pass(&mut self) {
         if let Some(req) = self.ui.align.request.take() {
             match req {
                 Request::Look(on) => {
                     self.ui.align.looking = on;
                     if on {
-                        self.align.feed = None;
                         self.align_open();
                     }
                 }
@@ -295,18 +416,21 @@ impl App {
                     }
                 }
                 Request::Cancel => {
-                    if let Some(run) = self.align.run.as_mut() {
+                    if let Some(mut run) = self.align.run.take() {
+                        let presented = run.presented();
                         let mut o = Overlay {
                             asked: &mut run.asked,
-                            drawn: &mut run.drawn,
+                            sent: &mut run.sent,
+                            presented,
                             windowless: run.windowless,
                         };
                         run.capture.cancel(&mut o);
+                        log::info!("align: cancelled; the displays are back as they were");
                     }
-                    self.align.run = None;
-                    self.align.solving = None;
+                    if self.align.solving.take().is_some() {
+                        log::info!("align: working out the result was stopped");
+                    }
                     self.ui.align.status = Status::Idle;
-                    log::info!("align: cancelled; the displays are back as they were");
                 }
                 Request::Resolve(canvas) => {
                     if let Status::Solved(outcome) = &self.ui.align.status {
@@ -317,33 +441,65 @@ impl App {
                 }
             }
         }
-        // The window closed: let the camera go (and stop a capture).
+        // The window closed: let a capture go.
         if !self.ui.align.open && self.align.run.is_some() {
             self.ui.align.request = Some(Request::Cancel);
         }
+        // Something that ends a capture under way.
+        if let Some(why) = self
+            .align
+            .run
+            .as_ref()
+            .and_then(|r| self.align_stop_reason(r))
+            && let Some(run) = self.align.run.as_mut()
+        {
+            run.stop(why);
+        }
         let mut finished = None;
         if let (Some(run), Some(feed)) = (self.align.run.as_mut(), self.align.feed.as_ref()) {
+            let presented = run.presented();
             let mut o = Overlay {
                 asked: &mut run.asked,
-                drawn: &mut run.drawn,
+                sent: &mut run.sent,
+                presented,
                 windowless: run.windowless,
             };
             let progress = run.capture.step(Instant::now(), feed.camera(), &mut o);
             feed.show(run.asked);
-            if let Some(e) = feed.error() {
-                run.capture.cancel(&mut Overlay {
-                    asked: &mut run.asked,
-                    drawn: &mut run.drawn,
-                    windowless: run.windowless,
-                });
-                self.ui.align.status = Status::Failed(e);
-                self.align.run = None;
-            } else if run.capture.stalled {
-                // (It has put the displays back already.)
-                self.ui.align.status = Status::Failed(progress.words);
+            if let Some(e) = feed.error()
+                && !run.capture.is_over()
+            {
+                run.stop(e);
+            }
+            // Each display's frames, once its sequence is done: decoded on a
+            // thread, and let go here.
+            for (d, cap) in run.capture.take_done() {
+                run.whites[d] = cap.frames.get(&Pattern::White).cloned();
+                let size = run.sizes[d];
+                let (tx, rx) = crossbeam_channel::bounded(1);
+                let spawned = std::thread::Builder::new()
+                    .name("align-decode".into())
+                    .spawn(move || {
+                        let _said = crate::crash::OnPanic(|| {
+                            log::warn!("align: reading a display's frames stopped unexpectedly")
+                        });
+                        let _ = tx.send(Arc::new(decode(&cap, size, &DecodeSettings::default())));
+                    });
+                if spawned.is_ok() {
+                    run.decodes[d] = Some(rx);
+                }
+            }
+            if let Some(f) = &run.capture.failure {
+                self.ui.align.status =
+                    Status::Failed(format!("{f} The displays are back as they were."));
                 self.align.run = None;
             } else if run.capture.finished() {
+                if let Some(f) = run.capture.noise_floor() {
+                    log::info!("align: captured; the camera's noise floor was {f:.1} levels");
+                }
                 finished = self.align.run.take();
+            } else if run.capture.is_over() {
+                self.align.run = None;
             } else {
                 self.ui.align.status = Status::Capturing(progress);
             }
@@ -352,7 +508,7 @@ impl App {
             let displays: Vec<(OutputId, String)> =
                 run.displays.iter().copied().zip(run.names).collect();
             self.align_solve(
-                Work::Captured(run.capture.captures, run.sizes),
+                Work::Captured(run.decodes, run.whites),
                 displays,
                 CanvasChoice::Largest,
             );
@@ -402,7 +558,8 @@ impl App {
     /// Each covered monitor's list while a capture runs: its pattern full
     /// screen (or nothing: black). Monitors whose list changed (or that the
     /// overlay just left) are in the second list. A pattern whose texture
-    /// isn't in yet leaves `waiting` set.
+    /// isn't in yet leaves `waiting` set (and the pattern isn't taken as
+    /// sent).
     pub(super) fn align_lists(
         &mut self,
         gpu: &gpu::Gpu,
@@ -418,33 +575,42 @@ impl App {
         };
         let mut all_in = true;
         let mut covered = HashSet::new();
+        let mut expect = HashMap::new();
         for (m, outputs, size) in screens {
             let Some(which) = run.displays.iter().position(|d| outputs.contains(d)) else {
+                continue;
+            };
+            let Some(slot) = self.screens.get(m).map(|s| s.slot) else {
                 continue;
             };
             covered.insert(*m);
             let list = match run.asked {
                 Some((w, p)) if w == which => {
-                    let fresh = self.align.textures.get(m).is_some_and(|((w0, p0), t)| {
-                        *w0 == w && *p0 == p && (t.width, t.height) == *size
-                    });
+                    let fresh = self
+                        .align
+                        .textures
+                        .get(m)
+                        .is_some_and(|((w0, p0), _)| *w0 == w && *p0 == p);
                     if !fresh {
-                        let img = crate::media::video::RgbaImage {
-                            width: size.0,
-                            height: size.1,
-                            data: p.rgba(*size),
-                        };
                         // A new texture for each pattern: "filled" then
-                        // means this pattern is in (a reused one is filled
-                        // with the last, and the sequencer would take its
-                        // picture under this one's name); its arrival
-                        // redraws the monitor (`uploads_waiting`).
+                        // means this pattern is in, its stamp is its own,
+                        // and its arrival redraws the monitor
+                        // (`uploads_waiting`). A strip a pixel high (or
+                        // wide), stretched: the same picture for a
+                        // thousandth of the upload.
+                        let (sw, sh, data) = p.strip(*size);
+                        let img = crate::media::video::RgbaImage {
+                            width: sw,
+                            height: sh,
+                            data,
+                        };
                         let tex = super::renew_rgba(gpu, self.uploader.as_ref(), None, img);
                         self.align.textures.insert(*m, ((w, p), tex));
                         changed.push(*m);
                     }
                     let tex = self.align.textures[m].1.clone();
                     if tex.is_filled() {
+                        expect.insert(*m, (slot, tex.stamp()));
                         vec![whole(tex, *size)]
                     } else {
                         all_in = false;
@@ -456,6 +622,7 @@ impl App {
                     if self.align.textures.remove(m).is_some() || !self.align.covered.contains(m) {
                         changed.push(*m);
                     }
+                    expect.insert(*m, (slot, 0));
                     Vec::new()
                 }
             };
@@ -464,26 +631,23 @@ impl App {
         // Monitors the overlay has left draw their own again.
         changed.extend(self.align.covered.difference(&covered).copied());
         self.align.covered = covered;
-        if all_in && run.asked.is_some() {
-            run.drawn = run.drawn.saturating_add(1);
-        }
+        run.expect = expect;
+        run.sent = all_in && run.asked.is_some();
         (out, changed)
     }
 }
 
 /// What the solve thread works from.
 enum Work {
-    Captured(Vec<Captures>, Vec<(u32, u32)>),
-    Again(Vec<crate::align::decode::Decoded>, Frame),
+    /// Each display's decode (None: never handed over) and white frame.
+    Captured(Vec<Option<Receiver<Arc<Decoded>>>>, Vec<Option<Frame>>),
+    Again(Vec<Arc<Decoded>>, Frame),
 }
 
 /// The camera's picture with every projector white: the brightest of their
 /// white frames, pixel by pixel.
-fn still_of(captures: &[Captures]) -> Frame {
-    let whites: Vec<&Frame> = captures
-        .iter()
-        .filter_map(|c| c.frames.get(&Pattern::White))
-        .collect();
+fn still_of(whites: &[Option<Frame>]) -> Frame {
+    let whites: Vec<&Frame> = whites.iter().flatten().collect();
     let Some(first) = whites.first() else {
         return Frame::flat(16, 9, 0);
     };
@@ -497,7 +661,7 @@ fn still_of(captures: &[Captures]) -> Frame {
     Frame::new(first.width, first.height, luma)
 }
 
-/// A pattern as a monitor's whole picture, pixel for pixel.
+/// A pattern as a monitor's whole picture, stretched over it.
 fn whole(texture: Arc<LayerTexture>, size: (u32, u32)) -> OutputGroup {
     OutputGroup {
         layers: vec![OutputLayer {

@@ -549,3 +549,91 @@ fn an_mpcdi_file_read_for_a_closed_show_sets_nothing_in_the_next() {
         "used in the show it was chosen in"
     );
 }
+
+/// Camera alignment's window, by mouse: Start is refused (with its words)
+/// in Show mode and in Test Mode; while cues play it asks first; closing it
+/// mid-capture asks the app to cancel, and closing it with a result not
+/// applied lets the result go.
+#[test]
+fn aligning_with_a_camera_is_refused_asked_and_let_go_as_it_should() {
+    use crate::align::session::{Request, Status};
+    let (mut show, mut st, display) = displays_page(false);
+    st.monitors.push(MonitorInfo {
+        name: "Left".into(),
+        model: None,
+        hardware: None,
+        size: (1920, 1080),
+        refresh_hz: None,
+        primary: false,
+        basic_driver: false,
+    });
+    st.display_states
+        .insert(display, crate::show::DisplayState::Connected(0));
+    let mut w = Win::new();
+    w.settle(&mut show, &mut st);
+    w.press(
+        &mut show,
+        &mut st,
+        "Displays ▸ Align projectors with a camera…",
+    );
+    assert!(st.align.open);
+    st.align.settings.camera = "A camera".into();
+    st.align.settings.displays = vec![display];
+    w.settle(&mut show, &mut st);
+    // Refused in Show mode and Test Mode: the button does nothing.
+    for (show_mode, test) in [(true, false), (false, true)] {
+        st.show_mode = show_mode;
+        st.test_locked = test;
+        assert!(super::align_ui::refused(&st).is_some());
+        w.settle(&mut show, &mut st);
+        w.press(&mut show, &mut st, "Align projectors with a camera ▸ Start");
+        assert_eq!(st.align.request, None, "show mode {show_mode}, test {test}");
+    }
+    st.show_mode = false;
+    st.test_locked = false;
+    // Cues playing: it asks; "Not now" leaves it, "Start anyway" starts.
+    let c = show.make_cue(CueType::Wait, None, 0);
+    w.e.playhead = Some(c.id);
+    show.cues.push(c);
+    w.e.go(&show);
+    assert!(w.e.is_active());
+    w.settle(&mut show, &mut st);
+    w.press(&mut show, &mut st, "Align projectors with a camera ▸ Start");
+    assert!(
+        st.align.confirming && st.align.request.is_none(),
+        "confirming {} request {:?} active {} displays {:?} camera {:?}",
+        st.align.confirming,
+        st.align.request,
+        w.e.is_active(),
+        st.align.settings.displays,
+        st.align.settings.camera
+    );
+    w.press(
+        &mut show,
+        &mut st,
+        "Align projectors with a camera ▸ Not now",
+    );
+    assert!(!st.align.confirming && st.align.request.is_none());
+    w.press(&mut show, &mut st, "Align projectors with a camera ▸ Start");
+    w.press(
+        &mut show,
+        &mut st,
+        "Align projectors with a camera ▸ Start anyway",
+    );
+    assert_eq!(st.align.request, Some(Request::Start));
+    assert!(matches!(st.align.status, Status::Capturing(_)));
+    // Closed mid-capture: the app is asked to cancel.
+    st.align.request = None;
+    super::align_ui::closed(&mut st);
+    assert_eq!(st.align.request, Some(Request::Cancel));
+    assert!(!st.align.open);
+    // Closed with a result not applied: let go, nothing asked of the app.
+    st.align.request = None;
+    st.align.open = true;
+    st.align.status = Status::Solved(std::sync::Arc::new(crate::align::tests::outcome_for(
+        display, display,
+    )));
+    super::align_ui::closed(&mut st);
+    assert!(matches!(st.align.status, Status::Idle));
+    assert_eq!(st.align.request, None);
+}

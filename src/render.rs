@@ -262,6 +262,34 @@ pub fn output_hdr(slot: usize) -> crate::deep::HdrShown {
     crate::deep::HdrShown::from_code(HDR[slot % HDR.len()].load(Ordering::Relaxed))
 }
 
+/// For each output window (by render slot), the stamp of the top layer of
+/// the picture it last presented (`LayerTexture::stamp`; 0 for a picture
+/// with no layer, black), and how many it has presented: camera alignment
+/// asks whether its pattern has reached the monitor (`presented_top`).
+static PRESENTED_TOP: [std::sync::atomic::AtomicU64; 8] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+static PRESENTED: [std::sync::atomic::AtomicU64; 8] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+
+/// The stamp of the top layer of the picture output window `slot` last
+/// presented (0: none, black), and how many pictures it has presented.
+pub fn presented_top(slot: u8) -> (u64, u64) {
+    let i = slot as usize % PRESENTED.len();
+    (
+        PRESENTED_TOP[i].load(Ordering::Acquire),
+        PRESENTED[i].load(Ordering::Acquire),
+    )
+}
+
+/// The stamp of a list's top layer (0 with none).
+fn top_stamp(groups: &[OutputGroup]) -> u64 {
+    groups
+        .iter()
+        .rev()
+        .find_map(|g| g.layers.last())
+        .map_or(0, |l| l.texture.stamp())
+}
+
 /// Each output window's new pictures and seen misses this run (`NEW_PICTURES`).
 pub fn shown_totals() -> [crate::preview_pace::Shown; 8] {
     std::array::from_fn(|i| crate::preview_pace::Shown {
@@ -811,6 +839,11 @@ fn output_loop(
         }
         window.pre_present_notify();
         gpu.queue.present(frame);
+        {
+            let i = slot_index(slot);
+            PRESENTED_TOP[i].store(top_stamp(&groups), Ordering::Release);
+            PRESENTED[i].fetch_add(1, Ordering::Release);
+        }
         // Presented: its refusals are forgotten (two in a row give it up).
         asking.presented(drawn_in(&config));
         presented.store(

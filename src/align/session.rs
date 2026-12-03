@@ -76,7 +76,9 @@ pub struct Outcome {
     pub still: Frame,
     /// The displays, in the order solved (`ProjectorOut::index`), and names.
     pub displays: Vec<(OutputId, String)>,
-    pub decoded: Vec<Decoded>,
+    /// What was read of each (shared: setting the canvas again reuses it
+    /// without copying it).
+    pub decoded: Vec<Arc<Decoded>>,
 }
 
 /// Where the window is.
@@ -117,6 +119,8 @@ pub struct AlignUi {
     pub corners: Option<Quad>,
     /// What the last Apply did, in words.
     pub applied: Option<String>,
+    /// Asking whether to start while cues play.
+    pub confirming: bool,
     /// The show the capture was started in (`UiState::show_epoch`): a result
     /// is applied only to that show.
     pub epoch: u64,
@@ -135,11 +139,48 @@ pub fn shared_picture(show: &Show, displays: &[OutputId]) -> Option<OutputId> {
 /// solve's size, which cues are then sent to), with its mesh and its blend
 /// map; its corner pin, black level and gamma are kept, its faded edges are
 /// set to none (the map does their work). Returns the picture's display and
-/// the words to say.
-pub fn apply(show: &mut Show, outcome: &Outcome) -> (OutputId, String) {
+/// the words to say; Err (and nothing written) when none of the solved
+/// displays is in the show any more.
+pub fn apply(show: &mut Show, outcome: &Outcome) -> Result<(OutputId, String), String> {
+    let here: Vec<OutputId> = outcome
+        .solved
+        .projectors
+        .iter()
+        .filter_map(|p| outcome.displays.get(p.index).map(|(id, _)| *id))
+        .filter(|id| show.output(*id).is_some())
+        .collect();
+    if here.is_empty() {
+        return Err(
+            "None of the aligned displays is in the show any more: nothing was applied.".into(),
+        );
+    }
     let ids: Vec<OutputId> = outcome.displays.iter().map(|(id, _)| *id).collect();
+    let mut shape_words = String::new();
     let (picture, made) = match shared_picture(show, &ids) {
-        Some(p) => (p, false),
+        Some(p) => {
+            // Its size is kept (cues are made for it); the canvas's shape
+            // may not be its shape: said, with the size that would be.
+            let have = show
+                .output(p)
+                .and_then(|o| o.picture)
+                .unwrap_or((1920, 1080));
+            let want = outcome.solved.picture;
+            let ratio = |s: (u32, u32)| s.0 as f64 / s.1.max(1) as f64;
+            if (ratio(have) / ratio(want) - 1.0).abs() > 0.02 {
+                let name = show.output(p).map_or("", |o| o.name.as_str()).to_string();
+                shape_words = format!(
+                    " {name} is {}×{}, but the canvas is the shape of {}×{}: the picture is \
+                     stretched to it. Set {name}'s picture size to {}×{} to keep its shape.",
+                    have.0,
+                    have.1,
+                    want.0,
+                    want.1,
+                    (have.1 as f64 * ratio(want)).round(),
+                    have.1
+                );
+            }
+            (p, false)
+        }
         None => {
             let id = show.add_display();
             if let Some(o) = show.outputs.iter_mut().find(|o| o.id == id) {
@@ -177,9 +218,10 @@ pub fn apply(show: &mut Show, outcome: &Outcome) -> (OutputId, String) {
         )
     } else {
         format!(
-            "Aligned {}. Each one's warp can still be moved by hand, and Undo puts them back.",
+            "Aligned {}. Each one's warp can still be moved by hand, and Undo puts them \
+             back.{shape_words}",
             done.join(", ")
         )
     };
-    (picture, words)
+    Ok((picture, words))
 }

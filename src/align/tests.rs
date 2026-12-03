@@ -524,7 +524,7 @@ pub(crate) fn outcome_for(
         solved,
         still: Frame::flat(camera.0, camera.1, 0),
         displays: vec![(left, "Left".into()), (right, "Right".into())],
-        decoded,
+        decoded: decoded.into_iter().map(std::sync::Arc::new).collect(),
     }
 }
 
@@ -535,7 +535,7 @@ pub(crate) fn outcome_for(
 #[test]
 fn apply_writes_parts_meshes_and_blend_maps_and_nothing_else() {
     use super::session::{apply, shared_picture};
-    use crate::show::Show;
+    use crate::show::{OutputId, Show};
     let mut show = Show::default();
     let left = show.outputs[0].id;
     let right = show.add_display();
@@ -546,7 +546,7 @@ fn apply_writes_parts_meshes_and_blend_maps_and_nothing_else() {
     let before = show.clone();
     // Not sharing a picture: one is made.
     assert_eq!(shared_picture(&show, &[left, right]), None);
-    let (picture, words) = apply(&mut show, &outcome);
+    let (picture, words) = apply(&mut show, &outcome).expect("applied");
     assert!(words.contains("Aligned picture"), "{words}");
     assert_eq!(show.outputs.len(), before.outputs.len() + 1);
     let pic = show.output(picture).unwrap();
@@ -578,9 +578,30 @@ fn apply_writes_parts_meshes_and_blend_maps_and_nothing_else() {
     // Again, now that they share it: no new display.
     let n = show.outputs.len();
     assert_eq!(shared_picture(&show, &[left, right]), Some(picture));
-    let (again, words) = apply(&mut show, &outcome);
+    let (again, words) = apply(&mut show, &outcome).expect("applied");
     assert_eq!((again, show.outputs.len()), (picture, n));
     assert!(!words.contains("new display"), "{words}");
+    assert!(!words.contains("stretched"), "the same shape: {words}");
+    // A shared picture of another shape is kept, and said so with the size
+    // that would keep the canvas's shape.
+    show.outputs
+        .iter_mut()
+        .find(|o| o.id == picture)
+        .unwrap()
+        .picture = Some((1000, 1000));
+    let (_, words) = apply(&mut show, &outcome).expect("applied");
+    assert!(
+        words.contains("1000×1000") && words.contains("stretched"),
+        "{words}"
+    );
+    assert_eq!(show.output(picture).unwrap().picture, Some((1000, 1000)));
+    // None of the displays left: refused, nothing written (no empty
+    // "Aligned picture").
+    let mut empty = Show::default();
+    let before = serde_json::to_string(&empty).unwrap();
+    let e = apply(&mut empty, &outcome_for(OutputId(900), OutputId(901))).unwrap_err();
+    assert!(e.contains("nothing was applied"), "{e}");
+    assert_eq!(serde_json::to_string(&empty).unwrap(), before);
 }
 
 /// A projector inside another's picture (a fill-in, as for a dark corner):
