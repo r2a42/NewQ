@@ -8,11 +8,13 @@
 //!    together (holes in a lit area, such as an occluded patch, are filled
 //!    first), or four corners the user dragged on the camera still.
 //! 3. Each projector's share of the light at each camera point:
-//!    `r_k / Σ r_i`, where `r_k` grows with how far inside its own picture's
-//!    edges (in its own pixels) the point lands (`Fitted::weight`). So the
-//!    shares add up to one everywhere, fall smoothly to nothing at each
-//!    projector's edge, and an overlap of any shape (a curved screen,
-//!    projectors at angles) is blended across its whole width.
+//!    `r_k / Σ r_i`, where `r_k` is the product, over the sides of its
+//!    picture that fade (those crossing the canvas in another's light, or
+//!    all four), of how far in from that side the point lands, squared
+//!    (`Fitted::weight`). So the shares add up to one everywhere, change
+//!    smoothly, fall to nothing at each overlap's edge, and an overlap of any
+//!    shape (a curved surface, projectors at angles, one inside another) is
+//!    blended across its whole width.
 //! 4. Per projector: its part of the picture (the box of the canvas it has a
 //!    share of), a mesh over that part (canvas point to camera point to
 //!    projector pixel, at the mesh's full 33 × 33), checked for folds on the
@@ -72,149 +74,65 @@ pub struct Fitted {
     pub to_projector: SmoothMap,
     pub to_camera: SmoothMap,
     pub pixels: (u32, u32),
-    /// How far each place of its picture is from the nearest stretch of its
-    /// edge that lands inside the canvas (`edges_in`), on a grid
-    /// `EDGE_CELL` pixels apart; None until the canvas is known, or when no
-    /// edge of it is inside the canvas (it is alone there).
-    pub edge: Option<EdgeField>,
+    /// Which sides of its picture fade (`edges_in`): None until the canvas
+    /// is known.
+    pub edge: Option<Sides>,
 }
 
-/// The gap between the edge field's points, in projector pixels.
-const EDGE_CELL: f64 = 4.0;
-/// How far past the canvas (as a share of it) an overlap's edge is still
-/// seeded.
-const SEED_MARGIN: f64 = 0.08;
+/// The sides of a projector's picture its share fades to: top, bottom,
+/// left, right.
+pub type Sides = [bool; 4];
 
-/// Distances on a grid (`cols × rows`, `EDGE_CELL` apart), in pixels.
-#[derive(Clone, Debug)]
-pub struct EdgeField {
-    cols: usize,
-    rows: usize,
-    d: Vec<f64>,
-}
-
-impl EdgeField {
-    fn at(&self, p: [f64; 2]) -> f64 {
-        let gx = (p[0] / EDGE_CELL).clamp(0.0, (self.cols - 1) as f64);
-        let gy = (p[1] / EDGE_CELL).clamp(0.0, (self.rows - 1) as f64);
-        let i = (gx.floor() as usize).min(self.cols - 2);
-        let j = (gy.floor() as usize).min(self.rows - 2);
-        let (tx, ty) = (gx - i as f64, gy - j as f64);
-        let v = |a: usize, b: usize| self.d[b * self.cols + a];
-        let top = v(i, j) * (1.0 - tx) + v(i + 1, j) * tx;
-        let bottom = v(i, j + 1) * (1.0 - tx) + v(i + 1, j + 1) * tx;
-        top * (1.0 - ty) + bottom * ty
-    }
-}
-
-/// The squared distance transform of one line (Felzenszwalb and
-/// Huttenlocher): `f` holds 0 at seeds and a large number elsewhere.
-fn edt_line(f: &[f64]) -> Vec<f64> {
-    let n = f.len();
-    let mut d = vec![0.0; n];
-    let mut v = vec![0usize; n];
-    let mut z = vec![0.0f64; n + 1];
-    let mut k = 0usize;
-    z[0] = f64::NEG_INFINITY;
-    z[1] = f64::INFINITY;
-    for q in 1..n {
-        let mut s;
-        loop {
-            let p = v[k];
-            s = ((f[q] + (q * q) as f64) - (f[p] + (p * p) as f64)) / (2.0 * (q - p) as f64);
-            // z[0] is minus infinity, so k never goes below 0.
-            if s <= z[k] {
-                k -= 1;
-            } else {
-                break;
-            }
-        }
-        k += 1;
-        v[k] = q;
-        z[k] = s;
-        z[k + 1] = f64::INFINITY;
-    }
-    k = 0;
-    for (q, out) in d.iter_mut().enumerate() {
-        while z[k + 1] < q as f64 {
-            k += 1;
-        }
-        let p = v[k];
-        *out = (q as f64 - p as f64).powi(2) + f[p];
-    }
-    d
-}
+/// What every weight inside a picture has at least: where faded sides
+/// cross, the projectors there share evenly, and continuously.
+const SPECK: f64 = 1e-12;
 
 impl Fitted {
-    /// The edge field for a canvas whose inverse is `from_camera` (camera
-    /// to the unit square): seeded where its picture's edge lands inside.
-    pub fn edges_in(&mut self, from_camera: &Homography) {
+    /// Which of its sides fade, for a canvas whose inverse is `from_camera`
+    /// (camera to the unit square), with `others` the other projectors: a
+    /// side that crosses the canvas in another's light (an overlap's edge);
+    /// with none, all four (it is alone, or another lies inside it). So
+    /// every projector's weight is in the same units and none jumps.
+    pub fn edges_in(&self, from_camera: &Homography, others: &[&Fitted]) -> Sides {
         let (w, h) = (self.pixels.0 as f64, self.pixels.1 as f64);
-        let cols = (w / EDGE_CELL).ceil() as usize + 1;
-        let rows = (h / EDGE_CELL).ceil() as usize + 1;
-        const FAR: f64 = 1e12;
-        let mut f = vec![FAR; cols * rows];
-        let mut seeds = 0;
-        // Its four edges' points (grid indices): top, bottom, left, right.
-        let edges: [Vec<(usize, usize)>; 4] = [
-            (0..cols).map(|i| (i, 0)).collect(),
-            (0..cols).map(|i| (i, rows - 1)).collect(),
-            (0..rows).map(|j| (0, j)).collect(),
-            (0..rows).map(|j| (cols - 1, j)).collect(),
-        ];
-        // Where each lands in the canvas (unit square), if anywhere.
-        let place = |(i, j): (usize, usize)| {
-            let p = [(i as f64 * EDGE_CELL).min(w), (j as f64 * EDGE_CELL).min(h)];
-            self.to_camera.eval(p).map(|c| from_camera.apply(c))
+        const N: usize = 64;
+        let side = |k: usize, t: f64| match k {
+            0 => [t * w, 0.0],
+            1 => [t * w, h],
+            2 => [0.0, t * h],
+            _ => [w, t * h],
         };
-        let within =
-            |q: [f64; 2], m: f64| (-m..=1.0 + m).contains(&q[0]) && (-m..=1.0 + m).contains(&q[1]);
-        for edge in &edges {
-            let places: Vec<Option<[f64; 2]>> = edge.iter().map(|&g| place(g)).collect();
-            // An edge that crosses the canvas is an overlap's edge: it is
-            // seeded inside, and a little past the canvas's own edge too, so
-            // the field (and the blend map sampled from it) is smooth there.
-            let crosses = places
-                .iter()
-                .filter(|q| q.is_some_and(|q| within(q, 0.0)))
-                .count()
-                >= 2;
-            if !crosses {
-                continue;
-            }
-            for (&(i, j), q) in edge.iter().zip(&places) {
-                if q.is_some_and(|q| within(q, SEED_MARGIN)) {
-                    f[j * cols + i] = 0.0;
-                    seeds += 1;
-                }
-            }
+        let lit_by_another = |c: [f64; 2]| {
+            others.iter().any(|o| {
+                o.to_projector.eval(c).is_some_and(|q| {
+                    let (ow, oh) = (o.pixels.0 as f64, o.pixels.1 as f64);
+                    q[0] > 0.0 && q[1] > 0.0 && q[0] < ow && q[1] < oh
+                })
+            })
+        };
+        let mut sides = [false; 4];
+        for (k, s) in sides.iter_mut().enumerate() {
+            let crossing = (0..=N)
+                .filter_map(|n| self.to_camera.eval(side(k, n as f64 / N as f64)))
+                .filter(|c| {
+                    let q = from_camera.apply(*c);
+                    (0.0..=1.0).contains(&q[0]) && (0.0..=1.0).contains(&q[1]) && lit_by_another(*c)
+                })
+                .count();
+            *s = crossing >= 2;
         }
-        if seeds == 0 {
-            self.edge = None;
-            return;
+        if !sides.iter().any(|s| *s) {
+            sides = [true; 4];
         }
-        // Rows, then columns.
-        for j in 0..rows {
-            let line = edt_line(&f[j * cols..(j + 1) * cols]);
-            f[j * cols..(j + 1) * cols].copy_from_slice(&line);
-        }
-        for i in 0..cols {
-            let col: Vec<f64> = (0..rows).map(|j| f[j * cols + i]).collect();
-            for (j, v) in edt_line(&col).into_iter().enumerate() {
-                f[j * cols + i] = v;
-            }
-        }
-        self.edge = Some(EdgeField {
-            cols,
-            rows,
-            d: f.into_iter().map(|v| v.sqrt() * EDGE_CELL).collect(),
-        });
+        sides
     }
 
     /// Its weight at camera point `c` (see `shares`): 0 outside its
-    /// picture (half a pixel's grace), else the square of how far it is
-    /// from the nearest stretch of its edge inside the canvas (1 with none:
-    /// it is alone).
+    /// picture (half a pixel's grace), else the product, over its fading
+    /// sides, of how far in from that side it is (as a share of its width
+    /// or height), squared, plus a speck. Smooth everywhere inside (a
+    /// polynomial: no ridge where two sides are equally near) and 0 on a
+    /// fading side.
     pub fn weight(&self, c: [f64; 2]) -> f64 {
         let Some(p) = self.to_projector.eval(c) else {
             return 0.0;
@@ -223,10 +141,17 @@ impl Fitted {
         if p[0] < -0.5 || p[1] < -0.5 || p[0] > w + 0.5 || p[1] > h + 0.5 {
             return 0.0;
         }
-        match &self.edge {
-            Some(e) => e.at(p).powi(2),
-            None => 1.0,
-        }
+        let Some(sides) = self.edge else {
+            return 1.0;
+        };
+        let away = [p[1] / h, 1.0 - p[1] / h, p[0] / w, 1.0 - p[0] / w];
+        sides
+            .iter()
+            .zip(away)
+            .filter(|(s, _)| **s)
+            .map(|(_, a)| a.clamp(0.0, 1.0).powi(2))
+            .product::<f64>()
+            + SPECK
     }
 }
 
@@ -270,23 +195,10 @@ pub fn shares(fits: &[&Fitted], c: [f64; 2]) -> Vec<f64> {
     let r: Vec<f64> = fits.iter().map(|f| f.weight(c)).collect();
     let sum: f64 = r.iter().sum();
     if sum > 0.0 {
-        return r.iter().map(|v| v / sum).collect();
+        r.iter().map(|v| v / sum).collect()
+    } else {
+        r
     }
-    // On edges that meet (each weight 0): shared evenly by those there.
-    let there: Vec<bool> = fits
-        .iter()
-        .map(|f| {
-            f.to_projector.eval(c).is_some_and(|p| {
-                let (w, h) = (f.pixels.0 as f64, f.pixels.1 as f64);
-                p[0] >= -0.5 && p[1] >= -0.5 && p[0] <= w + 0.5 && p[1] <= h + 0.5
-            })
-        })
-        .collect();
-    let n = there.iter().filter(|t| **t).count().max(1) as f64;
-    there
-        .iter()
-        .map(|t| if *t { 1.0 / n } else { 0.0 })
-        .collect()
 }
 
 /// The largest upright rectangle of `true` cells in a `cols × rows` grid:
@@ -434,10 +346,12 @@ pub fn folds(mesh: &Mesh, aspect: f64) -> usize {
                 (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0])
             };
             for s in [cross(a, b, d), cross(c, d, b)] {
-                if sign == 0.0 {
+                // The way the first cell that turns at all turns; a cell that
+                // turns the other way, none, or isn't a number is folded.
+                if sign == 0.0 && s.is_finite() && s != 0.0 {
                     sign = s.signum();
                 }
-                if s * sign <= 0.0 {
+                if (s * sign).partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
                     folded += 1;
                 }
             }
@@ -536,8 +450,19 @@ pub fn solve(inputs: &[ProjectorIn], s: &SolveSettings) -> Result<Solved, String
     let from_camera = to_camera
         .inverse()
         .ok_or_else(|| "The canvas's corners don't make a shape.".to_string())?;
-    for (_, f) in fitted.iter_mut() {
-        f.edges_in(&from_camera);
+    let fields: Vec<Sides> = (0..fitted.len())
+        .map(|k| {
+            let others: Vec<&Fitted> = fitted
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != k)
+                .map(|(_, (_, f))| f)
+                .collect();
+            fitted[k].1.edges_in(&from_camera, &others)
+        })
+        .collect();
+    for ((_, f), e) in fitted.iter_mut().zip(fields) {
+        f.edge = Some(e);
     }
     let all: Vec<&Fitted> = fitted.iter().map(|(_, f)| f).collect();
     // The picture's size: the canvas at about the projectors' pixel size
@@ -641,26 +566,50 @@ pub fn solve(inputs: &[ProjectorIn], s: &SolveSettings) -> Result<Solved, String
         while map_cols * map_rows > MAP_MOST {
             map_rows -= 1;
         }
-        let mut values = Vec::with_capacity(map_cols * map_rows);
+        let mut values: Vec<Option<f64>> = Vec::with_capacity(map_cols * map_rows);
+        let part_box = [x0, y0, x1 - x0, y1 - y0];
         for j in 0..map_rows {
             for i in 0..map_cols {
                 let p = [
                     i as f64 / (map_cols - 1) as f64 * pw,
                     j as f64 / (map_rows - 1) as f64 * ph,
                 ];
+                // Where the canvas point this pixel draws is (through the
+                // mesh it draws with, smoothed or not), else where its light
+                // lands.
+                let c = f.to_camera.eval(p).map(|c| {
+                    drawn_from(
+                        &mesh,
+                        part_box,
+                        [p[0] / pw, p[1] / ph],
+                        from_camera.apply(c),
+                    )
+                    .map_or(c, |q| to_camera.apply(q))
+                });
                 // Past the canvas nothing is drawn, but the map is
                 // interpolated across its edge: there it takes the share
                 // at the nearest place of the canvas, so the shares inside
                 // aren't pulled by edges outside it (another projector's
                 // picture ending just past the canvas).
-                let v = f.to_camera.eval(p).map_or(0.0, |c| {
+                values.push(c.map(|c| {
                     let q = from_camera.apply(c);
                     let inside = [q[0].clamp(0.0005, 0.9995), q[1].clamp(0.0005, 0.9995)];
                     shares(&all, to_camera.apply(inside))[k]
-                });
-                values.push(v as f32);
+                }));
             }
         }
+        // A point with no reading (past its horizon) takes its neighbours'.
+        let values = fill_grid(values, map_cols, map_rows);
+        if let Some(cells) = narrowest_ramp(&values, map_cols, map_rows)
+            && cells < NARROW_CELLS
+        {
+            words.push(format!(
+                "{name}: its overlap is narrow in places (about {} of its pixels): the blend \
+                 fades across it in big steps. Overlap the projectors more if the seam shows.",
+                (cells as f64 * pw / (map_cols - 1) as f64).round()
+            ));
+        }
+        let values: Vec<f32> = values.into_iter().map(|v| v as f32).collect();
         let blend = BlendMap::new(map_cols, map_rows, &values).expect("sizes in range");
         // Its outline in the camera.
         let mut outline = Vec::new();
@@ -733,6 +682,119 @@ fn group_thousands(n: usize) -> String {
     out
 }
 
+/// A ramp of a blend map across fewer cells than this is called narrow.
+const NARROW_CELLS: usize = 4;
+
+/// The canvas point a projector draws at display place `d` (fractions):
+/// the part place `u` with `mesh.eval(u) = d`, by Newton's method from
+/// `guess` (a canvas point), as a canvas point; None if it doesn't settle.
+fn drawn_from(mesh: &Mesh, part: [f64; 4], d: [f64; 2], guess: [f64; 2]) -> Option<[f64; 2]> {
+    let [x0, y0, w, h] = part;
+    if !(w > 0.0 && h > 0.0) {
+        return None;
+    }
+    let mut u = [(guess[0] - x0) / w, (guess[1] - y0) / h];
+    let at = |u: [f64; 2]| {
+        let p = mesh.eval(u[0] as f32, u[1] as f32);
+        [p[0] as f64, p[1] as f64]
+    };
+    const E: f64 = 1e-3;
+    for _ in 0..12 {
+        let p = at(u);
+        let r = [p[0] - d[0], p[1] - d[1]];
+        if r[0].abs() < 2e-5 && r[1].abs() < 2e-5 {
+            return Some([x0 + u[0] * w, y0 + u[1] * h]);
+        }
+        let px = at([u[0] + E, u[1]]);
+        let py = at([u[0], u[1] + E]);
+        let (a, b) = ((px[0] - p[0]) / E, (py[0] - p[0]) / E);
+        let (c, e) = ((px[1] - p[1]) / E, (py[1] - p[1]) / E);
+        let det = a * e - b * c;
+        if det.abs().partial_cmp(&1e-12) != Some(std::cmp::Ordering::Greater) {
+            return None;
+        }
+        u[0] -= (e * r[0] - b * r[1]) / det;
+        u[1] -= (a * r[1] - c * r[0]) / det;
+        if !(u[0].is_finite() && u[1].is_finite()) {
+            return None;
+        }
+    }
+    None
+}
+
+/// Fill the grid's unknown points from their known neighbours (outward,
+/// each the mean of those around it); all unknown is all 0.
+fn fill_grid(values: Vec<Option<f64>>, cols: usize, rows: usize) -> Vec<f64> {
+    let mut v = values;
+    loop {
+        let mut next = Vec::new();
+        for j in 0..rows {
+            for i in 0..cols {
+                if v[j * cols + i].is_some() {
+                    continue;
+                }
+                let mut sum = 0.0;
+                let mut n = 0;
+                for (di, dj) in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1)] {
+                    let (a, b) = (i as i64 + di, j as i64 + dj);
+                    if a >= 0
+                        && b >= 0
+                        && a < cols as i64
+                        && b < rows as i64
+                        && let Some(x) = v[b as usize * cols + a as usize]
+                    {
+                        sum += x;
+                        n += 1;
+                    }
+                }
+                if n > 0 {
+                    next.push((j * cols + i, sum / n as f64));
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        for (k, x) in next {
+            v[k] = Some(x);
+        }
+    }
+    v.into_iter().map(|x| x.unwrap_or(0.0)).collect()
+}
+
+/// The fewest cells a blend map's ramp crosses, from (nearly) nothing to
+/// (nearly) everything, along its rows and columns; None with no ramp.
+fn narrowest_ramp(values: &[f64], cols: usize, rows: usize) -> Option<usize> {
+    let mut least: Option<usize> = None;
+    let mut line = |get: &dyn Fn(usize) -> f64, n: usize| {
+        let mut low: Option<usize> = None;
+        let mut high: Option<usize> = None;
+        for t in 0..n {
+            let v = get(t);
+            if v <= 0.02 {
+                if let Some(h) = high {
+                    least = Some(least.map_or(t - h, |l| l.min(t - h)));
+                }
+                low = Some(t);
+                high = None;
+            } else if v >= 0.98 {
+                if let Some(l) = low {
+                    least = Some(least.map_or(t - l, |m| m.min(t - l)));
+                }
+                high = Some(t);
+                low = None;
+            }
+        }
+    };
+    for j in 0..rows {
+        line(&|i| values[j * cols + i], cols);
+    }
+    for i in 0..cols {
+        line(&|j| values[j * cols + i], rows);
+    }
+    least
+}
+
 /// Pull each inner point of `mesh` halfway to its neighbours' mean (the
 /// edges stay).
 fn smooth(mesh: &mut Mesh) {
@@ -784,6 +846,58 @@ mod tests {
         assert_eq!(group_thousands(612000), "612 000");
         assert_eq!(group_thousands(12), "12");
         assert_eq!(group_thousands(1234567), "1 234 567");
+    }
+
+    #[test]
+    fn grid_points_with_no_reading_take_their_neighbours() {
+        // A 3 × 3 grid with its middle and a corner unknown.
+        let v = vec![
+            None,
+            Some(1.0),
+            Some(1.0),
+            Some(0.0),
+            None,
+            Some(1.0),
+            Some(0.0),
+            Some(0.0),
+            Some(1.0),
+        ];
+        let f = fill_grid(v, 3, 3);
+        assert_eq!(f[4], 0.5);
+        assert_eq!(f[0], 0.5);
+        assert!(fill_grid(vec![None; 4], 2, 2).iter().all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn a_narrow_ramp_is_found_by_how_many_cells_it_crosses() {
+        let row = |ramp: &[f64]| {
+            let mut v = vec![0.0; 3];
+            v.extend_from_slice(ramp);
+            v.extend(vec![1.0; 3]);
+            v
+        };
+        let wide = row(&[0.1, 0.3, 0.5, 0.7, 0.9]);
+        assert_eq!(narrowest_ramp(&wide, wide.len(), 1), Some(6));
+        let narrow = row(&[0.5]);
+        assert_eq!(narrowest_ramp(&narrow, narrow.len(), 1), Some(2));
+        assert_eq!(narrowest_ramp(&[1.0; 8], 8, 1), None);
+    }
+
+    #[test]
+    fn the_canvas_point_a_mesh_draws_at_a_place_is_found() {
+        let mut mesh = Mesh::grid(5, 5);
+        for p in &mut mesh.points {
+            *p = [0.1 + 0.7 * p[0] + 0.05 * p[1], 0.2 + 0.6 * p[1]];
+        }
+        let part = [0.2, 0.1, 0.5, 0.8];
+        let u = [0.3f32, 0.6f32];
+        let d = mesh.eval(u[0], u[1]);
+        let q = drawn_from(&mesh, part, [d[0] as f64, d[1] as f64], [0.5, 0.5]).unwrap();
+        let want = [0.2 + 0.3 * 0.5, 0.1 + 0.6 * 0.8];
+        assert!(
+            (q[0] - want[0]).abs() < 1e-3 && (q[1] - want[1]).abs() < 1e-3,
+            "{q:?}"
+        );
     }
 
     #[test]
