@@ -301,6 +301,16 @@ fn bus_rows(
         cols,
         "Bus",
     );
+    if points.is_empty()
+        && let Some(last) = b.matrix.first()
+    {
+        // No crosspoints would be one to one: the last one taken away is
+        // silent instead.
+        points.push(Crosspoint {
+            db: crate::show::MIN_DB,
+            ..*last
+        });
+    }
     if points != b.matrix {
         b.matrix = points;
     }

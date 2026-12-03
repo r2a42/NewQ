@@ -243,3 +243,75 @@ fn a_cue_is_sent_to_a_bus_and_a_fade_cue_fades_a_bus_with_an_equal_power_curve()
         assert_eq!(f.bus, None, "modern {modern}");
     }
 }
+
+/// A sixteen-channel file's grid: its thirteenth row is scrolled to and its
+/// crosspoint to device channel 6 clicked on, by mouse.
+#[test]
+fn a_sixteen_channel_grid_is_scrolled_and_clicked_by_mouse() {
+    let ctx = egui::Context::default();
+    let mut points: Vec<crate::show::Crosspoint> = Vec::new();
+    let mut t = 1.0;
+    let mut frame = |points: &mut Vec<crate::show::Crosspoint>, events: Vec<Event>| {
+        t += 1.0 / 60.0;
+        forget_controls(&ctx);
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
+                super::crosspoint_grid(ui, "Cue matrix", points, 16, 8, "In");
+            });
+        });
+        out.textures_delta.clear();
+    };
+    for _ in 0..3 {
+        frame(&mut points, vec![]);
+    }
+    // Only the rows in sight are drawn: the thirteenth isn't, at first.
+    let target = "Cue matrix 13→6";
+    assert!(control_full(&ctx, target).is_none());
+    let over = control(&ctx, "Cue matrix 2→1")
+        .expect("row 2 drawn")
+        .center();
+    let mut spot = None;
+    for _ in 0..30 {
+        if let Some(r) = control(&ctx, target).filter(|r| r.is_positive() && r.height() > 15.0) {
+            spot = Some(r.center());
+            break;
+        }
+        frame(&mut points, vec![Event::PointerMoved(over)]);
+        frame(
+            &mut points,
+            vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -40.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: Default::default(),
+            }],
+        );
+        for _ in 0..3 {
+            frame(&mut points, vec![]);
+        }
+    }
+    let p = spot.expect("row 13 scrolled into sight");
+    let b = |pressed| Event::PointerButton {
+        pos: p,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    frame(&mut points, vec![Event::PointerMoved(p)]);
+    frame(&mut points, vec![b(true)]);
+    frame(&mut points, vec![b(false)]);
+    assert_eq!(
+        points,
+        vec![crate::show::Crosspoint {
+            from: 12,
+            to: 5,
+            db: 0.0
+        }]
+    );
+}

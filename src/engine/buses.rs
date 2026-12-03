@@ -32,14 +32,19 @@ impl Engine {
     /// Step the buses' fades by `dt` and give the mixer the show's buses,
     /// processing and levels.
     pub(super) fn buses_tick(&mut self, show: &Show, dt: f64) {
-        self.audio.set_mixing(&MixPlan::of(show));
+        self.sync_mixing(show);
         if show.audio_buses.is_empty() && self.buses.levels.is_empty() {
             return;
         }
         self.buses
             .levels
             .retain(|id, _| show.audio_buses.iter().any(|b| b.id == *id));
-        let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+        // Paused, a bus's fade stands, as its fade cue's time does.
+        let dt = if dt.is_finite() && !self.paused {
+            dt.max(0.0)
+        } else {
+            0.0
+        };
         for b in &show.audio_buses {
             let l = self.buses.levels.entry(b.id).or_insert_with(|| BusLevel {
                 param: Param::level(b.level_db),
@@ -51,6 +56,13 @@ impl Engine {
             l.param.advance(dt);
             self.audio.set_bus(b.id, db_to_gain(l.param.value), b.mute);
         }
+    }
+
+    /// Give the mixer the show's buses and processing (cheap when nothing
+    /// changed): before a cue can be got ready or started, so a voice is
+    /// made for its bus (and its bus's device) from the first.
+    pub(super) fn sync_mixing(&mut self, show: &Show) {
+        self.audio.set_mixing(&MixPlan::of(show));
     }
 
     /// A fade cue moves bus `id`'s level to its `volume_db` over its time

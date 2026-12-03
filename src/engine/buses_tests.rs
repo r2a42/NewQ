@@ -148,3 +148,108 @@ fn the_curves_a_fade_takes_go_their_own_ways_and_the_old_ones_are_as_they_were()
         assert!((l.apply(e.apply(t)) - t).abs() < 1e-9);
     }
 }
+
+#[test]
+fn a_sound_got_ready_before_the_first_tick_is_already_on_its_muted_bus() {
+    let mut show = Show::default();
+    let out = show.add_audio_output();
+    let bus = show.add_bus();
+    show.bus_mut(bus).unwrap().mute = true;
+    let fade = bus_fade(&mut show, bus, 0.0, 1.0, Curve::Linear);
+    let (mut audio, mut card) = AudioOut::with_manual_device();
+    audio.sync(&show.audio_outputs);
+    let mut e = Engine::for_tests();
+    e.audio = audio;
+    // Got ready before any tick: the mixer is given the buses first.
+    e.load_ahead(&show, fade);
+    let v = e
+        .audio
+        .spawn_made_voice(Box::new(Level(0.5)), 1.0, (Some(out), 0), Some(bus))
+        .unwrap();
+    v.set_paused(false);
+    card.mix(480);
+    assert!(
+        card.last().iter().all(|s| *s == 0.0),
+        "a muted bus never starts loud"
+    );
+}
+
+#[test]
+fn a_paused_show_holds_a_bus_fade_where_it_is() {
+    let mut show = Show::default();
+    let bus = show.add_bus();
+    let fade = bus_fade(&mut show, bus, -20.0, 1.0, Curve::Linear);
+    let mut e = Engine::for_tests();
+    e.fire(&show, fade);
+    for _ in 0..25 {
+        e.tick(&show, 0.01);
+    }
+    e.set_paused(true);
+    let held = e.bus_level(bus).unwrap();
+    assert!(held < -3.0 && held > -7.0, "{held}");
+    for _ in 0..100 {
+        e.tick(&show, 0.01);
+    }
+    assert_eq!(e.bus_level(bus), Some(held));
+    e.set_paused(false);
+    for _ in 0..100 {
+        e.tick(&show, 0.01);
+    }
+    assert_eq!(e.bus_level(bus), Some(-20.0));
+}
+
+/// A sound cue's own equal-power fade-in, out of the card: half way it is
+/// about 3 dB under where it ends.
+#[test]
+fn an_equal_power_fade_in_is_three_db_down_half_way_on_the_card() {
+    let Some((ff, tone)) = crate::media::test_media("tone_5s.wav") else {
+        return;
+    };
+    let mut show = Show::default();
+    let mut c = show.make_cue(CueType::Audio, Some(tone), 0);
+    let id = c.id;
+    if let Some(m) = c.kind.media_mut() {
+        m.fade_in = 1.0;
+        m.curve = Curve::EqualPower;
+    }
+    show.cues.push(c);
+    let (audio, mut card) = AudioOut::with_manual_device();
+    let mut e = Engine::for_tests();
+    e.ff = Some(ff);
+    e.audio = audio;
+    e.tick(&show, 0.0);
+    e.load_ahead(&show, id);
+    let began = std::time::Instant::now();
+    while e.prepared.is_empty() {
+        assert!(began.elapsed().as_secs() < 30, "never got ready");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        e.tick(&show, 0.0);
+    }
+    // Decoded well ahead, so the card never waits for it.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    e.fire(&show, id);
+    // Ten milliseconds a tick and a buffer; the power of each buffer.
+    let mut power = Vec::new();
+    for _ in 0..150 {
+        e.tick(&show, 0.01);
+        card.mix(480);
+        let p: f64 = card
+            .channel(0)
+            .iter()
+            .map(|s| f64::from(*s) * f64::from(*s))
+            .sum::<f64>()
+            / 480.0;
+        power.push(p);
+    }
+    let db = |p: f64| 10.0 * p.log10();
+    let full = db(power[140]);
+    // The buffer that plays from 0.5 s (the fade began a tick or so after
+    // the card started; either side of it is within the tolerance).
+    let half = (49..=51).map(|i| db(power[i]) - full).collect::<Vec<_>>();
+    assert!(
+        half.iter().any(|d| (d + 3.0).abs() <= 0.5),
+        "half way: {half:?} dB"
+    );
+    // A linear fade in dB would be 30 dB down there: this is not that.
+    assert!(half.iter().all(|d| *d > -6.0), "{half:?}");
+}

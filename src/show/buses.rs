@@ -100,9 +100,9 @@ pub struct Processing {
     /// Parametric EQ, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub eq: Vec<EqBand>,
-    /// Held back this long (ms) to line the speakers up. Unlike an output's
-    /// *Hold back* (for lining sound up with picture), it delays the sound
-    /// itself, not when the cue starts.
+    /// Held back this long (ms) to line the speakers up. Unlike the Sync
+    /// page's sound delay (`AudioOutputConfig::delay_ms`, for lining sound up
+    /// with pictures), it delays the sound itself, not when the cue starts.
     #[serde(default, skip_serializing_if = "is_zero_f")]
     pub delay_ms: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -351,10 +351,12 @@ impl Show {
             {
                 m.audio_bus = None;
             }
+            // A fade of the bus fades nothing now (not the cue it once named).
             if let super::CueKind::Fade(f) = &mut c.kind
                 && f.bus == Some(id)
             {
                 f.bus = None;
+                f.target = None;
             }
         }
     }
@@ -498,9 +500,18 @@ mod tests {
         assert_eq!(show.bus(b).unwrap().processing.duck, None);
         show.remove_audio_output(second);
         assert_eq!(show.bus(b).unwrap().output, None);
+        if let CueKind::Fade(f) = &mut show.cues[1].kind {
+            assert!(f.target.is_some());
+            f.bus = Some(b);
+        }
         show.remove_bus(b);
         let m = show.cues[0].kind.media().unwrap();
         assert_eq!(m.audio_bus, None);
+        // Its fade cue fades nothing, not the cue it named before.
+        let CueKind::Fade(f) = &show.cues[1].kind else {
+            panic!("a fade cue")
+        };
+        assert_eq!((f.bus, f.target), (None, None));
     }
 
     #[test]

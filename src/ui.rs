@@ -9388,6 +9388,9 @@ fn inspector_one(
                                 audio_buses::note_control(ui, "Fade ▸ A bus", &r);
                                 if r.clicked() && f.bus.is_none() {
                                     f.bus = fade_buses.first().map(|b| b.0);
+                                    // (An older NewQ, which doesn't know buses,
+                                    // then fades nothing rather than a cue.)
+                                    f.target = None;
                                     f.opacity = None;
                                     f.stop_target = false;
                                     f.volume_db.get_or_insert(-10.0);
