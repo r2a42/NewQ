@@ -2742,6 +2742,8 @@ impl App {
         // The pictures of the displays showing their MPCDI picture, as they
         // would be without it (their streams').
         let mut mpcdi_content: HashMap<OutputId, Vec<OutputLayer>> = HashMap::new();
+        // The same with the canvas they are on.
+        let mut mpcdi_own: HashMap<OutputId, crate::stage_live::PictureLayers> = HashMap::new();
         for setup in configs {
             let OutputSetup {
                 id,
@@ -2995,6 +2997,14 @@ impl App {
                 mpcdi.as_ref(),
             );
             if let Some(content) = content {
+                // (What it drew unwarped is its map's feed: `mpcdi_frames`.)
+                mpcdi_own.insert(
+                    id,
+                    crate::stage_live::PictureLayers {
+                        layers: content.clone(),
+                        canvas,
+                    },
+                );
                 mpcdi_content.insert(id, content);
             }
             let Geometry {
@@ -3032,7 +3042,7 @@ impl App {
             self.movable.refresh(&self.show, &self.ui.stage);
         }
         let mut frames = mapped_frames(&self.show, &maps, &pictures, &self.movable.pieces, &places);
-        frames.extend(mpcdi_frames(&self.show, &mpcdi_maps, &pictures));
+        frames.extend(mpcdi_frames(&self.show, &mpcdi_maps, &mpcdi_own, &pictures));
         self.update_streams(&groups, &frames, &mpcdi_content);
         // The projectors in the 3D stage, for the views with their light on:
         // each one's shape and what its display sends.
@@ -5214,13 +5224,62 @@ fn mpcdi_targets(
     out
 }
 
-/// The MPCDI frames for `maps`: each display's feed (its own picture, or
-/// the whole one it shows part of) from `pictures`, through its map, with
-/// its blend (already in the projector's signal) and black level; no lens,
-/// no moving screens.
+/// What display `id` draws unwarped, as the feed of its MPCDI map (pure):
+/// `own`, its layers as `display_group` handed them back (its picture, or
+/// the source's layers through its part with its own test pattern and
+/// frame rate), on their canvas, and its own sub displays from `pictures`
+/// in their areas of it (with a part, that part of the whole picture). The
+/// same picture, up to the warp, as it draws while its map isn't ready.
+fn mpcdi_feed(
+    show: &Show,
+    id: OutputId,
+    own: &crate::stage_live::PictureLayers,
+    pictures: &HashMap<OutputId, crate::stage_live::PictureLayers>,
+) -> Vec<OutputGroup> {
+    let plain = |canvas: (u32, u32), pin: gpu::Homography| Geometry {
+        canvas,
+        warp: pin,
+        pin,
+        mesh: None,
+        slice: Geometry::WHOLE,
+    };
+    // Its own window's square, in the canvas its layers are on.
+    let window = match show.part_of(id) {
+        Some(p) => {
+            let [x, y, w, h] = p.area;
+            [
+                [w, 0.0, x, 0.0],
+                [0.0, h, y, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ]
+        }
+        None => gpu::IDENTITY,
+    };
+    let mut groups = vec![OutputGroup {
+        layers: own.layers.clone(),
+        geometry: plain(own.canvas, gpu::IDENTITY),
+    }];
+    for s in show.outputs.iter().filter(|s| s.within == Some(id)) {
+        if let Some(p) = pictures.get(&s.id) {
+            let pin = gpu::compose(&window, &gpu::corner_pin(&s.area.0));
+            groups.push(OutputGroup {
+                layers: p.layers.clone(),
+                geometry: plain(p.canvas, pin),
+            });
+        }
+    }
+    groups
+}
+
+/// The MPCDI frames for `maps`: each display's feed, what it draws
+/// unwarped (`mpcdi_feed`, from `own`, its layers handed back by
+/// `display_group`, and its sub displays' `pictures`), through its map,
+/// with its blend (already in the projector's signal) and black level; no
+/// lens, no moving screens.
 fn mpcdi_frames(
     show: &Show,
     maps: &MpcdiMaps,
+    own: &HashMap<OutputId, crate::stage_live::PictureLayers>,
     pictures: &HashMap<OutputId, crate::stage_live::PictureLayers>,
 ) -> HashMap<(OutputId, crate::mapped::MapUse), crate::mapped::MappedFrame> {
     maps.iter()
@@ -5228,20 +5287,18 @@ fn mpcdi_frames(
             let feeds = map
                 .feeds
                 .iter()
-                .map(
-                    |o| match crate::stage_live::feed_groups(show, *o, pictures) {
-                        Some((groups, canvas)) => crate::mapped::FeedFrame {
-                            output: *o,
-                            groups,
-                            canvas,
-                        },
-                        None => crate::mapped::FeedFrame {
-                            output: *o,
-                            groups: Vec::new(),
-                            canvas: (16, 16),
-                        },
+                .map(|o| match own.get(id) {
+                    Some(p) => crate::mapped::FeedFrame {
+                        output: *o,
+                        groups: mpcdi_feed(show, *id, p, pictures),
+                        canvas: p.canvas,
                     },
-                )
+                    None => crate::mapped::FeedFrame {
+                        output: *o,
+                        groups: Vec::new(),
+                        canvas: (16, 16),
+                    },
+                })
                 .collect();
             let frame = crate::mapped::MappedFrame {
                 target: target.clone(),
