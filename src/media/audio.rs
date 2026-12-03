@@ -27,6 +27,8 @@ mod bus_tests;
 mod dsp;
 mod mixer;
 pub mod pan;
+#[cfg(test)]
+mod room_tests;
 pub use mixer::StripShared;
 use mixer::{Dest, Garbage, Mixer, Strip, StripKey};
 
@@ -61,8 +63,44 @@ impl Default for Crosspoints {
     }
 }
 
+/// The most device channels a voice placed in the room is panned over.
+pub const PAN_CHANNELS: usize = 64;
+
+/// Gains a placed voice is heading for, by device channel (an `f32`'s bits each).
+struct Pans([AtomicU32; PAN_CHANNELS]);
+
+impl Default for Pans {
+    fn default() -> Pans {
+        Pans(std::array::from_fn(|_| AtomicU32::new(0)))
+    }
+}
+
+/// A placed voice's gains as the audio thread has them: each buffer they
+/// go on, sample by sample, from where they were to the targets the engine
+/// set (`Voice::set_pan`), so a move never clicks.
+#[derive(Clone, Copy)]
+struct PanNow {
+    /// It has been panned (a first buffer takes the targets as they are).
+    live: bool,
+    now: [f32; PAN_CHANNELS],
+}
+
+impl Default for PanNow {
+    fn default() -> PanNow {
+        PanNow {
+            live: false,
+            now: [0.0; PAN_CHANNELS],
+        }
+    }
+}
+
 #[derive(Default)]
 struct VoiceShared {
+    /// Placed in the room (`show::room`): the voice is summed to one channel
+    /// and panned over the device's channels by `pan_target`, in place of
+    /// its route or matrix. Set last (Release) after the targets.
+    pan_on: AtomicBool,
+    pan_target: Pans,
     /// Where each crosspoint's gain is heading, how fast it goes there (gain
     /// a second; infinity is at once) and where it is now.
     xp_target: Crosspoints,
@@ -118,6 +156,8 @@ struct MixVoice {
     maker: Option<(Box<dyn Generate>, rtrb::Producer<f32>)>,
     /// The bus or audio output it is mixed into (`mixer::Dest`).
     to: Dest,
+    /// Its gains while it is placed in the room.
+    pan: PanNow,
 }
 
 /// Makes a voice's sound sample by sample, on the audio thread: it must not
@@ -675,14 +715,32 @@ impl MixPlan {
             buses: show
                 .audio_buses
                 .iter()
-                .map(|b| BusPlan {
+                .map(|b| {
+                    // Placed in the room: one channel a speaker's device
+                    // channel, each on its own (the voices are panned into
+                    // it). Not where they are: a speaker dragged changes
+                    // the voices' gains, never the strips.
+                    let (width, matrix) = match show.room_of(b.id) {
+                        Some((_, speakers)) => {
+                            let w = speakers
+                                .iter()
+                                .map(|s| usize::from(s.channel) + 1)
+                                .max()
+                                .unwrap_or(1);
+                            (w, (0..w).map(|c| (c, c, 1.0)).collect())
+                        }
+                        None => (b.width(), b.points()),
+                    };
+                    (b, width, matrix)
+                })
+                .map(|(b, width, matrix)| BusPlan {
                     id: b.id,
-                    width: b.width(),
+                    width,
                     output: b
                         .output
                         .filter(|o| show.audio_outputs.iter().any(|x| x.id == *o))
                         .or(first),
-                    matrix: b.points(),
+                    matrix,
                     processing: b.processing.clone(),
                     start: (crate::show::db_to_gain(b.level_db), b.mute),
                 })
@@ -1411,6 +1469,7 @@ impl AudioOut {
             sr: sr as f32,
             maker: None,
             to,
+            pan: PanNow::default(),
         });
         Ok(Voice {
             shared,
@@ -1493,6 +1552,7 @@ impl AudioOut {
             sr: out_sr as f32,
             maker: None,
             to,
+            pan: PanNow::default(),
         });
         Ok(Voice {
             shared,
@@ -1592,6 +1652,7 @@ impl AudioOut {
             sr: device.sample_rate as f32,
             maker: Some((generator, producer)),
             to,
+            pan: PanNow::default(),
         });
         Ok(Voice {
             shared,
@@ -1772,6 +1833,7 @@ impl AudioOut {
             sr: sr as f32,
             maker: None,
             to,
+            pan: PanNow::default(),
         });
         let live = LiveIn {
             producer,
@@ -2098,6 +2160,25 @@ impl Voice {
     /// more of them than can be faded.
     pub fn fade_crosspoint(&self, from: u8, to: u16, db: f32, over: f64) -> bool {
         fade_crosspoint(&self.shared, &self.matrix_keys, (from, to), db, over)
+    }
+    /// Place it in the room: its sound, summed to one channel, is panned over
+    /// the device channels (or a placed bus's) by `gains` (one a channel,
+    /// at most `PAN_CHANNELS`; the rest silent), which the mixer glides to
+    /// across its next buffer. None: back to its own route.
+    pub fn set_pan(&self, gains: Option<&[f32]>) {
+        let Some(gains) = gains else {
+            self.shared.pan_on.store(false, Ordering::Release);
+            return;
+        };
+        for (c, slot) in self.shared.pan_target.0.iter().enumerate() {
+            let g = gains.get(c).copied().filter(|g| g.is_finite()).unwrap_or(0.0);
+            slot.store(g.to_bits(), Ordering::Relaxed);
+        }
+        self.shared.pan_on.store(true, Ordering::Release);
+    }
+    /// Whether it is placed in the room (`set_pan`).
+    pub fn is_panned(&self) -> bool {
+        self.shared.pan_on.load(Ordering::Relaxed)
     }
     /// Hold the crosspoint fades under way where they are (`hold`), or let them
     /// go on at the rate they had. One atomic flag the mixer reads.
@@ -2678,6 +2759,27 @@ fn mix_voice(v: &mut MixVoice, mix: &mut [f32], frames: usize, channels: usize) 
     // Ramp gain linearly across the buffer to avoid zipper noise.
     let target = f32::from_bits(sh.gain_bits.load(Ordering::Relaxed));
     let step = (target - v.gain) / n as f32;
+    // Placed in the room: each channel's gain goes on from where it was to
+    // its target across the buffer (a first buffer starts at the target).
+    let panned = sh.pan_on.load(Ordering::Acquire);
+    let width = channels.min(PAN_CHANNELS);
+    let mut pan_to = [0.0f32; PAN_CHANNELS];
+    let mut pan_step = [0.0f32; PAN_CHANNELS];
+    if panned {
+        for c in 0..width {
+            let t = f32::from_bits(sh.pan_target.0[c].load(Ordering::Relaxed));
+            pan_to[c] = if t.is_finite() { t } else { 0.0 };
+        }
+        if !v.pan.live {
+            v.pan.now = pan_to;
+            v.pan.live = true;
+        }
+        for c in 0..width {
+            pan_step[c] = (pan_to[c] - v.pan.now[c]) / n as f32;
+        }
+    } else {
+        v.pan.live = false;
+    }
     if let Ok(chunk) = v.consumer.read_chunk(n * src) {
         let (a, b) = chunk.as_slices();
         let mut frame = [0.0f32; MAX_SOURCE_CHANNELS];
@@ -2693,8 +2795,28 @@ fn mix_voice(v: &mut MixVoice, mix: &mut [f32], frames: usize, channels: usize) 
             let g = v.gain;
             let out = &mut mix[f * channels..(f + 1) * channels];
             f += 1;
+            if panned {
+                // One channel (a mono file's pair is its one channel twice),
+                // through the effects as a pair, over the speakers.
+                let one = if src <= 2 {
+                    let l = frame[0] * g;
+                    let mut pair = [l, if src == 2 { frame[1] * g } else { l }];
+                    if let Some((chain, _)) = &mut v.fx {
+                        pair = chain.process(pair);
+                    }
+                    (pair[0] + pair[1]) * 0.5
+                } else {
+                    frame[..src].iter().sum::<f32>() * g / src as f32
+                };
+                for c in 0..width {
+                    v.pan.now[c] += pan_step[c];
+                    let k = v.pan.now[c];
+                    if k != 0.0 && one != 0.0 {
+                        out[c] += one * k;
+                    }
+                }
             // A stereo (or mono) frame passes through the sound effects.
-            if src <= 2 {
+            } else if src <= 2 {
                 let l = frame[0] * g;
                 let mut pair = [l, if src == 2 { frame[1] * g } else { l }];
                 if let Some((chain, _)) = &mut v.fx {
@@ -2717,6 +2839,9 @@ fn mix_voice(v: &mut MixVoice, mix: &mut [f32], frames: usize, channels: usize) 
         chunk.commit_all();
     }
     v.gain = target;
+    if panned {
+        v.pan.now[..width].copy_from_slice(&pan_to[..width]);
+    }
     sh.played_frames.fetch_add(n as u64, Ordering::Relaxed);
     true
 }
@@ -2997,6 +3122,7 @@ mod tests {
             sr: 48_000.0,
             maker: None,
             to: Dest::default(),
+            pan: PanNow::default(),
         }
     }
 
@@ -3355,6 +3481,7 @@ mod tests {
             sr: 48_000.0,
             maker: None,
             to: Dest::default(),
+            pan: PanNow::default(),
         };
         let mut mix = vec![0.0; 3 * 3];
         assert!(mix_voice(&mut v, &mut mix, 3, 3));
@@ -3851,6 +3978,7 @@ mod tests {
             sr: 48_000.0,
             maker: None,
             to: Dest::default(),
+            pan: PanNow::default(),
         };
         let (mut producer, consumer) = rtrb::RingBuffer::new(2500);
         for s in noise(3, 2500) {
@@ -3876,6 +4004,7 @@ mod tests {
             sr: 48_000.0,
             maker: None,
             to: Dest::default(),
+            pan: PanNow::default(),
         };
         let d = voice(&noise(4, 5000), 3);
         let e = voice(&noise(5, 7000), 1);
