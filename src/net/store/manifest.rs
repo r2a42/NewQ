@@ -352,7 +352,64 @@ pub fn media_in_folder(folder: &Path) -> Vec<PathBuf> {
 /// files (`OutputConfig::mpcdi`). The files
 /// the model reads beside it are added on the hashing thread (`build`,
 /// `stage3d::load::venue_files`): finding them reads the model.
+///
+/// An image sequence (`media::sequence`) is every one of its frames.
 pub fn media_paths(show: &Show) -> Vec<PathBuf> {
+    listed_paths(show, true)
+}
+
+/// The image sequences the show's cues name: (pattern, sequence), each once.
+pub fn sequences(show: &Show) -> Vec<(PathBuf, crate::show::ImageSequence)> {
+    let mut v: Vec<(PathBuf, crate::show::ImageSequence)> = Vec::new();
+    for m in show.cues.iter().filter_map(|c| c.kind.linked_media()) {
+        if let Some(seq) = m.sequence
+            && !m.file.as_os_str().is_empty()
+            && !v.iter().any(|(f, s)| *f == m.file && s.safe() == seq.safe())
+        {
+            v.push((m.file.clone(), seq));
+        }
+    }
+    v
+}
+
+/// The frames of image sequences that FFprobe never reads (all but each
+/// sequence's first): no facts are looked for for them, and their lacking
+/// facts is not a reason to make the list again. Worked out from the
+/// patterns, never by listing the frames.
+#[derive(Clone, Debug, Default)]
+pub struct LaterFrames(Vec<(PathBuf, crate::media::sequence::Pattern, u32)>);
+
+impl LaterFrames {
+    pub fn of(seqs: &[(PathBuf, crate::show::ImageSequence)]) -> LaterFrames {
+        LaterFrames(
+            seqs.iter()
+                .filter_map(|(f, s)| {
+                    let p = crate::media::sequence::pattern_of(f)?;
+                    Some((f.parent()?.to_path_buf(), p, s.safe().start))
+                })
+                .collect(),
+        )
+    }
+
+    /// Whether `path` (as the show names it) is a frame of one of the
+    /// sequences, and not its first.
+    pub fn contains(&self, path: &Path) -> bool {
+        if self.0.is_empty() {
+            return false;
+        }
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+            return false;
+        };
+        let name = name.to_string_lossy();
+        self.0.iter().any(|(d, p, start)| {
+            d == dir && p.number_of(&name).is_some_and(|n| n != *start)
+        })
+    }
+}
+
+/// `media_paths`, with the frames of image sequences (`frames`) or without
+/// them (the media manager lists them on its thread: `Sources::sequences`).
+fn listed_paths(show: &Show, frames: bool) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     let venue = show
         .stage3d
@@ -367,7 +424,10 @@ pub fn media_paths(show: &Show) -> Vec<PathBuf> {
     show.cues
         .iter()
         .filter_map(|c| c.kind.linked_media())
-        .map(|m| m.file.clone())
+        .flat_map(|m| match m.sequence {
+            Some(_) if !frames => Vec::new(),
+            _ => m.files_used(),
+        })
         .chain(venue)
         .chain(models)
         .chain(mpcdi)
@@ -562,6 +622,17 @@ pub struct Sources {
     pub library_folders: Vec<PathBuf>,
     /// The show file's folder, for the relative forms.
     pub show_dir: Option<PathBuf>,
+    /// The image sequences the show uses (pattern, sequence): their frames
+    /// join `used`, listed on the hashing thread (`media_paths_lean` leaves
+    /// them out of `used`).
+    pub sequences: Vec<(PathBuf, crate::show::ImageSequence)>,
+}
+
+/// The show's used files for `Sources::used`: `media_paths` without the
+/// frames of image sequences (listed from `sequences` on the hashing thread,
+/// not on the main loop).
+pub fn media_paths_lean(show: &Show) -> Vec<PathBuf> {
+    listed_paths(show, false)
 }
 
 /// Make the manifest for these files. A file that isn't there is an entry
@@ -580,6 +651,13 @@ pub fn build(
         if crate::stage3d::load::is_model_file(f) {
             used.extend(crate::stage3d::load::venue_files(f));
         }
+    }
+    // Every frame of each image sequence.
+    for (f, seq) in &src.sequences {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(HashError::Cancelled);
+        }
+        used.extend(crate::media::sequence::frame_paths(f, seq));
     }
     let mut seen: HashSet<&PathBuf> = HashSet::new();
     let mut files: Vec<(PathBuf, bool)> = Vec::with_capacity(used.len());

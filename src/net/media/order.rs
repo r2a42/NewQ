@@ -43,12 +43,12 @@ impl Ranked {
         let Some(m) = c.kind.linked_media() else {
             return;
         };
-        if m.file.as_os_str().is_empty() {
-            return;
-        }
-        let text = paths::path_text(&m.file);
-        if self.seen.insert(paths::path_key(&text)) {
-            self.out.push(text);
+        // An image sequence is each of its frames, in order.
+        for f in m.files_used() {
+            let text = paths::path_text(&f);
+            if self.seen.insert(paths::path_key(&text)) {
+                self.out.push(text);
+            }
         }
     }
 }

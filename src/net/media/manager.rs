@@ -610,12 +610,13 @@ impl Making {
                 let _said = crate::crash::OnPanic(move || {
                     *r2.lock() = Some(Err("listing the media stopped unexpectedly".into()));
                 });
+                let later = manifest::LaterFrames::of(&src.sequences);
                 let out = manifest::build(&src, &cache, &c, &p)
                     .map_err(|e| match e {
                         HashError::Cancelled => "cancelled".to_string(),
                         HashError::Io(e) => e.to_string(),
                     })
-                    .map(|m| add_facts(m, &facts, ff.as_ref(), &c));
+                    .map(|m| add_facts(m, &facts, ff.as_ref(), &c, &later));
                 *r.lock() = Some(out);
             });
         if let Err(e) = spawned {
@@ -636,19 +637,23 @@ impl Drop for Making {
     }
 }
 
-/// The used files' facts, read with FFprobe once per digest.
+/// The used files' facts, read with FFprobe once per digest (an image
+/// sequence's first frame only: `later`).
 fn add_facts(
     m: Manifest,
     facts: &Mutex<FactsCache>,
     ff: Option<&Ffmpeg>,
     cancel: &AtomicBool,
+    later: &manifest::LaterFrames,
 ) -> Manifest {
     let mut entries = m.entries.clone();
     let mut any = false;
-    for e in entries
-        .iter_mut()
-        .filter(|e| !e.missing && !e.library && !manifest::is_model_part(Path::new(&e.path)))
-    {
+    for e in entries.iter_mut().filter(|e| {
+        !e.missing
+            && !e.library
+            && !manifest::is_model_part(Path::new(&e.path))
+            && !later.contains(Path::new(&e.path))
+    }) {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
@@ -797,15 +802,20 @@ impl PrimarySide {
 
     fn sources(show: &Show, show_dir: Option<&Path>) -> (Sources, u64) {
         use std::hash::{Hash, Hasher};
-        let used = manifest::media_paths(show);
+        let used = manifest::media_paths_lean(show);
         let src = Sources {
             used,
             library: Vec::new(),
             library_folders: show.library_folders.clone(),
             show_dir: show_dir.map(Path::to_path_buf),
+            sequences: manifest::sequences(show),
         };
         let mut h = std::collections::hash_map::DefaultHasher::new();
         src.used.hash(&mut h);
+        for (f, seq) in &src.sequences {
+            let s = seq.safe();
+            (f, s.start, s.count).hash(&mut h);
+        }
         src.library_folders.hash(&mut h);
         src.show_dir.hash(&mut h);
         (src, h.finish())
@@ -853,11 +863,13 @@ impl PrimarySide {
             let lacks_facts = cur_id.is_some()
                 && cur_id != self.facts_checked
                 && self.primary.current().is_some_and(|m| {
+                    let later = manifest::LaterFrames::of(&src.sequences);
                     m.entries.iter().any(|e| {
                         !e.missing
                             && !e.library
                             && e.facts.is_none()
                             && !manifest::is_model_part(Path::new(&e.path))
+                            && !later.contains(Path::new(&e.path))
                     })
                 });
             if cur_id.is_some() && !lacks_facts {
