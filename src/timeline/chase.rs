@@ -91,7 +91,7 @@ pub struct Alive {
     /// Where fade cues have moved (or are moving) its picture.
     pub geometry: Option<GeometryRamp>,
     /// Where fade cues have moved (or are moving) its sound in the room.
-    pub place: Option<PlaceRamp>,
+    pub place: Option<Box<PlaceRamp>>,
     /// A fade-and-stop (a crossfade out, a fade cue that stops) in progress: it
     /// is gone this many seconds from now.
     pub stop_after: Option<f64>,
@@ -788,18 +788,21 @@ pub fn chase(show: &Show, key: TimelineKey, pos: f64, dur: Dur) -> Chase {
                 curve: last.map_or(Curve::Linear, |g| g.curve),
             }
         });
-        let place = c.place.iter().all(Option::is_some).then(|| PlaceRamp {
-            parts: c.place.map(|p| {
-                p.map_or(crate::show::PartMove::still(0.0), |p| {
-                    crate::show::PartMove {
-                        from: p.from,
-                        to: p.to,
-                        dur: p.dur,
-                        t: (pos - p.t0).max(0.0).min(p.dur),
-                        curve: p.curve,
-                    }
-                })
-            }),
+        // (Boxed: a clip's chase is carried in a dip's matte while it waits.)
+        let place = c.place.iter().all(Option::is_some).then(|| {
+            Box::new(PlaceRamp {
+                parts: c.place.map(|p| {
+                    p.map_or(crate::show::PartMove::still(0.0), |p| {
+                        crate::show::PartMove {
+                            from: p.from,
+                            to: p.to,
+                            dur: p.dur,
+                            t: (pos - p.t0).max(0.0).min(p.dur),
+                            curve: p.curve,
+                        }
+                    })
+                }),
+            })
         });
         out.alive.push(Alive {
             id: c.cue.id,

@@ -136,6 +136,8 @@ struct VoiceShared {
     /// sound is taken, until then: its first buffer is where it is, its
     /// attack never lost to a buffer mixed at gain 0.
     placed_once: AtomicBool,
+    /// The bus it was made for, plus one (0: none). (`Voice::bus`)
+    bus: AtomicU64,
     /// Where each crosspoint's gain is heading, how fast it goes there (gain
     /// a second; infinity is at once) and where it is now.
     xp_target: Crosspoints,
@@ -1072,6 +1074,9 @@ impl AudioOut {
     /// where it is.
     fn voice_shared(&self, to: &Dest) -> VoiceShared {
         let shared = VoiceShared::default();
+        if let Some(b) = to.bus {
+            shared.bus.store(b.0.wrapping_add(1), Ordering::Relaxed);
+        }
         if to.bus.is_some_and(|b| self.placed.contains(&b)) {
             shared.pan_on.store(true, Ordering::Relaxed);
         }
@@ -1542,7 +1547,6 @@ impl AudioOut {
             release,
             tail_len: play_on.map_or(0.0, |p| p.len),
             matrix_keys: matrix.map(|m| m.keys.clone()).unwrap_or_default(),
-            bus: to.bus,
         })
     }
 
@@ -1626,7 +1630,6 @@ impl AudioOut {
             release: None,
             tail_len: 0.0,
             matrix_keys: Vec::new(),
-            bus: to.bus,
         })
     }
 }
@@ -1727,7 +1730,6 @@ impl AudioOut {
             release: None,
             tail_len: 0.0,
             matrix_keys: vec![(0, route.1)],
-            bus: to.bus,
         })
     }
 
@@ -1918,7 +1920,6 @@ impl AudioOut {
             release: None,
             tail_len: 0.0,
             matrix_keys: keys,
-            bus: to.bus,
         };
         Ok((voice, live, sr))
     }
@@ -2123,9 +2124,6 @@ pub struct Voice {
     tail_len: f64,
     /// The crosspoints of its matrix, in the order the mixer has them.
     matrix_keys: Vec<(u8, u16)>,
-    /// The bus it is mixed into, as it was when it was made (a cue's bus
-    /// edited later doesn't move it: its strip is where its sound goes).
-    bus: Option<BusId>,
 }
 
 /// See `Voice::fade_crosspoint`.
@@ -2267,9 +2265,13 @@ impl Voice {
             Err(was) => was,
         }
     }
-    /// The bus it was made for (`bus` above).
+    /// The bus it is mixed into, as it was when it was made (a cue's bus
+    /// edited later doesn't move it: its strip is where its sound goes).
     pub fn bus(&self) -> Option<BusId> {
-        self.bus
+        match self.shared.bus.load(Ordering::Relaxed) {
+            0 => None,
+            b => Some(BusId(b - 1)),
+        }
     }
     /// Whether it is placed in the room (`set_pan`).
     pub fn is_panned(&self) -> bool {
@@ -2871,7 +2873,7 @@ fn mix_voice(v: &mut MixVoice, mix: &mut [f32], frames: usize, channels: usize) 
             let g = f32::from_bits(sh.pan_target.0[c].load(Ordering::Acquire));
             *t = if g.is_finite() { g } else { 0.0 };
         }
-        let whole = before % 2 == 0 && sh.pan_seq.load(Ordering::Acquire) == before;
+        let whole = before.is_multiple_of(2) && sh.pan_seq.load(Ordering::Acquire) == before;
         if !v.pan.live {
             if whole {
                 v.pan.now = to;
