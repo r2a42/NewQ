@@ -25,16 +25,17 @@ use std::collections::HashMap;
 pub struct LivePlace {
     /// x, y, z, spread (`Place::parts`).
     parts: [Param; 4],
-    /// The fade cue (its instance) whose time the move keeps to, and where
-    /// that time was at the last tick.
-    owner: Option<(u64, f64)>,
+    /// For each part, the fade cue (its instance) whose time its move keeps
+    /// to, and where that time was at the last tick: two fade cues can move
+    /// different parts at once (an x move under way, a z move begun later).
+    owners: [Option<(u64, f64)>; 4],
 }
 
 impl LivePlace {
     fn from(p: Place) -> LivePlace {
         LivePlace {
             parts: p.parts().map(Param::new),
-            owner: None,
+            owners: [None; 4],
         }
     }
 
@@ -47,28 +48,9 @@ impl LivePlace {
         ])
     }
 
-    fn hold_here(&mut self) {
-        for p in &mut self.parts {
-            p.hold_here();
-        }
-    }
-
-    fn ramp_at(&mut self, t: f64) {
-        for p in &mut self.parts {
-            p.ramp_at(t);
-        }
-    }
-
-    /// How long its longest ramp under way lasts in all.
-    fn length(&self) -> f64 {
-        self.parts
-            .iter()
-            .filter_map(|p| p.ramp_parts().map(|r| r.2))
-            .fold(0.0, f64::max)
-    }
-
-    pub(super) fn ramping(&self) -> bool {
-        self.parts.iter().any(Param::ramping)
+    /// Whether a fade cue here is moving any of it.
+    pub(super) fn owned(&self) -> bool {
+        self.owners.iter().any(Option::is_some)
     }
 
     /// Its ramps under way are the timeline run's that `clock` names.
@@ -178,7 +160,7 @@ fn same_key(a: &(Placed, Vec<(u16, [f32; 3])>), b: &(Placed, Vec<(u16, [f32; 3])
 
 /// What a cue's voice was last panned with: its place (bits), its bus, the
 /// bus's layout generation and the voice (a seek's new decoders are a new one).
-pub(super) type PanSent = ([u32; 4], BusId, u64, usize);
+pub(super) type PanSent = ([u32; 4], BusId, u64, u64);
 
 /// A fade cue moves `t` (a cue on a placed bus, playing) to what `f.place`
 /// says, from where it is now, keeping to the fade cue's (`instance`) time,
@@ -189,17 +171,23 @@ pub(super) fn fade(t: &mut ActiveCue, own: Option<Place>, f: &FadeCue, instance:
         None => own.unwrap_or_default(),
     };
     let lp = t.live_place.get_or_insert_with(|| LivePlace::from(now));
-    for (p, to) in lp.parts.iter_mut().zip(f.place.parts()) {
+    let from = from.max(0.0);
+    // Only the parts it names: another fade's move of the rest goes on.
+    for ((p, owner), to) in lp
+        .parts
+        .iter_mut()
+        .zip(lp.owners.iter_mut())
+        .zip(f.place.parts())
+    {
         if let Some(to) = to.filter(|v| v.is_finite()) {
             p.ramp_to(to, f.duration, f.curve);
+            if p.ramping() {
+                p.ramp_at(from);
+                *owner = Some((instance, from));
+            } else {
+                *owner = None;
+            }
         }
-    }
-    if lp.ramping() {
-        let from = from.max(0.0);
-        lp.ramp_at(from);
-        lp.owner = Some((instance, from));
-    } else {
-        lp.owner = None;
     }
 }
 
@@ -233,32 +221,32 @@ impl Engine {
             .collect();
         for a in &mut self.active {
             if let Some(lp) = &mut a.live_place {
-                match lp.owner {
-                    Some((instance, last)) => match owners.get(&instance) {
-                        // Stopping (a fade-out of it, *Stop all*): it stays here.
-                        Some((_, true)) => {
-                            lp.hold_here();
-                            lp.owner = None;
-                        }
-                        Some((t, false)) => {
-                            lp.ramp_at(*t);
-                            lp.owner = Some((instance, *t));
-                        }
-                        // Gone: at its end if it got there, else where it was.
-                        None => {
-                            let len = lp.length();
-                            if last + 2.0 * dt.max(1.0 / 30.0) >= len {
-                                lp.ramp_at(len);
-                            } else {
-                                lp.hold_here();
+                for (p, owner) in lp.parts.iter_mut().zip(lp.owners.iter_mut()) {
+                    match *owner {
+                        Some((instance, last)) => match owners.get(&instance) {
+                            // Stopping (a fade-out of it, *Stop all*): it stays here.
+                            Some((_, true)) => {
+                                p.hold_here();
+                                *owner = None;
                             }
-                            lp.owner = None;
-                        }
-                    },
-                    // A move a seek left: with its run's clock.
-                    None => {
-                        if a.started {
-                            for p in &mut lp.parts {
+                            Some((t, false)) => {
+                                p.ramp_at(*t);
+                                *owner = Some((instance, *t));
+                            }
+                            // Gone: at its end if it got there, else where it was.
+                            None => {
+                                let len = p.ramp_parts().map_or(0.0, |r| r.2);
+                                if last + 2.0 * dt.max(1.0 / 30.0) >= len {
+                                    p.ramp_at(len);
+                                } else {
+                                    p.hold_here();
+                                }
+                                *owner = None;
+                            }
+                        },
+                        // A move a seek left: with its run's clock.
+                        None => {
+                            if a.started {
                                 p.step(dt, &steps);
                             }
                         }
@@ -384,7 +372,7 @@ impl Engine {
                 if a.cue_id != p.cue || a.stopping || a.run.is_some() {
                     continue;
                 }
-                if a.live_place.as_ref().is_some_and(|lp| lp.owner.is_some()) {
+                if a.live_place.as_ref().is_some_and(LivePlace::owned) {
                     continue;
                 }
                 let close = a.live_place.as_ref().is_some_and(|lp| {

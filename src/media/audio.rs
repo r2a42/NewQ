@@ -94,8 +94,14 @@ impl Default for PanNow {
     }
 }
 
+/// The last voice's serial (`Voice::id`).
+static VOICE_SERIAL: AtomicU64 = AtomicU64::new(0);
+
 #[derive(Default)]
 struct VoiceShared {
+    /// Which voice it is (`Voice::id`), given at the first ask: never 0 then,
+    /// and never another's, even one at the same address later.
+    serial: AtomicU64,
     /// Placed in the room (`show::room`): the voice is summed to one channel
     /// and panned over the device's channels by `pan_target`, in place of
     /// its route or matrix. Set last (Release) after the targets.
@@ -2205,9 +2211,21 @@ impl Voice {
         }
         self.shared.pan_on.store(true, Ordering::Release);
     }
-    /// Which voice it is (while it lives, no other has the same).
-    pub fn id(&self) -> usize {
-        Arc::as_ptr(&self.shared) as usize
+    /// Which voice it is: no other voice ever has the same.
+    pub fn id(&self) -> u64 {
+        let s = self.shared.serial.load(Ordering::Relaxed);
+        if s != 0 {
+            return s;
+        }
+        let new = VOICE_SERIAL.fetch_add(1, Ordering::Relaxed) + 1;
+        match self
+            .shared
+            .serial
+            .compare_exchange(0, new, Ordering::Relaxed, Ordering::Relaxed)
+        {
+            Ok(_) => new,
+            Err(was) => was,
+        }
     }
     /// Whether it is placed in the room (`set_pan`).
     pub fn is_panned(&self) -> bool {
