@@ -249,3 +249,17 @@ restart and `adapters::look_every`.
   within 2 steps away from the sub's edges, the source switched off). Not done: `update_outputs` itself isn't driven by a test (it
   needs windows; its pieces are the pure functions above); the app was run headless only to see
   the row read the file (no output window); tried only in simulation.
+## Shader cues' pictures (`src/shader.rs`)
+
+  `ShaderRunner` (thread "shaders", started by `App::update_outputs` only once
+  `Engine::plays_shaders`, dropped in `forget_pictures`): jobs merged newest-per-target; a program
+  is checked by naga (`wgpu::naga`, no new dependency: `check`, the error in the file's line
+  numbers) then made in Validation and Internal error scopes; `status(id)` keeps the result.
+  Draws into the layer's `LayerTexture::new_target` (`is_target` added) with a uniform buffer per
+  target, through `Gpu::submit`, then `mark_drawn` (stamp moves). `app.rs::picture_layers` takes
+  `shaders` and draws only where `upload` is true (so a preview-only display's shader goes at the
+  governor's pace and `held_layers` keeps the last picture); a shader that failed is skipped
+  without setting `uploads_waiting`. The compositor shader is unchanged. Tests:
+  `src/shader_tests.rs` (lavapipe: drawn and composited, its time and parameters in the pixels;
+  three broken shaders told in words, nothing drawn, the thread going on). A shader that loops
+  for ever can't be stopped (the driver's reset does).

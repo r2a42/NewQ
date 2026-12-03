@@ -6,6 +6,21 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+**Live and generated pictures.** Shows that don't use these play exactly as before.
+
+- A camera cue can play its source's sound with its picture (*Play its sound*): an NDI source's,
+  a Blackmagic card's embedded sound, or for any other camera a sound input of this computer. It
+  has a volume, an audio output and channels like a video, and fades and stops with the picture.
+  The sound never lags more than about a tenth of a second and doesn't drift from the picture.
+  Tried only in simulation (the test pattern and a stand-in for NDI), not with a real camera,
+  card or NDI source.
+- *Deinterlace* (Automatic, Off, On) on video and camera cues: an interlaced picture (1080i, 576i)
+  is made whole instead of showing combed edges. Automatic does it only when the file or source
+  says it is interlaced, so progressive pictures are untouched.
+- A new **Shader cue** (*Cue ▸ Add ▸ Shader*) draws a picture with a WGSL shader file as a layer,
+  with parameters set on the cue and moved by fade cues. A shader with a mistake says so in
+  words on its page and draws nothing. Tried on a software graphics card only.
+
 ## 0.30.0
 
 **Timecode as sound (LTC) in and out, a timeline that follows timecode, and projection line-up

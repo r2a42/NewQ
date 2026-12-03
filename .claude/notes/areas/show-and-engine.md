@@ -102,3 +102,22 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
 
   `src/live_text.rs`: clock and speaker timer text (the engine redraws the
   picture as the shown time changes; the renderer re-uploads on `version`).
+
+## The shader cue (gaps plan, "live and generated pictures")
+
+  `src/show/shader.rs`: `CueKind::Shader(ShaderCue { params: BTreeMap<String, ParamValue>, media })`
+  (`"Shader"` in `compat::KNOWN_KINDS`); the file is `media.file`, so `media()`/`media_mut()`,
+  relink's `apply` and `refresh_missing` see it; `CueKind::linked_media` (file media or a shader)
+  is what the manifest, the media order, `relink::missing*`, the Media manager window, collect,
+  the Media page count and `cue_mark` use; `file_media` (FFmpeg's) is unchanged, and
+  `manifest::is_model_part` takes `.wgsl` (no FFprobe facts). `declared` reads
+  `// @param name float|color …` (at most `MAX_PARAMS` 8; finite, min ≤ max), `prelude`,
+  `EPILOGUE`, `program`, `uniform_bytes` (time, speed, resolution, 8 vec4; 144 bytes).
+  `FadeCue::shader` (unwritten when empty) moves parameters. Engine: `engine/shader.rs`
+  `ShaderPlay` in `ImageState::shader` (held like a picture; `holds`), file read on a thread
+  through `local_file` (R20), `PreparedKind::Shader`; each tick the uniforms are set from
+  `elapsed - lead` at the cue's speed (`SpeedMap` when keyframed), the display's size (capped at
+  4096) and the parameters (fade ramps in `ShaderPlay::live`, stepped with the timeline clocks);
+  `frame` counts changes. `LayerSource::Shader`; `plays_shaders`. The compile error is told once
+  as a message (`crate::shader::status`). Tests: `engine/pictures_tests.rs` (fixed ticks: time,
+  speed, size, a fade halfway, a pause; a missing file), `show/pictures_tests.rs`.

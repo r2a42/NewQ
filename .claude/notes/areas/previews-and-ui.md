@@ -163,3 +163,14 @@ mixer's load, `media-and-streams.md`'s area).
   `an_mpcdi_file_read_for_a_closed_show_sets_nothing_in_the_next`.
 - `ui/canvas_layout.rs` (0.29): a canvas's *Laid out* rows on the Displays page, drawn after
   `stage_role_lines` for `StageRole::Canvas` (details in `stage3d.md`, "Laid out from a seat").
+
+## Live and generated pictures' pages (gaps plan)
+
+  `ui/shader_cue.rs`: the shader cue's page (`inspector`: file, Browse… with a `.wgsl` filter in
+  `media_dialog`, its state, a slider or colour per parameter, ↺), `fade_targets` (a fade cue whose
+  target is a shader cue), `target_text`; `Looks` (`UiState::shader_looks`) reads and checks the
+  file on a thread every `LOOK_EVERY`. `media_inspector` treats Shader as held, silent and with no
+  file row; `OutputChoices::live_sound` shows a camera's Volume/Audio output when it plays its
+  sound (`camera_sound_inspector`, `CAMERA_SOUND_WORDS`); the Deinterlace row
+  (`DEINTERLACE_WORDS`) for video and camera cues. Cue ▸ Add ▸ On screen has Shader. Tests by
+  mouse in both interfaces: `ui/shader_cue_tests.rs`.
