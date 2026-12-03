@@ -72,6 +72,32 @@ impl Ffmpeg {
         })
     }
 
+    /// The filter that makes an interlaced picture whole (`Deinterlace`):
+    /// `bwdif` (motion adaptive, from both fields), else `yadif`, one picture
+    /// a frame. None if this FFmpeg has neither. Asked once for each FFmpeg
+    /// and kept; it runs the program, so it is called where waiting is fine
+    /// (a decoder's reader thread), never on the main loop.
+    pub fn deinterlacer(&self) -> Option<&'static str> {
+        use std::sync::Mutex;
+        static FOUND: Mutex<Vec<(PathBuf, Option<&'static str>)>> = Mutex::new(Vec::new());
+        if let Some((_, f)) = FOUND.lock().ok()?.iter().find(|(p, _)| *p == self.ffmpeg) {
+            return *f;
+        }
+        let mut cmd = Command::new(&self.ffmpeg);
+        cmd.args(["-hide_banner", "-loglevel", "error", "-filters"]);
+        no_console(&mut cmd);
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let listed = output_until(&mut cmd, &never, Some(limit))
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        let found = pick_deinterlacer(&listed);
+        if let Ok(mut f) = FOUND.lock() {
+            f.push((self.ffmpeg.clone(), found));
+        }
+        found
+    }
+
     pub fn command(&self) -> Command {
         let mut cmd = Command::new(&self.ffmpeg);
         cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
@@ -118,7 +144,8 @@ impl Ffmpeg {
             "error",
             "-show_entries",
             "format=duration,format_name:stream=index,codec_type,codec_name,width,height,\
-             avg_frame_rate,r_frame_rate,color_space,color_range,sample_aspect_ratio,channels,pix_fmt,duration:\
+             avg_frame_rate,r_frame_rate,color_space,color_range,sample_aspect_ratio,channels,pix_fmt,duration,\
+             field_order:\
              stream_disposition=attached_pic:stream_side_data=rotation",
             "-of",
             "json",
@@ -272,6 +299,9 @@ pub struct VideoInfo {
     pub codec: String,
     /// The picture's size as it is coded, before any sample aspect ratio or rotation.
     pub coded: (u32, u32),
+    /// The stream says it is interlaced (a field order, `tt`, `bb`, `tb` or
+    /// `bt`): `Deinterlace::Auto` makes it whole.
+    pub interlaced: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -311,6 +341,7 @@ struct ProbeStream {
     duration: Option<String>,
     channels: Option<u16>,
     pix_fmt: Option<String>,
+    field_order: Option<String>,
     disposition: Option<Disposition>,
     #[serde(default)]
     side_data_list: Vec<SideData>,
@@ -332,6 +363,35 @@ fn parse_ratio(s: &str) -> Option<f64> {
     let n: f64 = n.trim().parse().ok()?;
     let d: f64 = d.trim().parse().ok()?;
     (n > 0.0 && d > 0.0).then_some(n / d)
+}
+
+/// Whether FFprobe's `field_order` says the picture is interlaced (top or
+/// bottom field first, coded either way); `progressive`, `unknown` or none
+/// is not.
+pub fn is_interlaced(field_order: Option<&str>) -> bool {
+    matches!(field_order, Some("tt" | "bb" | "tb" | "bt"))
+}
+
+/// `bwdif` sends one picture a frame (not one a field: the frame rate stays),
+/// works out the field order from the frames, and deinterlaces every frame.
+pub const BWDIF: &str = "bwdif=mode=send_frame:parity=auto:deint=all";
+/// The same from `yadif`, for an FFmpeg without `bwdif`.
+pub const YADIF: &str = "yadif=mode=send_frame:parity=auto:deint=all";
+
+/// The deinterlacing filter `ffmpeg -filters` lists (`bwdif` first).
+pub fn pick_deinterlacer(filters: &str) -> Option<&'static str> {
+    let has = |name: &str| {
+        filters
+            .lines()
+            .any(|l| l.split_whitespace().nth(1) == Some(name))
+    };
+    if has("bwdif") {
+        Some(BWDIF)
+    } else if has("yadif") {
+        Some(YADIF)
+    } else {
+        None
+    }
 }
 
 fn parse_probe(json: &[u8]) -> Result<MediaInfo> {
@@ -410,6 +470,7 @@ fn parse_probe(json: &[u8]) -> Result<MediaInfo> {
                     has_alpha: s.pix_fmt.as_deref().is_some_and(pix_fmt_has_alpha),
                     codec: s.codec_name.clone().unwrap_or_default(),
                     coded: (w, h),
+                    interlaced: is_interlaced(s.field_order.as_deref()),
                 });
             }
             _ => {}
@@ -476,6 +537,29 @@ mod tests {
         let out = output_until(&mut quick, &never, Some(limit + PROBE_LIMIT)).unwrap();
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hello");
+    }
+
+    #[test]
+    fn a_field_order_is_interlaced_and_progressive_or_none_is_not() {
+        for f in ["tt", "bb", "tb", "bt"] {
+            assert!(is_interlaced(Some(f)), "{f}");
+        }
+        for f in [Some("progressive"), Some("unknown"), Some(""), None] {
+            assert!(!is_interlaced(f), "{f:?}");
+        }
+    }
+
+    #[test]
+    fn bwdif_is_chosen_before_yadif_and_none_without_either() {
+        let both = " TS. bwdif             V->V       Deinterlace the input image.\n \
+                    TS. yadif             V->V       Deinterlace the input image.\n";
+        assert_eq!(pick_deinterlacer(both), Some(BWDIF));
+        let yadif_only = " TS. yadif             V->V       Deinterlace the input image.\n";
+        assert_eq!(pick_deinterlacer(yadif_only), Some(YADIF));
+        // A name inside another's description is not the filter.
+        let neither = " ... scale  V->V  Scale (not bwdif) the input video size.\n";
+        assert_eq!(pick_deinterlacer(neither), None);
+        assert!(BWDIF.contains("send_frame") && YADIF.contains("send_frame"));
     }
 
     #[test]

@@ -17,6 +17,8 @@ pub mod compat;
 pub use compat::{Kept, THIS_NEWQ};
 pub mod screen;
 pub use screen::{ScreenCue, ScreenTarget};
+#[cfg(test)]
+mod pictures_tests;
 
 pub const SHOW_EXTENSION: &str = "newq";
 /// Volumes at or below this are treated as silence.
@@ -1434,6 +1436,58 @@ impl ContinueMode {
     }
 }
 
+/// Whether an interlaced picture (a broadcast 1080i or 576i: two half-pictures
+/// a frame, a field apart in time) is made whole before it is shown. FFmpeg's
+/// `bwdif` (or `yadif` where it is missing) does it for a file or a camera;
+/// NewQ's own line doubling for an NDI source (`ndi.rs`). One picture comes
+/// out for each frame, at the frame rate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Deinterlace {
+    Off,
+    /// When the source says it is interlaced: a file whose stream has a field
+    /// order, a Blackmagic card asked for an interlaced mode, an NDI frame
+    /// sent as fields. A progressive source is decoded exactly as before.
+    #[default]
+    Auto,
+    /// Always (a source that is interlaced and doesn't say so).
+    On,
+    /// One a newer NewQ wrote, kept as it was written (`show::compat`). It
+    /// acts as `Auto` here.
+    #[serde(untagged)]
+    Other(Kept),
+}
+
+impl Deinterlace {
+    pub const ALL: [Deinterlace; 3] = [Deinterlace::Off, Deinterlace::Auto, Deinterlace::On];
+    pub fn label(self) -> &'static str {
+        match self {
+            Deinterlace::Off => "Off",
+            Deinterlace::Auto => "Automatic",
+            Deinterlace::On => "On",
+            Deinterlace::Other(_) => "A newer NewQ's (automatic here)",
+        }
+    }
+    /// What it does here: itself, or `Auto` for one this NewQ doesn't know.
+    pub fn here(self) -> Deinterlace {
+        match self {
+            Deinterlace::Other(_) => Deinterlace::Auto,
+            known => known,
+        }
+    }
+    /// Whether to deinterlace a source that says it is interlaced
+    /// (`interlaced`) or doesn't.
+    pub fn wanted(self, interlaced: bool) -> bool {
+        match self.here() {
+            Deinterlace::On => true,
+            Deinterlace::Auto => interlaced,
+            _ => false,
+        }
+    }
+    pub fn is_auto(&self) -> bool {
+        *self == Deinterlace::Auto
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Fit {
     #[default]
@@ -2527,6 +2581,11 @@ pub struct MediaCue {
     /// running when it fades in (it starts at its place, unseen).
     #[serde(default, skip_serializing_if = "is_false")]
     pub runs_unseen: bool,
+    /// Video files and cameras: whether an interlaced picture is made whole
+    /// (`Deinterlace`). Unwritten at Automatic, which changes nothing for a
+    /// progressive source.
+    #[serde(default, skip_serializing_if = "Deinterlace::is_auto")]
+    pub deinterlace: Deinterlace,
     /// Further displays this cue is shown on, besides `output` (its home).
     /// Empty = only `output`. One instance plays, drawn on each of them
     /// (`displays`); what enters on one of them replaces it there only.
@@ -2612,6 +2671,7 @@ impl MediaCue {
             run_out: RunOut::End,
             run_out_fade: None,
             runs_unseen: false,
+            deinterlace: Deinterlace::Auto,
             also_on: Vec::new(),
             crossfade: false,
         }
@@ -2678,6 +2738,7 @@ impl MediaCue {
             && self.matrix == other.matrix
             && self.play_on == other.play_on
             && self.sound_chain() == other.sound_chain()
+            && self.deinterlace == other.deinterlace
     }
 
     /// The sound effects, in order, whether or not they are on. A voice is

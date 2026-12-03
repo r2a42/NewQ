@@ -9704,6 +9704,14 @@ struct OutputChoices<'a> {
     audio: &'a [(AudioOutputId, String)],
 }
 
+/// What the Deinterlace choice does, said where it is chosen.
+pub const DEINTERLACE_WORDS: &str = "An interlaced picture (1080i, 576i from a broadcast camera \
+     or a tape) is two half-pictures woven together, and shows combed edges on anything that \
+     moves. Automatic makes it whole when the file says it is interlaced, a Blackmagic card \
+     is asked for an interlaced mode, or an NDI source sends fields; a progressive picture \
+     is left exactly as it was. On always does, Off never. One picture a frame, at the \
+     frame rate. (Not for Hap files, which go to the graphics card as they are.)";
+
 fn media_inspector(
     ui: &mut Ui,
     cue_id: CueId,
@@ -9894,6 +9902,19 @@ fn media_inspector(
                                 ui.selectable_value(&mut m.fit, f, f.label());
                             }
                         });
+                    ui.end_row();
+                }
+                if matches!(ty, CueType::Video | CueType::Camera) {
+                    ui.label("Deinterlace");
+                    egui::ComboBox::from_id_salt("deinterlace")
+                        .selected_text(m.deinterlace.label())
+                        .show_ui(ui, |ui| {
+                            for d in crate::show::Deinterlace::ALL {
+                                ui.selectable_value(&mut m.deinterlace, d, d.label());
+                            }
+                        })
+                        .response
+                        .on_hover_text(DEINTERLACE_WORDS);
                     ui.end_row();
                 }
                 ui.label("Opacity");
