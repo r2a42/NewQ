@@ -252,6 +252,16 @@ pub fn late_frames_permille() -> u32 {
 static NEW_PICTURES: [AtomicU32; 8] = [const { AtomicU32::new(0) }; 8];
 static SEEN_LATE: [AtomicU32; 8] = [const { AtomicU32::new(0) }; 8];
 
+/// For each output window (by render slot), what its display shows of the
+/// HDR asked for (`deep::HdrShown::code`; 0 when it isn't drawing).
+static HDR: [std::sync::atomic::AtomicU8; 8] = [const { std::sync::atomic::AtomicU8::new(0) }; 8];
+
+/// What the output window in render slot `slot` shows of the HDR its
+/// display asked for (`deep::HdrShown::Sdr` when it isn't drawing).
+pub fn output_hdr(slot: usize) -> crate::deep::HdrShown {
+    crate::deep::HdrShown::from_code(HDR[slot % HDR.len()].load(Ordering::Relaxed))
+}
+
 /// Each output window's new pictures and seen misses this run (`NEW_PICTURES`).
 pub fn shown_totals() -> [crate::preview_pace::Shown; 8] {
     std::array::from_fn(|i| crate::preview_pace::Shown {
@@ -268,6 +278,9 @@ struct Shot {
     blend: EdgeBlend,
     /// What it was composited at (`deep.rs`): a change is a new picture.
     precision: Precision,
+    /// What its present pass encoded for (`deep::Encode`, the surface's
+    /// colour space as configured): a change is a new picture.
+    encode: crate::deep::Encode,
     groups: Vec<GroupShot>,
     /// The mapped pictures drawn for it (`mapped::MappedFrame`): a mapped
     /// display's layer is a target drawn into, whose stamp stays the same,
@@ -310,6 +323,7 @@ impl Shot {
             size,
             blend,
             precision: Precision::Eight,
+            encode: crate::deep::Encode::Sdr,
             groups: group_shots(groups),
             mapped: mapped
                 .iter()
@@ -471,6 +485,8 @@ enum OutputJob {
         blend: EdgeBlend,
         /// How finely it is composited (`deep.rs`).
         precision: Precision,
+        /// The HDR its display asks for (`deep::Hdr`; SDR at 8 bits).
+        hdr: crate::deep::Hdr,
         /// The mapped pictures to draw first (`mapped::Drawer`), which
         /// `groups` show as layers: empty for every display that isn't a
         /// mapped projector's, and then the loop draws as it always has.
@@ -523,14 +539,16 @@ impl OutputThread {
     }
 
     /// Draw `groups` (bottom first) on the whole screen, with its edges
-    /// faded as `blend` says, at `precision`, after drawing the mapped
-    /// pictures they show (none for a window with no mapped display).
+    /// faded as `blend` says, at `precision` and in `hdr`'s range where
+    /// offered, after drawing the mapped pictures they show (none for a
+    /// window with no mapped display).
     pub fn submit_mapped(
         &self,
         size: (u32, u32),
         groups: Vec<OutputGroup>,
         blend: EdgeBlend,
         precision: Precision,
+        hdr: crate::deep::Hdr,
         mapped: Vec<crate::mapped::MappedFrame>,
     ) {
         self.mailbox.put(
@@ -539,6 +557,7 @@ impl OutputThread {
                 groups,
                 blend,
                 precision,
+                hdr,
                 mapped,
             },
             |old, new| match old {
@@ -567,15 +586,26 @@ fn output_loop(
 ) {
     // At 8 bits the compositor for the surface's format, as always; at 16
     // its own picture and a present pass, and for "to a 10-bit monitor" a
-    // 10-bit surface where the window offers one (`deep.rs`).
+    // 10-bit surface where the window offers one, for HDR a surface in PQ
+    // or HLG where offered (`deep.rs`).
     let mut kit = crate::deep::WindowKit::new(&gpu, config.format);
     let first_format = config.format;
+    let first = crate::deep::Surface::sdr(first_format);
     let caps = surface.get_capabilities(&gpu.adapter);
     let mut formats = caps.formats;
+    // The HDR pairs offered, and those still to be asked for (a pair refused
+    // twice is given up for the window's life).
+    let hdr_offered = crate::deep::hdr_offered(&caps.format_capabilities);
+    let mut hdr_pairs = hdr_offered.clone();
     // A 10-bit format that wouldn't configure: how often, and not asked for
-    // again before this (`deep::after_configure`).
+    // again before this (`deep::after_configure`); an HDR pair's refusals
+    // are counted apart (a refused PQ doesn't strike 10-bit SDR off).
     let mut ten_failures = 0u8;
+    let mut hdr_failures: Vec<(crate::deep::Surface, u8)> = Vec::new();
     let mut ten_not_before: Option<Instant> = None;
+    // What the display was last told of its HDR (logged on a change).
+    let mut hdr_said = crate::deep::HdrShown::Sdr;
+    let hdr_state = &HDR[slot_index(slot)];
     // NEWQ_TRACE_OUTPUT=1 logs every composited frame's layer opacities.
     let trace = std::env::var_os("NEWQ_TRACE_OUTPUT").is_some();
     let refresh_of = |w: &Window| {
@@ -624,57 +654,120 @@ fn output_loop(
         _ => 0,
     });
     loop {
-        let (size, groups, blend, precision, mapped) = match mailbox.take() {
+        let (size, groups, blend, precision, hdr, mapped) = match mailbox.take() {
             OutputJob::Quit => break,
             OutputJob::Frame {
                 size,
                 groups,
                 blend,
                 precision,
+                hdr,
                 mapped,
-            } => (size, groups, blend, precision, mapped),
+            } => (size, groups, blend, precision, hdr, mapped),
         };
         let started = Instant::now();
         crate::crash::test_panic("render");
-        let format = if ten_not_before.is_some_and(|t| started < t) {
-            first_format
+        let want = if ten_not_before.is_some_and(|t| started < t) {
+            first
         } else {
-            crate::deep::surface_format(first_format, &formats, precision)
+            crate::deep::surface_choice(first_format, &formats, &hdr_pairs, precision, hdr.range)
         };
-        if format != config.format {
+        let drawn = crate::deep::Surface {
+            format: config.format,
+            space: config.color_space,
+        };
+        if want != drawn {
             log::info!(
-                "output {slot:?} on {monitor}: drawn at {}, in {format:?}",
-                precision.label()
+                "output {slot:?} on {monitor}: drawn at {}, in {:?}, {:?}",
+                precision.label(),
+                want.format,
+                want.space
             );
-            config.format = format;
+            config.format = want.format;
+            config.color_space = want.space;
             let ok = ready.configure(
                 &gpu,
                 &surface,
                 &config,
                 "its new format would not configure",
             );
-            let next =
-                crate::deep::after_configure(format, first_format, ok, ten_failures, &formats);
-            if next.fall_back {
-                // Offered but refused: 8 bits to the monitor, dithered;
-                // tried once more after a while, then given up.
+            let is_hdr = want.space != wgpu::SurfaceColorSpace::Auto;
+            let (fall_back, failures, still) = if is_hdr {
+                let had = hdr_failures
+                    .iter()
+                    .find(|(s, _)| *s == want)
+                    .map_or(0, |(_, n)| *n);
+                let next = crate::deep::after_configure(want, first, ok, had, &hdr_pairs);
+                hdr_failures.retain(|(s, _)| *s != want);
+                hdr_failures.push((want, next.failures));
+                let still = next.offered.contains(&want);
+                hdr_pairs = next.offered;
+                (next.fall_back, next.failures, still)
+            } else {
+                let next = crate::deep::after_configure(
+                    want.format,
+                    first_format,
+                    ok,
+                    ten_failures,
+                    &formats,
+                );
+                ten_failures = next.failures;
+                let still = next.offered.contains(&want.format);
+                formats = next.offered;
+                (next.fall_back, next.failures, still)
+            };
+            if fall_back {
+                // Offered but refused: SDR, 8 bits to the monitor,
+                // dithered; tried once more after a while, then given up.
                 log::warn!(
-                    "output {slot:?} on {monitor}: {format:?} would not configure (time {}); sent in {first_format:?}, dithered{}",
-                    next.failures,
-                    if next.offered.contains(&format) {
+                    "output {slot:?} on {monitor}: {:?} in {:?} would not configure (time {failures}); sent in {first_format:?}, dithered{}",
+                    want.format,
+                    want.space,
+                    if still {
                         ", tried again shortly"
                     } else {
                         ", for as long as the window is open"
                     }
                 );
                 ten_not_before = Some(started + RETRY_CONFIGURE);
-                config.format = next.format;
+                config.format = first_format;
+                config.color_space = first.space;
                 ready.configure(&gpu, &surface, &config, "it would not configure");
             }
-            ten_failures = next.failures;
-            formats = next.offered;
             kit = crate::deep::WindowKit::new(&gpu, config.format);
         }
+        // What the display shows of the HDR it asked for: said once in the
+        // log on a change, and to the Displays page.
+        let drawn = crate::deep::Surface {
+            format: config.format,
+            space: config.color_space,
+        };
+        let offered = crate::deep::hdr_space(hdr.range)
+            .is_some_and(|space| hdr_offered.iter().any(|s| s.space == space));
+        let shown = crate::deep::HdrShown::of(hdr.range, drawn, offered);
+        if shown != hdr_said {
+            match shown {
+                crate::deep::HdrShown::NotOffered => log::warn!(
+                    "output {slot:?} on {monitor}: {} asked for, but this computer offers no HDR output of that kind for the window (offered: {hdr_offered:?}); showing SDR",
+                    hdr.range.label()
+                ),
+                crate::deep::HdrShown::Refused => log::warn!(
+                    "output {slot:?} on {monitor}: {} asked for and offered, but it would not configure; showing SDR",
+                    hdr.range.label()
+                ),
+                crate::deep::HdrShown::Hdr(r) => log::info!(
+                    "output {slot:?} on {monitor}: sending {} in {:?}, SDR white at {} nits",
+                    r.label(),
+                    drawn.format,
+                    crate::show::sdr_white_nits(hdr.white)
+                ),
+                crate::deep::HdrShown::Sdr => {}
+            }
+            hdr_said = shown;
+        }
+        hdr_state.store(shown.code(), Ordering::Relaxed);
+        let encode = crate::deep::Encode::of(config.color_space, hdr.white);
+        kit.set_encode(encode);
         resize(&gpu, &surface, &mut config, size, &mut ready);
         let asked = Instant::now();
         let Some(frame) = acquire(&gpu, &surface, &config, &mut ready) else {
@@ -713,6 +806,7 @@ fn output_loop(
         let maps = crate::mapped::draw_mapped(&mut drawer, &gpu, owner, &mapped);
         let shot = Shot {
             precision,
+            encode,
             ..Shot::of(size, &groups, blend, &mapped)
         };
         let fresh = is_new_picture(last_shot.as_ref(), &shot);
@@ -764,6 +858,7 @@ fn output_loop(
         }
     }
     late.store(0, Ordering::Relaxed);
+    hdr_state.store(0, Ordering::Relaxed);
 }
 
 /// `NEWQ_PRESENT=fifo|mailbox|immediate`: how output windows present, for
