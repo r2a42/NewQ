@@ -133,8 +133,8 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   (`ltc::Decoder`) and sends `Command::Ltc` on the remote's channel with a wake, each frame with its
   age by the samples read since it ended and those still in the ring (the device's own latency is
   not known, so not counted). Opened by
-  `app.rs::sync_ltc` from `Prefs::ltc_device`/`ltc_channel` (this computer's, *LTC input (this
-  computer)*, `settings::LTC_INPUT`) only while the show follows LTC and not on a show network's
+  `app.rs::sync_ltc` from `Prefs::ltc_device`/`ltc_channel` (this computer's, *Settings ▸ This computer ▸ LTC input*,
+  `settings::LTC_INPUT`) only while the show follows LTC and not on a show network's
   follower; one that fails is tried again every few seconds. LTC out: `audio.rs`'s `Generate`
   trait and `spawn_generated_voice` (a voice that makes its samples on the audio thread into a
   queue made beforehand, at least a second of the device's sound so no buffer outruns it; one

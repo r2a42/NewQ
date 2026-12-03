@@ -1172,7 +1172,7 @@ stays on the computer until you send it yourself.
   sender that drops.
 - **LTC triggers:** timecode can also come in as LTC, the time as sound, on a
   channel of an audio input: turn on *Follow LTC* in *Settings ▸ MIDI ▸ Timecode*
-  and choose the input and channel under *LTC input (this computer)* (kept on this
+  and choose the input and channel under *Settings ▸ This computer ▸ LTC input* (kept on this
   computer, not in the show). It reads 24, 25, 29.97 drop and non-drop and 30
   fps, either polarity, and a tape running up to 10% fast or slow. With both MTC
   and LTC followed, whichever is running is used, and the other is ignored until

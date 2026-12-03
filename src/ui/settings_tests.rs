@@ -400,11 +400,14 @@ fn ltc_is_followed_from_the_midi_page_and_its_input_is_this_computers() {
         let dir = scratch(&format!("ltc_{modern}"));
         let (mut w, mut show, mut st) = window(modern, Prefs::default(), &dir);
         w.go_to(&mut show, &mut st, SettingsPage::Midi);
-        // Both sections are there whether MIDI is listened to or not.
-        for s in [settings::TIMECODE, settings::LTC_INPUT] {
-            assert!(w.sections().contains(&s.heading()), "{:?}", s.name);
-        }
-        assert_eq!(settings::LTC_INPUT.heading(), "LTC input (this computer)");
+        // Timecode is there whether MIDI is listened to or not; the input is
+        // this computer's, on its page.
+        assert!(w.sections().contains(&settings::TIMECODE.heading()));
+        assert!(!w.sections().contains(&settings::LTC_INPUT.heading()));
+        assert_eq!(
+            settings::LTC_INPUT.path(),
+            "Settings ▸ This computer ▸ LTC input"
+        );
         // LTC alone; then MTC too (either).
         w.press(&mut show, &mut st, "follow_ltc");
         assert!(show.remote.ltc && !show.remote.mtc);
@@ -414,6 +417,8 @@ fn ltc_is_followed_from_the_midi_page_and_its_input_is_this_computers() {
         assert!(!dir.join("prefs.json").exists());
         // The channel is this computer's: dragged from 1 up, saved here, not in the show.
         let before = serde_json::to_string(&show).unwrap();
+        w.go_to(&mut show, &mut st, SettingsPage::ThisComputer);
+        assert!(w.sections().contains(&settings::LTC_INPUT.heading()));
         w.drag(&mut show, &mut st, "ltc_channel", 60.0);
         assert!(st.prefs.ltc_channel > 0, "modern {modern}");
         let want = Prefs {
@@ -424,6 +429,7 @@ fn ltc_is_followed_from_the_midi_page_and_its_input_is_this_computers() {
         saved_is(&dir, &want, "the LTC channel");
         assert_eq!(serde_json::to_string(&show).unwrap(), before);
         // A follower of a show network says its own timecode is ignored.
+        w.go_to(&mut show, &mut st, SettingsPage::Midi);
         assert!(w.find("timecode_ignored_here").is_none());
         w.e.net_set_mode(crate::engine::NetMode::Follower);
         w.settle(&mut show, &mut st);
@@ -462,7 +468,7 @@ fn an_ltc_channel_out_of_range_in_the_prefs_is_drawn() {
             ..Prefs::default()
         };
         let (mut w, mut show, mut st) = window(modern, prefs, &dir);
-        w.go_to(&mut show, &mut st, SettingsPage::Midi);
+        w.go_to(&mut show, &mut st, SettingsPage::ThisComputer);
         assert!(w.find("ltc_channel").is_some());
         // (Drawn at the most the field offers, 64.)
         assert!(st.prefs.ltc_channel == u16::MAX || st.prefs.ltc_channel < 64);

@@ -14,7 +14,7 @@ real LTC source, desk, audio interface, projector or line-up system has been use
 
 - **LTC in.** Timecode can come in as LTC (the time as sound) on a channel of an audio input, as
   well as MIDI Time Code: *Settings ▸ MIDI ▸ Timecode* follows MTC, LTC or either (with both, the one
-  running is kept). The input and channel are this computer's (*LTC input*). Every rate (24, 25,
+  running is kept). The input and channel are this computer's (*Settings ▸ This computer ▸ LTC input*). Every rate (24, 25,
   29.97 drop and non-drop, 30), either polarity, a tape running up to 10% fast or slow. Nothing is
   read until its rate is known, and a misread frame never fires a cue or moves a timeline (a real
   jump is followed a frame later). Cues with a timecode fire from it and the status bar shows it,

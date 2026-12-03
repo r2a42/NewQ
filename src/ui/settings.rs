@@ -224,7 +224,7 @@ pub const LAYERS: Section = section_of(SettingsPage::Show, "Layers", false);
 /// Following timecode (MTC, LTC or either): the show's.
 pub const TIMECODE: Section = section_of(SettingsPage::Midi, "Timecode", false);
 /// The audio input and channel LTC comes in on: this computer's.
-pub const LTC_INPUT: Section = section_of(SettingsPage::Midi, "LTC input", true);
+pub const LTC_INPUT: Section = section_of(SettingsPage::ThisComputer, "LTC input", true);
 /// The guard against a second GO (`Show::go_guard_ms`).
 pub const GO_GUARD: Section = section_of(SettingsPage::Show, "GO", false);
 pub const FILES: Section = section_of(SettingsPage::Media, "Files", false);
@@ -276,9 +276,9 @@ pub const SECTIONS: [Section; 20] = [
     POWER,
     DECODING,
     ALLOWED_HERE,
+    LTC_INPUT,
     RECOVERY_AND_LOGS,
     TIMECODE,
-    LTC_INPUT,
     STAGE_VENUE,
     STAGE_SCREENS,
     STAGE_PROJECTORS,
@@ -517,7 +517,7 @@ pub fn settings_view(
                     SettingsPage::Midi => midi_page(ui, show, st, engine),
                     SettingsPage::Web => web_page(ui, show, st),
                     SettingsPage::Interface => interface_page(ui, st, actions),
-                    SettingsPage::ThisComputer => computer_page(ui, st),
+                    SettingsPage::ThisComputer => computer_page(ui, st, show.remote.ltc),
                 }
             });
     });
@@ -827,7 +827,7 @@ fn interface_choice(ui: &mut Ui, st: &UiState, actions: &mut Vec<Action>) {
 }
 
 /// What this computer may do while a show runs, and its logs.
-fn computer_page(ui: &mut Ui, st: &mut UiState) {
+fn computer_page(ui: &mut Ui, st: &mut UiState, follows_ltc: bool) {
     section(ui, &POWER.heading(), |ui| {
         let mut keep = !st.prefs.let_computer_sleep;
         let r = ui.checkbox(
@@ -915,6 +915,7 @@ fn computer_page(ui: &mut Ui, st: &mut UiState) {
              cues of the show.",
         );
     });
+    ltc_input_section(ui, st, follows_ltc);
     if crate::clicker::AVAILABLE {
         section(ui, &PRESENTER_REMOTE.heading(), |ui| {
             presenter_remote(ui, st)
@@ -1559,7 +1560,6 @@ fn midi_page(ui: &mut Ui, show: &mut Show, st: &mut UiState, engine: &Engine) {
         }
     });
     timecode_section(ui, r, engine);
-    ltc_input_section(ui, st, r.ltc);
 }
 
 /// The words of the MIDI page's drop-frame choice for incoming MTC.
@@ -1695,7 +1695,10 @@ fn ltc_input_section(ui: &mut Ui, st: &mut UiState, followed: bool) {
             save_prefs(st);
         }
         match (&st.ltc_status, followed) {
-            (_, false) => hint(ui, "Read while the show follows LTC (above)."),
+            (_, false) => hint(
+                ui,
+                &format!("Read while the show follows LTC ({}).", TIMECODE.path()),
+            ),
             (Some(Ok(what)), true) => {
                 ui.label(RichText::new(what).color(GO_GREEN));
             }
