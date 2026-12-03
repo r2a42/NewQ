@@ -6,6 +6,13 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+- **HDR output.** *Settings ▸ Displays ▸ Dynamic range*, for a 16-bit display: *HDR (PQ)* or
+  *HDR (HLG)* sends the picture to an HDR monitor or projector in its own signal, with the
+  picture's white at *SDR white* (203 nits unless you change it), so an HDR display shows it as it
+  should rather than washed out or too dark. Where the computer offers no HDR output for the
+  display, it is sent as before and the display's card says so. SDR (the default) is unchanged.
+  Tried only in simulation: no HDR monitor or projector has been used with it yet.
+
 ## 0.35.0
 
 - **Picture precision: 16-bit displays.** *Settings ▸ Displays ▸ Picture precision*: a display

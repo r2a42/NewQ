@@ -725,7 +725,32 @@ stays on the computer until you send it yourself.
   same film as a 16-bit one shows the film's 10-bit frames rounded to 8
   bits (without the dither) rather than FFmpeg's 8-bit decode. Tried only on
   a software graphics card: no real 10-bit monitor, projector or HDR display
-  has been used with it. HDR output (PQ or HLG) is not offered yet.
+  has been used with it.
+- **HDR output (SDR / HDR (PQ) / HDR (HLG)):** a 16-bit display's *Dynamic
+  range* in *Settings ▸ Displays*, beside *Picture precision* (SDR unless you
+  change it; greyed out until the display is 16-bit; a sub display follows
+  its display). *HDR (PQ)* sends the picture in BT.2100 PQ ("HDR10"), *HDR
+  (HLG)* in BT.2100 HLG, for an HDR monitor or projector with the computer's
+  own HDR switched on (Windows' *Use HDR*, a Mac's HDR display): the SDR
+  picture is placed in the HDR range with its white at *SDR white* (203 nits
+  unless you change it, ITU-R BT.2408's level for SDR pictures in HDR; for
+  HLG, where a 1000-nit HLG monitor shows that level: 203 nits is 75% of the
+  signal) and its colours unchanged (BT.709 inside BT.2020). Nothing is made
+  brighter than that white: it is the same picture, sent so an HDR display
+  shows it as it should rather than washed out or too dark. Where the
+  computer offers no HDR output of that kind for the window (or won't start
+  one), SDR is sent as before and the display's card says so ("this
+  monitor's computer offers no HDR output of this kind; showing SDR"). PQ is
+  offered by Direct3D 12, Vulkan and Metal, HLG by Vulkan and Metal, usually only
+  while the system is in HDR mode; the computer's HDR setting is read when
+  the display's window opens, so turn it on before starting NewQ (or start
+  NewQ again after turning it on). Not in HDR: previews in the main window
+  and streams (*Send out*). The note is given by the computer the display is
+  on: for a display on another computer of a show network, look at that
+  computer (or its log). *Tried only in simulation*: the sums are checked
+  against the published PQ and HLG values and drawn on a software graphics
+  card into the formats an HDR monitor takes; no HDR monitor or projector has
+  been used with it yet.
 - **MPCDI files (a camera line-up's warp and blend):** camera line-up systems
   (VIOSO, Scalable and others) write each projector's warp, blend and black
   level into an `.mpcdi` file (VESA MPCDI version 2). On a display's row in

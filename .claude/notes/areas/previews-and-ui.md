@@ -232,3 +232,6 @@ mixer's load, `media-and-streams.md`'s area).
   sub display): 8-bit / 16-bit as selectable labels, noted as "Displays ▸ {name} ▸ Picture
   precision ▸ {label}"; a newer NewQ's value is named beside them. Previews stay 8-bit whatever it
   says (the governor is unchanged). Test: `ui/projection_tests.rs` (both interfaces by mouse).
+  *Dynamic range* (`ui.rs::range_row`, below it, not on a sub display): SDR / HDR (PQ) / HDR (HLG),
+  greyed out below 16 bits with a hint; *SDR white* in nits while HDR; the window's note from
+  `UiState::output_hdr` (`compositor-and-displays.md`, "HDR output"). Previews stay SDR.
