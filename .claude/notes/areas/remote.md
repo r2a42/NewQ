@@ -56,7 +56,8 @@ is a piece of a longer entry that covered several areas.
   29.976/29.994); an odd count of ones is a misread unless the source doesn't keep the polarity bit
   (4 of the last 16 odd: `PARITY_OFF_AFTER`); a frame not where the clock is by the time since the
   last taken (`on_from`, up to `MOST_ON` 30 frames on) waits for the next to confirm it; the
-  count a second only from confirmed wraps, 24/25/30. Tests synthesise samples at
+  count a second only from confirmed wraps, 24/25/30; frames further apart than a dropout
+  (`MOST_ON` + 1 lengths) forget what was learnt (`forget`), so a new source is learnt afresh. Tests synthesise samples at
   44.1/48/96 kHz with the encoder, and modulate hand-spoiled frames (`spoiled_take`). LTC in is `media/ltc_in.rs` (`media-and-streams.md`); LTC out is
   the timecode cue's `TimecodeSends` (`Mtc`/`Ltc`/`Both`, lenient: any other value is `Mtc`),
   `ltc_output`, `ltc_channel`, `ltc_db` (`LTC_DB` -12), `drop_frame`: `Engine::start_ltc` spawns a
