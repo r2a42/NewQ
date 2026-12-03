@@ -62,10 +62,23 @@ use std::path::Path;
 
 /// The largest side of a picture in a file (a warp, alpha or beta map).
 pub const MAX_SIDE: u32 = 16384;
-/// The most pixels of one picture in a file.
-pub const MAX_PIXELS: u64 = 40_000_000;
-/// The most read of one file in the zip (a per-pixel 4K warp is ~100 MB).
-const MAX_PART: u64 = 512 << 20;
+/// The most pixels of one picture in a file: a per-pixel 4K map (8.3
+/// million) and a little more. Refused from the picture's header, before
+/// anything of its size is made.
+pub const MAX_PIXELS: u64 = 10_000_000;
+/// The most read of a PNG in the zip (a 10-million-pixel 16-bit colour PNG
+/// stored without compression is 60 MB). A PFM warp is read straight into
+/// its places, never more than its header says.
+const MAX_PNG: u64 = 64 << 20;
+/// The most a file's maps kept may take (8 bytes a warp sample, 4 a blend
+/// or black-level pixel): a per-pixel 4K region is 133 MB, a per-pixel
+/// 1920 × 1200 one 37 MB. With what one map takes while it is read (at most
+/// 64 MB of PNG and 80 MB decoded), a file never takes much over 400 MB.
+pub const MAX_KEPT: u64 = 256 << 20;
+/// The most regions a file may have (projectors in a line-up).
+pub const MAX_REGIONS: usize = 256;
+/// The longest header a PFM may have.
+const MAX_PFM_HEADER: usize = 256;
 /// The most read of `mpcdi.xml`.
 const MAX_XML: u64 = 8 << 20;
 /// How far outside the content (as a share of it) a warp value may be and
@@ -302,6 +315,11 @@ pub fn parse_layout(text: &str) -> Result<Layout, String> {
     for buffer in children(display, "buffer") {
         let buffer_id = attr(buffer, "id").unwrap_or("").to_string();
         for r in children(buffer, "region") {
+            if regions.len() >= MAX_REGIONS {
+                return Err(format!(
+                    "it has too many regions (projectors) for NewQ: more than {MAX_REGIONS}"
+                ));
+            }
             let id = attr(r, "id")
                 .filter(|s| !s.trim().is_empty())
                 .ok_or("one of its regions has no id")?
@@ -375,7 +393,9 @@ pub fn parse_layout(text: &str) -> Result<Layout, String> {
     let mut files = BTreeMap::new();
     if let Some(f) = child(root, "files") {
         for set in children(f, "fileset") {
-            let Some(region) = attr(set, "region") else {
+            // (Only a known region's: at most `MAX_REGIONS` kept.)
+            let Some(region) = attr(set, "region").filter(|id| regions.iter().any(|r| r.id == *id))
+            else {
                 continue;
             };
             let path = |name: &str| text_of(child(set, name).and_then(|n| child(n, "path")));
@@ -401,13 +421,30 @@ pub fn parse_layout(text: &str) -> Result<Layout, String> {
     })
 }
 
+/// The name a part of the zip is stored under: `name` as written in
+/// `mpcdi.xml`, or (none by that name) the one part named so in any case.
+fn entry_name(zip: &zip::ZipArchive<std::fs::File>, name: &str) -> Result<String, String> {
+    let name = name.trim_start_matches("./").replace('\\', "/");
+    if zip.index_for_name(&name).is_some() {
+        return Ok(name);
+    }
+    (0..zip.len())
+        .filter_map(|i| {
+            zip.name_for_index(i)
+                .and_then(|n| n.ok())
+                .map(|n| n.to_string())
+        })
+        .find(|n| n.trim_start_matches("./").eq_ignore_ascii_case(&name))
+        .ok_or_else(|| format!("{name} is named in it but isn't in it"))
+}
+
 /// A file inside the zip, read whole (within `limit`).
 fn part(
     zip: &mut zip::ZipArchive<std::fs::File>,
     name: &str,
     limit: u64,
 ) -> Result<Vec<u8>, String> {
-    let name = name.trim_start_matches("./").replace('\\', "/");
+    let name = entry_name(zip, name)?;
     let entry = zip
         .by_name(&name)
         .map_err(|_| format!("{name} is named in it but isn't in it"))?;
@@ -458,19 +495,71 @@ pub fn read_regions<'a>(
     path: &Path,
     ids: impl IntoIterator<Item = &'a str>,
 ) -> Result<ReadRegions, String> {
+    read_regions_within(path, ids, MAX_KEPT)
+}
+
+/// The same, keeping no more than `kept` bytes of maps in all (a region
+/// that would go over says so).
+pub fn read_regions_within<'a>(
+    path: &Path,
+    ids: impl IntoIterator<Item = &'a str>,
+    kept: u64,
+) -> Result<ReadRegions, String> {
     let mut zip = open(path)?;
     let layout = layout_of(&mut zip)?;
     let mut out = BTreeMap::new();
+    let mut room = Room(kept);
     for id in ids {
-        out.insert(id.to_string(), region_maps(&mut zip, &layout, id));
+        out.insert(
+            id.to_string(),
+            region_maps(&mut zip, &layout, id, &mut room),
+        );
     }
     Ok((layout, out))
+}
+
+/// What is left of a file's room for its maps (bytes).
+pub struct Room(pub u64);
+
+impl Room {
+    /// Take room for `pixels` of `each` bytes, before they are made.
+    fn take(&mut self, pixels: u64, each: u64) -> Result<(), String> {
+        match pixels.checked_mul(each).filter(|b| *b <= self.0) {
+            Some(b) => {
+                self.0 -= b;
+                Ok(())
+            }
+            None => Err(format!(
+                "its maps together are more than NewQ keeps of one file ({} MB)",
+                MAX_KEPT >> 20
+            )),
+        }
+    }
+
+    /// No limit (a test's, or one picture read alone).
+    pub fn any() -> Room {
+        Room(u64::MAX)
+    }
+}
+
+/// A picture's size, checked before anything of it is made.
+fn size_taken(w: u32, h: u32, least: u32) -> Result<(), String> {
+    if w < least
+        || h < least
+        || w > MAX_SIDE
+        || h > MAX_SIDE
+        || u64::from(w) * u64::from(h) > MAX_PIXELS
+    {
+        return Err(format!("its size, {w} × {h}, isn't one NewQ takes"));
+    }
+    Ok(())
 }
 
 fn region_maps(
     zip: &mut zip::ZipArchive<std::fs::File>,
     layout: &Layout,
     id: &str,
+    room: &mut Room,
 ) -> Result<RegionMaps, String> {
     let region = layout
         .region(id)
@@ -487,15 +576,29 @@ fn region_maps(
     let warp_name = files
         .warp
         .ok_or_else(|| format!("region {id} has no warp (geometryWarpFile) in it"))?;
-    let pfm = parse_pfm(&part(zip, &warp_name, MAX_PART)?)
-        .map_err(|e| format!("region {id}'s warp: {e}"))?;
-    let warp = places(&pfm, layout.profile, &region);
+    let warp = {
+        let name = entry_name(zip, &warp_name)?;
+        let entry = zip
+            .by_name(&name)
+            .map_err(|_| format!("{name} is named in it but isn't in it"))?;
+        let claimed = entry.size();
+        let profile = layout.profile;
+        // Read straight into the places, never more than its header says.
+        read_pfm(
+            std::io::BufReader::new(entry),
+            Some(claimed),
+            [f32::NAN; 2],
+            |p| place_of(p, profile, &region),
+            room,
+        )
+        .map_err(|e| format!("region {id}'s warp: {e}"))?
+    };
     let mut picture = |name: &Option<String>, what: &str| -> Result<Option<Grid<f32>>, String> {
         match name {
             None => Ok(None),
             Some(n) => {
-                let bytes = part(zip, n, MAX_PART)?;
-                decode_png(&bytes)
+                let bytes = part(zip, n, MAX_PNG)?;
+                decode_png_within(bytes, room)
                     .map(Some)
                     .map_err(|e| format!("region {id}'s {what}: {e}"))
             }
@@ -513,147 +616,215 @@ fn region_maps(
     })
 }
 
-/// The regions' names, for a sentence.
+/// The regions' names, for a sentence: the first few, each cut short if
+/// long, and how many more.
 pub fn region_list(layout: &Layout) -> String {
+    const FEW: usize = 8;
+    const LONGEST: usize = 40;
     let one = layout.one_buffer();
-    let names: Vec<String> = layout.regions.iter().map(|r| r.label(one)).collect();
+    let mut names: Vec<String> = layout
+        .regions
+        .iter()
+        .take(FEW)
+        .map(|r| {
+            let label = r.label(one);
+            if label.chars().count() > LONGEST {
+                let cut: String = label.chars().take(LONGEST - 1).collect();
+                format!("{cut}…")
+            } else {
+                label
+            }
+        })
+        .collect();
+    let more = layout.regions.len().saturating_sub(FEW);
+    if more > 0 {
+        names.push(format!("and {more} more"));
+    }
     names.join(", ")
 }
 
 /// A PFM picture (`PF`, three floats a pixel, or `Pf`, one), rows from the
 /// top. Sizes are checked before anything is made.
 pub fn parse_pfm(bytes: &[u8]) -> Result<Grid<[f32; 3]>, String> {
-    // Three lines of text: kind, size, scale (negative: little-endian).
-    let mut at = 0;
-    let mut line = || -> Result<String, String> {
+    read_pfm(
+        bytes,
+        Some(bytes.len() as u64),
+        [0.0; 3],
+        |p| p,
+        &mut Room::any(),
+    )
+}
+
+/// A PFM picture read from `src` (`total` bytes long, if known), each pixel
+/// (three floats; a one-channel picture's in the first) made a `T` by
+/// `each` as it is read, rows from the top. Its size is checked from its
+/// header, and room taken for it, before anything of its size is made; no
+/// more is read than the header says.
+pub fn read_pfm<T: Copy>(
+    mut src: impl std::io::BufRead,
+    total: Option<u64>,
+    blank: T,
+    mut each: impl FnMut([f32; 3]) -> T,
+    room: &mut Room,
+) -> Result<Grid<T>, String> {
+    // The header: kind, width, height, scale (negative: little-endian),
+    // words split by any whitespace ("w\nh" in some writers), then one
+    // whitespace character (`\r\n` counted as one).
+    let mut header = 0usize;
+    fn peek(src: &mut dyn std::io::BufRead) -> Option<u8> {
+        src.fill_buf().ok().and_then(|b| b.first().copied())
+    }
+    let word = |src: &mut dyn std::io::BufRead, header: &mut usize| -> Result<String, String> {
+        let not_pfm = || "it isn't a PFM picture".to_string();
         let mut s = String::new();
-        // A size line may be split ("w\nh" in some writers): words are read
-        // until the header has what it needs, by the caller.
-        while at < bytes.len() && bytes[at].is_ascii_whitespace() {
-            at += 1;
-        }
-        while at < bytes.len() && !bytes[at].is_ascii_whitespace() {
-            if s.len() > 32 {
-                return Err("it isn't a PFM picture".to_string());
+        while peek(src).is_some_and(|b| b.is_ascii_whitespace()) {
+            src.consume(1);
+            *header += 1;
+            if *header > MAX_PFM_HEADER {
+                return Err(not_pfm());
             }
-            s.push(bytes[at] as char);
-            at += 1;
+        }
+        while let Some(b) = peek(src).filter(|b| !b.is_ascii_whitespace()) {
+            if s.len() > 32 {
+                return Err(not_pfm());
+            }
+            s.push(b as char);
+            src.consume(1);
+            *header += 1;
         }
         Ok(s)
     };
-    let kind = line()?;
-    let channels = match kind.as_str() {
+    let kind = word(&mut src, &mut header)?;
+    let channels: usize = match kind.as_str() {
         "PF" => 3,
         "Pf" => 1,
         _ => return Err("it isn't a PFM picture".into()),
     };
-    let w: u32 = line()?.parse().map_err(|_| "its size can't be read")?;
-    let h: u32 = line()?.parse().map_err(|_| "its size can't be read")?;
-    let scale: f32 = line()?.parse().map_err(|_| "its scale can't be read")?;
-    // One whitespace character ends the header.
-    at += 1;
-    if w < 2 || h < 2 || w > MAX_SIDE || h > MAX_SIDE || u64::from(w) * u64::from(h) > MAX_PIXELS {
-        return Err(format!("its size, {w} × {h}, isn't one NewQ takes"));
-    }
+    let w: u32 = word(&mut src, &mut header)?
+        .parse()
+        .map_err(|_| "its size can't be read")?;
+    let h: u32 = word(&mut src, &mut header)?
+        .parse()
+        .map_err(|_| "its size can't be read")?;
+    let scale: f32 = word(&mut src, &mut header)?
+        .parse()
+        .map_err(|_| "its scale can't be read")?;
+    size_taken(w, h, 2)?;
     if !scale.is_finite() || scale == 0.0 {
         return Err("its scale isn't a number".into());
     }
     let little = scale < 0.0;
-    let n = w as usize * h as usize * channels;
-    let body = bytes.get(at..).unwrap_or(&[]);
-    if body.len() < n * 4 {
-        return Err("it is cut short".into());
+    let row_bytes = w as usize * channels * 4;
+    let body = row_bytes as u64 * u64::from(h);
+    // One whitespace character ends the header: `\r\n` is one, unless the
+    // file's length says the `\n` is the body's first byte.
+    let ended = peek(&mut src);
+    if ended.is_some() {
+        src.consume(1);
+        header += 1;
     }
-    let float = |i: usize| {
-        let b = [
-            body[i * 4],
-            body[i * 4 + 1],
-            body[i * 4 + 2],
-            body[i * 4 + 3],
-        ];
-        if little {
-            f32::from_le_bytes(b)
-        } else {
-            f32::from_be_bytes(b)
-        }
-    };
-    let mut data = Vec::with_capacity(w as usize * h as usize);
+    if ended == Some(b'\r')
+        && peek(&mut src) == Some(b'\n')
+        && total.is_none_or(|t| t >= header as u64 + 1 + body)
+    {
+        src.consume(1);
+    }
+    room.take(u64::from(w) * u64::from(h), std::mem::size_of::<T>() as u64)?;
+    let pixels = w as usize * h as usize;
+    let mut data: Vec<T> = Vec::new();
+    data.try_reserve_exact(pixels)
+        .map_err(|_| "there isn't the memory to read it".to_string())?;
+    data.resize(pixels, blank);
+    let mut row = vec![0u8; row_bytes];
     // Rows are stored from the bottom up.
-    for row in (0..h as usize).rev() {
+    for y in (0..h as usize).rev() {
+        src.read_exact(&mut row)
+            .map_err(|_| "it is cut short".to_string())?;
+        let float = |i: usize| {
+            let b = [row[i * 4], row[i * 4 + 1], row[i * 4 + 2], row[i * 4 + 3]];
+            if little {
+                f32::from_le_bytes(b)
+            } else {
+                f32::from_be_bytes(b)
+            }
+        };
         for x in 0..w as usize {
-            let p = (row * w as usize + x) * channels;
-            data.push(if channels == 3 {
+            let p = x * channels;
+            let v = if channels == 3 {
                 [float(p), float(p + 1), float(p + 2)]
             } else {
                 [float(p), 0.0, 0.0]
-            });
+            };
+            data[y * w as usize + x] = each(v);
         }
     }
     Ok(Grid { size: (w, h), data })
 }
 
-/// A PNG's first channel (grey, or red), 0..1. Its size is checked from the
-/// header before it is decoded.
+/// A PNG's first channel (grey, or red), 0..1, whatever its bits. Its size
+/// is checked from the header before it is decoded.
 pub fn decode_png(bytes: &[u8]) -> Result<Grid<f32>, String> {
+    decode_png_within(bytes.to_vec(), &mut Room::any())
+}
+
+/// The same, taking room for it first; the PNG's bytes are let go once it
+/// is decoded.
+fn decode_png_within(bytes: Vec<u8>, room: &mut Room) -> Result<Grid<f32>, String> {
     use image::ImageDecoder;
-    let decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(bytes))
+    let decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(&bytes))
         .map_err(|e| format!("it isn't a PNG picture: {e}"))?;
     let (w, h) = decoder.dimensions();
-    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || u64::from(w) * u64::from(h) > MAX_PIXELS
-    {
-        return Err(format!("its size, {w} × {h}, isn't one NewQ takes"));
-    }
-    let img = image::DynamicImage::from_decoder(decoder)
+    size_taken(w, h, 1)?;
+    room.take(u64::from(w) * u64::from(h), 4)?;
+    let color = decoder.color_type();
+    let size = usize::try_from(decoder.total_bytes())
+        .map_err(|_| "there isn't the memory to decode it".to_string())?;
+    let mut raw: Vec<u8> = Vec::new();
+    raw.try_reserve_exact(size)
+        .map_err(|_| "there isn't the memory to decode it".to_string())?;
+    raw.resize(size, 0);
+    decoder
+        .read_image(&mut raw)
         .map_err(|e| format!("it can't be decoded: {e}"))?;
-    let data: Vec<f32> = match &img {
-        image::DynamicImage::ImageLuma8(_)
-        | image::DynamicImage::ImageLumaA8(_)
-        | image::DynamicImage::ImageRgb8(_)
-        | image::DynamicImage::ImageRgba8(_) => {
-            let c = img.color().channel_count() as usize;
-            img.as_bytes()
-                .chunks(c)
-                .map(|p| f32::from(p[0]) / 255.0)
-                .collect()
+    drop(bytes);
+    let pixel = usize::from(color.bytes_per_pixel()).max(1);
+    let channel = pixel / usize::from(color.channel_count()).max(1);
+    // (Decoded pixels are in this machine's byte order.)
+    let first = |p: &[u8]| match channel {
+        2 => f32::from(u16::from_ne_bytes([p[0], p[1]])) / 65535.0,
+        4 => {
+            let v = f32::from_ne_bytes([p[0], p[1], p[2], p[3]]);
+            if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }
         }
-        _ => {
-            let w16 = img.to_luma16();
-            w16.as_raw()
-                .iter()
-                .map(|v| f32::from(*v) / 65535.0)
-                .collect()
-        }
+        _ => f32::from(p[0]) / 255.0,
     };
+    let mut data: Vec<f32> = Vec::new();
+    data.try_reserve_exact(w as usize * h as usize)
+        .map_err(|_| "there isn't the memory to decode it".to_string())?;
+    data.extend(raw.chunks_exact(pixel).map(first));
+    if data.len() != w as usize * h as usize {
+        return Err("it can't be decoded".into());
+    }
     Ok(Grid { size: (w, h), data })
 }
 
-/// The warp's samples as places in the buffer (0..1, y down), NaN where
-/// nothing is shown: as they are (2D), or the 3D places seen through the
-/// region's frustum and placed in its part of the buffer.
-fn places(pfm: &Grid<[f32; 3]>, profile: Profile, region: &Region) -> Grid<[f32; 2]> {
+/// A warp sample as a place in the buffer (0..1, y down), NaN where nothing
+/// is shown: as it is (2D), or the 3D place seen through the region's
+/// frustum and placed in its part of the buffer.
+fn place_of(p: [f32; 3], profile: Profile, region: &Region) -> [f32; 2] {
     let none = [f32::NAN, f32::NAN];
-    let data = pfm
-        .data
-        .iter()
-        .map(|p| {
-            if !profile.is_3d() {
-                return [p[0], p[1]];
-            }
-            let (Some(f), frame) = (region.frustum, region.frame.unwrap_or_default()) else {
-                return none;
-            };
-            match seen_from(*p, &f, &frame) {
-                Some([u, v]) => [
-                    region.rect[0] + u * region.rect[2],
-                    region.rect[1] + v * region.rect[3],
-                ],
-                None => none,
-            }
-        })
-        .collect();
-    Grid {
-        size: pfm.size,
-        data,
+    if !profile.is_3d() {
+        return [p[0], p[1]];
+    }
+    let (Some(f), frame) = (region.frustum, region.frame.unwrap_or_default()) else {
+        return none;
+    };
+    match seen_from(p, &f, &frame) {
+        Some([u, v]) => [
+            region.rect[0] + u * region.rect[2],
+            region.rect[1] + v * region.rect[3],
+        ],
+        None => none,
     }
 }
 

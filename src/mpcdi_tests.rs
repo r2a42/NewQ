@@ -563,3 +563,214 @@ fn a_shader_lamp_file_is_read_through_its_frustum() {
     assert!(near(m.warp.data[11], [1.0, 1.0]), "{:?}", m.warp.data[11]);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A zip with `mpcdi.xml` and the given parts (name, bytes), as written.
+fn zip_of(path: &Path, xml: &str, parts: &[(&str, Vec<u8>)]) {
+    let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    let o = zip::write::SimpleFileOptions::default();
+    z.start_file("mpcdi.xml", o).unwrap();
+    z.write_all(xml.as_bytes()).unwrap();
+    for (name, bytes) in parts {
+        z.start_file(*name, o).unwrap();
+        z.write_all(bytes).unwrap();
+    }
+    z.finish().unwrap();
+}
+
+/// A file whose description names its parts in another case than the zip
+/// holds them (written on one system, zipped on another) is read.
+#[test]
+fn a_part_named_in_another_case_is_found() {
+    let dir = scratch("case");
+    let path = dir.join("case.mpcdi");
+    let mut r = TestRegion::new("r1", (64, 36), (2, 2), |u, v| [u, v, 0.0]);
+    r.alpha = Some((flat((4, 4), 200), None));
+    let x = xml("2d", std::slice::from_ref(&r))
+        .replace("r1_warp.pfm", "R1_Warp.PFM")
+        .replace("r1_alpha.png", "./R1_ALPHA.png");
+    write_parts(&path, &x, std::slice::from_ref(&r));
+    let (_, maps) = read_regions(&path, ["r1"]).unwrap();
+    let m = maps["r1"].as_ref().unwrap();
+    assert_eq!(m.warp.data[3], [1.0, 1.0]);
+    assert!((m.alpha.as_ref().unwrap().data[0] - 200.0 / 255.0).abs() < 1e-6);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A PFM whose header lines end in `\r\n` (written on Windows) is read
+/// with its first value where it belongs; one whose single `\r` ends the
+/// header with a first data byte of `\n` is read as that.
+#[test]
+fn a_pfm_header_ending_in_crlf_is_read_right() {
+    let values = [1.5f32, 2.5, 3.5, 4.5];
+    let body: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let mut crlf = b"Pf\r\n2 2\r\n-1.0\r\n".to_vec();
+    crlf.extend_from_slice(&body);
+    let g = parse_pfm(&crlf).unwrap();
+    // Rows bottom up: the top row is the second written.
+    assert_eq!(
+        g.data.iter().map(|p| p[0]).collect::<Vec<_>>(),
+        [3.5, 4.5, 1.5, 2.5]
+    );
+    // One `\r` alone ends it; the body's first byte happens to be `\n`.
+    let first = f32::from_le_bytes([0x0A, 0, 0x80, 0x3F]);
+    let mut lone = b"Pf\n2 2\n-1.0\r".to_vec();
+    lone.extend_from_slice(&[0x0A, 0, 0x80, 0x3F]);
+    lone.extend_from_slice(&body[4..]);
+    let g = parse_pfm(&lone).unwrap();
+    assert_eq!(g.data[2][0], first);
+    assert_eq!(g.data[3][0], 2.5);
+}
+
+/// A 16-bit colour PNG gives its first (red) channel, as an 8-bit one does,
+/// not a weighted grey.
+#[test]
+fn a_16_bit_colour_png_gives_its_first_channel() {
+    let (w, h) = (3u32, 2u32);
+    let rgb: Vec<u16> = (0..w * h)
+        .flat_map(|i| [(i as u16 + 1) * 10_000, 60_000, 0])
+        .collect();
+    let img = image::ImageBuffer::<image::Rgb<u16>, _>::from_raw(w, h, rgb).unwrap();
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgb16(img)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let g = decode_png(&png).unwrap();
+    for (i, v) in g.data.iter().enumerate() {
+        let want = (i as f32 + 1.0) * 10_000.0 / 65535.0;
+        assert!((v - want).abs() < 1e-6, "pixel {i}: {v}, not {want}");
+    }
+    // And 16-bit RGBA the same.
+    let rgba: Vec<u16> = (0..w * h)
+        .flat_map(|i| [(i as u16 + 1) * 10_000, 0, 60_000, 65535])
+        .collect();
+    let img = image::ImageBuffer::<image::Rgba<u16>, _>::from_raw(w, h, rgba).unwrap();
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba16(img)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let g = decode_png(&png).unwrap();
+    assert!((g.data[5] - 60_000.0 / 65535.0).abs() < 1e-6, "{:?}", g.data);
+}
+
+/// The CRC of a PNG chunk (its type and data).
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut c = 0xFFFF_FFFFu32;
+    for b in bytes {
+        c ^= u32::from(*b);
+        for _ in 0..8 {
+            c = if c & 1 != 0 {
+                (c >> 1) ^ 0xEDB8_8320
+            } else {
+                c >> 1
+            };
+        }
+    }
+    !c
+}
+
+/// A small real PNG whose header claims `w` × `h`.
+fn png_claiming(w: u32, h: u32) -> Vec<u8> {
+    let mut png = png_bytes(&flat((2, 2), 9));
+    // The IHDR chunk: length (4), type (4), data (13: width, height, …), CRC.
+    png[16..20].copy_from_slice(&w.to_be_bytes());
+    png[20..24].copy_from_slice(&h.to_be_bytes());
+    let crc = crc32(&png[12..29]);
+    png[29..33].copy_from_slice(&crc.to_be_bytes());
+    png
+}
+
+/// A file whose maps claim sizes too big to make are refused from their
+/// headers (nothing that big is made): over 10 million pixels, a warp or a
+/// blend.
+#[test]
+fn maps_claiming_more_than_ten_million_pixels_are_refused_from_the_header() {
+    let dir = scratch("huge");
+    let ok = TestRegion::new("r1", (1920, 1080), (2, 2), |u, v| [u, v, 0.0]);
+    let refused = |name: &str, x: &str, parts: Vec<(&str, Vec<u8>)>, want: &str| {
+        let path = dir.join(name);
+        zip_of(&path, x, &parts);
+        let why = read_regions(&path, ["r1"])
+            .and_then(|(_, mut m)| m.remove("r1").unwrap().map(|_| ()))
+            .unwrap_err();
+        assert!(
+            why.contains(want),
+            "{name}: \"{why}\" should say \"{want}\""
+        );
+    };
+    let plain = xml("2d", std::slice::from_ref(&ok));
+    // 3200 × 3200 is 10.24 million: a header with no body after it.
+    refused(
+        "warp.mpcdi",
+        &plain,
+        vec![("r1_warp.pfm", b"PF\n3200 3200\n-1.0\n".to_vec())],
+        "3200 × 3200, isn't one NewQ takes",
+    );
+    let mut with_alpha = ok.clone();
+    with_alpha.alpha = Some((flat((2, 2), 1), None));
+    refused(
+        "alpha.mpcdi",
+        &xml("2d", std::slice::from_ref(&with_alpha)),
+        vec![
+            ("r1_warp.pfm", pfm_bytes(&ok.warp)),
+            ("r1_alpha.png", png_claiming(4000, 3000)),
+        ],
+        "4000 × 3000, isn't one NewQ takes",
+    );
+    // A 4K per-pixel map is still taken (its header alone here: cut short).
+    refused(
+        "4k.mpcdi",
+        &plain,
+        vec![("r1_warp.pfm", b"PF\n3840 2160\n-1.0\n".to_vec())],
+        "cut short",
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The maps a file keeps are counted together: a region that would take
+/// more than the room left is refused in words, the others read.
+#[test]
+fn a_files_maps_together_are_kept_within_its_room() {
+    let dir = scratch("room");
+    let path = dir.join("room.mpcdi");
+    let mut a = TestRegion::new("a", (64, 36), (8, 8), |u, v| [u, v, 0.0]);
+    a.alpha = Some((flat((16, 16), 3), None));
+    let b = TestRegion::new("b", (64, 36), (8, 8), |u, v| [u, v, 0.0]);
+    write_file(&path, "2d", &[a, b]);
+    // Region a: 64 warp samples of 8 bytes and 256 blend pixels of 4.
+    let one = 64 * 8 + 256 * 4;
+    let (_, maps) = read_regions_within(&path, ["a", "b"], one + 100).unwrap();
+    assert!(maps["a"].is_ok());
+    let why = maps["b"].as_ref().unwrap_err();
+    assert!(why.contains("more than NewQ keeps of one file"), "{why}");
+    let (_, maps) = read_regions_within(&path, ["a", "b"], one + 64 * 8).unwrap();
+    assert!(maps["a"].is_ok() && maps["b"].is_ok());
+    // The room the app gives: well under what a machine has.
+    const { assert!(MAX_KEPT <= 256 << 20 && MAX_PIXELS <= 10_000_000) };
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A description with hundreds of regions is refused (reading it is never
+/// slow), and the regions named in a sentence are a few, each short.
+#[test]
+fn a_file_of_too_many_regions_is_refused_and_the_list_of_them_is_short() {
+    let head = "<MPCDI profile=\"2d\" version=\"2.0\"><display><buffer id=\"b\">";
+    let tail = "</buffer></display></MPCDI>";
+    let many: String = (0..300)
+        .map(|i| format!("<region id=\"r{i}\" xResolution=\"10\" yResolution=\"10\"/>"))
+        .collect();
+    let why = parse_layout(&format!("{head}{many}{tail}")).unwrap_err();
+    assert!(why.contains("too many regions"), "{why}");
+    let long: String = (0..200)
+        .map(|i| {
+            format!(
+                "<region id=\"a-projector-with-a-very-long-name-indeed-{i}-{}\" \
+                 xResolution=\"10\" yResolution=\"10\"/>",
+                "é".repeat(60)
+            )
+        })
+        .collect();
+    let layout = parse_layout(&format!("{head}{long}{tail}")).unwrap();
+    let list = region_list(&layout);
+    assert!(list.chars().count() < 600, "{} chars: {list}", list.len());
+    assert!(list.contains("192 more"), "{list}");
+}
