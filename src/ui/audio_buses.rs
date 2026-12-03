@@ -168,15 +168,6 @@ pub(super) fn buses_section(
 ) {
     settings::section(ui, &settings::BUSES.heading(), |ui| {
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(
-                    "A bus gathers the cues sent to it: one level, mute, EQ and the rest for \
-                     all of them, and a matrix to its audio output's channels. A fade cue can \
-                     fade a bus.",
-                )
-                .weak()
-                .small(),
-            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let r = ui.button("+ Add bus");
                 note(ui, "Buses ▸ + Add bus".into(), &r);
@@ -185,6 +176,18 @@ pub(super) fn buses_section(
                 }
             });
         });
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "A bus gathers the cues sent to it: one level, mute, EQ and the rest for \
+                     all of them, and a matrix to its audio output's channels. A fade cue can \
+                     fade a bus.",
+                )
+                .weak()
+                .small(),
+            )
+            .wrap(),
+        );
         let outputs: Vec<_> = show
             .audio_outputs
             .iter()
