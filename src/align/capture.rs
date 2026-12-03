@@ -52,6 +52,9 @@ pub struct Timing {
     pub stripe_wait: Duration,
     /// A pixel has changed when it moved by more than this many levels.
     pub noise: u8,
+    /// How long without a new frame from the camera before the capture
+    /// stops (`Capture::stalled`) instead of waiting for ever.
+    pub camera_wait: Duration,
 }
 
 impl Default for Timing {
@@ -61,6 +64,7 @@ impl Default for Timing {
             first_wait: Duration::from_secs(4),
             stripe_wait: Duration::from_millis(1500),
             noise: 16,
+            camera_wait: Duration::from_secs(5),
         }
     }
 }
@@ -112,6 +116,9 @@ pub struct Capture {
     white_changed: f32,
     pub captures: Vec<Captures>,
     pub unseen: Vec<bool>,
+    /// The camera sent no new frame for `Timing::camera_wait`: stopped, the
+    /// displays put back.
+    pub stalled: bool,
 }
 
 impl Capture {
@@ -133,6 +140,7 @@ impl Capture {
             white_changed: 0.0,
             captures: vec![Captures::default(); n],
             unseen: vec![false; n],
+            stalled: false,
         }
     }
 
@@ -156,6 +164,9 @@ impl Capture {
         let of = self.todo.len();
         let words = match self.phase {
             Phase::Finished => "Captured.".into(),
+            Phase::Cancelled if self.stalled => {
+                "The camera stopped sending pictures: the displays are back as they were.".into()
+            }
             Phase::Cancelled => "Cancelled: the displays are back as they were.".into(),
             _ => match self.todo.get(self.at) {
                 Some((d, p)) => format!(
@@ -284,6 +295,11 @@ impl Capture {
                         continue;
                     };
                     let Some((n, frame)) = latest.filter(|(n, _)| *n > after) else {
+                        if now >= until + self.timing.camera_wait {
+                            displays.restore();
+                            self.stalled = true;
+                            self.phase = Phase::Cancelled;
+                        }
                         break;
                     };
                     let _ = n;
@@ -504,6 +520,36 @@ mod tests {
             // Bit 6's inverse was taken (after its wait) and nothing finer.
             assert_eq!(bits.iter().max(), Some(&6), "{axis:?}: {bits:?}");
         }
+    }
+
+    /// A camera that stops sending frames: the capture stops after
+    /// `camera_wait`, says so, and puts the displays back.
+    #[test]
+    fn a_camera_that_stops_sending_stops_the_capture_and_puts_the_displays_back() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let mut displays = FakeDisplays(shared.clone());
+        // One frame, then nothing new.
+        let camera = FakeCamera {
+            seen: vec![None],
+            latency: 0,
+            blind: None,
+            blur_from: 99,
+        };
+        let mut c = Capture::new(vec![(64, 32)], vec!["Display 1".into()], Timing::default());
+        let start = Instant::now();
+        let mut last = None;
+        for tick in 0..2000u64 {
+            shared.borrow_mut().upload = 0;
+            last = Some(c.step(start + Duration::from_millis(33 * tick), &camera, &mut displays));
+            if c.is_over() {
+                break;
+            }
+        }
+        assert!(c.stalled && c.is_over() && !c.finished());
+        assert_eq!(shared.borrow().restored, 1);
+        assert!(shared.borrow().showing.is_none());
+        let p = last.unwrap();
+        assert!(p.cancelled && p.words.contains("stopped sending"), "{}", p.words);
     }
 
     #[test]

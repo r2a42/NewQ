@@ -14308,7 +14308,9 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
             st.align.applied = None;
         }
         Action::ApplyAlignment => {
-            if let crate::align::session::Status::Solved(o) = &st.align.status {
+            if let crate::align::session::Status::Solved(o) = &st.align.status
+                && st.align.epoch == st.show_epoch
+            {
                 let o = o.clone();
                 let (_, words) = crate::align::session::apply(show, &o);
                 log::info!("align: {words}");
@@ -15352,6 +15354,14 @@ mod tests {
         let mut again: Show = serde_json::from_str(&before).unwrap();
         apply(Action::ApplyAlignment, &mut again, &mut e, &mut st);
         assert_eq!(serde_json::to_string(&again).unwrap(), before);
+        // Nor does a result captured in another show.
+        st.align.status = Status::Solved(std::sync::Arc::new(
+            crate::align::tests::outcome_for(left, right),
+        ));
+        st.show_epoch += 1;
+        apply(Action::ApplyAlignment, &mut again, &mut e, &mut st);
+        assert_eq!(serde_json::to_string(&again).unwrap(), before);
+        assert!(matches!(st.align.status, Status::Solved(_)));
     }
 
     #[test]
