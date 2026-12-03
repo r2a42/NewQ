@@ -34,8 +34,14 @@
 //! - A 2D value is a place in the buffer (all the regions' content);
 //!   `region.x/y/xsize/ysize` is where the region's part of it is.
 //! - An alpha map without `gammaEmbedded` is linear light (gamma 1).
-//! - A beta map is a signal floor: the picture is drawn as
-//!   `beta + (1 - beta) * signal`.
+//! - The picture is drawn as `in · alpha · (1 - beta) + beta` (as the
+//!   review of 0.30 read the spec's blending), with both maps in the alpha
+//!   map's gamma space: each turned into the projector's signal as
+//!   `map^(gammaEmbedded / gamma)`. Not yet checked against a real VIOSO or
+//!   Scalable file: a beta map written as a plain signal floor would be
+//!   drawn brighter than meant.
+//! - A part named in `mpcdi.xml` is found in the zip in any case
+//!   (`R1_Warp.PFM` for `r1_warp.pfm`) when no part has its exact name.
 //! - The 3D profiles (`3d`, `a3`, `sl`) hold 3D places in the PFM. They are
 //!   seen from the region's frustum, in its `coordinateFrame` (x right along
 //!   `pitch`, y up along `yaw`, forward along `roll`; the frustum's yaw,
@@ -743,7 +749,8 @@ fn picture_at(g: &Grid<f32>, u: f32, v: f32) -> f32 {
 /// A region's picture for a display of `size` pixels (its window's): per
 /// pixel, the place in the display's content (`content`), the blend as the
 /// multiplier of the signal of a projector of `gamma` (in `how.b`), and the
-/// black level (`how.a`, as `255 - beta`). Feed 1 is the content.
+/// black level as a signal the same way (`how.a`, as `255 - beta`). Feed 1
+/// is the content.
 pub fn bake(maps: &RegionMaps, size: (u32, u32), gamma: f32, content: Content) -> CpuMap {
     let size = (size.0.clamp(1, MAX_SIDE), size.1.clamp(1, MAX_SIDE));
     let mut map = CpuMap::black(size);
@@ -766,7 +773,12 @@ pub fn bake(maps: &RegionMaps, size: (u32, u32), gamma: f32, content: Content) -
                 (y as f32 + 0.5) / size.1 as f32,
             );
             let i = (y * size.0 + x) as usize;
-            let beta = maps.beta.as_ref().map_or(0.0, |b| picture_at(b, u, v));
+            // In the alpha map's gamma space, as the blend (unconfirmed
+            // against a real file: see the module's header).
+            let beta = maps
+                .beta
+                .as_ref()
+                .map_or(0.0, |b| picture_at(b, u, v).powf(exponent));
             let beta_byte = (beta * 255.0).round() as u8;
             let place = warp_at(&maps.warp, u, v).map(|p| match content {
                 Content::Buffer => p,
