@@ -135,6 +135,7 @@ pub fn missing_files(show: &Show) -> Vec<PathBuf> {
             .into_iter()
             .filter(|m| !m.is_file()),
     );
+    v.extend(show.mpcdi_paths().into_iter().filter(|m| !m.is_file()));
     v.sort();
     v.dedup();
     v
@@ -281,6 +282,45 @@ pub fn apply_screens(show: &mut Show, moved: &HashMap<PathBuf, PathBuf>) -> usiz
     n
 }
 
+/// Point every display whose MPCDI file moved at its new place. How many
+/// displays changed.
+pub fn apply_mpcdi(show: &mut Show, moved: &HashMap<PathBuf, PathBuf>) -> usize {
+    let mut n = 0;
+    for p in show.mpcdi_paths_mut() {
+        if let Some(new) = moved.get(p) {
+            *p = new.clone();
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Of the displays' MPCDI files (`Show::mpcdi_paths`), those in `gone`
+/// (the control window's check).
+pub fn mpcdi_missing_among(show: &Show, gone: &HashSet<PathBuf>) -> Vec<PathBuf> {
+    show.mpcdi_paths()
+        .into_iter()
+        .filter(|f| gone.contains(f))
+        .collect()
+}
+
+/// The displays using each MPCDI file, by name, in the show's order: one
+/// row per file in the Media manager.
+pub fn mpcdi_files(show: &Show) -> Vec<(PathBuf, Vec<String>)> {
+    show.mpcdi_paths()
+        .into_iter()
+        .map(|f| {
+            let names = show
+                .outputs
+                .iter()
+                .filter(|o| o.mpcdi.as_ref().is_some_and(|m| m.path == f))
+                .map(|o| o.name.clone())
+                .collect();
+            (f, names)
+        })
+        .collect()
+}
+
 /// What a relink changed (`relink`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Linked {
@@ -289,17 +329,19 @@ pub struct Linked {
     pub venue: bool,
     /// Screens made of a model file of their own.
     pub screens: usize,
+    /// Displays using an MPCDI file.
+    pub displays: usize,
 }
 
 impl Linked {
     /// In words (`linked_words`).
     pub fn words(&self) -> String {
-        linked_words(self.cues, self.venue, self.screens)
+        words_of(self.cues, self.venue, self.screens, self.displays)
     }
 
     /// Whether one thing changed ("uses" rather than "use").
     pub fn one(&self) -> bool {
-        self.cues + usize::from(self.venue) + self.screens == 1
+        self.cues + usize::from(self.venue) + self.screens + self.displays == 1
     }
 }
 
@@ -310,18 +352,25 @@ pub fn relink(show: &mut Show, moved: &HashMap<PathBuf, PathBuf>) -> Linked {
     let cues = apply(show, moved);
     let venue = apply_venue(show, moved);
     let screens = apply_screens(show, moved);
+    let displays = apply_mpcdi(show, moved);
     Linked {
         cues,
         venue,
         screens,
+        displays,
     }
 }
 
 /// What a relink changed, in words: "2 cues", "the venue model", "1 cue and
 /// the venue model", "1 cue, the venue model and 2 screens' models".
 pub fn linked_words(cues: usize, venue: bool, screens: usize) -> String {
+    words_of(cues, venue, screens, 0)
+}
+
+/// `linked_words`, and "2 displays' MPCDI files".
+fn words_of(cues: usize, venue: bool, screens: usize, displays: usize) -> String {
     let mut parts = Vec::new();
-    if cues > 0 || (!venue && screens == 0) {
+    if cues > 0 || (!venue && screens == 0 && displays == 0) {
         parts.push(format!("{cues} cue{}", if cues == 1 { "" } else { "s" }));
     }
     if venue {
@@ -332,6 +381,13 @@ pub fn linked_words(cues: usize, venue: bool, screens: usize) -> String {
             "1 screen's model".to_string()
         } else {
             format!("{screens} screens' models")
+        });
+    }
+    if displays > 0 {
+        parts.push(if displays == 1 {
+            "1 display's MPCDI file".to_string()
+        } else {
+            format!("{displays} displays' MPCDI files")
         });
     }
     match parts.split_last() {
@@ -1146,7 +1202,8 @@ mod tests {
             Linked {
                 cues: 0,
                 venue: true,
-                screens: 2
+                screens: 2,
+                displays: 0
             }
         );
         assert_eq!(linked.words(), "the venue model and 2 screens' models");
@@ -1732,5 +1789,47 @@ mod tests {
         let found = missing_among(&show, &set);
         assert_eq!(found, vec![(show.cues[0].id, gone)]);
         assert!(missing_among(&show, &HashSet::new()).is_empty());
+    }
+
+    /// The displays' MPCDI files are the show's files: listed once however
+    /// many displays use one (with the displays' names), missing ones found
+    /// again by name and relinked (every display using it), copied with the
+    /// media.
+    #[test]
+    fn displays_mpcdi_files_are_listed_once_found_relinked_and_collected() {
+        let d = dir("mpcdi");
+        let old = d.join("old/cal/wall.mpcdi");
+        let mut show = Show::default();
+        let second = show.add_display();
+        show.outputs[0].name = "Left".into();
+        show.outputs[1].name = "Right".into();
+        show.outputs[0].mpcdi = Some(crate::show::MpcdiRef::new(old.clone(), "L".into()));
+        show.outputs[1].mpcdi = Some(crate::show::MpcdiRef::new(old.clone(), "R".into()));
+        assert_eq!(show.mpcdi_paths(), vec![old.clone()]);
+        assert_eq!(
+            mpcdi_files(&show),
+            vec![(old.clone(), vec!["Left".to_string(), "Right".to_string()])]
+        );
+        assert_eq!(missing_files(&show), vec![old.clone()]);
+        let gone: HashSet<PathBuf> = [old.clone()].into_iter().collect();
+        assert_eq!(mpcdi_missing_among(&show, &gone), vec![old.clone()]);
+        // Found again by name in another folder, and relinked.
+        touch(&d.join("new/wall.mpcdi"), "a calibration");
+        let found = search_all(&d.join("new"), &missing_files(&show));
+        let linked = relink(&mut show, &found);
+        assert_eq!(linked.displays, 2);
+        assert_eq!(linked.words(), "2 displays' MPCDI files");
+        let new = d.join("new/wall.mpcdi");
+        assert_eq!(show.mpcdi_paths(), vec![new.clone()]);
+        assert_eq!(show.output(second).unwrap().mpcdi.as_ref().unwrap().region, "R");
+        assert!(missing_files(&show).is_empty());
+        // Collected as a cue's file is.
+        let progress = Arc::new(AtomicUsize::new(0));
+        let got = collect(&d.join("together"), &show.mpcdi_paths(), &progress);
+        assert_eq!(got.copied, 1);
+        assert!(d.join("together/wall.mpcdi").is_file());
+        assert_eq!(apply_mpcdi(&mut show, &got.moved), 2);
+        assert_eq!(show.mpcdi_paths(), vec![d.join("together/wall.mpcdi")]);
+        std::fs::remove_dir_all(&d).ok();
     }
 }

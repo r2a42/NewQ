@@ -1,0 +1,224 @@
+//! The displays' MPCDI files as the app keeps them, without a graphics card:
+//! read on a thread through `locate` (a follower's copy arriving late),
+//! what is wrong said on the row, read again when changed on disk, baked
+//! per window size and given back as the display's own when it can't be.
+
+use super::*;
+use crate::mpcdi::tests::{TestRegion, scratch, write_file};
+use crate::show::MpcdiRef;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Passes of `live` until `done` says so (each pass looks after the reads
+/// and bakes), failing at once on a status `bad` names.
+fn until(
+    live: &mut MpcdiLive,
+    show: &Show,
+    wants: &[Want],
+    what: &str,
+    done: impl Fn(&MpcdiLive) -> bool,
+) {
+    let start = Instant::now();
+    loop {
+        live.look_after(show, wants);
+        if done(live) {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "gave up waiting for {what}: {:?}",
+            live.status
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn one_region_file(path: &Path) {
+    let r = TestRegion::new("proj1", (64, 36), (5, 5), |u, v| [u, v, 0.0]);
+    write_file(path, "2d", &[r]);
+}
+
+fn show_with(path: &Path, region: &str) -> (Show, OutputId) {
+    let mut show = Show::default();
+    let id = show.outputs[0].id;
+    show.outputs[0].mpcdi = Some(MpcdiRef::new(path.to_path_buf(), region.into()));
+    (show, id)
+}
+
+fn want(display: OutputId, size: (u32, u32)) -> Want {
+    Want {
+        display,
+        size,
+        gamma: 2.2,
+        content: Content::Region,
+        feed: display,
+    }
+}
+
+fn here(p: &Path) -> Found {
+    if p.is_file() {
+        Found::Here(p.to_path_buf())
+    } else {
+        Found::Missing
+    }
+}
+
+static ARRIVED: AtomicBool = AtomicBool::new(false);
+
+/// A follower's store: the file is on its way until `ARRIVED`.
+fn follower(p: &Path) -> Found {
+    if ARRIVED.load(Ordering::SeqCst) {
+        here(p)
+    } else {
+        Found::Arriving
+    }
+}
+
+/// A follower without the file yet says so and bakes nothing (the display
+/// shows its own warp); once its copy is whole it is read and baked.
+#[test]
+fn a_followers_file_is_read_once_it_has_come_and_its_own_warp_is_used_till_then() {
+    let dir = scratch("live-follower");
+    let file = dir.join("wall.mpcdi");
+    one_region_file(&file);
+    let (show, id) = show_with(&file, "proj1");
+    let mut live = MpcdiLive {
+        locate: follower,
+        watch_every: Duration::ZERO,
+        ..Default::default()
+    };
+    let wants = [want(id, (32, 18))];
+    until(&mut live, &show, &wants, "arriving", |l| {
+        l.status.get(&id) == Some(&Status::Arriving)
+    });
+    let words = live.status[&id].words("wall.mpcdi", "proj1");
+    assert!(words.contains("still on its way"), "{words}");
+    assert!(words.contains("own corner pin"), "{words}");
+    assert!(live.bakes.is_empty(), "nothing baked: its own warp");
+    ARRIVED.store(true, Ordering::SeqCst);
+    until(&mut live, &show, &wants, "read and baked", |l| {
+        matches!(l.status.get(&id), Some(Status::Read { .. }))
+            && l.bakes.get(&id).is_some_and(|b| b.done.is_some())
+    });
+    assert_eq!(
+        live.regions[&file],
+        vec![("proj1".to_string(), "proj1".to_string())]
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Every way it can't be used is said on the row in words, never a panic:
+/// not there, not a zip, no such region.
+#[test]
+fn a_broken_or_missing_file_or_region_says_what_is_wrong_on_the_row() {
+    let dir = scratch("live-broken");
+    let gone = dir.join("gone.mpcdi");
+    let junk = dir.join("junk.mpcdi");
+    std::fs::write(&junk, b"not a zip at all").unwrap();
+    let good = dir.join("good.mpcdi");
+    one_region_file(&good);
+    let mut show = Show::default();
+    let a = show.outputs[0].id;
+    let b = show.add_display();
+    let c = show.add_display();
+    show.outputs[0].mpcdi = Some(MpcdiRef::new(gone.clone(), "x".into()));
+    show.outputs[1].mpcdi = Some(MpcdiRef::new(junk.clone(), "x".into()));
+    show.outputs[2].mpcdi = Some(MpcdiRef::new(good.clone(), "nope".into()));
+    let mut live = MpcdiLive {
+        locate: here,
+        watch_every: Duration::ZERO,
+        ..Default::default()
+    };
+    let wants = [want(a, (8, 8)), want(b, (8, 8)), want(c, (8, 8))];
+    until(&mut live, &show, &wants, "all three said", |l| {
+        [a, b, c]
+            .iter()
+            .all(|d| l.status.get(d).is_some_and(Status::is_failure))
+    });
+    assert_eq!(live.status[&a], Status::Missing);
+    let words = live.status[&a].words("gone.mpcdi", "x");
+    assert!(words.contains("can't be found"), "{words}");
+    assert!(words.contains("Media manager"), "{words}");
+    let words = live.status[&b].words("junk.mpcdi", "x");
+    assert!(words.contains("isn't an MPCDI file"), "{words}");
+    let words = live.status[&c].words("good.mpcdi", "nope");
+    assert!(words.contains("no region nope"), "{words}");
+    assert!(words.contains("proj1"), "names the regions it has: {words}");
+    assert!(live.bakes.is_empty(), "none of them baked");
+    // The regions of the one that reads are offered all the same.
+    assert_eq!(live.regions[&good][0].0, "proj1");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A file written again over itself is read again (once two looks agree),
+/// and its new picture baked; a new size bakes again; a file put back is
+/// read once it is there.
+#[test]
+fn a_file_changed_on_disk_or_put_back_is_read_again_and_a_new_size_baked_again() {
+    let dir = scratch("live-change");
+    let file = dir.join("wall.mpcdi");
+    one_region_file(&file);
+    let (show, id) = show_with(&file, "proj1");
+    let mut live = MpcdiLive {
+        locate: here,
+        watch_every: Duration::ZERO,
+        ..Default::default()
+    };
+    let small = [want(id, (16, 9))];
+    until(&mut live, &show, &small, "baked", |l| {
+        l.bakes.get(&id).is_some_and(|b| b.done.is_some())
+    });
+    let first = live.bakes[&id].done.as_ref().unwrap().0.clone();
+    // Another size.
+    let big = [want(id, (32, 18))];
+    until(&mut live, &show, &big, "baked again", |l| {
+        l.bakes[&id].done.as_ref().unwrap().0.3 == (32, 18)
+    });
+    // Written again, bigger.
+    let r = TestRegion::new("proj1", (128, 72), (9, 9), |u, v| [u, v, 0.0]);
+    write_file(&file, "2d", &[r]);
+    until(&mut live, &show, &big, "read again", |l| {
+        matches!(
+            l.status.get(&id),
+            Some(Status::Read { resolution: (128, 72), .. })
+        ) && l.bakes[&id].done.as_ref().unwrap().0.1 > first.1
+    });
+    // Taken away: its own warp, and said; put back: read again.
+    std::fs::remove_file(&file).unwrap();
+    until(&mut live, &show, &big, "missing", |l| {
+        l.status.get(&id) == Some(&Status::Missing) && l.bakes.is_empty()
+    });
+    one_region_file(&file);
+    until(&mut live, &show, &big, "back", |l| {
+        matches!(l.status.get(&id), Some(Status::Read { .. }))
+            && l.bakes.get(&id).is_some_and(|b| b.done.is_some())
+    });
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Off, or a display no longer wanting it: nothing baked, nothing kept for
+/// it (its own warp); the file is still read for its row while it names one.
+#[test]
+fn a_display_turned_off_bakes_nothing_and_keeps_nothing() {
+    let dir = scratch("live-off");
+    let file = dir.join("wall.mpcdi");
+    one_region_file(&file);
+    let (mut show, id) = show_with(&file, "proj1");
+    let mut live = MpcdiLive {
+        locate: here,
+        watch_every: Duration::ZERO,
+        ..Default::default()
+    };
+    let wants = [want(id, (16, 9))];
+    until(&mut live, &show, &wants, "baked", |l| {
+        l.bakes.get(&id).is_some_and(|b| b.done.is_some())
+    });
+    show.outputs[0].mpcdi.as_mut().unwrap().on = false;
+    live.look_after(&show, &wants);
+    assert!(live.bakes.is_empty());
+    assert!(live.region_of(&show, id).is_none());
+    assert!(matches!(live.status.get(&id), Some(Status::Read { .. })));
+    show.outputs[0].mpcdi = None;
+    live.look_after(&show, &[]);
+    assert!(live.files.is_empty() && live.status.is_empty());
+    std::fs::remove_dir_all(&dir).ok();
+}
