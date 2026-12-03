@@ -150,5 +150,16 @@ mixer's load, `media-and-streams.md`'s area).
   "… ▸ Reset". Tests: `ui/fine_tune_tests.rs` (both interfaces, by mouse; a display that isn't
   mapped keeps its own mesh).
 
+- `ui/mpcdi_ui.rs` (0.30): a display's *MPCDI* rows on the Displays page (not for a mapped
+  projector's display or a sub display), before *Corner pin…*: *Use an MPCDI file…*
+  (`DialogFor::MpcdiFile` -> `Action::UseMpcdi` -> `start_import`, the layout read on an
+  "mpcdi-import" thread, `UiState::mpcdi.imports` with `show_epoch`; `take_imports` each frame
+  drops another show's and gives `Action::SetMpcdi` with the first region no other display of that
+  file uses, or `Action::MpcdiRefused`, said in red on the row from `MpcdiShared::refused`), *On*,
+  *Region* (from `MpcdiShared::regions`, which the app fills from `MpcdiLive`), *Remove*, and the
+  status in words (`mpcdi_live::Status::words`, red for a failure); `SET_ASIDE` under it while on.
+  Controls are named by `mpcdi_ui::control` for the tests. Tests: `ui/projection_tests.rs`
+  `an_mpcdi_file_is_chosen_…` (both interfaces, by mouse, a broken file's words),
+  `an_mpcdi_file_read_for_a_closed_show_sets_nothing_in_the_next`.
 - `ui/canvas_layout.rs` (0.29): a canvas's *Laid out* rows on the Displays page, drawn after
   `stage_role_lines` for `StageRole::Canvas` (details in `stage3d.md`, "Laid out from a seat").

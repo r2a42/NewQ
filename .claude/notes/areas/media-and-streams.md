@@ -108,6 +108,14 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   (`model_screens_files_are_listed_found_and_relinked_with_the_venue`,
   `copying_the_media_together_takes_the_model_screens_files_along`), `ui.rs`
   (`a_missing_model_screens_file_is_in_the_media_window_and_found_again`).
+  0.30: the displays' MPCDI files (`OutputConfig::mpcdi`, `Show::mpcdi_paths`/`_mut`, each once)
+  are the show's files as a cue's are: `missing_files`, `mpcdi_missing_among` (and
+  `UiState::missing_count`, `refresh_missing`), `mpcdi_files` (one Media manager row per file with
+  the displays' names, `ui::mpcdi_file_row`: *Use suggestion*, *Locate…* ->
+  `DialogFor::LocateMpcdi`/`Action::RelinkMpcdi`), `apply_mpcdi`, `Linked::displays` (words "2
+  displays' MPCDI files"), and `Action::CollectMedia` copies them as plain files. `Show::load`/
+  `save` make them absolute/relative. Test: `relink.rs`
+  `displays_mpcdi_files_are_listed_once_found_relinked_and_collected`.
 
 ## Part of the `src/remote.rs` entry (a run of other files' notes): autosave copies, cameras, waveforms
 

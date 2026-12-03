@@ -1,6 +1,6 @@
 # The compositor and displays
 
-Covers `src/gpu.rs`, `src/render.rs`, `src/upload.rs`, `src/adapters.rs`, `src/mesh.rs`, `src/blend.rs`, `src/pattern.rs`, `src/color.rs`, `src/monitor.rs`, display routing in `src/app.rs`.
+Covers `src/gpu.rs`, `src/render.rs`, `src/upload.rs`, `src/adapters.rs`, `src/mesh.rs`, `src/blend.rs`, `src/pattern.rs`, `src/color.rs`, `src/monitor.rs`, `src/mpcdi.rs`, `src/mpcdi_live.rs`, display routing in `src/app.rs`.
 
 Moved word for word from the Layout section of `CLAUDE.md` (commit 2589061). Read this before
 working in these files, and keep it true when the code changes. A heading that says "Part of"
@@ -176,3 +176,45 @@ restart and `adapters::look_every`.
   0.29 (agent A): `MovingScreen::from` (`CanvasFrom`) replaced `region`; the live pass's piece
   uniform carries `mode` and `throw_m`, so a screen of a canvas laid out from a seat is thrown
   from where it is this frame (`stage3d.md`, "Laid out from a seat"); `MovingShot` keeps `from`.
+
+## MPCDI files (0.30, gaps plan "Projection rules")
+
+  `src/mpcdi.rs` (pure; `mpcdi_tests.rs` has the test writer `write_file`/`TestRegion`, no
+  downloaded samples): reads a `.mpcdi` zip (`mpcdi.xml` via roxmltree, case-insensitive names;
+  per region a PFM warp, alpha PNG with `gammaEmbedded`, beta PNG), every size checked before
+  anything is made (`MAX_SIDE`, `MAX_PIXELS`, `MAX_PART`), every failure a sentence. What was
+  assumed (the spec wasn't read) is in its header: PFM rows bottom-up, warp samples corner to
+  corner, a 2D value a place in the buffer (0,0 top-left, y down), alpha without `gammaEmbedded`
+  linear, beta a signal floor (`beta + (1 - beta) * signal`), the 3D profiles through the
+  region's frustum and `coordinateFrame` (never checked against a real file). `bake` makes a
+  `mapped::CpuMap` at the window's size: place in `place`, `how = [255, feed 1, alpha^(g_a/g),
+  255 - beta]` (g the display's `blend.gamma`), nothing (and only the floor) outside the content.
+  The map pass (`mapped.rs::MAP_SHADER`) has `MappedFrame::beta`: with it, `rgb = b + (1-b) rgb`,
+  `b = 1 - how.a` (false for every lens map; naga HLSL/MSL test covers it).
+  `src/mpcdi_live.rs`: `MpcdiLive` (in `App`): every display naming a file has it read on an
+  "mpcdi-read" thread through `stage_live::locate` (R20), kept by `Stood` (located path, length,
+  mtime), read again when two looks (`watch_every`, an "mpcdi-watch" thread) agree on a change, at
+  once when it comes or goes; `Status` per display (`words`, said on the row) and regions per file
+  for the UI (`UiState::mpcdi`); `Want`s (`app::mpcdi_wants`: an enabled display here with a
+  monitor and a window, `Show::mpcdi_of` = on, a file and region, not a sub display, not a mapped
+  projector's) bake on "mpcdi-bake" threads keyed by read, region, size, gamma, content and feed,
+  the last bake kept till the next lands; `maps` uploads once (`LensMap::from_cpu`, a write, no
+  submit), `forget_gpu` on device loss. Threads use `crash::OnPanic` (+ `catch_unwind` for the
+  read); a panic is a failure of the file, never a loop. `app.rs`: `mpcdi_targets` (render
+  targets, by display), `OutputSetup::mpcdi`; a display whose map is ready keeps its own layers as
+  its picture in `pictures` (the feed: its own, or with `part_of` the whole picture, read as
+  `Content::Buffer`), and its group becomes the target (`whole_layer`, its own canvas, pin
+  identity, no mesh or slice); `mpcdi_frames` (lens identity, no moving screens, `shares` off,
+  `beta`) join the mapped frames, so the window thread draws them as mapped pictures
+  (`maps_sent` sees a new map). Its edge blend isn't drawn (the screen's `blend`), its sub
+  displays aren't drawn again (they are in its feed), its stream sends its picture before the
+  warp (`mpcdi_content`), a 3D view's throw of it has no blend; its feeds are output work
+  (`map_feeds`). Not ready (reading, arriving, missing, broken, off): `setup.mpcdi` is None and the
+  display is drawn by the unchanged code, with its own corner pin, mesh and blend: the follower's
+  rule chosen here. Tests: `mpcdi_tests.rs` (reader, every error's words, bake), `mpcdi_live_tests.rs`
+  (follower arriving late, broken/missing/no region on the row, changed on disk and put back, a
+  new size, off), `app/mpcdi_app_tests.rs` on lavapipe (a known warp within 1 step, blend and
+  black level within 2, off wants and makes nothing, a part's feed is the whole picture),
+  `net/store/tests.rs` (travels, read from the store's copy), `show.rs` (compat). Not done: the
+  window thread itself isn't driven by a test (`update_outputs` needs windows); tried only in
+  simulation.

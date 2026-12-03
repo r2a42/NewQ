@@ -2734,7 +2734,9 @@ impl App {
             &self.show,
             maps.iter()
                 .filter(|(k, _)| k.1 != crate::mapped::MapUse::Preview)
-                .map(|(_, (_, m, _))| m.as_ref()),
+                .map(|(_, (_, m, _))| m.as_ref())
+                // (And the pictures the displays' MPCDI maps show.)
+                .chain(mpcdi_maps.values().map(|(_, m, _)| m.as_ref())),
         );
         let mut groups: HashMap<OutputId, OutputGroup> = HashMap::new();
         // The pictures of the displays showing their MPCDI picture, as they

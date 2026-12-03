@@ -653,6 +653,26 @@ stays on the computer until you send it yourself.
   white, which it leaves alone. It matches overlaps of two projectors; the
   corner where four meet in a 2 × 2 grid stays a little brighter. Tried only
   in simulation (the sums, and a software GPU).
+- **MPCDI files (a camera line-up's warp and blend):** camera line-up systems
+  (VIOSO, Scalable and others) write each projector's warp, blend and black
+  level into an `.mpcdi` file (VESA MPCDI version 2). On a display's row in
+  *Settings ▸ Displays*, *Use an MPCDI file…* picks one, and *Region* which
+  of its projectors this display is (the first one no other display uses is
+  chosen for you). While it is on, the file's warp, blend and black level
+  replace the display's own corner pin, mesh and edge blend; these are kept as
+  they were, and come back when *On* is unticked or the file removed. The
+  show keeps only where the file is and which region: the file travels to the
+  other computers of a show network like a cue's file, and the Media manager
+  lists it (missing, *Locate…*, copied with the media). Until the file is read
+  (or while it is still on its way to a display computer, or can't be found),
+  the display uses its own corner pin, mesh and blend, and its row says why in
+  words; a file that can't be used says what is wrong with it. A display that
+  shows part of a wider picture reads the file's places in that whole
+  picture. The blend is matched to the gamma in the display's *Edge blend*.
+  The 2D profile is the one most systems write; the 3D profiles are read
+  through each region's frustum, which was never checked against a real
+  file. Tried only in simulation (files made in tests, a software GPU), never
+  with a file from a real line-up system.
 - **Send a display out as video (virtual camera, OBS, streaming):** a display's
   *Send out* section sends its picture (the one cues are sent to, without any
   corner pin or blend) to a video call, OBS or a stream, as an FFmpeg output
