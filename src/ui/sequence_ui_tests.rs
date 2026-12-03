@@ -332,3 +332,59 @@ fn a_pattern_an_older_newq_left_can_be_played_as_a_sequence_again() {
     assert_eq!((seq.start, seq.count, seq.fps), (1, 6, 25.0));
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn changing_relinking_and_checking_a_sequence_list_no_folder_on_the_main_loop() {
+    // What the main loop does with a sequence reads no folder: the dialogs'
+    // threads and the check's thread do that.
+    let d = frames("main_loop");
+    let other = d.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    for n in 1..=6 {
+        std::fs::write(other.join(format!("take_{n:03}.png")), b"x").unwrap();
+    }
+    let mut show = Show::default();
+    let mut c = show.make_cue(CueType::Video, Some(d.join("shot_%04d.png")), 0);
+    c.kind.media_mut().unwrap().sequence = Some(crate::show::ImageSequence {
+        start: 1,
+        count: 6,
+        fps: 25.0,
+    });
+    let id = c.id;
+    show.cues.push(c);
+    let mut st = UiState::default();
+    let mut e = Engine::for_tests();
+    let listed = || crate::media::sequence::LISTED.with(|l| l.get());
+    let before = listed();
+    st.check_media(&show);
+    let _ = crate::relink::missing_files(&show);
+    // Browse… to a frame of another sequence (no dialog thread: its name).
+    apply(
+        Action::SetCueFile(id, other.join("take_002.png")),
+        &mut show,
+        &mut e,
+        &mut st,
+    );
+    let m = show.cue(id).unwrap().kind.media().unwrap().clone();
+    assert_eq!(m.file, other.join("take_%03d.png"));
+    assert!(m.sequence.is_some());
+    // Located elsewhere, and a suggestion used.
+    apply(
+        Action::RelinkCue(id, d.join("shot_0001.png")),
+        &mut show,
+        &mut e,
+        &mut st,
+    );
+    assert_eq!(
+        show.cue(id).unwrap().kind.media().unwrap().file,
+        d.join("shot_%04d.png")
+    );
+    apply(
+        Action::RelinkMany(vec![(d.join("shot_0001.png"), other.join("take_001.png"))]),
+        &mut show,
+        &mut e,
+        &mut st,
+    );
+    assert_eq!(listed(), before, "a folder was listed on the main loop");
+    let _ = std::fs::remove_dir_all(&d);
+}
