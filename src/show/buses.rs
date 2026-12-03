@@ -43,7 +43,13 @@ pub struct AudioBus {
     pub processing: Processing,
     /// Placed in the room (`show::room`): each of its cues is panned over its
     /// output's speakers by where it is. None: an ordinary bus.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// (Read leniently: one a later NewQ wrote that this one can't read is
+    /// placed in the room the default way, never a show that fails to load.)
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::room::lenient_placed"
+    )]
     pub placed: Option<super::Placed>,
 }
 

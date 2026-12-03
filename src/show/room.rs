@@ -44,6 +44,21 @@ impl Default for Placed {
     }
 }
 
+/// A bus's `placed`, read leniently: absent or null is None; anything else
+/// is placed, as written if this NewQ can read it, else the default way.
+pub(super) fn lenient_placed<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Placed>, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    if v.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(Placed::deserialize(&v).unwrap_or_else(|e| {
+        log::warn!("show: {v} isn't known to this NewQ ({e}); placed in the room the default way");
+        Placed::default()
+    })))
+}
+
 fn six() -> f32 {
     6.0
 }
@@ -132,16 +147,6 @@ impl PlaceTarget {
     /// Its parts in `Place::parts`'s order.
     pub fn parts(&self) -> [Option<f32>; 4] {
         [self.x, self.y, self.z, self.spread]
-    }
-
-    /// All of it: to `p`.
-    pub fn to(p: Place) -> PlaceTarget {
-        PlaceTarget {
-            x: Some(p.at[0]),
-            y: Some(p.at[1]),
-            z: Some(p.at[2]),
-            spread: Some(p.spread),
-        }
     }
 }
 
@@ -278,6 +283,33 @@ mod tests {
         let p = back.audio_buses[0].placed.as_ref().unwrap().panning;
         assert!(matches!(p, Panning::Other(_)), "{p:?}");
         assert_eq!(serde_json::to_string(&back).unwrap(), later);
+    }
+
+    #[test]
+    fn a_later_newqs_odd_speaker_and_placed_never_stop_the_show_loading() {
+        let mut show = show();
+        show.audio_outputs[0].speakers = vec![Speaker {
+            channel: 1,
+            at: [1.0, 2.0, 3.0],
+            name: "R".into(),
+        }];
+        show.audio_buses[0].placed = Some(Placed::default());
+        let mut v = serde_json::to_value(&show).unwrap();
+        v["audio_outputs"][0]["speakers"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"channel": "13.1", "at": {"polar": [1, 2]}}));
+        v["audio_buses"][0]["placed"] = serde_json::json!({"rolloff_db": "steep", "panning": 7});
+        let back: Show = serde_json::from_value(v).expect("the show loads");
+        let sp = &back.audio_outputs[0].speakers;
+        assert_eq!(sp.len(), 1, "the odd speaker is left out, the other kept");
+        assert_eq!(sp[0].name, "R");
+        assert_eq!(back.audio_buses[0].placed, Some(Placed::default()));
+        // And a bus not placed stays not placed.
+        let mut v = serde_json::to_value(&show).unwrap();
+        v["audio_buses"][0]["placed"] = serde_json::Value::Null;
+        let back: Show = serde_json::from_value(v).unwrap();
+        assert_eq!(back.audio_buses[0].placed, None);
     }
 
     #[test]
