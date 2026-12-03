@@ -8182,10 +8182,7 @@ fn range_row(ui: &mut Ui, d: &mut OutputConfig, shown: Option<crate::deep::HdrSh
         });
     }
     if let Some(note) = shown.and_then(|s| s.note()) {
-        let warn = matches!(
-            shown,
-            Some(crate::deep::HdrShown::NotOffered | crate::deep::HdrShown::Refused)
-        );
+        let warn = shown.is_some_and(crate::deep::HdrShown::fell_back);
         let text = RichText::new(note).small();
         let r = ui.label(if warn {
             text.color(ui.visuals().warn_fg_color)

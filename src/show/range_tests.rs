@@ -88,12 +88,13 @@ fn a_files_white_level_is_kept_within_range_without_a_clamp() {
     assert_eq!(sdr_white_nits(0.0), lo);
     assert_eq!(sdr_white_nits(1e9), hi);
     assert_eq!(sdr_white_nits(f32::NAN), SDR_WHITE);
-    assert_eq!(sdr_white_nits(f32::INFINITY), SDR_WHITE);
-    // From a file: read as written, used within range.
+    assert_eq!(sdr_white_nits(f32::INFINITY), hi);
+    assert_eq!(sdr_white_nits(f32::NEG_INFINITY), lo);
+    // From a file: read within range.
     let mut v = serde_json::to_value(Show::default().outputs[0].clone()).unwrap();
     v["sdr_white"] = json!(-40.0);
     let o: OutputConfig = serde_json::from_value(v).unwrap();
-    assert_eq!(o.sdr_white, -40.0);
+    assert_eq!(o.sdr_white, lo);
     let mut sub = OutputConfig::new(OutputId(5), "Inset".into());
     sub.within = Some(o.id);
     sub.sdr_white = 500.0;
@@ -104,4 +105,35 @@ fn a_files_white_level_is_kept_within_range_without_a_clamp() {
     assert_eq!(show.sdr_white_of(show.outputs[0].id), lo);
     assert_eq!(show.sdr_white_of(OutputId(5)), lo, "its display's");
     assert_eq!(show.sdr_white_of(OutputId(99)), SDR_WHITE);
+}
+
+/// A white level no `f32` holds (`1e39` would read as an infinity, which
+/// JSON writes as `null`, which wouldn't load), or no number at all, is read
+/// within range, and the show saves and loads again: no value stops a show
+/// loading.
+#[test]
+fn any_white_level_in_a_file_loads_and_saves_and_loads_again() {
+    let (lo, hi) = SDR_WHITE_RANGE;
+    for (written, read) in [
+        ("1e39", hi),
+        ("-1e39", lo),
+        ("1e300", hi),
+        ("5000", hi),
+        ("null", SDR_WHITE),
+        ("\"bright\"", SDR_WHITE),
+        ("[1, 2]", SDR_WHITE),
+        ("300.5", 300.5),
+    ] {
+        let mut text = serde_json::to_string(&Show::default()).unwrap();
+        let key = "\"outputs\":[{";
+        let at = text.find(key).expect("a display") + key.len();
+        text.insert_str(at, &format!("\"sdr_white\":{written},"));
+        let show: Show = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{written}: {e}"));
+        assert_eq!(show.outputs[0].sdr_white, read, "{written}");
+        let saved = serde_json::to_string(&show).unwrap();
+        assert!(!saved.contains("\"sdr_white\":null"), "{written}: {saved}");
+        let again: Show =
+            serde_json::from_str(&saved).unwrap_or_else(|e| panic!("{written}, saved: {e}"));
+        assert_eq!(again.outputs[0].sdr_white, read, "{written}, saved");
+    }
 }

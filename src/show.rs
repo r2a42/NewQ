@@ -870,7 +870,8 @@ pub struct OutputConfig {
     /// `sdr_white_nits`: a file's value out of range is kept within it.
     #[serde(
         default = "sdr_white_default",
-        skip_serializing_if = "is_sdr_white_default"
+        skip_serializing_if = "is_sdr_white_default",
+        deserialize_with = "sdr_white_lenient"
     )]
     pub sdr_white: f32,
     /// What a later NewQ wrote that this one doesn't know: kept as it was
@@ -1611,11 +1612,27 @@ fn is_sdr_white_default(v: &f32) -> bool {
     *v == SDR_WHITE
 }
 
+/// `OutputConfig::sdr_white` as read: any number kept within
+/// `SDR_WHITE_RANGE` (one too big for an `f32`, as `1e39`, would read as an
+/// infinity and be written back as `null`), anything else `SDR_WHITE`; no
+/// value stops a show loading.
+fn sdr_white_lenient<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(match v.as_f64() {
+        Some(n) if n.is_nan() => SDR_WHITE,
+        Some(n) if n > f64::from(f32::MAX) => SDR_WHITE_RANGE.1,
+        Some(n) if n < -f64::from(f32::MAX) => SDR_WHITE_RANGE.0,
+        Some(n) => sdr_white_nits(n as f32),
+        None => SDR_WHITE,
+    })
+}
+
 /// A white level from a file, in nits, within `SDR_WHITE_RANGE` (pure; no
-/// `clamp`: a value that is no number is `SDR_WHITE`).
+/// `clamp`: a value that is no number is `SDR_WHITE`, an infinity the end
+/// it is beyond).
 pub fn sdr_white_nits(v: f32) -> f32 {
     let (lo, hi) = SDR_WHITE_RANGE;
-    if !v.is_finite() {
+    if v.is_nan() {
         SDR_WHITE
     } else if v < lo {
         lo

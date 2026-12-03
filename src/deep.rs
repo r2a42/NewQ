@@ -54,19 +54,21 @@
 //! **HDR** (`show::DynamicRange`, only at 16 bits): the window asks its
 //! surface for a format and colour space pair from
 //! `SurfaceCapabilities::format_capabilities` (`surface_choice`:
-//! `Rgb10a2Unorm`, else `Rgba16Float`, with `Bt2100Pq` or `Bt2100Hlg`), and
-//! where none is offered, or the one offered won't configure, sends SDR as
-//! the 16-bit path always has (`after_configure`, `HdrShown`). The present
-//! pass then encodes for the colour space the surface was configured in
-//! (`Encode::of`, never the one asked for): the composite (sRGB-encoded
-//! values, the surface's meaning of a non-sRGB format) is made linear by the
-//! sRGB curve (IEC 61966-2-1, as the system shows SDR on the same monitor),
-//! moved from BT.709 to BT.2020 primaries (`BT709_TO_2020`), scaled so SDR
-//! white is the display's white level, and encoded: PQ (SMPTE ST 2084, 1.0 =
-//! 10000 nits), or HLG's OETF (BT.2100) on scene light scaled so SDR white
-//! sits where a 1000-nit HLG monitor (system gamma 1.2) shows it at the white
-//! level, 75% of the signal at 203 nits (BT.2408), with no OOTF of ours (the
-//! monitor applies it). Then dithered as at 10 bits (dead zone 0), or not at
+//! `Rgb10a2Unorm`, else `Rgba16Float`, with `Bt2100Pq` or `Bt2100Hlg`) unless
+//! the monitor's system says it isn't in HDR (`MonitorHdr`: Direct3D 12 and
+//! Metal offer PQ whatever the monitor), and where none is offered, or the
+//! one offered won't configure, sends SDR as the 16-bit path always has
+//! (`Asking`, `HdrShown`). The present pass then encodes for the colour space
+//! the surface was configured in (`Encode::of`, never the one asked for): the
+//! composite (sRGB-encoded values, the surface's meaning of a non-sRGB
+//! format) is made linear by the sRGB curve (IEC 61966-2-1, as the system
+//! shows SDR on the same monitor), moved from BT.709 to BT.2020 primaries,
+//! and encoded with SDR white at the display's white level: PQ (SMPTE ST
+//! 2084, 1.0 = 10000 nits), or HLG display-referred (BT.2408): the light a
+//! 1000-nit HLG monitor is to show, through BT.2100's inverse OOTF (system
+//! gamma 1.2) and the OETF, so the monitor's own OOTF gives back the same
+//! nits as PQ (203 nits is 75% of the signal). Then dithered as at 10 bits
+//! (dead zone 0), or not at
 //! all on a float surface. `encoded` is the CPU reference.
 
 use crate::gpu::{BlendPass, DrawGroup, Gpu, Slot};
@@ -170,6 +172,11 @@ impl Surface {
             space: wgpu::SurfaceColorSpace::Auto,
         }
     }
+
+    /// Whether it is an HDR pair (PQ or HLG).
+    pub fn is_hdr(self) -> bool {
+        self.space != wgpu::SurfaceColorSpace::Auto
+    }
 }
 
 /// The formats an HDR surface is asked for in, best first: 10 bits (HDR10's
@@ -191,7 +198,10 @@ pub fn hdr_space(range: DynamicRange) -> Option<wgpu::SurfaceColorSpace> {
 
 /// The HDR pairs a surface offers (pure): each of `HDR_FORMATS` with PQ or
 /// HLG, as `format_capabilities` lists them (a format offered only in an
-/// HDR colour space is there and not in `formats`).
+/// HDR colour space is there and not in `formats`). A surface's offer is not
+/// the monitor's state: Direct3D 12 offers PQ on every Windows machine (and
+/// Windows tone-maps it to an SDR monitor), Metal PQ and HLG on every Mac
+/// (`MonitorHdr` says what the monitor is in).
 pub fn hdr_offered(caps: &[wgpu::SurfaceFormatCapabilities]) -> Vec<Surface> {
     let mut out = Vec::new();
     for space in [
@@ -213,19 +223,64 @@ pub fn hdr_offered(caps: &[wgpu::SurfaceFormatCapabilities]) -> Vec<Surface> {
     out
 }
 
-/// The surface a window draws in (pure): for HDR at 16 bits the first of
-/// `hdr` (pairs still offered, `hdr_offered` less those given up) in the
-/// range's colour space, best format first; else SDR as `surface_format`
-/// says.
+/// Whether the monitor a window is on is showing HDR now, as its system
+/// says (`Surface::display_hdr_info`, read on the main thread: Metal answers
+/// nowhere else).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MonitorHdr {
+    /// The system can't say (Vulkan on Linux, an off-screen window, no
+    /// reading yet): HDR is sent where offered, and the page says it can't
+    /// be confirmed.
+    #[default]
+    Unknown,
+    /// In HDR (Windows: the monitor's colour space is PQ, its *Use HDR* on;
+    /// a Mac: EDR headroom over 1).
+    On,
+    /// Not in HDR: SDR is sent, whatever the surface offers.
+    Off,
+}
+
+impl MonitorHdr {
+    /// From the system's reading (pure). A Mac (`headroom`): in HDR when its
+    /// current or potential EDR headroom is over 1. The current one alone
+    /// stays 1.0 until a window on the screen asks for EDR, which a window
+    /// asking for PQ only does once configured, so it would never start; the
+    /// potential one is over 1 only on a screen that can show EDR now (an
+    /// XDR panel, an external HDR monitor with HDR on). Windows (`coarse`,
+    /// from the output's colour space): in HDR when the monitor is in PQ.
+    pub fn of(info: &wgpu::DisplayHdrInfo) -> MonitorHdr {
+        if let Some(h) = info.headroom {
+            let over = |v: Option<f32>| v.is_some_and(|v| v.is_finite() && v > 1.0);
+            let read = |v: Option<f32>| v.is_some_and(f32::is_finite);
+            if over(h.current) || over(h.potential) {
+                return MonitorHdr::On;
+            }
+            if read(h.current) || read(h.potential) {
+                return MonitorHdr::Off;
+            }
+        }
+        match info.coarse.and_then(|c| c.high_dynamic_range) {
+            Some(true) => MonitorHdr::On,
+            Some(false) => MonitorHdr::Off,
+            None => MonitorHdr::Unknown,
+        }
+    }
+}
+
+/// The surface a window draws in (pure): for HDR at 16 bits, on a monitor
+/// not known to be out of HDR, the first of `hdr` (pairs still asked for) in
+/// the range's colour space, best format first; else SDR as
+/// `surface_format` says.
 pub fn surface_choice(
     first: wgpu::TextureFormat,
     offered: &[wgpu::TextureFormat],
     hdr: &[Surface],
     precision: Precision,
-    range: DynamicRange,
+    want: Hdr,
 ) -> Surface {
     if precision.is_deep()
-        && let Some(space) = hdr_space(range)
+        && want.monitor != MonitorHdr::Off
+        && let Some(space) = hdr_space(want.range)
         && let Some(s) = HDR_FORMATS
             .iter()
             .find_map(|f| hdr.iter().find(|s| s.format == *f && s.space == space))
@@ -235,33 +290,39 @@ pub fn surface_choice(
     Surface::sdr(surface_format(first, offered, precision))
 }
 
+/// How long a surface other than the first that was refused waits before
+/// it is asked for the last time (a display rearrangement or a projector
+/// turned off and on takes a few seconds).
+pub const RETRY_OTHER: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// What a window asks its surface for beyond its first format, and what it
 /// has given up (pure: `render.rs::output_loop` keeps one, configures what
-/// `want` says and tells `configured` how each try went).
+/// `want` says and tells it how each try went).
 #[derive(Clone, Debug)]
 pub struct Asking {
     /// The window's own surface (`Gpu::surface_config`): its failures are
     /// `Ready`'s to retry, as always.
     pub first: Surface,
-    /// The formats still asked for (`surface_format`'s `offered`).
+    /// The formats offered, and those still asked for (`surface_format`'s
+    /// `offered`).
+    pub formats_offered: Vec<wgpu::TextureFormat>,
     pub formats: Vec<wgpu::TextureFormat>,
-    /// The HDR pairs still asked for (`surface_choice`'s `hdr`).
-    pub hdr: Vec<Surface>,
-    /// The HDR pairs offered when the window opened (`HdrShown`).
+    /// The HDR pairs offered (`hdr_offered`), and those still asked for.
     pub hdr_offered: Vec<Surface>,
-    ten_failures: u8,
-    hdr_failures: Vec<(Surface, u8)>,
+    pub hdr: Vec<Surface>,
+    /// Refusals of each surface since it last presented a frame.
+    failures: Vec<(Surface, u8)>,
     not_before: Option<std::time::Instant>,
 }
 
-/// A surface other than the first refused (`Asking::configured`): the first
-/// is configured now.
+/// A surface other than the first was refused where the first configured
+/// (`Asking::struck`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FellBack {
-    /// Times it has been refused.
+    /// Times it has been refused since it last presented a frame.
     pub failures: u8,
-    /// It is asked for again after a while (else given up for the window's
-    /// life).
+    /// It is asked for again after `RETRY_OTHER` (else given up, until the
+    /// range is chosen again or the window's offer is read again).
     pub again: bool,
 }
 
@@ -276,97 +337,99 @@ impl Asking {
         let hdr = hdr_offered(caps);
         Asking {
             first: Surface::sdr(first),
-            formats,
-            hdr_offered: hdr.clone(),
-            hdr,
-            ten_failures: 0,
-            hdr_failures: Vec::new(),
+            formats: formats.clone(),
+            formats_offered: formats,
+            hdr: hdr.clone(),
+            hdr_offered: hdr,
+            failures: Vec::new(),
             not_before: None,
         }
     }
 
     /// The surface to draw in at `now`: the first while a refused one waits
     /// to be asked for again, else `surface_choice`.
-    pub fn want(
-        &self,
-        now: std::time::Instant,
-        precision: Precision,
-        range: DynamicRange,
-    ) -> Surface {
+    pub fn want(&self, now: std::time::Instant, precision: Precision, want: Hdr) -> Surface {
         if self.not_before.is_some_and(|t| now < t) {
             self.first
         } else {
-            surface_choice(
-                self.first.format,
-                &self.formats,
-                &self.hdr,
-                precision,
-                range,
-            )
+            surface_choice(self.first.format, &self.formats, &self.hdr, precision, want)
         }
     }
 
-    /// Configuring `tried` came out `ok`; or a surface that had configured
-    /// stopped (`ok` false: a resize or a lost surface that won't configure
-    /// again, as when the system's HDR is switched off). None: keep it (or,
-    /// for the first, `Ready` retries). Some: configure the first now, and
-    /// don't ask for `tried` again before `retry_at` (`after_configure`: a
-    /// second refusal gives it up; HDR pairs and the 10-bit format are
-    /// counted apart, so a refused PQ leaves 10-bit SDR asked for).
-    pub fn configured(
-        &mut self,
-        tried: Surface,
-        ok: bool,
-        retry_at: std::time::Instant,
-    ) -> Option<FellBack> {
-        if tried == self.first {
-            return None;
-        }
-        let (fall_back, failures, again) = if tried.space != wgpu::SurfaceColorSpace::Auto {
-            let had = self
-                .hdr_failures
-                .iter()
-                .find(|(s, _)| *s == tried)
-                .map_or(0, |(_, n)| *n);
-            let next = after_configure(tried, self.first, ok, had, &self.hdr);
-            self.hdr_failures.retain(|(s, _)| *s != tried);
-            self.hdr_failures.push((tried, next.failures));
-            let again = next.offered.contains(&tried);
+    /// Whether `tried`, which would not configure (`stopped`: had configured
+    /// and stopped, a resize or a lost surface), is to be swapped for the
+    /// first now: never the first itself (`Ready` retries it, as always),
+    /// nor a 10-bit SDR surface that stopped (`Ready` retries it, as before
+    /// HDR); an HDR pair that stopped is (the system's HDR switched off).
+    pub fn tries_first(&self, tried: Surface, stopped: bool) -> bool {
+        tried != self.first && (!stopped || tried.is_hdr())
+    }
+
+    /// `tried` was refused and the first then configured (a refusal of the
+    /// surface, not of the window): counted, the first drawn in until
+    /// `retry_at`; refused twice without a frame presented in between, it is
+    /// given up (`after_configure`). Where the first won't configure either,
+    /// nothing is counted: the window keeps `tried` and `Ready` retries it.
+    pub fn struck(&mut self, tried: Surface, retry_at: std::time::Instant) -> FellBack {
+        let had = self
+            .failures
+            .iter()
+            .find(|(s, _)| *s == tried)
+            .map_or(0, |(_, n)| *n);
+        let again;
+        if tried.is_hdr() {
+            let next = after_configure(tried, self.first, false, had, &self.hdr);
+            again = next.offered.contains(&tried);
             self.hdr = next.offered;
-            (next.fall_back, next.failures, again)
         } else {
-            let next = after_configure(
-                tried.format,
-                self.first.format,
-                ok,
-                self.ten_failures,
-                &self.formats,
-            );
-            self.ten_failures = next.failures;
-            let again = next.offered.contains(&tried.format);
+            let next = after_configure(tried.format, self.first.format, false, had, &self.formats);
+            again = next.offered.contains(&tried.format);
             self.formats = next.offered;
-            (next.fall_back, next.failures, again)
-        };
-        fall_back.then(|| {
-            self.not_before = Some(retry_at);
-            FellBack { failures, again }
-        })
+        }
+        let failures = had.saturating_add(1);
+        self.failures.retain(|(s, _)| *s != tried);
+        self.failures.push((tried, failures));
+        self.not_before = Some(retry_at);
+        FellBack { failures, again }
     }
 
-    /// What a display asking for `range` shows, drawn in `drawn`.
-    pub fn shown(&self, range: DynamicRange, drawn: Surface) -> HdrShown {
-        let offered =
-            hdr_space(range).is_some_and(|space| self.hdr_offered.iter().any(|s| s.space == space));
-        HdrShown::of(range, drawn, offered)
+    /// `drawn` presented a frame: its refusals are forgotten.
+    pub fn presented(&mut self, drawn: Surface) {
+        self.failures.retain(|(s, _)| *s != drawn);
+    }
+
+    /// Ask for everything offered again (the range chosen again on the
+    /// Displays page), or for `caps` (the window's offer read again).
+    pub fn restore(
+        &mut self,
+        caps: Option<(Vec<wgpu::TextureFormat>, &[wgpu::SurfaceFormatCapabilities])>,
+    ) {
+        if let Some((formats, caps)) = caps {
+            self.formats_offered = formats;
+            self.hdr_offered = hdr_offered(caps);
+        }
+        self.formats = self.formats_offered.clone();
+        self.hdr = self.hdr_offered.clone();
+        self.failures.clear();
+        self.not_before = None;
+    }
+
+    /// What a display asking for `want` shows, drawn in `drawn`.
+    pub fn shown(&self, want: Hdr, drawn: Surface) -> HdrShown {
+        let offered = hdr_space(want.range)
+            .is_some_and(|space| self.hdr_offered.iter().any(|s| s.space == space));
+        HdrShown::of(want, drawn, offered)
     }
 }
 
 /// What a display asks its window for, in HDR (`OutputJob::Frame`): its
-/// range at 16 bits (`Show::range_of`) and its SDR white in nits.
+/// range at 16 bits (`Show::range_of`), its SDR white in nits, and what its
+/// monitor's system says of HDR (read on the main thread, `app.rs`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hdr {
     pub range: DynamicRange,
     pub white: f32,
+    pub monitor: MonitorHdr,
 }
 
 impl Default for Hdr {
@@ -374,6 +437,7 @@ impl Default for Hdr {
         Hdr {
             range: DynamicRange::Sdr,
             white: crate::show::SDR_WHITE,
+            monitor: MonitorHdr::Unknown,
         }
     }
 }
@@ -385,8 +449,12 @@ pub enum HdrShown {
     /// SDR asked for (or nothing drawn yet).
     #[default]
     Sdr,
-    /// HDR sent, in the range asked for.
+    /// HDR sent, the monitor's system saying it is in HDR.
     Hdr(DynamicRange),
+    /// HDR sent; the system can't say whether the monitor shows it.
+    Unconfirmed(DynamicRange),
+    /// HDR asked for; the monitor isn't in HDR: SDR sent.
+    MonitorSdr,
     /// HDR asked for; the monitor's computer offers none of that kind for
     /// the window: SDR sent.
     NotOffered,
@@ -395,12 +463,17 @@ pub enum HdrShown {
 }
 
 impl HdrShown {
-    /// What it is, from the range asked for (`Show::range_of`), the surface
-    /// drawn in, and whether the window was ever offered that range (pure).
-    pub fn of(range: DynamicRange, drawn: Surface, offered: bool) -> HdrShown {
-        match hdr_space(range) {
+    /// What it is, from what was asked for, the surface drawn in, and
+    /// whether the window was offered that range (pure).
+    pub fn of(want: Hdr, drawn: Surface, offered: bool) -> HdrShown {
+        match hdr_space(want.range) {
             None => HdrShown::Sdr,
-            Some(space) if drawn.space == space => HdrShown::Hdr(range),
+            Some(space) if drawn.space == space => match want.monitor {
+                MonitorHdr::On => HdrShown::Hdr(want.range),
+                // (Off is never drawn in HDR: `surface_choice`.)
+                _ => HdrShown::Unconfirmed(want.range),
+            },
+            Some(_) if want.monitor == MonitorHdr::Off => HdrShown::MonitorSdr,
             Some(_) if offered => HdrShown::Refused,
             Some(_) => HdrShown::NotOffered,
         }
@@ -408,12 +481,14 @@ impl HdrShown {
 
     /// As one number, for a window's atomic (`render.rs`).
     pub fn code(self) -> u8 {
+        let hlg = |r| u8::from(r == DynamicRange::HdrHlg);
         match self {
             HdrShown::Sdr => 0,
-            HdrShown::Hdr(DynamicRange::HdrHlg) => 2,
-            HdrShown::Hdr(_) => 1,
+            HdrShown::Hdr(r) => 1 + hlg(r),
             HdrShown::NotOffered => 3,
             HdrShown::Refused => 4,
+            HdrShown::Unconfirmed(r) => 5 + hlg(r),
+            HdrShown::MonitorSdr => 7,
         }
     }
 
@@ -423,8 +498,19 @@ impl HdrShown {
             2 => HdrShown::Hdr(DynamicRange::HdrHlg),
             3 => HdrShown::NotOffered,
             4 => HdrShown::Refused,
+            5 => HdrShown::Unconfirmed(DynamicRange::HdrPq),
+            6 => HdrShown::Unconfirmed(DynamicRange::HdrHlg),
+            7 => HdrShown::MonitorSdr,
             _ => HdrShown::Sdr,
         }
+    }
+
+    /// Whether SDR is sent though HDR was asked for (the page's warning).
+    pub fn fell_back(self) -> bool {
+        matches!(
+            self,
+            HdrShown::MonitorSdr | HdrShown::NotOffered | HdrShown::Refused
+        )
     }
 
     /// The Displays page's note, if there is one to give.
@@ -433,6 +519,13 @@ impl HdrShown {
             HdrShown::Sdr => None,
             HdrShown::Hdr(DynamicRange::HdrHlg) => Some("Sending HDR (HLG) to this monitor."),
             HdrShown::Hdr(_) => Some("Sending HDR (PQ) to this monitor."),
+            HdrShown::Unconfirmed(DynamicRange::HdrHlg) => Some(
+                "Asked this computer for HDR (HLG); it can't say whether the monitor shows it.",
+            ),
+            HdrShown::Unconfirmed(_) => {
+                Some("Asked this computer for HDR (PQ); it can't say whether the monitor shows it.")
+            }
+            HdrShown::MonitorSdr => Some("This monitor isn't in HDR mode; showing SDR."),
             HdrShown::NotOffered => {
                 Some("This monitor's computer offers no HDR output of this kind; showing SDR.")
             }
@@ -464,12 +557,12 @@ impl Encode {
     }
 
     /// The shader's (mode, scale): 0 SDR, 1 PQ, 2 HLG; the linear BT.2020
-    /// value's scale (PQ: of 10000 nits; HLG: of scene light, `hlg_scale`).
+    /// value's scale (PQ: of 10000 nits; HLG: of the HLG monitor's 1000).
     fn uniform(self) -> [f32; 2] {
         match self {
             Encode::Sdr => [0.0, 0.0],
             Encode::Pq { white } => [1.0, white / PQ_PEAK as f32],
-            Encode::Hlg { white } => [2.0, hlg_scale(f64::from(white)) as f32],
+            Encode::Hlg { white } => [2.0, white / HLG_PEAK as f32],
         }
     }
 }
@@ -479,7 +572,11 @@ pub const PQ_PEAK: f64 = 10000.0;
 /// The nominal peak of the HLG monitor SDR white is placed for (BT.2100's
 /// reference OOTF), in nits, and its system gamma.
 pub const HLG_PEAK: f64 = 1000.0;
+#[cfg(test)]
 pub const HLG_GAMMA: f64 = 1.2;
+/// BT.2100's luminance of BT.2020 primaries (the HLG OOTF's Y).
+#[cfg(test)]
+pub const BT2020_LUMA: [f64; 3] = [0.2627, 0.6780, 0.0593];
 
 /// BT.709 to BT.2020 primaries, linear light (ITU-R BT.2087, rows).
 #[cfg(test)]
@@ -542,15 +639,24 @@ pub fn hlg_oetf(e: f64) -> f64 {
     }
 }
 
-/// The scene light SDR white (linear 1.0) is given in HLG for a white of
-/// `white` nits: what a `HLG_PEAK` monitor with `HLG_GAMMA` shows at that
-/// level ((white / 1000)^(1 / 1.2); 203 nits is 75% of the signal).
-pub fn hlg_scale(white: f64) -> f64 {
-    (white / HLG_PEAK).powf(1.0 / HLG_GAMMA)
+/// BT.2100 HLG's inverse OOTF for a `HLG_PEAK` monitor with `HLG_GAMMA`:
+/// display light (1.0 = the monitor's peak, BT.2020) to the scene light
+/// that monitor shows as it, E_s = E_d · Y_d^((1 − γ)/γ) (Y_d 0: black).
+#[cfg(test)]
+pub fn hlg_inverse_ootf(display: [f64; 3]) -> [f64; 3] {
+    let y: f64 = (0..3).map(|i| BT2020_LUMA[i] * display[i]).sum();
+    if y > 0.0 {
+        display.map(|c| c * y.powf((1.0 - HLG_GAMMA) / HLG_GAMMA))
+    } else {
+        [0.0; 3]
+    }
 }
 
 /// (The CPU reference of the present pass.) A composite's value `rgb` (sRGB
-/// encoded, 0..1) as the surface's signal for `encode`, before the dither.
+/// encoded, 0..1) as the surface's signal for `encode`, before the dither:
+/// PQ of the light at SDR white = `white` nits; HLG display-referred (the
+/// light a 1000-nit HLG monitor is to show, through the inverse OOTF, then
+/// the OETF), so the monitor's own OOTF gives back the same nits as PQ.
 #[cfg(test)]
 pub fn encoded(rgb: [f32; 3], encode: Encode) -> [f64; 3] {
     let v = rgb.map(|c| {
@@ -560,16 +666,17 @@ pub fn encoded(rgb: [f32; 3], encode: Encode) -> [f64; 3] {
             0.0
         }
     });
-    let (curve, scale): (fn(f64) -> f64, f64) = match encode {
-        Encode::Sdr => return v,
-        Encode::Pq { white } => (pq_encode, f64::from(white)),
-        Encode::Hlg { white } => (hlg_oetf, hlg_scale(f64::from(white))),
-    };
     let lin = v.map(srgb_linear);
-    BT709_TO_2020.map(|row| {
-        let wide = (row[0] * lin[0] + row[1] * lin[1] + row[2] * lin[2]).max(0.0);
-        curve(wide * scale)
-    })
+    let wide =
+        BT709_TO_2020.map(|row| (row[0] * lin[0] + row[1] * lin[1] + row[2] * lin[2]).max(0.0));
+    match encode {
+        Encode::Sdr => v,
+        Encode::Pq { white } => wide.map(|c| pq_encode(c * f64::from(white))),
+        Encode::Hlg { white } => {
+            let display = wide.map(|c| c * f64::from(white) / HLG_PEAK);
+            hlg_inverse_ootf(display).map(hlg_oetf)
+        }
+    }
 }
 
 /// The dead zone for a surface of `format`: `DEAD` at 8 bits, 0 at 10.
@@ -688,6 +795,16 @@ fn pq(y: vec3<f32>) -> vec3<f32> {
     return pow((vec3<f32>(c1) + c2 * p) / (vec3<f32>(1.0) + c3 * p), vec3<f32>(m2));
 }
 
+// deep.rs `hlg_inverse_ootf`: display light (1.0 = a 1000-nit HLG
+// monitor's peak) to the scene light that monitor shows as it.
+fn hlg_scene(d: vec3<f32>) -> vec3<f32> {
+    let y = dot(vec3<f32>(0.2627, 0.6780, 0.0593), d);
+    if (y <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    return d * pow(y, (1.0 - 1.2) / 1.2);
+}
+
 // deep.rs `hlg_oetf`.
 fn hlg(light: vec3<f32>) -> vec3<f32> {
     let a = 0.17883277;
@@ -710,7 +827,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         if (mode < 1.5) {
             v = pq(light);
         } else {
-            v = hlg(light);
+            v = hlg(hlg_scene(light));
         }
     }
     let levels = u.levels.x;
