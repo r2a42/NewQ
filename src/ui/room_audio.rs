@@ -441,7 +441,7 @@ pub(super) fn place_editor(
     let mut p = place.unwrap_or_default();
     let before = p;
     ui.vertical(|ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for (k, axis) in ["x", "y", "z"].iter().enumerate() {
                 ui.label(*axis);
                 let r = ui.add(
@@ -527,7 +527,7 @@ pub(super) fn fade_place(ui: &mut Ui, target: &mut PlaceTarget, speakers: &[Spea
         ],
         spread: target.spread.unwrap_or(from.spread),
     };
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         for (k, axis) in ["x", "y", "z"].iter().enumerate() {
             ui.label(*axis);
             let r = ui.add(
