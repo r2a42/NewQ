@@ -2235,7 +2235,7 @@ mod tests {
         touch(&d.join("a.mp4"), "a");
         let mut show = show_with(&[d.join("a.mp4"), d.join("gone.mp4")]);
         assert_eq!(missing(&show), vec![(show.cues[1].id, d.join("gone.mp4"))]);
-        assert_eq!(handle(show.cues[0].kind.media().unwrap()), d.join("a.mp4"));
+        assert_eq!(sought(show.cues[0].kind.media().unwrap()), d.join("a.mp4"));
         touch(&d.join("new/gone.mp4"), "g");
         let moved = HashMap::from([(d.join("gone.mp4"), d.join("new/gone.mp4"))]);
         assert_eq!(apply(&mut show, &moved), 1);
