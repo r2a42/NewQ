@@ -325,3 +325,50 @@ fn a_clip_on_a_slewed_clock_keeps_to_the_clock() {
     assert!(off.abs() < 0.04, "{off}");
 }
 
+
+#[test]
+fn a_follower_eases_its_clock_to_the_primarys_rather_than_jumping() {
+    let (show, g) = following(FollowTimecode::default());
+    let mut f = Engine::for_tests();
+    f.net_set_mode(NetMode::Follower);
+    let mut now = 500.0;
+    f.tick_shared(&show, now);
+    f.net_apply(
+        &show,
+        &NetCommand::TimelineRunFrom {
+            key: key(g),
+            pos: 10.0,
+        },
+        0.0,
+    );
+    for _ in 0..30 {
+        now += DT;
+        f.tick_shared(&show, now);
+    }
+    assert_eq!(view(&mut f, &show, key(g)).state, RunState::Running);
+    let anchor = |f: &Engine| {
+        f.runs
+            .net_runs()
+            .into_iter()
+            .find(|r| r.0 == key(g))
+            .and_then(|r| r.3)
+            .unwrap()
+    };
+    // The primary's clock is 0.2 s on (its code ran fast): eased there.
+    let to = anchor(&f) - 0.2;
+    f.runs.ease_to(key(g), to);
+    let mut before = view(&mut f, &show, key(g)).pos;
+    for _ in 0..180 {
+        now += DT;
+        f.tick_shared(&show, now);
+        let pos = view(&mut f, &show, key(g)).pos;
+        let step = (pos - before) / DT;
+        assert!(
+            (1.0 - 1e-6..=1.0 + MAX_SLEW + 1e-6).contains(&step),
+            "a step of {step}×"
+        );
+        before = pos;
+    }
+    assert_eq!(anchor(&f), to);
+    assert!(f.runs.easing.is_empty());
+}

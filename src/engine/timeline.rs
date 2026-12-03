@@ -311,6 +311,10 @@ pub struct Runs {
     stepping_at: Option<f64>,
     /// The timelines that follow timecode, each following it.
     chases: HashMap<TimelineKey, crate::timeline::follow::Chase>,
+    /// A show network's follower: the anchors its runs that follow timecode
+    /// are moved to a little at a time (the primary's clock is slewed to the
+    /// code; a picture never jumps at the primary, R21).
+    easing: HashMap<TimelineKey, f64>,
 }
 
 /// What a run placed at a new time does there.
@@ -353,6 +357,7 @@ impl Runs {
     /// `now`, its clock is put there at once (it may go back a little, which
     /// the anchor alone never does).
     pub(super) fn net_place(&mut self, key: TimelineKey, anchor: f64, now: Option<f64>) {
+        self.easing.remove(&key);
         if let Some(r) = self.map.get_mut(&key)
             && matches!(r.state, RunState::Running | RunState::Cueing)
         {
@@ -363,6 +368,37 @@ impl Runs {
                 r.pos = (now - anchor).max(0.0);
             }
         }
+    }
+
+    /// A follower's run that follows timecode: its anchor is moved to
+    /// `anchor` a little at a time (`ease`), not at once.
+    pub(super) fn ease_to(&mut self, key: TimelineKey, anchor: f64) {
+        if anchor.is_finite()
+            && self
+                .map
+                .get(&key)
+                .is_some_and(|r| r.state == RunState::Running && r.anchor.is_some())
+        {
+            self.easing.insert(key, anchor);
+        }
+    }
+
+    /// Each tick (by `dt`): a running clock's anchor moved towards where it is
+    /// being eased, so the clock runs at most `MAX_SLEW` fast or slow.
+    fn ease(&mut self, dt: f64) {
+        let most = crate::timeline::follow::MAX_SLEW * if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+        let map = &mut self.map;
+        self.easing.retain(|key, to| {
+            let Some(r) = map.get_mut(key) else {
+                return false;
+            };
+            let (RunState::Running, Some(a)) = (r.state, &mut r.anchor) else {
+                return false;
+            };
+            let by = (*to - *a).max(-most).min(most);
+            *a += by;
+            *a != *to
+        });
     }
 
     /// The shared clock moved by `by` (`Engine::net_shift_shared`).
@@ -889,6 +925,7 @@ impl Engine {
     /// start (and a parked one its clips).
     pub(super) fn timeline_begin(&mut self, show: &Show, key: TimelineKey, instance: u64) {
         self.runs.placed += 1;
+        self.runs.easing.remove(&key);
         if let Some(old) = self.runs.map.remove(&key) {
             if old.parked {
                 self.clear_clips(old.instance, false);
@@ -997,6 +1034,7 @@ impl Engine {
             TimelineKey::List(_) => self.alloc_instance(),
         };
         self.runs.placed += 1;
+        self.runs.easing.remove(&key);
         let old = self.runs.map.remove(&key);
         // An earlier seek's clips, kept up for it, go now.
         if let Some(old) = &old {
@@ -1885,6 +1923,9 @@ impl Engine {
             return;
         }
         let rates = self.timeline_follow(show, dt);
+        if self.sync.is_some() {
+            self.runs.ease(dt);
+        }
         let cueing: Vec<(TimelineKey, u64, Option<Instant>)> = self
             .runs
             .map

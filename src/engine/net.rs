@@ -758,6 +758,15 @@ impl Engine {
                     self.runs.net_place(key, anchor, Some(now));
                     done.push(format!("timeline run from {pos:.2} s"));
                 }
+                // A timeline following timecode: the primary slews its clock
+                // to the code, so it is eased after, never jumped (R21).
+                RunFix::Nudge(anchor)
+                    if crate::timeline::model::settings(show, key)
+                        .is_some_and(|s| s.timecode.is_some()) =>
+                {
+                    self.runs.ease_to(key, anchor);
+                    done.push("timeline clock eased".to_string());
+                }
                 RunFix::Nudge(anchor) => {
                     self.runs.net_place(key, anchor, Some(now));
                     done.push("timeline clock moved".to_string());
