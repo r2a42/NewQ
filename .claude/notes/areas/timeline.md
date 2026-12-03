@@ -141,7 +141,8 @@ is a piece of a longer entry that covered several areas.
   more than `JUMP` 0.5 s, then none for `JUMP_HOLD`), `Rate` (a PI slew within `MAX_SLEW` 15%,
   no windup while at the limit; the first tick after a start or jump (the run's `placed` mark
   changed) catches up at once by what the code ran on while it cued, `CATCH_UP` at most, on the
-  first tick that moves, never for a run by a shared clock (`Clock::anchored`: its anchor caught it
+  first tick that moves (a tick of no time meanwhile is speed 1), only within `CATCH_UP` of
+  the start or jump, never for a run by a shared clock (`Clock::anchored`: its anchor caught it
   up; moving it at once would jump every computer, R21), and not after a start not made,
   `Chase::not_made`),
   `Before` (the code went before its 0: stopped, started again at 0) or `Lost` (silent past the
