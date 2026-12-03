@@ -1876,11 +1876,20 @@ impl Engine {
         if following.is_empty() {
             return rates;
         }
-        let code = self.incoming.last().map(|(c, age)| (c.secs, age));
+        let code = self.incoming.last();
         for (key, f) in following {
-            let state = self.runs.map.get(&key).map(|r| (r.state, r.pos, r.placed));
+            let state = self
+                .runs
+                .map
+                .get(&key)
+                .map(|r| (r.state, r.pos, r.placed, r.anchor.is_some()));
             let chase = self.runs.chases.entry(key).or_default();
-            chase.hear(dt, code);
+            // Where its clock is at the code: counted from its start's label
+            // at the code's own rate.
+            chase.hear(
+                dt,
+                code.map(|(c, age)| (f.clock_at(c.tc, c.rate, c.drop), age)),
+            );
             // Getting its clips ready after a start or a jump: the code runs
             // on meanwhile, and the first tick it runs catches up.
             if matches!(state, Some((RunState::Cueing, ..))) {
@@ -1889,6 +1898,7 @@ impl Engine {
             let clock = state.filter(|s| s.0 == RunState::Running).map(|s| Clock {
                 pos: s.1,
                 mark: s.2,
+                anchored: s.3,
             });
             match chase.steer(clock, &f, dt) {
                 Steer::Idle => {}
