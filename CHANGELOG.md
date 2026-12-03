@@ -6,6 +6,21 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+- **Buses.** *Settings ▸ Audio outputs ▸ Buses*: named buses, each with its channels, level, mute
+  and a matrix to its audio output's channels. A cue can send its sound to a bus instead of
+  straight to an audio output (its inspector, or the Patch view), and a fade cue can fade a bus,
+  which then stays where it was faded to. Shows without buses play exactly as before. Tried only
+  in simulation.
+- **Speaker processing** on every audio output and bus: EQ (high-pass, shelves, peaks, low-pass),
+  a delay to line speakers up, a limiter that never lets the sound over its threshold, and ducking
+  under another bus (music under a voice-over). Off until set. Tried only in simulation (no real
+  speakers or interface).
+- **More fade curves**: Equal power (a crossfade that keeps its loudness), Exponential and
+  Logarithmic, beside Linear and S-curve, for fade cues and a cue's own fades. Existing fades are
+  unchanged.
+- **Files with more than eight channels** (16- or 64-channel WAVs, 7.1.4 stems) play every channel
+  through the matrix; before, only the first eight could be routed.
+
 ## 0.31.0
 
 **Live and generated pictures.** Shows that don't use these play exactly as before.

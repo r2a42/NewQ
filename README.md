@@ -121,8 +121,9 @@ stays on the computer until you send it yourself.
   finishes its pass and goes on instead of going round again) and **Memo** (does
   nothing: a note in the list). Pick the action and the cue in the inspector.
 - **Audio matrix and meters.** Tick **Matrix** on a video or audio cue and each
-  channel of its file (up to eight, so 5.1 and stems work) becomes a row of a grid
-  whose columns are the output device's channels (up to 64, for Dante). Click a dot
+  channel of its file (up to 64, so 5.1, 7.1.4, stems and 16- or 64-channel
+  multitrack WAVs work) becomes a row of a grid whose columns are the output
+  device's channels (up to 64, for Dante), or its bus's. Click a dot
   to connect, drag the number for the level in dB, right-click it to disconnect.
   A stereo file can have sound effects as well; a file with more channels plays
   without them. Settings → Audio shows a level meter for each channel of each
@@ -413,8 +414,13 @@ stays on the computer until you send it yourself.
   - **Fade in over**: fades in on top and leaves what's showing running (for layering).
 
   Crossfades and cuts wait for the incoming content's first frame, so there's
-  never a gap. Set the time and curve (linear or S-curve) per cue, or
-  right-click a cue in the list to change its transition.
+  never a gap. Set the time and curve per cue, or right-click a cue in the list
+  to change its transition. A fade's curve (a cue's own fade in and out, a fade
+  cue's) is **S-curve** (the default), **Linear**, **Equal power** (a sound rises
+  as a sine and falls as a cosine of its level, so two sounds crossfading with it
+  keep their loudness: each is at -3 dB half way), **Exponential** (slow, then
+  fast) or **Logarithmic** (fast, then slow). Linear and S-curve move a sound's
+  level evenly in dB, as they always did.
 - **Built-in fade-out on every cue:** used before the media ends naturally, and
   whenever you fade the cue out by hand (the *Fade out* buttons in the inspector,
   the Active panel and the right-click menu). New Stop cues default to fading
@@ -1179,6 +1185,26 @@ stays on the computer until you send it yourself.
   as before. NewQ opens each device with the most channels it offers; a
   device that is missing is reported in the panel, and retried while nothing
   is playing.
+- **Buses.** *Settings ▸ Audio outputs ▸ Buses* ▸ *+ Add bus*: a named bus with
+  its own number of channels (1 to 64), level, mute and matrix to its audio
+  output's channels (or one to one if the matrix is empty). A cue's *Bus* (in the
+  inspector, or drag its dot onto the bus in the Patch view) sends its sound to
+  the bus in place of straight to the output: its *Channels* and *Matrix* are
+  then the bus's. A **fade cue** can fade a bus (*Fades: A bus*, a level, a time,
+  a curve); the bus keeps the level it was faded to, after the fade cue and
+  through *Stop all*, until another fade moves it, *Put back* on its row, or the
+  show is opened again. A show with no buses plays exactly as before. LTC from
+  a timecode cue never goes through a bus.
+- **Speaker processing.** Each audio output and each bus has *Processing*: up to
+  eight bands of **EQ** (high-pass, low shelf, peak, high shelf, low-pass), a
+  **delay** to line the speakers up (up to 500 ms, to the sample; not the same
+  as *Hold back* on the Sync page, which lines sound up with pictures), a
+  **limiter** (the sound never goes over its threshold; it looks 1.5 ms ahead, so
+  the sound is that much later while it is on) and **ducking**: turned down by
+  an amount while another bus is over a threshold (music under a voice-over),
+  going down over its attack and back up over its release. All of it is off
+  until set, and off it changes nothing. LTC goes past an output's processing
+  untouched. Tried only in simulation: no real speakers or interface.
 - **Arm and disarm cues:** untick *Armed* in a cue's inspector (or press A, or
   use the right-click menu) to skip it without deleting it, which is handy in
   rehearsal. A disarmed cue is passed over as if it weren't in the list: GO

@@ -821,6 +821,7 @@ mod tests {
                 delay_ms: 0,
                 computers: Vec::new(),
                 devices_on: Default::default(),
+                processing: Default::default(),
             },
             AudioOutputConfig {
                 id: AudioOutputId(51),
@@ -829,6 +830,7 @@ mod tests {
                 delay_ms: 0,
                 computers: Vec::new(),
                 devices_on: Default::default(),
+                processing: Default::default(),
             },
         ];
         let pic = |show: &mut Show, out: OutputId, layer: i32| {

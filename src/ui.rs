@@ -1,5 +1,6 @@
 //! The control window UI: transport, cue list, inspector, active cues and outputs.
 
+mod audio_buses;
 mod canvas_layout;
 mod keys;
 mod leave;
@@ -1107,6 +1108,11 @@ enum Action {
     RemoveOutput(OutputId),
     AddAudioOutput,
     RemoveAudioOutput(AudioOutputId),
+    /// A new bus (`show::buses`).
+    AddBus,
+    RemoveBus(BusId),
+    /// A bus a fade cue moved back at its own level (live: not an edit).
+    ResetBus(BusId),
     Undo,
     Redo,
     Quit,
@@ -1191,6 +1197,8 @@ impl Action {
                 | Action::RemoveOutput(_)
                 | Action::AddAudioOutput
                 | Action::RemoveAudioOutput(_)
+                | Action::AddBus
+                | Action::RemoveBus(_)
                 | Action::Undo
                 | Action::Redo
                 | Action::SetColor(..)
@@ -2295,6 +2303,11 @@ pub(crate) fn cue_target_text(show: &Show, c: &Cue) -> String {
             .file_name()
             .map(|f| f.to_string_lossy().into_owned())
             .unwrap_or_else(|| "(no file)".into()),
+        CueKind::Fade(f) if f.bus.is_some() => f
+            .bus
+            .and_then(|b| show.bus(b))
+            .map(|b| format!("» bus {}", b.name))
+            .unwrap_or_else(|| "(no bus)".into()),
         CueKind::Fade(f) => f
             .target
             .and_then(|t| show.cue(t))
@@ -6078,9 +6091,15 @@ fn audio_panel(
             .weak()
             .small(),
         );
+        audio_buses::buses_section(ui, show, engine, actions);
         return;
     }
-    for o in &mut show.audio_outputs {
+    let buses: Vec<(BusId, String)> = show
+        .audio_buses
+        .iter()
+        .map(|b| (b.id, b.name.clone()))
+        .collect();
+    for (n, o) in show.audio_outputs.iter_mut().enumerate() {
         ui.group(|ui| {
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut o.name).desired_width(140.0));
@@ -6145,8 +6164,34 @@ fn audio_panel(
                 }
             }
             meter_bars(ui, &engine.audio.meters(Some(o.id)));
+            if let Some(d) = engine.audio.output_shared(o.id).map(|s| s.ducked_db())
+                && d < -0.1
+            {
+                ui.label(RichText::new(format!("Ducked {d:.1} dB")).small());
+            }
+            let r = egui::CollapsingHeader::new(if o.processing.is_active() {
+                "Processing •"
+            } else {
+                "Processing"
+            })
+            .id_salt(("output_processing", o.id.0))
+            .show(ui, |ui| {
+                audio_buses::processing_editor(
+                    ui,
+                    &format!("Audio {}", n + 1),
+                    &mut o.processing,
+                    &buses,
+                    None,
+                );
+            });
+            audio_buses::note_control(
+                ui,
+                &format!("Audio {} ▸ Processing", n + 1),
+                &r.header_response,
+            );
         });
     }
+    audio_buses::buses_section(ui, show, engine, actions);
     ui.label(
         RichText::new("The first audio output is the default for cues that don't choose one.")
             .weak()
@@ -9076,6 +9121,11 @@ fn inspector_one(
         .iter()
         .map(|o| (o.id, o.name.clone()))
         .collect();
+    let show_buses: Vec<(BusId, String, usize)> = show
+        .audio_buses
+        .iter()
+        .map(|b| (b.id, b.name.clone(), b.width()))
+        .collect();
     // Only a control cue picks from the other cues.
     let show_cues: Vec<(CueId, String)> = if matches!(show.cues[idx].kind, CueKind::Control(_)) {
         show.cues.iter().map(|c| (c.id, cue_label(c))).collect()
@@ -9309,11 +9359,14 @@ fn inspector_one(
                     mapped: &mapped_outputs,
                     audio: &audio_outputs,
                     live_sound: false,
+                    buses: &show_buses,
                 },
                 engine,
                 actions,
             ),
             CueKind::Fade(f) => {
+                let fade_buses: Vec<(BusId, String)> =
+                    show_buses.iter().map(|b| (b.0, b.1.clone())).collect();
                 let candidates: Vec<_> = media_cues
                     .iter()
                     .filter(|c| c.0 != cue_id)
@@ -9323,6 +9376,57 @@ fn inspector_one(
                     .num_columns(2)
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
+                        if !fade_buses.is_empty() || f.bus.is_some() {
+                            ui.label("Fades");
+                            ui.horizontal(|ui| {
+                                let r = ui.selectable_label(f.bus.is_none(), "A cue");
+                                audio_buses::note_control(ui, "Fade ▸ A cue", &r);
+                                if r.clicked() {
+                                    f.bus = None;
+                                }
+                                let r = ui.selectable_label(f.bus.is_some(), "A bus");
+                                audio_buses::note_control(ui, "Fade ▸ A bus", &r);
+                                if r.clicked() && f.bus.is_none() {
+                                    f.bus = fade_buses.first().map(|b| b.0);
+                                    f.opacity = None;
+                                    f.stop_target = false;
+                                    f.volume_db.get_or_insert(-10.0);
+                                }
+                            });
+                            ui.end_row();
+                        }
+                        if let Some(bus) = &mut f.bus {
+                            ui.label("Bus");
+                            let mut chosen = Some(*bus);
+                            audio_buses::cue_bus_combo(ui, &fade_buses, &mut chosen);
+                            if let Some(c) = chosen {
+                                *bus = c;
+                            }
+                            ui.end_row();
+                            ui.label("Duration");
+                            secs(ui, &mut f.duration);
+                            ui.end_row();
+                            ui.label("Curve");
+                            curve_combo(ui, "fade_curve", &mut f.curve);
+                            ui.end_row();
+                            ui.label("Level");
+                            let mut vol = f.volume_db.unwrap_or(0.0);
+                            let r = db_slider(ui, &mut vol);
+                            audio_buses::note_control(ui, "Fade ▸ Bus level", &r);
+                            f.volume_db = Some(vol);
+                            ui.end_row();
+                            ui.label("");
+                            ui.label(
+                                RichText::new(
+                                    "The bus keeps the level it is faded to until another \
+                                     fade moves it.",
+                                )
+                                .weak()
+                                .small(),
+                            );
+                            ui.end_row();
+                            return;
+                        }
                         ui.label("Target");
                         cue_picker(ui, "fade_target", &candidates, &mut f.target, "(none)");
                         ui.end_row();
@@ -9537,6 +9641,7 @@ fn inspector_one(
                         mapped: &mapped_outputs,
                         audio: &audio_outputs,
                         live_sound: false,
+                        buses: &show_buses,
                     },
                     engine,
                     actions,
@@ -9555,6 +9660,7 @@ fn inspector_one(
                         mapped: &mapped_outputs,
                         audio: &audio_outputs,
                         live_sound: false,
+                        buses: &show_buses,
                     },
                     engine,
                     actions,
@@ -9573,6 +9679,7 @@ fn inspector_one(
                         mapped: &mapped_outputs,
                         audio: &audio_outputs,
                         live_sound: false,
+                        buses: &show_buses,
                     },
                     engine,
                     actions,
@@ -9597,6 +9704,7 @@ fn inspector_one(
                         mapped: &mapped_outputs,
                         audio: &audio_outputs,
                         live_sound,
+                        buses: &show_buses,
                     },
                     engine,
                     actions,
@@ -9615,6 +9723,7 @@ fn inspector_one(
                         mapped: &mapped_outputs,
                         audio: &audio_outputs,
                         live_sound: false,
+                        buses: &show_buses,
                     },
                     engine,
                     actions,
@@ -9738,13 +9847,7 @@ fn inspector_one(
 }
 
 fn curve_combo(ui: &mut Ui, id: &str, curve: &mut Curve) {
-    egui::ComboBox::from_id_salt(id)
-        .selected_text(curve.label())
-        .show_ui(ui, |ui| {
-            for c in Curve::ALL {
-                ui.selectable_value(curve, c, c.label());
-            }
-        });
+    audio_buses::fade_curve_combo(ui, id, curve);
 }
 
 /// The outputs a cue can be sent to, by id and name.
@@ -9755,6 +9858,8 @@ struct OutputChoices<'a> {
     audio: &'a [(AudioOutputId, String)],
     /// A camera that plays its sound: its level and audio output are shown.
     live_sound: bool,
+    /// The show's buses: id, name and how many channels.
+    buses: &'a [(BusId, String, usize)],
 }
 
 /// What the Deinterlace choice does, said where it is chosen.
@@ -9780,7 +9885,14 @@ fn media_inspector(
         mapped: mapped_outputs,
         audio: audio_outputs,
         live_sound,
+        buses: show_buses,
     } = choices;
+    let bus_names: Vec<(BusId, String)> = show_buses.iter().map(|b| (b.0, b.1.clone())).collect();
+    // Channels of the cue's bus, when it sends to one.
+    let bus_width = m
+        .audio_bus
+        .and_then(|id| show_buses.iter().find(|b| b.0 == id))
+        .map(|b| b.2);
     let visual = !matches!(ty, CueType::Audio | CueType::LiveAudio);
     // Text, images and live sound are held or run for a time rather than
     // played from a file.
@@ -10001,6 +10113,15 @@ fn media_inspector(
                         }
                     });
                 ui.end_row();
+                if !bus_names.is_empty() || m.audio_bus.is_some() {
+                    ui.label("Bus").on_hover_text(format!(
+                        "Send the sound to a bus ({}) in place of straight to the audio \
+                         output: its channels are then the bus's",
+                        settings::BUSES.path()
+                    ));
+                    audio_buses::cue_bus_combo(ui, &bus_names, &mut m.audio_bus);
+                    ui.end_row();
+                }
                 ui.label("Channels");
                 ui.horizontal(|ui| {
                     let mut first = m.audio_channel + 1;
@@ -10010,8 +10131,17 @@ fn media_inspector(
                         );
                     m.audio_channel = first.saturating_sub(1);
                     let device = engine.audio.device_status(m.audio_output);
-                    let hint = match device {
-                        Some(d) if d.error.is_none() => {
+                    let hint = match (bus_width, device) {
+                        (Some(w), _) => {
+                            let end = usize::from(m.audio_channel) + 2;
+                            if end > w {
+                                RichText::new(format!("⚠ the bus has {w} channels"))
+                                    .color(PREWAIT)
+                            } else {
+                                RichText::new(format!("to {end} (of the bus's {w})")).weak()
+                            }
+                        }
+                        (None, Some(d)) if d.error.is_none() => {
                             let end = usize::from(m.audio_channel) + 2;
                             if end > usize::from(d.channels) {
                                 RichText::new(format!("⚠ device has {} channels", d.channels))
@@ -10020,8 +10150,10 @@ fn media_inspector(
                                 RichText::new(format!("to {} (of {})", end, d.channels)).weak()
                             }
                         }
-                        Some(_) => RichText::new("⚠ device unavailable").color(STOP_RED),
-                        None => RichText::new("").weak(),
+                        (None, Some(_)) => {
+                            RichText::new("⚠ device unavailable").color(STOP_RED)
+                        }
+                        (None, None) => RichText::new("").weak(),
                     };
                     ui.label(hint);
                     let mut on = !m.matrix.is_empty();
@@ -10143,8 +10275,10 @@ fn media_inspector(
         )
     {
         let device = engine.audio.device_status(m.audio_output);
-        let rows = engine_channels(engine, &m.file).clamp(1, 8);
-        let cols = device.map_or(2, |d| usize::from(d.channels)).clamp(2, 64);
+        let rows = engine_channels(engine, &m.file).clamp(1, audio::MAX_SOURCE_CHANNELS);
+        let cols = bus_width
+            .unwrap_or_else(|| device.map_or(2, |d| usize::from(d.channels)))
+            .clamp(1, 64);
         audio_matrix(ui, m, rows, cols);
     }
     if visual {
@@ -11710,65 +11844,12 @@ fn engine_channels(engine: &mut Engine, file: &Path) -> usize {
 /// channel of the device. Click a dot to connect; drag the level; right-click
 /// a level to disconnect.
 fn audio_matrix(ui: &mut Ui, m: &mut MediaCue, rows: usize, cols: usize) {
-    use crate::show::Crosspoint;
     ui.label(
         RichText::new("Audio matrix (dB; right-click a level to remove it)")
             .small()
             .weak(),
     );
-    egui::ScrollArea::horizontal()
-        .id_salt("matrix_scroll")
-        .show(ui, |ui| {
-            egui::Grid::new("audio_matrix")
-                .spacing([4.0, 2.0])
-                .show(ui, |ui| {
-                    ui.label("");
-                    for c in 0..cols {
-                        ui.label(RichText::new(format!("{}", c + 1)).small().weak());
-                    }
-                    ui.end_row();
-                    for r in 0..rows {
-                        ui.label(RichText::new(format!("In {}", r + 1)).small());
-                        for c in 0..cols {
-                            let at = m
-                                .matrix
-                                .iter()
-                                .position(|p| usize::from(p.from) == r && usize::from(p.to) == c);
-                            match at {
-                                Some(i) => {
-                                    let resp = ui.add(
-                                        egui::DragValue::new(&mut m.matrix[i].db)
-                                            .range(-60.0..=12.0)
-                                            .speed(0.2)
-                                            .max_decimals(1),
-                                    );
-                                    if resp.secondary_clicked() {
-                                        m.matrix.remove(i);
-                                    }
-                                }
-                                None => {
-                                    if ui
-                                        .small_button("·")
-                                        .on_hover_text(format!(
-                                            "Send In {} to out {}",
-                                            r + 1,
-                                            c + 1
-                                        ))
-                                        .clicked()
-                                    {
-                                        m.matrix.push(Crosspoint {
-                                            from: r as u8,
-                                            to: c as u16,
-                                            db: 0.0,
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                        ui.end_row();
-                    }
-                });
-        });
+    audio_buses::crosspoint_grid(ui, "Cue matrix", &mut m.matrix, rows, cols, "In");
 }
 
 fn waveform_trim(ui: &mut Ui, m: &mut MediaCue, engine: &mut Engine) {
@@ -13642,6 +13723,11 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
             show.add_audio_output();
         }
         Action::RemoveAudioOutput(id) => show.remove_audio_output(id),
+        Action::AddBus => {
+            show.add_bus();
+        }
+        Action::RemoveBus(id) => show.remove_bus(id),
+        Action::ResetBus(id) => engine.reset_bus(id),
         Action::RemoveOutput(id) => {
             show.remove_output(id);
             if st.area_edit == Some(id) {

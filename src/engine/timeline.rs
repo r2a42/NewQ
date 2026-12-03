@@ -576,7 +576,7 @@ pub(super) fn chase_levels(a: &mut ActiveCue, m: &MediaCue, ch: &Alive) {
         a.opacity.ramp_to(to, left, curve);
     }
     if let Some((now, to, left, curve)) = ch.volume_db {
-        a.volume = Param::new(now);
+        a.volume = Param::level(now);
         a.volume.ramp_to(to, left, curve);
     }
     if let Some(g) = ch.geometry {
@@ -1281,7 +1281,7 @@ impl Engine {
         a.relevel = false;
         a.live_transform = None;
         a.opacity = Param::new(m.motion.opacity_at(m.opacity, a.key_time()));
-        a.volume = Param::new(m.volume_db);
+        a.volume = Param::level(m.volume_db);
         if a.is_visual() {
             a.screens = m
                 .displays(show)
