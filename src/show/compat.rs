@@ -169,6 +169,12 @@ pub fn newer_than_this(saved_with: &str) -> bool {
     newer_than(saved_with, THIS_NEWQ)
 }
 
+/// Whether NewQ `version` is `than` or older (false for one that isn't a
+/// version this NewQ can read).
+pub fn at_most(version: &str, than: &str) -> bool {
+    matches!((numbers(version), numbers(than)), (Some(a), Some(b)) if a <= b)
+}
+
 fn newer_than(saved_with: &str, this: &str) -> bool {
     match (numbers(saved_with), numbers(this)) {
         (Some(a), Some(b)) => a > b,

@@ -1269,12 +1269,38 @@ pub struct BlendPass {
     scratch: std::sync::Mutex<Option<Arc<LiftScratch>>>,
     buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
-    /// The fade with a blend map (drawn only while `mapping`).
-    map_pipeline: wgpu::RenderPipeline,
-    map_buffer: wgpu::Buffer,
-    map_bind_group: wgpu::BindGroup,
+    /// The fade with a blend map (drawn only while `mapping`): made at the
+    /// first map (`map_kit`), so a show without one compiles no new shader
+    /// and records exactly the commands of before.
+    map: std::sync::OnceLock<MapKit>,
     mapping: std::sync::atomic::AtomicBool,
+    /// What the map's kit is made with.
+    device: wgpu::Device,
+    layout: wgpu::BindGroupLayout,
+    pipeline_layout: wgpu::PipelineLayout,
 }
+
+/// The blend map's pipeline, uniform and bind group (`BlendPass::map`).
+pub struct MapKit {
+    pipeline: wgpu::RenderPipeline,
+    buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+}
+
+/// What the fade multiplies with: what is there times the fade (colour),
+/// and what was there (alpha).
+const MULTIPLY: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Zero,
+        dst_factor: wgpu::BlendFactor::Src,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Zero,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    },
+};
 
 impl BlendPass {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> BlendPass {
@@ -1314,19 +1340,6 @@ impl BlendPass {
                 resource: buffer.as_entire_binding(),
             }],
         });
-        // What is there times the fade (colour), and what was there (alpha).
-        let multiply = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::Src,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-        };
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("blend"),
             layout: Some(&pipeline_layout),
@@ -1345,52 +1358,7 @@ impl BlendPass {
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
-                    blend: Some(multiply),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        // The fade with a blend map: its own shader and uniform, the same
-        // layout and blend.
-        let map_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("blend map"),
-            source: wgpu::ShaderSource::Wgsl(MAP_BLEND_SHADER.into()),
-        });
-        let map_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("blend map"),
-            size: (48 + MAP_VECS * 16) as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let map_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("blend map"),
-            layout: &layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: map_buffer.as_entire_binding(),
-            }],
-        });
-        let map_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("blend map"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &map_shader,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &map_shader,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(multiply),
+                    blend: Some(MULTIPLY),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -1466,11 +1434,73 @@ impl BlendPass {
             scratch: std::sync::Mutex::new(None),
             buffer,
             bind_group,
-            map_pipeline,
-            map_buffer,
-            map_bind_group,
+            map: std::sync::OnceLock::new(),
             mapping: std::sync::atomic::AtomicBool::new(false),
+            device: device.clone(),
+            layout,
+            pipeline_layout,
         }
+    }
+
+    /// The blend map's kit, made the first time a map is drawn.
+    fn map_kit(&self) -> &MapKit {
+        self.map.get_or_init(|| {
+            let device = &self.device;
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("blend map"),
+                source: wgpu::ShaderSource::Wgsl(MAP_BLEND_SHADER.into()),
+            });
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("blend map"),
+                size: (48 + MAP_VECS * 16) as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("blend map"),
+                layout: &self.layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                }],
+            });
+            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("blend map"),
+                layout: Some(&self.pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: self.format,
+                        blend: Some(MULTIPLY),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            MapKit {
+                pipeline,
+                buffer,
+                bind_group,
+            }
+        })
+    }
+
+    /// Whether its blend map's kit has been made (tests).
+    #[cfg(test)]
+    pub fn made_map_kit(&self) -> bool {
+        self.map.get().is_some()
     }
 
     /// Set the fade to draw (and its black-level lift, if it has one: see
@@ -1495,7 +1525,7 @@ impl BlendPass {
                 all.extend(map.values());
                 // Whole vec4s.
                 all.resize(all.len().div_ceil(4) * 4, 0.0);
-                queue.write_buffer(&self.map_buffer, 0, bytemuck::cast_slice(&all));
+                queue.write_buffer(&self.map_kit().buffer, 0, bytemuck::cast_slice(&all));
             }
             None => queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&data)),
         }
@@ -1512,9 +1542,13 @@ impl BlendPass {
     /// Record the fade into `pass` (with a lift, the lift pass follows: see
     /// `composite`).
     fn record(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if self.mapping.load(std::sync::atomic::Ordering::Relaxed) {
-            pass.set_pipeline(&self.map_pipeline);
-            pass.set_bind_group(0, &self.map_bind_group, &[]);
+        if let Some(kit) = self
+            .map
+            .get()
+            .filter(|_| self.mapping.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            pass.set_pipeline(&kit.pipeline);
+            pass.set_bind_group(0, &kit.bind_group, &[]);
         } else {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
@@ -3285,7 +3319,50 @@ mod tests {
         assert_eq!(out[3], 255);
         // Set again without the map: the edges' pass, as before.
         let fade = BlendPass::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        // Two complementary maps' light, through the shader's gamma and the
+        // 8-bit picture, adds up to one at every pixel (within the steps of
+        // 8 bits through the gamma: 0.012).
+        let ramp: Vec<f32> = (0..rows)
+            .flat_map(|j| {
+                (0..cols).map(move |i| {
+                    let t = i as f32 / (cols - 1) as f32;
+                    (t * t * (3.0 - 2.0 * t) * (0.8 + 0.05 * j as f32)).min(1.0)
+                })
+            })
+            .collect();
+        let other: Vec<f32> = ramp.iter().map(|v| 1.0 - v).collect();
+        let pair = |values: &[f32]| {
+            let m = Arc::new(crate::blend::BlendMap::new(cols, rows, values).unwrap());
+            render_faded(
+                &gpu,
+                &white,
+                SIZE,
+                identity_geometry(SIZE),
+                Some(EdgeBlend {
+                    gamma: 2.2,
+                    map: Some(m),
+                    ..EdgeBlend::default()
+                }),
+            )
+        };
+        let (a, b) = (pair(&ramp), pair(&other));
+        let mut off = 0.0f32;
+        for k in (0..a.len()).step_by(4) {
+            let light = |v: u8| (v as f32 / 255.0).powf(2.2);
+            off = off.max((light(a[k]) + light(b[k]) - 1.0).abs());
+        }
+        assert!(off <= 0.012, "the two maps' light is {off} from one");
+        // No map yet: nothing of the map's is made (no shader compiled).
+        fade.set(
+            &gpu.queue,
+            &EdgeBlend {
+                map: None,
+                ..blend.clone()
+            },
+        );
+        assert!(!fade.made_map_kit());
         fade.set(&gpu.queue, &blend);
+        assert!(fade.made_map_kit());
         assert!(fade.mapping.load(std::sync::atomic::Ordering::Relaxed));
         let edges = EdgeBlend {
             map: None,

@@ -37,6 +37,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub const MAP_MOST: usize = 3840;
 /// The fewest lines of a blend map either way (its edges).
 pub const MAP_FEWEST: usize = 2;
+/// The last NewQ without blend maps: one this old or older draws a display
+/// with a map as having no blend (`ui/network.rs` says so).
+pub const MAPS_AFTER: &str = "0.36.0";
 
 /// A blend map: the share of its light a projector gives, on a grid over its
 /// display (`cols × rows` points from the top left corner to the bottom
@@ -52,6 +55,9 @@ pub struct BlendMap {
     rows: u16,
     /// Each point's share, 0 to 65535 for 0 to 1.
     shares: Vec<u16>,
+    /// A map this NewQ couldn't read (a later NewQ's, or broken), kept as it
+    /// was written and written back so: never drawn (`is_valid` is false).
+    kept: Option<serde_json::Value>,
 }
 
 impl BlendMap {
@@ -63,6 +69,7 @@ impl BlendMap {
             && cols * rows <= MAP_MOST
             && shares.len() == cols * rows;
         ok.then(|| BlendMap {
+            kept: None,
             cols: cols as u16,
             rows: rows as u16,
             shares: shares
@@ -90,7 +97,26 @@ impl BlendMap {
     /// Whether the numbers hang together (a show file may hold anything).
     pub fn is_valid(&self) -> bool {
         let (c, r) = (self.cols(), self.rows());
-        c >= MAP_FEWEST && r >= MAP_FEWEST && c * r <= MAP_MOST && self.shares.len() == c * r
+        self.kept.is_none()
+            && c >= MAP_FEWEST
+            && r >= MAP_FEWEST
+            && c * r <= MAP_MOST
+            && self.shares.len() == c * r
+    }
+
+    /// One this NewQ can't read, kept as `value` to be written back.
+    pub fn kept(value: serde_json::Value) -> BlendMap {
+        BlendMap {
+            cols: 0,
+            rows: 0,
+            shares: Vec::new(),
+            kept: Some(value),
+        }
+    }
+
+    /// Whether it is one this NewQ couldn't read (kept, not drawn).
+    pub fn is_kept(&self) -> bool {
+        self.kept.is_some()
     }
 
     /// The share at grid point (`col`, `row`).
@@ -102,6 +128,9 @@ impl BlendMap {
     /// down; past an edge, the edge's), bilinear between the grid's points:
     /// what the shader does.
     pub fn share_at(&self, x: f32, y: f32) -> f32 {
+        if !self.is_valid() {
+            return 1.0;
+        }
         let (c, r) = (self.cols(), self.rows());
         let place = |v: f32, n: usize| {
             let v = if v.is_finite() {
@@ -138,6 +167,9 @@ struct Written {
 impl Serialize for BlendMap {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use base64::Engine as _;
+        if let Some(v) = &self.kept {
+            return v.serialize(s);
+        }
         let bytes: Vec<u8> = self.shares.iter().flat_map(|v| v.to_le_bytes()).collect();
         Written {
             cols: self.cols,
@@ -156,6 +188,7 @@ impl<'de> Deserialize<'de> for BlendMap {
             .decode(w.shares.trim())
             .map_err(serde::de::Error::custom)?;
         let map = BlendMap {
+            kept: None,
             cols: w.cols,
             rows: w.rows,
             shares: bytes
@@ -176,8 +209,9 @@ impl<'de> Deserialize<'de> for BlendMap {
 }
 
 /// `EdgeBlend::map` in the show file: written as the map; one this NewQ
-/// can't read (a later NewQ's, or broken) reads as none, so it never stops a
-/// show from loading.
+/// can't read (a later NewQ's, or broken) is kept as it was (`BlendMap::kept`:
+/// never drawn, written back the same), so it never stops a show from loading
+/// and a save here doesn't lose it.
 pub mod map_serde {
     use super::BlendMap;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -192,8 +226,11 @@ pub mod map_serde {
         Ok(match Option::<BlendMap>::deserialize(&v) {
             Ok(m) => m.map(Arc::new),
             Err(e) => {
-                log::warn!("show: a display's blend map isn't readable here ({e}); none is used");
-                None
+                log::warn!(
+                    "show: a display's blend map isn't readable here ({e}); it is kept as it \
+                     was, not drawn"
+                );
+                Some(Arc::new(BlendMap::kept(v)))
             }
         })
     }
@@ -223,7 +260,8 @@ pub fn mask(b: &EdgeBlend, x: f32, y: f32) -> f32 {
     let edges = edge(x, b.left) * edge(1.0 - x, b.right) * edge(y, b.top) * edge(1.0 - y, b.bottom);
     match &b.map {
         None => edges,
-        Some(m) => edges * m.share_at(x, y).powf(1.0 / b.gamma.max(1.0)),
+        Some(m) if m.is_valid() => edges * m.share_at(x, y).powf(1.0 / b.gamma.max(1.0)),
+        Some(_) => edges,
     }
 }
 

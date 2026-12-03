@@ -724,6 +724,19 @@ fn own_row(ui: &mut Ui, v: &NetView) {
 
 /// One computer of the network: name, role, online, its facts and what can
 /// be done to it.
+/// The words when a computer's NewQ (`version`) predates blend maps (camera
+/// alignment's, `blend::MAPS_AFTER`) and the show has one: it draws those
+/// displays with no blend there.
+fn blend_maps_unknown_there(show: &Show, version: &str) -> Option<String> {
+    let uses = show.outputs.iter().any(|o| o.blend.has_map());
+    (uses && crate::show::compat::at_most(version, crate::blend::MAPS_AFTER)).then(|| {
+        format!(
+            "NewQ {version} there doesn't know blend maps (camera alignment): a display it \
+             shows with one is drawn with no blend. Update it to this NewQ."
+        )
+    })
+}
+
 fn computer_row(
     ui: &mut Ui,
     show: &Show,
@@ -863,6 +876,13 @@ fn computer_row(
                 proto::VERSION
             ),
         );
+    }
+    if let Some(w) = p
+        .status
+        .as_ref()
+        .and_then(|s| blend_maps_unknown_there(show, &s.version))
+    {
+        warning(ui, &w);
     }
     if p.status.as_ref().is_some_and(|s| s.link == Link::WiFi) {
         hint(
