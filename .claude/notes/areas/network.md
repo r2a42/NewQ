@@ -400,21 +400,44 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
   files_used`); the manager's `Sources` takes `media_paths_lean` (no frames) and `sequences`
   (pattern, sequence), and `build` lists the frames on the hashing thread, so the main loop never
   makes thousands of paths (`Manager::sources` hashes pattern, start and count for its
-  signature). `LaterFrames` (from the patterns, never a list of frames) keeps every frame but the
-  first out of `add_facts` and out of `lacks_facts` (else the list was made again for ever).
-  `order::push_cue` pushes each frame in order. A follower: `net::media::frames_here(finder,
-  pattern, seq)` asks the finder frame by frame (from memory): any `NotFound` is not found, any
-  frame on its way makes the whole `Transferring` (bytes summed, the frames here counted at the
-  average size of those coming); all `Here` → `settle`: frames that are the show's paths
-  themselves (a primary that took control) are read where they are, else `linked` puts the
-  store's verified objects (only `Store::resolve`'s, R20) together as hard links (a copy where a
-  link can't be made) under the frames' own names in `Finder::sequence_dir()` (`<store>/
-  sequences/<hash of the objects>/`; the temporary folder for a finder without one) on a thread
-  (`sequence-links`), built under a `.part` name and renamed whole; until then `Transferring`
-  (99 %). `LINKED` remembers what was made, in memory. Old folders there are never cleared (hard
-  links cost no space; copies would). `MediaView::lacks_sequence` (the cue list's mark) matches
-  the lacking paths by the pattern. A rewrite of every frame on the primary rehashes each file
-  on a thread of its own (`Primary::changed`), as for any file. Tests: `net/media/tests.rs`
-  (`an_image_sequence_reaches_a_follower_whole_…` over loopback hubs, the order, `LaterFrames`,
-  a show without sequences listed and ordered as before), `engine/sequence_tests.rs` (a fake
-  finder: the card stays until the last frame comes).
+  signature). `LaterFrames` (from the patterns, never a list of frames; a frame that is the first
+  of any sequence, two overlapping, is not "later") keeps every frame but the first out of
+  `add_facts` and `lacks_facts`, and `first_of` groups a follower's lacking frames into one
+  `Lack` under the first frame (`manager::lacks_of`: one sequence never uses up `MAX_LACKS`).
+  The order (`order::order_sent`) names a sequence by its first frame and sends
+  `proto::OrderedSequence { at, file, start, count }` in `Msg::MediaOrder::sequences` (unwritten
+  when empty; an older NewQ reads `paths` alone and fetches the other frames after the named
+  files, as the puller does for any used file not ordered); a follower puts the frames in place
+  (`Order::expand`) on a thread (`manager::give_order`). `order::order` is the expanded list.
+  A follower: `net::media::frames_here(finder, pattern, seq)` asks the finder frame by frame
+  (from memory): any `NotFound` is not found, any frame on its way makes the whole
+  `Transferring` (bytes summed, the frames here counted at the average size of those coming);
+  all `Here` → `settle`: all at the show's own paths (a primary that took control, frames added on
+  this computer) are read there; all the store's objects are put together by `store::links`; a
+  mix is `NotFound` (two versions, never played). The engine asks this only on a thread
+  (`cards::local_media`: one answer per sequence kept, LRU of `SEQ_FRAMES_KEPT`, asked again when
+  the finder's generation changes or every `SEQ_AGAIN` while not here; a `Here` is dropped when
+  `Finder::removals` changes until looked at again). `src/net/store/links.rs` (`Links`, one per
+  `Store`, `Store::links`, `<store>/sequences/<key>/`; `temp_links` for a finder without a store):
+  frames hard-linked (copied where a link can't be made, noted in `.copied`) under their own
+  names, with `.objects` (the objects in frame order), built under `.part-` and renamed whole,
+  on a `sequence-links` thread; a folder on the disk is trusted only after `holds` (each frame the
+  same file as its object: inode on Unix, else length and times; copies length and time), else
+  made again; a failure waits `RETRY_AFTER` and is logged once. `Store::removed` (every object
+  removal: `remove_object(_claimed)`, `drop_wrong_sizes`, `verify`, `rescan`) calls
+  `Links::forget` (the folders holding it are dropped from memory and the disk) and bumps
+  `Store::removals`; `gc` calls `Links::tidy` (folders whose objects no kept version protects,
+  and `.part-` leftovers; `GcReport::sequence_folders_removed`, copies' bytes in `bytes_freed`);
+  `Store::open` clears `.part-` leftovers. `MediaReport::sequence_copies` (unwritten at 0) is the
+  copies' bytes. `MediaView::lacks_sequence` (the cue list's mark) matches the lacking paths by
+  the pattern. The primary's changed files (`Primary::check_files`, a round's changes together,
+  and `object`) go to one `media-rehash` worker (`changed_all`, `work`, `look_all`: one 500 ms
+  stability wait and one cache save per batch, files still being written queued again; `apply`
+  edits and publishes under the one lock, so no batch undoes another; `published` counts).
+  Tests: `net/media/tests.rs` (`an_image_sequence_reaches_a_follower_whole_…` over loopback hubs,
+  the order sent and expanded and read by an older NewQ, `LaterFrames` and lacks, a mix not
+  played, a show without sequences as before), `net/store/links.rs` (trusted only when each frame
+  is its object; a refetched object or a deleted frame makes it again; `forget`, `tidy`, the
+  wait before a retry), `net/store/tests.rs` (`a_stores_sequence_folders_go_with_its_objects`,
+  `two_hundred_frames_changed_at_once_…`), `engine/sequence_tests.rs` (a fake finder: the card
+  stays until the last frame comes; frames never looked at one by one on the main thread).
