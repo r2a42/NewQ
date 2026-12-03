@@ -244,6 +244,23 @@ fn a_picked_picture_that_is_a_frame_of_a_sequence_asks_and_a_lone_one_does_not()
             assert_eq!(show.cues.len(), before, "asked first, nothing added yet");
             assert!(w.has("An image sequence?"), "modern {modern}");
             if whole {
+                // Esc is Cancel: nothing added.
+                let esc = |pressed| Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Default::default(),
+                };
+                w.frame(&mut show, &mut st, vec![esc(true), esc(false)]);
+                w.settle(&mut show, &mut st);
+                assert!(st.seq_question.is_none() && !w.has("An image sequence?"));
+                assert_eq!(show.cues.len(), before);
+                let dialog = w.add(&mut show, &mut st, &picture);
+                w.picked(&mut show, &mut st, dialog, &d.join("shot_0002.png"));
+                assert!(w.has("An image sequence?"));
+            }
+            if whole {
                 w.click(&mut show, &mut st, "Use the whole sequence (6 frames)");
                 let (file, seq) = sequence_of(&show).expect("a sequence cue");
                 assert_eq!(file, d.join("shot_%04d.png"));
