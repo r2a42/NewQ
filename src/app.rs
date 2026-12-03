@@ -6546,7 +6546,7 @@ mod tests {
             ));
             let u = [0u8; crate::show::shader::UNIFORM_BYTES];
             let mut textures = Textures::new();
-            let mut run = |textures: &mut Textures, play: &ShaderPlay| {
+            let run = |textures: &mut Textures, play: &ShaderPlay| {
                 let mut waiting = false;
                 let out = picture_layers(
                     textures,
