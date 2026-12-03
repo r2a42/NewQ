@@ -157,6 +157,8 @@ struct ScreenWindow {
     maps_sent: MapsSent,
     /// The fade at the edges last sent.
     blend: EdgeBlend,
+    /// The precision last sent (`deep.rs`).
+    precision: crate::show::Precision,
     /// The title last given to the window (asking a window for its title is a
     /// round trip to the display server on some systems).
     title: String,
@@ -1386,6 +1388,7 @@ impl App {
                 sent: Vec::new(),
                 maps_sent: Vec::new(),
                 blend: EdgeBlend::default(),
+                precision: crate::show::Precision::default(),
                 title: String::new(),
                 shown: !OUTPUTS_START_HIDDEN,
                 created: Instant::now(),
@@ -3202,6 +3205,8 @@ impl App {
             // The fade at the edges is the display's own, whatever sub displays
             // share its monitor.
             let mut blend = screen_blend(&self.show, &screen.outputs, &mpcdi_content);
+            // And its precision.
+            let precision = screen_precision(&self.show, &screen.outputs);
             // A line-up's crosses: in raw monitor pixels, last, the edge blend
             // off, over black (nothing mapped is drawn) or the picture dimmed.
             if let Some((group, under)) = crosses.remove(m) {
@@ -3218,17 +3223,19 @@ impl App {
                 || screen.needs_redraw
                 || sent != screen.sent
                 || blend != screen.blend
+                || precision != screen.precision
                 || maps_sent != screen.maps_sent
             {
                 screen.needs_redraw = false;
                 screen.sent = sent;
                 screen.blend = blend;
+                screen.precision = precision;
                 screen.maps_sent = maps_sent;
                 if let Some(t) = &screen.thread {
                     for (i, f) in mapped.iter().enumerate() {
                         make_map_slots(crate::mapped::MapOwner::Window(screen.slot), i, f);
                     }
-                    t.submit_mapped(screen.size, list.clone(), blend, mapped);
+                    t.submit_mapped(screen.size, list.clone(), blend, precision, mapped);
                 }
             }
             self.ui.screens.insert(*m, (screen.size, list));
@@ -5211,6 +5218,17 @@ fn screen_blend(
         .find(|o| !o.is_sub_display())
         .filter(|o| !mpcdi_content.contains_key(&o.id))
         .map(|o| o.blend.clamped())
+        .unwrap_or_default()
+}
+
+/// The precision a monitor's window draws at (`deep.rs`): its display's own,
+/// whatever sub displays share the monitor.
+fn screen_precision(show: &Show, outputs: &[OutputId]) -> crate::show::Precision {
+    outputs
+        .iter()
+        .filter_map(|id| show.output(*id))
+        .find(|o| !o.is_sub_display())
+        .map(|o| show.precision_of(o.id))
         .unwrap_or_default()
 }
 

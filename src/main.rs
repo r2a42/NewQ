@@ -21,6 +21,7 @@ mod clock;
 mod color;
 mod crash;
 mod crumbs;
+mod deep;
 mod dock;
 mod edid;
 mod engine;

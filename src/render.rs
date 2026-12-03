@@ -3,8 +3,8 @@
 //! own thread. The main thread only posts the latest frame into a mailbox and
 //! never waits, so timing, input and the other outputs are unaffected.
 
-use crate::gpu::{BlendPass, DrawGroup, DrawLayer, Geometry, Gpu, LayerTexture, Look, Slot};
-use crate::show::{ColorAdjust, EdgeBlend, Fit, LayerTransform};
+use crate::gpu::{DrawGroup, DrawLayer, Geometry, Gpu, LayerTexture, Look, Slot};
+use crate::show::{ColorAdjust, EdgeBlend, Fit, LayerTransform, Precision};
 use parking_lot::{Condvar, Mutex};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -266,6 +266,8 @@ pub fn shown_totals() -> [crate::preview_pace::Shown; 8] {
 struct Shot {
     size: (u32, u32),
     blend: EdgeBlend,
+    /// What it was composited at (`deep.rs`): a change is a new picture.
+    precision: Precision,
     groups: Vec<GroupShot>,
     /// The mapped pictures drawn for it (`mapped::MappedFrame`): a mapped
     /// display's layer is a target drawn into, whose stamp stays the same,
@@ -307,6 +309,7 @@ impl Shot {
         Shot {
             size,
             blend,
+            precision: Precision::Eight,
             groups: group_shots(groups),
             mapped: mapped
                 .iter()
@@ -466,6 +469,8 @@ enum OutputJob {
         size: (u32, u32),
         groups: Vec<OutputGroup>,
         blend: EdgeBlend,
+        /// How finely it is composited (`deep.rs`).
+        precision: Precision,
         /// The mapped pictures to draw first (`mapped::Drawer`), which
         /// `groups` show as layers: empty for every display that isn't a
         /// mapped projector's, and then the loop draws as it always has.
@@ -518,13 +523,14 @@ impl OutputThread {
     }
 
     /// Draw `groups` (bottom first) on the whole screen, with its edges
-    /// faded as `blend` says, after drawing the mapped pictures they show
-    /// (none for a window with no mapped display).
+    /// faded as `blend` says, at `precision`, after drawing the mapped
+    /// pictures they show (none for a window with no mapped display).
     pub fn submit_mapped(
         &self,
         size: (u32, u32),
         groups: Vec<OutputGroup>,
         blend: EdgeBlend,
+        precision: Precision,
         mapped: Vec<crate::mapped::MappedFrame>,
     ) {
         self.mailbox.put(
@@ -532,6 +538,7 @@ impl OutputThread {
                 size,
                 groups,
                 blend,
+                precision,
                 mapped,
             },
             |old, new| match old {
@@ -558,8 +565,12 @@ fn output_loop(
     mailbox: Arc<Mailbox<OutputJob>>,
     presented: Arc<std::sync::atomic::AtomicU64>,
 ) {
-    let pipeline = gpu.compositor.pipeline(&gpu.device, config.format);
-    let fade = BlendPass::new(&gpu.device, config.format);
+    // At 8 bits the compositor for the surface's format, as always; at 16
+    // its own picture and a present pass, and a 10-bit surface where the
+    // window offers one (`deep.rs`).
+    let mut kit = crate::deep::WindowKit::new(&gpu, config.format);
+    let first_format = config.format;
+    let mut formats = surface.get_capabilities(&gpu.adapter).formats;
     // NEWQ_TRACE_OUTPUT=1 logs every composited frame's layer opacities.
     let trace = std::env::var_os("NEWQ_TRACE_OUTPUT").is_some();
     let refresh_of = |w: &Window| {
@@ -608,17 +619,42 @@ fn output_loop(
         _ => 0,
     });
     loop {
-        let (size, groups, blend, mapped) = match mailbox.take() {
+        let (size, groups, blend, precision, mapped) = match mailbox.take() {
             OutputJob::Quit => break,
             OutputJob::Frame {
                 size,
                 groups,
                 blend,
+                precision,
                 mapped,
-            } => (size, groups, blend, mapped),
+            } => (size, groups, blend, precision, mapped),
         };
         let started = Instant::now();
         crate::crash::test_panic("render");
+        let format = crate::deep::surface_format(first_format, &formats, precision.is_deep());
+        if format != config.format {
+            log::info!(
+                "output {slot:?} on {monitor}: drawn at {}, in {format:?}",
+                precision.label()
+            );
+            config.format = format;
+            if !ready.configure(
+                &gpu,
+                &surface,
+                &config,
+                "its new format would not configure",
+            ) && format != first_format
+            {
+                // Offered but refused: 8 bits to the monitor, dithered.
+                log::warn!(
+                    "output {slot:?} on {monitor}: {format:?} would not configure; sent in {first_format:?}, dithered"
+                );
+                formats.retain(|f| *f != format);
+                config.format = first_format;
+                ready.configure(&gpu, &surface, &config, "it would not configure");
+            }
+            kit = crate::deep::WindowKit::new(&gpu, config.format);
+        }
         resize(&gpu, &surface, &mut config, size, &mut ready);
         let asked = Instant::now();
         let Some(frame) = acquire(&gpu, &surface, &config, &mut ready) else {
@@ -655,7 +691,10 @@ fn output_loop(
         // The mapped pictures first (nothing, with none), so their targets
         // are filled before the frame's picture is told.
         let maps = crate::mapped::draw_mapped(&mut drawer, &gpu, owner, &mapped);
-        let shot = Shot::of(size, &groups, blend, &mapped);
+        let shot = Shot {
+            precision,
+            ..Shot::of(size, &groups, blend, &mapped)
+        };
         let fresh = is_new_picture(last_shot.as_ref(), &shot);
         let draw: Vec<DrawGroup> = groups.iter().map(OutputGroup::draw).collect();
         if trace {
@@ -672,15 +711,11 @@ fn output_loop(
                 .collect();
             log::info!("output composite [{}]", ops.join(" | "));
         }
-        let faded = (!blend.is_off()).then(|| {
-            fade.set(&gpu.queue, &blend);
-            &fade
-        });
-        let cmd = gpu.composite(&pipeline, slot, &view, &draw, faded);
+        let cmds = kit.draw(&gpu, slot, &view, &draw, &blend, precision);
         if maps.is_empty() {
-            gpu.submit([cmd]);
+            gpu.submit(cmds);
         } else {
-            gpu.submit(maps.into_iter().chain([cmd]));
+            gpu.submit(maps.into_iter().chain(cmds));
         }
         window.pre_present_notify();
         gpu.queue.present(frame);

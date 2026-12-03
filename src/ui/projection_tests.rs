@@ -139,6 +139,42 @@ fn the_black_level_lift_is_set_and_turned_off_by_mouse() {
     }
 }
 
+#[test]
+fn picture_precision_is_set_to_16_bit_and_back_by_mouse() {
+    for modern in [false, true] {
+        let (mut show, mut st, display) = displays_page(modern);
+        let mut w = Win::new();
+        w.settle(&mut show, &mut st);
+        w.press(
+            &mut show,
+            &mut st,
+            "Displays ▸ Left ▸ Picture precision ▸ 16-bit",
+        );
+        assert_eq!(
+            show.output(display).unwrap().precision,
+            crate::show::Precision::Sixteen,
+            "modern {modern}"
+        );
+        assert!(
+            serde_json::to_string(&show)
+                .unwrap()
+                .contains("\"precision\":\"Sixteen\"")
+        );
+        w.press(
+            &mut show,
+            &mut st,
+            "Displays ▸ Left ▸ Picture precision ▸ 8-bit",
+        );
+        assert_eq!(
+            show.output(display).unwrap().precision,
+            crate::show::Precision::Eight,
+            "modern {modern}"
+        );
+        // 8-bit is nothing in the file.
+        assert!(!serde_json::to_string(&show).unwrap().contains("precision"));
+    }
+}
+
 impl Win {
     /// The controls noted in the last frame, by name.
     fn names(&self) -> Vec<String> {

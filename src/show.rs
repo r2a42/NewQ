@@ -26,6 +26,8 @@ pub use room::{Panning, PartMove, Place, PlaceTarget, Placed, Speaker};
 mod pictures_tests;
 pub use buses::{AudioBus, BusId, Duck, EqBand, EqKind, Limiter, Processing};
 #[cfg(test)]
+mod precision_tests;
+#[cfg(test)]
 mod sequence_tests;
 
 pub const SHOW_EXTENSION: &str = "newq";
@@ -850,6 +852,12 @@ pub struct OutputConfig {
         skip_serializing_if = "crate::stage3d::layout::CanvasLayout::is_default"
     )]
     pub layout: crate::stage3d::layout::CanvasLayout,
+    /// Display: how finely its picture is composited (`deep.rs`): 8 bits a
+    /// channel, as always (the default, unwritten), or 16 (half floats), so
+    /// dark gradients don't band through the fades, the edge blend and the
+    /// black-level lift. A sub display is drawn at its display's.
+    #[serde(default, skip_serializing_if = "Precision::is_default")]
+    pub precision: Precision,
     /// What a later NewQ wrote that this one doesn't know: kept as it was
     /// (from 0.29; an older NewQ drops them when it saves).
     #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
@@ -892,6 +900,7 @@ impl OutputConfig {
             area: Corners::default(),
             source: None,
             layout: Default::default(),
+            precision: Precision::default(),
             extra: Default::default(),
             placement: None,
             display: None,
@@ -1483,6 +1492,42 @@ pub enum Deinterlace {
     /// acts as `Auto` here.
     #[serde(untagged)]
     Other(Kept),
+}
+
+/// How finely a display's picture is composited (`OutputConfig::precision`,
+/// `deep.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Precision {
+    /// 8 bits a channel: every pixel as NewQ has always drawn it.
+    #[default]
+    Eight,
+    /// 16 bits a channel (half floats), dithered to the monitor's 8 bits
+    /// (or sent as 10 where the monitor takes them); sources of more than
+    /// 8 bits are decoded at 10.
+    Sixteen,
+    /// One a newer NewQ wrote, kept as it was written (`show::compat`). It
+    /// is drawn at 8 bits here.
+    #[serde(untagged)]
+    Other(Kept),
+}
+
+impl Precision {
+    pub const ALL: [Precision; 2] = [Precision::Eight, Precision::Sixteen];
+    pub fn label(self) -> &'static str {
+        match self {
+            Precision::Eight => "8-bit",
+            Precision::Sixteen => "16-bit",
+            Precision::Other(_) => "A newer NewQ's (8-bit here)",
+        }
+    }
+    /// Whether it is composited at 16 bits here (one this NewQ doesn't
+    /// know is drawn as always).
+    pub fn is_deep(self) -> bool {
+        self == Precision::Sixteen
+    }
+    pub fn is_default(&self) -> bool {
+        *self == Precision::Eight
+    }
 }
 
 impl Deinterlace {
@@ -4267,6 +4312,40 @@ impl Show {
         let part = self.output(id)?.part_of?;
         let source = self.output(part.display)?;
         (part.display != id && !source.is_sub_display() && source.part_of.is_none()).then_some(part)
+    }
+
+    /// The precision display `id` is composited at (`deep.rs`): its own, or
+    /// for a sub display its display's.
+    pub fn precision_of(&self, id: OutputId) -> Precision {
+        let Some(o) = self.output(id) else {
+            return Precision::Eight;
+        };
+        match o.within.and_then(|w| self.output(w)) {
+            Some(parent) => parent.precision,
+            None => o.precision,
+        }
+    }
+
+    /// Whether what is sent to display `id` is seen on a display composited
+    /// at 16 bits, so a source of more than 8 bits is worth decoding at 10
+    /// (`deep.rs`): the display itself (a sub display's display), a display
+    /// that shows part of its picture, or, for a display with no monitor of
+    /// its own (a canvas a projector shows, a preview), any 16-bit display
+    /// of the show (where a canvas lands is the 3D stage's business, and
+    /// asking for too much costs only memory).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn decodes_deep(&self, id: OutputId) -> bool {
+        let Some(o) = self.output(id) else {
+            return false;
+        };
+        let top = o.within.and_then(|w| self.output(w)).unwrap_or(o);
+        let deep = |d: &OutputConfig| self.precision_of(d.id).is_deep();
+        deep(top)
+            || self
+                .outputs
+                .iter()
+                .any(|d| d.part_of.as_ref().is_some_and(|p| p.display == top.id) && deep(d))
+            || (top.monitor.is_none() && self.outputs.iter().any(deep))
     }
 
     /// The MPCDI file display `id` uses in place of its own corner pin, mesh

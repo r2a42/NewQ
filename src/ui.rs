@@ -6858,6 +6858,9 @@ fn displays_panel(
                 corner_pin_editor(ui, d, st, actions);
             }
             edge_blend_editor(ui, d, state_size.unwrap_or((1920, 1080)));
+            if !d.is_sub_display() {
+                precision_row(ui, d);
+            }
             stream_editor(ui, d, engine, st, &audio_names, actions);
         });
         // One just added (at the bottom), or asked for from another page, is
@@ -8045,6 +8048,40 @@ fn draw_qr(ui: &mut Ui, text: &str) {
             }
         }
     }
+}
+
+/// A display's *Picture precision* (`deep.rs`): 8-bit (as always) or 16-bit.
+/// A sub display is drawn at its display's, so has none of its own.
+fn precision_row(ui: &mut Ui, d: &mut OutputConfig) {
+    ui.horizontal(|ui| {
+        ui.label("Picture precision");
+        for p in crate::show::Precision::ALL {
+            let r = ui
+                .selectable_label(d.precision == p, p.label())
+                .on_hover_text(match p {
+                    crate::show::Precision::Sixteen => {
+                        "Composite this display at 16 bits a channel, so dark gradients don't \
+                         band through fades, the edge blend and the black-level lift. Sent to a \
+                         10-bit monitor where it takes one, else dithered to 8 bits. Films of \
+                         more than 8 bits (ProRes, HEVC Main 10, DNxHR HQX, 16-bit image \
+                         sequences) are decoded at 10: twice the memory and upload of 8-bit \
+                         video, and the display's picture takes twice the graphics memory."
+                    }
+                    _ => "Composite this display at 8 bits a channel, as always.",
+                });
+            stage_edit::note(
+                ui,
+                &format!("Displays ▸ {} ▸ Picture precision ▸ {}", d.name, p.label()),
+                &r,
+            );
+            if r.clicked() {
+                d.precision = p;
+            }
+        }
+        if let crate::show::Precision::Other(_) = d.precision {
+            ui.label(RichText::new(d.precision.label()).weak().small());
+        }
+    });
 }
 
 /// The black-level lift's row of the edge blend (`blend.rs`): how bright
