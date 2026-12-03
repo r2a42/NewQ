@@ -14,7 +14,22 @@ unless one can't be reasoned out. This file holds the order, the rules of each p
 | next | **Audio buses and speaker processing**: named buses between cues and device outputs, a matrix per bus, EQ/delay/limiter per output, ducking, more fade curves; files with more than 8 channels. | Large. Rewrites the mix path: starts from LTC's merged result. |
 | next | **Live and generated pictures**: sound from NDI and cameras, deinterlace, a shader (WGSL/ISF) cue. | Medium, independent of buses. |
 | next | **Object audio**: sources placed in the room and panned over the speakers' positions (the 3D stage's or a 2D map), moved by fades. | Needs buses. |
-| later | **10-bit/HDR composite, NotchLC.** (Image sequences are in: `media/sequence.rs`, 8-bit, no EXR.) | Large; the composite format ripples widely. |
+| later | **10-bit/HDR composite, NotchLC.** (Image sequences are in: `media/sequence.rs`, 8-bit, no EXR.) 16-bit composite and 10-bit decode are in (`deep.rs`, "Picture precision" in `areas/compositor-and-displays.md`); HDR output and NotchLC are not. | Large; the composite format ripples widely. |
+
+**HDR output (PQ/HLG), parked (Dec 2026, with the 16-bit composite).** wgpu 30 *does* expose it:
+`SurfaceCapabilities::format_capabilities` lists, per format, the `SurfaceColorSpaces` a surface
+can be configured with (`Bt2100Pq`, `Bt2100Hlg`, `ExtendedSrgbLinear`, `DisplayP3`…; PQ on Vulkan
+and DX12, HLG on Vulkan and Metal, where the driver offers them, usually only while the OS is in HDR
+mode), and `SurfaceConfiguration::color_space` selects one. Nothing here offers one (Xvfb and
+lavapipe: `Bgra8Unorm: SRGB` only; the window log line "surface colour spaces" now says what a
+machine offers), and no HDR monitor or projector can be looked at, so it was not built: the
+plumbing (a setting, the surface choice) can't be tried, and the picture (BT.709 to BT.2020
+primaries, SDR white placed at a reference level such as 203 nits, the PQ or HLG curve, all in the
+present pass of `deep.rs`) can only be checked against its own sums. What it would take: a
+per-display *Output: SDR / HDR PQ / HDR HLG* beside *Picture precision* (16-bit only), the window
+choosing `Rgb10a2Unorm` (or `Rgba16Float` for scRGB) with that colour space when offered and saying
+so when not, the present pass encoding for it, and a white-level setting. Revisit with an HDR
+display and the logs of one.
 
 **Parked, because nothing here can build or try them:** ASIO (needs the ASIO SDK at build time on
 Windows and its licence checked against `LICENSE-*`; it would also change the release build, which the

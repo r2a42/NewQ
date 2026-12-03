@@ -631,3 +631,10 @@ is a piece of a longer entry that covered several areas.
 - Object audio's speakers (`AudioOutputConfig::speakers`, stage coordinates) are drawn in the 3D
   view as 30 cm wire boxes added to the view's `lines` (`stage_view::with_speakers`), so they come
   with the governed picture; nothing when none is placed.
+  **16-bit displays** (`deep.rs`, `compositor-and-displays.md`): a display that shows the stage
+  and is seen on a 16-bit display (`Show::decodes_deep(source)`) gets an `Rgba16Float` target
+  (`StageLive::output_layer_at`, `target(.., deep)`, remade when that changes), and
+  `stage_render` draws the view at the target's format. The feeds (displays' pictures on the
+  screens) and the throws (previews' light) stay `FORMAT` (8-bit): a 10-bit film on a canvas a
+  16-bit display shows through the stage is cut to 8 in its feed (not done: feeds per format).
+  Test: `stage_live_tests::a_16_bit_display_that_shows_the_stage_is_drawn_at_16_bits`.
