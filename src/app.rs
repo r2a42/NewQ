@@ -6531,6 +6531,71 @@ mod tests {
             out.len() == 1 && Arc::ptr_eq(&out[0].texture, &textures[&instance].0)
         }
 
+        /// A shader cue's layer: drawn by the shaders' thread into a texture
+        /// of its own, shown once drawn; drawn again only when its frame
+        /// moves; and while previews give way (`held_layers`) the last
+        /// picture is shown and nothing is drawn.
+        #[test]
+        fn a_shader_layer_is_drawn_on_its_thread_and_only_when_it_moves() {
+            use crate::engine::shader::ShaderPlay;
+            use crate::shader::{ShaderRunner, ShaderSource};
+            let Some(gpu) = gpu() else { return };
+            let runner = ShaderRunner::spawn(gpu.clone()).unwrap();
+            let src = Arc::new(ShaderSource::from_text(
+                "fn shade(uv: vec2<f32>) -> vec4<f32> { return vec4<f32>(1.0, 0.0, 0.0, 1.0); }\n",
+            ));
+            let u = [0u8; crate::show::shader::UNIFORM_BYTES];
+            let mut textures = Textures::new();
+            let mut run = |textures: &mut Textures, play: &ShaderPlay| {
+                let mut waiting = false;
+                let out = picture_layers(
+                    textures,
+                    &gpu,
+                    None,
+                    Some(&runner),
+                    vec![layer(7, LayerSource::Shader(play))],
+                    &mut waiting,
+                    &mut None,
+                    &mut false,
+                );
+                (out, waiting)
+            };
+            let first = ShaderPlay::for_test(src.clone(), (32, 18), u, 1);
+            let (out, waiting) = run(&mut textures, &first);
+            assert!(
+                out.is_empty() && waiting,
+                "nothing to show until it is drawn"
+            );
+            let t0 = Instant::now();
+            while runner.drawn() < 1 {
+                assert!(t0.elapsed() < Duration::from_secs(20), "never drawn");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let (out, waiting) = run(&mut textures, &first);
+            assert!(shows(&out, &textures, 7) && !waiting);
+            assert!(
+                textures[&7].0.is_target()
+                    && (textures[&7].0.width, textures[&7].0.height) == (32, 18)
+            );
+            // Held (previews giving way): the same texture, nothing drawn.
+            let held = held_layers(&textures, vec![layer(7, LayerSource::Shader(&first))]);
+            assert!(shows(&held, &textures, 7));
+            // A new frame: drawn again, into the same texture.
+            let second = ShaderPlay::for_test(src.clone(), (32, 18), u, 2);
+            let made = Arc::as_ptr(&textures[&7].0);
+            let _ = run(&mut textures, &second);
+            while runner.drawn() < 2 {
+                assert!(t0.elapsed() < Duration::from_secs(20), "never drawn again");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(Arc::as_ptr(&textures[&7].0), made);
+            assert_eq!(runner.drawn(), 2, "the same frame twice was drawn once");
+            // Another size (its display resized): a texture of that size.
+            let bigger = ShaderPlay::for_test(src, (64, 36), u, 3);
+            let _ = run(&mut textures, &bigger);
+            assert_eq!((textures[&7].0.width, textures[&7].0.height), (64, 36));
+        }
+
         /// B1: with the uploads thread held up (as a Mac's driver held it 100
         /// to 180 ms), the pass of a hard cut has the new picture, never
         /// neither: a still, a film, a film seeked to another size, a colour.

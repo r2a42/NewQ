@@ -48,6 +48,24 @@ impl ShaderPlay {
         }
     }
 
+    /// One already read, with these uniforms, for the app's tests.
+    #[cfg(test)]
+    pub fn for_test(
+        source: Arc<ShaderSource>,
+        size: (u32, u32),
+        uniforms: [u8; UNIFORM_BYTES],
+        frame: u64,
+    ) -> ShaderPlay {
+        let (_, rx) = crossbeam_channel::bounded(1);
+        ShaderPlay {
+            source: Some(source),
+            size,
+            uniforms,
+            frame,
+            ..ShaderPlay::new(rx)
+        }
+    }
+
     /// The file, if it has been read since the last call; an error if it
     /// can't be.
     pub(super) fn poll(&mut self) -> Result<(), String> {
