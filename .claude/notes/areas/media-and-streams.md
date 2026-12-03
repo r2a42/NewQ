@@ -330,6 +330,7 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
 
   `src/align/camera.rs` (`CameraFeed`): opens a device as a camera cue would (`camera::input_args`,
   automatic format) and reads `-pix_fmt gray` raw frames at the size asked (scaled by FFmpeg) on an
-  "align-camera" thread, keeping the latest numbered; `reaper::watch` after the spawn, killed and
-  reaped on a thread when dropped. Tested with the `NewQ test pattern` device only
-  (`frames_arrive_from_the_test_pattern_camera`). See `compositor-and-displays.md`, "Camera alignment".
+  "align-camera" thread, keeping the latest numbered, and FFmpeg's last stderr line for the
+  error; `reaper::watch` after the spawn; killed when dropped (or when its reader can't start)
+  and waited for 5 s at most on a thread. Tested with the `NewQ test pattern` device only
+  (`frames_arrive_from_the_test_pattern_camera`, `a_missing_camera_says_why_in_ffmpegs_words`). See `compositor-and-displays.md`, "Camera alignment".

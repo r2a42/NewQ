@@ -790,33 +790,44 @@ stays on the computer until you send it yourself.
   file. Tried only in simulation (files made in tests, a software GPU), never
   with a file from a real line-up system.
 - **Align projectors with a camera (2D):** one camera that sees the whole
-  screen (flat, curved or uneven) lines up projectors that overlap. *Settings
-  ▸ Displays ▸ Align projectors with a camera…* opens a window: choose the
-  camera (any NewQ can open for a camera cue), the size of its picture, and
-  this computer's displays to align (each must be on a monitor here); *Look
-  through the camera* shows what it sees, to aim it. *Start*: each display in
-  turn shows black, white and black-and-white stripes (Gray code, columns and
-  rows, each with its inverse) full screen, the others black, and the camera
-  takes a picture after each. It waits for the camera's picture to change,
-  then *Wait after a change* more (the camera's and projectors' own delay),
-  so no picture is taken of the one before; a projector whose white changes
-  nothing within *Give up after* is named as one the camera can't see, and
-  the others carry on. Stripes too fine for the camera are skipped. *Cancel*
-  stops at once; either way the displays go back to what they showed, and
-  nothing in the show is touched meanwhile. Then the result is shown on the
-  camera's picture: each projector's outline, their overlaps (orange) and the
-  canvas, the place of the picture (yellow): the largest upright rectangle
-  they light together, or four corners you drag (*Use these corners*).
-  *Apply* writes, in one step that Undo takes back: each display shows its
-  part of one picture (the one they already share, or a new display
-  *Aligned picture* to send cues to), a 33 × 33 mesh warp you can still move
-  by hand, and a *blend map* in its *Edge blend* (a grid of how much of its
-  light it gives, made so the projectors' light adds up to one even picture
-  across an overlap of any shape; *Remove* takes it off). A display with a
-  blend map has no black-level lift. Only this computer's displays; no lens
-  model and no 3D (the camera stands for the audience). Tried only in
-  simulation (a simulated camera and projectors, with noise, blur, gamma,
-  vignetting and a curved screen: there the meshes land within a projector
+  projection surface (flat, curved or uneven) lines up projectors that
+  overlap. *Settings ▸ Displays ▸ Align projectors with a camera…* opens a
+  window: choose the camera (any NewQ can open for a camera cue), the size of
+  its picture, and this computer's displays to align (each must be on a
+  monitor here); *Look through the camera* shows what it sees, to aim it.
+  *Start* (not in Show mode, on a computer following a primary or while Test
+  Mode runs; while cues play it asks first, since the audience would see the
+  stripes): each display in turn shows black, white and black-and-white
+  stripes (Gray code, columns and rows, each with its inverse) over its whole
+  monitor, the others black, and the camera takes a picture after each. Each
+  pattern is taken only once its monitor has shown it, the camera's picture
+  has changed from the one before (by more than the camera's own noise,
+  which is measured), *Wait after a change* has passed (the camera's and
+  projectors' own delay) and two frames in a row agree. A projector whose
+  white changes nothing within *Give up after* is named as one the camera
+  can't see, and the others carry on; stripes too fine for the camera are
+  skipped. *Cancel*, closing the window, opening another show, or a display
+  losing or changing its monitor stops it; either way the displays go back
+  to what they showed, and nothing in the show is touched meanwhile. Then the
+  result is shown on the camera's picture: each projector's outline, their
+  overlaps (orange) and the canvas, the place of the picture (yellow): the
+  largest upright rectangle they light together, or four corners you drag
+  (*Use these corners*). *Apply* writes, in one step that Undo takes back:
+  each display shows its part of one picture (the one they already share,
+  whose size is kept, said when its shape isn't the canvas's; or a new
+  display *Aligned picture* to send cues to), a 33 × 33 mesh warp you can
+  still move by hand, and a *blend map* in its *Edge blend* (a grid of how
+  much of its light it gives, made so the projectors' light adds up to one
+  even picture across an overlap of any shape, even one projector inside
+  another; *Remove* takes it off). An overlap narrower than about four points
+  of the map is named: the fade is coarse there. A display with a blend map
+  has no black-level lift. A NewQ older than this one (0.36.0 and before)
+  draws such a display with no blend, and keeps nothing of it if it saves the
+  show; the Network page names a computer of a show network that runs one.
+  Only this computer's displays; no lens model and no 3D (the camera stands
+  for the audience). Tried only in simulation (a simulated camera and
+  projectors, with noise, blur, gamma, vignetting, a curved surface, a bump
+  and a camera lens's distortion: there the meshes land within a projector
   pixel and the blends add up to one within 2%), never with a real camera or
   projector. `NEWQ_ALIGN_SIMULATE=1` offers a *Simulated camera* to try the
   steps without one.

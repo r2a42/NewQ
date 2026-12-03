@@ -452,51 +452,80 @@ restart and `adapters::look_every`.
 ## Camera alignment, 2D (gaps plan "Second round"; projection-plan 5.7 done in 2D)
 
   `src/align/` (pure but `camera.rs`; tried only in simulation). `patterns.rs`: per display black,
-  white, then Gray-code columns and rows, MSB first, each with its inverse (`sequence`, `rgba`).
-  `decode.rs`: a bit is the brighter of a stripe picture and its inverse, trusted only when they
-  differ by `min_contrast` and `ratio` of the pixel's range (white − black, or the coarse pairs'
-  when black is brighter: a light or exposure change never flips a bit); reading stops at the
-  first untrusted bit and the sample is the middle of the range (`Sample::spread`), kept up to
-  `widest` 16 px. `fit.rs`: `SmoothMap` = robust homography (normalised weighted DLT on
-  `calib::linalg::eigen_symmetric`, IRLS Huber) + a left-over grid (80 nodes across) of trimmed
-  local weighted linear fits; outlier nodes (vs neighbours' median) and empty ones filled
-  harmonically (never past the values around: can't fold); Catmull-Rom between nodes. `solve.rs`:
-  both ways per projector (camera→projector for the mesh, projector→camera for the blend map;
-  nothing inverted); lit cells (8 px) with holes filled; canvas = `largest_rectangle` one cell in,
-  or user corners; shares `r_k/Σr` with `r_k` = squared distance (`EdgeField`, Felzenszwalb EDT on
-  a 4 px grid) to the stretches of its edges that cross the canvas (seeded `SEED_MARGIN` past it):
-  edges outside the canvas don't pull the shares; the blend map takes, past the canvas, the share
-  at the nearest canvas point (else another projector's edge just outside the canvas bent the
-  last cell: 15% off). Part = box of the canvas where its share > 0; mesh 33×33 over it; `folds`
-  checks the drawn shape (4×4 per cell through `Mesh::eval`), smoothing up to 50 times, else
-  that display is left as it was in words. `capture.rs`: the sequencer (pure; `Camera`,
-  `Displays` traits): shown ack → frame changed vs the last taken (`changed_share` > noise 16;
-  white ≥ 0.2% of the frame, others ≥ ¼ of white's change) → `latency` → first frame newer than
-  the one seen then. White with no change in `first_wait`: unseen, rest of that display
-  skipped. An inverse with no change in `stripe_wait`: finer bits of that axis skipped.
-  `cancel`/finish → `Displays::restore`; no new camera frame for `camera_wait` (5 s): `stalled`, restored. `camera.rs`: FFmpeg `input_args` → `-pix_fmt gray
-  rawvideo`, `reaper::watch`, "align-camera" thread with `crash::OnPanic`, killed and reaped on a
-  thread when dropped. `session.rs`: `AlignUi` (in `UiState::align`), `Request`s, `Outcome`,
-  `apply` (part of the shared picture or a new "Aligned picture" of `Solved::picture`, mesh, blend
-  map; edges' widths to 0, gamma/black/corners kept). `sim.rs`: the rig (homography + bow,
-  vignetting, noise, gamma, blur, black level, occluder, black-only light) and `SimFeed`
-  (`NEWQ_ALIGN_SIMULATE=1`, *Simulated camera (for trying)*).
-  App (`app/align.rs`): `align_pass` (requests, step, live frame to the UI, solve on an
-  "align-solve" thread with `OnPanic`), `align_lists`: a covered monitor's list is only its
-  pattern (`renew_rgba` at monitor size) or nothing, `mapped` cleared, blend off (after the
-  line-up crosses); `drawn` counts passes with every pattern texture in (a new texture per pattern, so filled means this one), shown at 2; a result applies only in the show it was captured in (`AlignUi::epoch`). Only this
-  computer's displays with a window (any with the simulated camera: shown at once).
+  white, then Gray-code columns and rows, MSB first, each with its inverse (`sequence`); sent as
+  `strip`s (a W × 1, 1 × H or 1 × 1 RGBA picture stretched over the monitor: exact at texel
+  centres). `decode.rs`: a bit is the brighter of a stripe picture and its inverse, trusted only
+  when they differ by `min_contrast` and `ratio` of the pixel's range (white − black, or the
+  coarse pairs' when black is brighter); reading stops at the first untrusted bit and the sample
+  is the middle of that range (`Sample::spread`), kept up to `widest` 16 px. `fit.rs`:
+  `SmoothMap` = robust homography (normalised weighted DLT on `calib::linalg`, IRLS Huber) + an
+  80-node grid of trimmed local weighted linear fits; outlier and empty nodes filled harmonically
+  (never past the values around); Catmull-Rom between nodes. `solve.rs`: both ways per projector
+  (camera→projector for the mesh, projector→camera for the map); lit cells (8 px), holes filled;
+  canvas = `largest_rectangle` one cell in, or user corners. Shares `r_k/Σr`: `r_k` = product,
+  over the projector's fading `Sides` (a side that crosses the canvas inside another projector's
+  light; all four when none does: alone, or a fill-in inside another), of (distance from that
+  side / width or height)², plus `SPECK` (crossing edges share evenly, continuously). A
+  polynomial: no ridges (the first version's distance field had a ridge along its medial axis, 0.027 off
+  in a fill-in) and one unit for all (the first version gave a projector with no overlap edge
+  weight 1 against pixels²: a fill-in's seam of 0.5). Part = box of the canvas where its share
+  > 0; mesh 33×33 over it; `folds` counts every drawn cell (4×4 per cell through `Mesh::eval`)
+  not turning the way the first turning cell does, NaN included; smoothed up to 50 times, else
+  that display is left as it was in words. The blend map: each point's canvas point is found
+  through the mesh the display draws (`drawn_from`, Newton on `Mesh::eval`; else where its light
+  lands), clamped into the canvas (else an edge just outside bent the last cell); points with no
+  reading take their neighbours' (`fill_grid`); a ramp across fewer than `NARROW_CELLS` (4) points
+  is named in the words (`narrowest_ramp`).
+  `capture.rs`: the sequencer (pure; `Camera`, `Displays`). `NotStarted` keeps the camera's
+  picture of the show as the reference, so the first black waits for a change. `Showing` until
+  `Displays::shown` (presented), else `show_wait` (5 s) stops it in words. `Changing`: `Blocks`
+  (8 × 8 means, every other pixel) against the reference; a block counts past
+  `max(Timing::noise (= decode min_contrast), 3 × floor)`, the floor the 99th percentile of block
+  differences between two frames of the first black; white needs 0.2% of blocks, others a
+  quarter of white's change. `Settling`: `latency`, then two frames in a row alike (≤ 0.2% of
+  blocks; or `stripe_wait` since the change), the second taken. White with no change in
+  `first_wait`: unseen, rest of that display skipped; an inverse with none in `stripe_wait`:
+  finer bits of that axis skipped. No new frame for `camera_wait`: stops in words. `fail`/
+  `cancel`/finish → `Displays::restore`. `take_done` hands a display's frames over when its
+  sequence ends. `camera.rs`: FFmpeg `input_args` → gray rawvideo, `reaper::watch`, reader
+  ("align-camera", `OnPanic`) and FFmpeg's last stderr line ("align-camera-said") in `error`; a
+  reader that can't start kills FFmpeg; `end` kills and waits `END_WAIT` (5 s) at most on a
+  thread. `session.rs`: `AlignUi` (in `UiState::align`), `Request`s, `Outcome` (decoded as
+  `Arc`s), `apply` (Err with no display left; the shared picture's size kept, a shape that isn't
+  the canvas's said with the size that would be; else a new "Aligned picture"). `sim.rs`: the rig
+  (homography + bow + a Gaussian bump, a radial camera lens, vignetting, noise, gamma, blur, black
+  level, occluder, black-only light) and `SimFeed` (`NEWQ_ALIGN_SIMULATE=1`).
+  App (`app/align.rs`): `align_pass` (requests; `align_stop_reason`: `align_ui::refused`, another
+  show (`UiState::show_epoch`), a display's monitor gone, changed or resized; the step; each
+  handed-over display decoded on an "align-decode" thread; the solve on "align-solve" waiting for
+  the decodes; the live frame to the UI). `align_lists`: a covered monitor's list is only its
+  pattern (a new texture per pattern) or nothing, mapped cleared, blend off (after the line-up
+  crosses); it records each monitor's render slot and top-layer stamp (0 for black), and
+  `Displays::shown` is every one of them `render::presented_top` (the stamp of the top layer of
+  the picture that window's render thread last presented). Only this computer's displays with a
+  window (any with the simulated camera: shown at once). Start is refused (`align_ui::refused`)
+  in Show mode, on a follower and in Test Mode, and asks first while `Engine::is_active`.
   **Blend maps** (`blend::BlendMap`, `EdgeBlend::map`, an `Option<Arc<..>>`, so `EdgeBlend` is
-  no longer `Copy`): up to `MAP_MOST` 3840 u16 shares, base64 in the show (`map_serde`: one not
-  understood loads as none), bilinear in light × the edges' fade, `^(1/gamma)`; `is_off` counts
-  it, `edges_off` doesn't; no lift with a map. `BlendPass` has a second pipeline/uniform
-  (`MAP_BLEND_SHADER`, 48 + 960 vec4 bytes); without a map the old pipeline and bytes.
-  Tests: `align/tests.rs` (measured through `Mesh::eval`/`share_at` against the rig's truth:
-  two 1280×720 through 1920×1080, RMS 0.05 px, max 0.73, shares within 0.002; three with user
-  corners RMS ≤ 0.13, max 1.3, 0.003; occluded max 2.4 px in the hole, shares 0.027 there, 0.02
-  outside; unseen named; black brighter than white; through the sequencer with a late camera),
-  `capture.rs` (fakes: changed frame, unseen, fine stripes, cancel restores), `camera.rs` (the
-  test-pattern device), `blend.rs`/`show.rs` (map maths, compat), gpu.rs
-  `a_blend_map_fades_as_the_reference_says` (lavapipe, within 2 steps), ui.rs
-  `the_alignment_window_writes_nothing_until_apply_and_apply_is_one_undo_step`. Not tested: a
-  real camera or projector, the overlay on a real monitor (Xvfb has none), auto exposure.
+  no longer `Copy`): up to `MAP_MOST` 3840 u16 shares, base64 in the show; one not understood
+  is `BlendMap::kept` (its JSON, written back, never drawn: `is_valid` false, `has_map` false);
+  bilinear in light × the edges' fade, `^(1/gamma)`; `is_off` counts a drawable map,
+  `edges_off` doesn't, `is_unset` keeps a kept one; no lift with a map (the slider is greyed,
+  `black_level_usable`). `BlendPass`'s map pipeline, shader and uniform are made at the first map
+  (`map_kit`, a `OnceLock`): without one nothing new is compiled and the commands are 0.36's.
+  `EdgeBlend::key` (bits and the map's `Arc` pointer) keys a blend per pass (`stage_live`).
+  `ui/network.rs` names a computer whose NewQ is `blend::MAPS_AFTER` (0.36.0) or older when the
+  show has a map.
+  Tests: `align/tests.rs` (through `Mesh::eval`/`share_at` against the rig's truth, up to the
+  canvas's edge, with the largest step of a share between neighbouring points: two 1280×720
+  through 1920×1080 RMS 0.05 px, max 0.73, sums within 0.002; three with user corners RMS ≤ 0.13,
+  max 1.3, 0.003; occluded max 2.4 px in the hole, sums 0.011; fill-in 0.010, steps 0.027; lens
+  and bump RMS 0.10, max 1.24; unseen named; black brighter than white; through the sequencer
+  with a late camera), `capture.rs` (fakes: the first picture after a late camera, a noisy
+  high-gain camera, unseen with noise, fine stripes, frames handed over, a camera that stops, a
+  display that never presents, cancel restores), `camera.rs` (the test-pattern device; a missing
+  one says FFmpeg's words), `blend.rs`/`show.rs` (map maths, kept maps), gpu.rs
+  `a_blend_map_fades_as_the_reference_says` (lavapipe: within 2 steps; two complementary maps'
+  light through gamma and 8 bits sums to 1 within 0.012; no map kit made without a map), ui
+  tests (refused, asked, closed; Apply one undo step; the black-level slider). Not tested: a real
+  camera or projector, the patterns on a real monitor and `presented_top` there (Xvfb offers one
+  monitor; `xrandr --setmonitor` doesn't add one), auto exposure.
