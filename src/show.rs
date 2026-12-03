@@ -215,7 +215,13 @@ pub struct AudioOutputConfig {
     pub processing: Processing,
     /// Its device channels placed in the room (`show::room`), for the buses
     /// whose cues are placed in the room. None unless set.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// (Read leniently: a speaker a later NewQ wrote that this one can't
+    /// read is left out, never the show.)
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "compat::lenient_vec"
+    )]
     pub speakers: Vec<Speaker>,
 }
 
