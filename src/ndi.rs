@@ -429,6 +429,7 @@ fn audio_to_stereo(
         || a.data.is_null()
         || a.no_channels < 1
         || a.no_samples < 1
+        || a.channel_stride_in_bytes <= 0
         || (a.channel_stride_in_bytes as usize) < a.no_samples as usize * 4
     {
         return false;
@@ -946,6 +947,13 @@ mod tests {
             ..mono
         };
         assert!(!audio_to_stereo(&other, &mut r, &mut out));
+        // A stride that isn't one (negative, as a bad sender might say) is
+        // refused, not read as a huge one.
+        let bad = AudioFrame {
+            channel_stride_in_bytes: -16,
+            ..mono
+        };
+        assert!(!audio_to_stereo(&bad, &mut r, &mut out));
     }
 
     /// A UYVY frame of one flat colour: `y`, `u`, `v`.
