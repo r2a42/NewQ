@@ -346,6 +346,9 @@ pub struct UiState {
     pub clicker_paused_at: Option<std::time::Instant>,
     /// GO's guard against a second press (`Show::go_guard_ms`).
     pub go_guard: GoGuard,
+    /// Reading LTC (set by the app): what it reads, or why it can't; None
+    /// while the show doesn't follow LTC here.
+    pub ltc_status: Option<Result<String, String>>,
     /// NewQ is holding the computer awake because outputs are open (set by the app).
     pub keeping_awake: bool,
     /// Outputs are open and the computer is on its battery (set by the app).
@@ -2153,10 +2156,19 @@ fn status_bar(ui: &mut Ui, show: &Show, engine: &Engine, st: &UiState) {
             )
             .on_hover_text("The next cue set to fire at a time of day");
         }
-        if engine.timecode.running()
-            && let Some((tc, rate)) = engine.timecode.position()
+        if let Some((code, _)) = engine.incoming.last()
+            && let Some(from) = engine.incoming.source()
         {
-            ui.label(RichText::new(format!("⏱ {tc} {}", rate.label())).color(GO_GREEN));
+            ui.label(
+                RichText::new(format!(
+                    "⏱ {} {} {}",
+                    from.label(),
+                    code.tc,
+                    code.rate.label_drop(code.drop)
+                ))
+                .color(GO_GREEN),
+            )
+            .on_hover_text("The timecode coming in, and where from");
         }
         // Cues playing to a display whose monitor is away: they carry on, to
         // nothing, until it is back.
@@ -11865,7 +11877,10 @@ pub fn run_remote(cmd: Command, show: &mut Show, engine: &mut Engine, st: &mut U
             }
         }
         Command::Timecode(tc, rate) => engine.on_timecode(show, tc, rate),
-        Command::TimecodeLocate(tc, rate) => engine.timecode.locate(tc, rate),
+        Command::TimecodeLocate(tc, rate) => engine.on_timecode_locate(tc, rate),
+        Command::Ltc(tc, rate, drop) => {
+            engine.on_code(show, crate::timecode::Source::Ltc, tc, rate, drop)
+        }
         Command::Timeline { timeline, does } => {
             crate::remote::run_timeline(show, engine, &timeline, &does)
         }

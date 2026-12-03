@@ -24,7 +24,7 @@ use crate::media::waveform::WaveformCache;
 use crate::media::{ProbeCache, ProbeState};
 use crate::output::{Outbox, Outgoing};
 use crate::show::*;
-use crate::timecode::{Follower, Rate, Timecode};
+use crate::timecode::{Follower, Rate, Source, Timecode};
 use crossbeam_channel::Receiver;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -1210,8 +1210,11 @@ pub struct Engine {
     /// comes: a person is choosing one).
     mode_query: Option<(String, Receiver<ModesAnswer>)>,
     modes: Option<(String, ModesAnswer)>,
-    /// Follows incoming MIDI Time Code and says which cues it reaches.
+    /// Follows incoming timecode (MIDI Time Code or LTC) and says which cues
+    /// it reaches.
     pub timecode: Follower,
+    /// Which source of timecode is followed, and its last position.
+    pub incoming: crate::timecode::Incoming,
     /// Follows the time of day for cues with a clock time.
     clock: ClockFollower,
     /// Where send cues' messages go.
@@ -1298,6 +1301,7 @@ impl Engine {
             mode_query: None,
             modes: None,
             timecode: Follower::default(),
+            incoming: Default::default(),
             clock: ClockFollower::default(),
             outbox: Outbox::recording(),
             fire_queue: VecDeque::new(),
@@ -1351,6 +1355,7 @@ impl Engine {
             mode_query: None,
             modes: None,
             timecode: Follower::default(),
+            incoming: Default::default(),
             clock: ClockFollower::default(),
             outbox: Outbox::new(),
             fire_queue: VecDeque::new(),
@@ -1467,8 +1472,26 @@ impl Engine {
         }
     }
 
-    /// MIDI Time Code reached `tc`: fire the cues set for the time it has just passed.
+    /// MIDI Time Code reached `tc`: fire the cues set for the time it has just
+    /// passed. (MTC's 29.97 is drop frame.)
     pub fn on_timecode(&mut self, show: &Show, tc: Timecode, rate: Rate) {
+        self.on_code(show, Source::Mtc, tc, rate, true);
+    }
+
+    /// The MIDI Time Code source located to `tc` (a full frame message).
+    pub fn on_timecode_locate(&mut self, tc: Timecode, rate: Rate) {
+        if self.incoming.accept(Source::Mtc) {
+            self.timecode.locate(tc, rate);
+        }
+    }
+
+    /// Timecode from `from` reached `tc`: if it is the source followed (with
+    /// both followed, the one running), fire the cues set for the time it has
+    /// just passed, and timelines that follow timecode follow it.
+    pub fn on_code(&mut self, show: &Show, from: Source, tc: Timecode, rate: Rate, drop: bool) {
+        if !self.incoming.arrived(from, tc, rate, drop) {
+            return;
+        }
         let triggers: Vec<(CueId, Timecode)> = show
             .cues
             .iter()
@@ -3801,6 +3824,7 @@ impl Engine {
         self.transfer_cards = !show.no_transfer_cards;
         self.tend_cards(show);
         self.timecode.tick(dt);
+        self.incoming.tick(dt);
         for problem in self.outbox.errors() {
             self.problem(problem);
         }
@@ -7237,6 +7261,37 @@ mod tests {
         assert!(playing(&e, b));
         assert!(idle(&e, untimed), "cues with no timecode are left alone");
         assert_eq!(e.playhead, Some(untimed), "the playhead doesn't move");
+    }
+
+    #[test]
+    fn ltc_fires_the_same_triggers_and_either_source_keeps_to_the_one_running() {
+        let mut show = Show::default();
+        let a = tc_cue(&mut show, at(1, 0, 1, 0));
+        let b = tc_cue(&mut show, at(1, 0, 3, 0));
+        let mut e = engine_without_media();
+        // LTC, a frame at a time, from 1:00:00:00.
+        let ltc = |e: &mut Engine, show: &Show, n: u64| {
+            let t = at(1, 0, 0, 0).later(n, Rate::Fps25, false);
+            e.on_code(show, Source::Ltc, t, Rate::Fps25, false);
+            e.tick(show, 0.04);
+        };
+        for n in 0..30 {
+            ltc(&mut e, &show, n);
+            // MTC half an hour away all the while: never taken while LTC runs
+            // (it would read as a jump, and fire what is around it).
+            e.on_timecode(&show, at(1, 30, 0, 0), Rate::Fps25);
+        }
+        assert!(playing(&e, a) && idle(&e, b));
+        assert_eq!(e.incoming.source(), Some(Source::Ltc));
+        for n in 30..80 {
+            ltc(&mut e, &show, n);
+        }
+        assert!(playing(&e, b));
+        // LTC stops; MTC is taken up once LTC has been quiet half a second.
+        e.tick(&show, 0.6);
+        e.on_timecode(&show, at(2, 0, 0, 0), Rate::Fps25);
+        assert_eq!(e.incoming.source(), Some(Source::Mtc));
+        assert_eq!(e.timecode.position(), Some((at(2, 0, 0, 0), Rate::Fps25)));
     }
 
     #[test]

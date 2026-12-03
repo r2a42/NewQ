@@ -107,6 +107,16 @@ pub struct Prefs {
     /// ticked by someone and is kept.
     #[serde(default, skip_serializing_if = "is_false")]
     pub start_at_login_cleaned: bool,
+    /// The audio input LTC is read from on this computer, when a show follows
+    /// LTC (None: the system's default input), and its channel, from 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ltc_device: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ltc_channel: u16,
+}
+
+fn is_zero(v: &u16) -> bool {
+    *v == 0
 }
 
 /// What Test Mode's window has chosen: a length and what to test.
@@ -325,6 +335,8 @@ mod tests {
             timeline_layout: TimelineLayout::Workspace,
             timeline_follow: TimelineFollow::Centre,
             start_at_login_cleaned: true,
+            ltc_device: Some("Line In".into()),
+            ltc_channel: 3,
             test_pick: TestPick {
                 level: crate::testmode::Level::Medium,
                 parts: crate::testmode::choice::Parts {
@@ -368,6 +380,7 @@ mod tests {
         assert!(!json.contains("test_"), "{json}");
         assert!(!json.contains("new_layout"), "{json}");
         assert!(!json.contains("multiview"), "{json}");
+        assert!(!json.contains("ltc_"), "{json}");
         assert!(!json.contains("preview"), "{json}");
         assert!(
             !json.contains("let_computer_sleep") && !json.contains("fps_on_output"),

@@ -356,6 +356,117 @@ impl Generator {
     }
 }
 
+/// Where incoming timecode comes from: MIDI Time Code, or LTC from an audio
+/// input (`ltc.rs`). Not kept anywhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Mtc,
+    Ltc,
+}
+
+impl Source {
+    pub fn label(self) -> &'static str {
+        match self {
+            Source::Mtc => "MTC",
+            Source::Ltc => "LTC",
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Source::Mtc => 0,
+            Source::Ltc => 1,
+        }
+    }
+}
+
+/// A source silent this long (seconds) is stopped; with both followed, the
+/// other is taken up then.
+pub const SOURCE_SILENCE: f64 = 0.5;
+
+/// A position that came in: what it said, and the time it stands for in
+/// seconds (`Timecode::seconds`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Code {
+    pub tc: Timecode,
+    pub rate: Rate,
+    pub drop: bool,
+    pub secs: f64,
+}
+
+/// The timecode coming in, from whichever source is followed. With both
+/// followed ("either"), the one heard first is kept until it has been silent
+/// for `SOURCE_SILENCE`: two sources a few frames apart, taken in turn, would
+/// read as the clock jumping back and forth, and the triggers would fire
+/// their window behind every jump.
+#[derive(Default)]
+pub struct Incoming {
+    source: Option<Source>,
+    /// Seconds since each source was last heard (None: not yet).
+    silent: [Option<f64>; 2],
+    /// The last position taken, and seconds since.
+    last: Option<(Code, f64)>,
+}
+
+impl Incoming {
+    /// Time passing (the engine's tick).
+    pub fn tick(&mut self, dt: f64) {
+        let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+        for s in self.silent.iter_mut().flatten() {
+            *s += dt;
+        }
+        if let Some((_, age)) = &mut self.last {
+            *age += dt;
+        }
+    }
+
+    /// The source followed now, if it is running.
+    pub fn source(&self) -> Option<Source> {
+        self.source.filter(|s| self.running(*s))
+    }
+
+    fn running(&self, s: Source) -> bool {
+        self.silent[s.index()].is_some_and(|t| t < SOURCE_SILENCE)
+    }
+
+    /// Whether a position from `from` is taken: it is the source followed,
+    /// or that one has gone quiet.
+    pub fn accept(&mut self, from: Source) -> bool {
+        self.silent[from.index()] = Some(0.0);
+        match self.source {
+            Some(s) if s != from && self.running(s) => false,
+            _ => {
+                self.source = Some(from);
+                true
+            }
+        }
+    }
+
+    /// A position from `from`; false if it isn't the source followed.
+    pub fn arrived(&mut self, from: Source, tc: Timecode, rate: Rate, drop: bool) -> bool {
+        if !self.accept(from) {
+            return false;
+        }
+        let drop = rate.drops(drop);
+        self.last = Some((
+            Code {
+                tc,
+                rate,
+                drop,
+                secs: tc.seconds(rate, drop),
+            },
+            0.0,
+        ));
+        true
+    }
+
+    /// The last position taken and how long ago (seconds), while its source
+    /// runs.
+    pub fn last(&self) -> Option<(Code, f64)> {
+        self.last.filter(|_| self.source().is_some())
+    }
+}
+
 /// A position further on than this many seconds is a locate, not playing.
 const JUMP_SECONDS: u64 = 1;
 /// After a start from nowhere, cues this many frames behind the position still fire.
@@ -767,6 +878,43 @@ mod tests {
             // It crossed a minute and an hour boundary without a wrong digit.
             assert!(seen.iter().any(|(t, _)| t.hours == 2));
         }
+    }
+
+    #[test]
+    fn with_both_sources_followed_the_first_heard_is_kept_until_it_stops() {
+        let mut i = Incoming::default();
+        assert!(i.source().is_none() && i.last().is_none());
+        assert!(i.arrived(Source::Ltc, tc(1, 0, 0, 0), Rate::Fps25, false));
+        // MTC a few frames behind is not taken while LTC runs.
+        for n in 1..20u64 {
+            i.tick(0.04);
+            assert!(!i.arrived(Source::Mtc, tc(1, 0, 0, 0), Rate::Fps25, false));
+            assert!(i.arrived(
+                Source::Ltc,
+                tc(1, 0, 0, 0).later(n, Rate::Fps25, false),
+                Rate::Fps25,
+                false
+            ));
+        }
+        assert_eq!(i.source(), Some(Source::Ltc));
+        // LTC stops: half a second later MTC is taken up.
+        for _ in 0..12 {
+            i.tick(0.04);
+            assert!(!i.arrived(Source::Mtc, tc(2, 0, 0, 0), Rate::Fps25, false));
+        }
+        i.tick(0.04);
+        assert!(i.arrived(Source::Mtc, tc(2, 0, 0, 0), Rate::Fps25, false));
+        assert_eq!(i.source(), Some(Source::Mtc));
+        let (code, age) = i.last().unwrap();
+        assert_eq!((code.secs, age), (7200.0, 0.0));
+        i.tick(0.2);
+        assert_eq!(i.last().unwrap().1, 0.2);
+        // Silent: nothing is followed.
+        i.tick(0.4);
+        assert!(i.source().is_none() && i.last().is_none());
+        // Drop frame only at 29.97.
+        assert!(i.arrived(Source::Mtc, tc(1, 0, 0, 0), Rate::Fps30, true));
+        assert!(!i.last().unwrap().0.drop);
     }
 
     #[test]

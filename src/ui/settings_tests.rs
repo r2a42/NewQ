@@ -90,6 +90,32 @@ impl Win {
     /// Click the control `name`, scrolling the page (or the sidebar) to it
     /// if it is out of sight.
     fn press(&mut self, show: &mut Show, st: &mut UiState, name: &str) {
+        let r = self.reveal(show, st, name);
+        self.click_at(show, st, r.center());
+    }
+
+    /// Drag the control `name` by `dx` points (a number's field), scrolling
+    /// it into sight first.
+    fn drag(&mut self, show: &mut Show, st: &mut UiState, name: &str, dx: f32) {
+        let from = self.reveal(show, st, name).center();
+        let b = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        self.frame(show, st, vec![Event::PointerMoved(from)]);
+        self.frame(show, st, vec![b(from, true)]);
+        for i in 1..=8 {
+            let p = from + vec2(dx * i as f32 / 8.0, 0.0);
+            self.frame(show, st, vec![Event::PointerMoved(p)]);
+        }
+        self.frame(show, st, vec![b(from + vec2(dx, 0.0), false)]);
+        self.settle(show, st);
+    }
+
+    /// Where the control `name` is, scrolled into sight.
+    fn reveal(&mut self, show: &mut Show, st: &mut UiState, name: &str) -> Rect {
         // Down the page first, then back up (it may have been scrolled past).
         for i in 0..45 {
             match self.find(name) {
@@ -126,7 +152,7 @@ impl Win {
             Rect::from_min_size(Pos2::ZERO, SIZE).contains_rect(r),
             "{name} is in the window: {r:?}"
         );
-        self.click_at(show, st, r.center());
+        r
     }
 
     /// Go to `page` the way someone would: its row in the sidebar.
@@ -356,11 +382,52 @@ fn the_go_guard_is_turned_on_and_off_on_the_show_page_with_the_mouse() {
         assert!(w.find("go_guard_ms").is_none(), "no time while it is off");
         w.press(&mut show, &mut st, "go_guard");
         assert_eq!(show.go_guard_ms, settings::GO_GUARD_DEFAULT_MS);
-        assert!(w.find("go_guard_ms").is_some(), "its time is drawn while it is on");
+        assert!(
+            w.find("go_guard_ms").is_some(),
+            "its time is drawn while it is on"
+        );
         w.press(&mut show, &mut st, "go_guard");
         assert_eq!(show.go_guard_ms, 0, "modern {modern}");
         // The show's setting: nothing kept on this computer.
         assert!(!dir.join("prefs.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn ltc_is_followed_from_the_midi_page_and_its_input_is_this_computers() {
+    for modern in [false, true] {
+        let dir = scratch(&format!("ltc_{modern}"));
+        let (mut w, mut show, mut st) = window(modern, Prefs::default(), &dir);
+        w.go_to(&mut show, &mut st, SettingsPage::Midi);
+        // Both sections are there whether MIDI is listened to or not.
+        for s in [settings::TIMECODE, settings::LTC_INPUT] {
+            assert!(w.sections().contains(&s.heading()), "{:?}", s.name);
+        }
+        assert_eq!(settings::LTC_INPUT.heading(), "LTC input (this computer)");
+        // LTC alone; then MTC too (either).
+        w.press(&mut show, &mut st, "follow_ltc");
+        assert!(show.remote.ltc && !show.remote.mtc);
+        w.press(&mut show, &mut st, "follow_mtc");
+        assert!(show.remote.ltc && show.remote.mtc);
+        // Following it saved nothing here: it is the show's.
+        assert!(!dir.join("prefs.json").exists());
+        // The channel is this computer's: dragged from 1 up, saved here, not in the show.
+        let before = serde_json::to_string(&show).unwrap();
+        w.drag(&mut show, &mut st, "ltc_channel", 60.0);
+        assert!(st.prefs.ltc_channel > 0, "modern {modern}");
+        let want = Prefs {
+            new_layout: modern,
+            ltc_channel: st.prefs.ltc_channel,
+            ..Prefs::default()
+        };
+        saved_is(&dir, &want, "the LTC channel");
+        assert_eq!(serde_json::to_string(&show).unwrap(), before);
+        // A follower of a show network says its own timecode is ignored.
+        assert!(w.find("timecode_ignored_here").is_none());
+        w.e.net_set_mode(crate::engine::NetMode::Follower);
+        w.settle(&mut show, &mut st);
+        assert!(w.find("timecode_ignored_here").is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
