@@ -1812,3 +1812,63 @@ fn a_model_screens_file_reaches_a_follower_late_and_is_drawn_once_it_has_come() 
     FINDER.set_puller(None);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ----- Image sequences' folders (`links`) -----------------------------------------------
+
+/// A sequence's frames put together from a store's objects go when the store
+/// removes one of them (a failed check, a tidy-up), and its tidy-up removes
+/// the folders of objects no version keeps, and broken-off parts.
+#[test]
+fn a_stores_sequence_folders_go_with_its_objects() {
+    let dir = scratch("seq-links");
+    let s = store(&dir, no_reserve());
+    let keys: Vec<ObjectKey> = (0..3u8)
+        .map(|i| {
+            let data = vec![i; 100];
+            let k = ObjectKey {
+                sha: sha(&data),
+                ext: "png".into(),
+            };
+            put(&s.object_path(&k), &data);
+            k
+        })
+        .collect();
+    s.rescan();
+    let objects: Vec<PathBuf> = keys.iter().map(|k| s.object_path(k)).collect();
+    let file = Path::new("/show/frames/f_%02d.png");
+    let links = s.links();
+    let made = || {
+        let t0 = Instant::now();
+        loop {
+            if let crate::net::media::Local::Here(p) = links.ask(file, 1, &objects) {
+                return p;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(20), "never made");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let at = made();
+    let folder = at.parent().unwrap().to_path_buf();
+    assert!(folder.starts_with(s.root().join("sequences")));
+    // An object removed by the store: its folder goes with it.
+    let before = s.removals();
+    s.remove_object_claimed(&keys[1]);
+    assert!(s.removals() > before);
+    assert!(!folder.exists(), "no folder holding a removed object");
+    // Put back and made again; then a tidy-up with no version naming them
+    // removes the folder, and a leftover part.
+    put(&s.object_path(&keys[1]), &[1u8; 100]);
+    s.rescan();
+    made();
+    std::fs::create_dir_all(s.root().join("sequences/.x.part-1-1")).unwrap();
+    let report = s.gc();
+    // (No version names the objects: they go, and their folder with them.)
+    assert!(report.sequence_folders_removed >= 1, "{report:?}");
+    assert!(!folder.exists());
+    assert!(!s.root().join("sequences/.x.part-1-1").exists());
+    // A leftover part from before a restart goes when the store opens.
+    std::fs::create_dir_all(s.root().join("sequences/.y.part-9-9")).unwrap();
+    let s2 = Store::open(s.root(), no_reserve(), unlimited()).unwrap();
+    assert!(!s2.root().join("sequences/.y.part-9-9").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
