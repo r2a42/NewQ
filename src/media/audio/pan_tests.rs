@@ -256,3 +256,55 @@ fn strange_layouts_never_panic_or_give_non_numbers() {
     );
     assert!(g.iter().all(|v| (v - 0.5).abs() < 1e-6), "{g:?}");
 }
+
+/// Eight speakers at the corners of a box (each side four speakers in one
+/// plane): a source swept across a side, and across the box's top, never
+/// jumps (each step of 0.1 degree changes no gain by more than 0.02).
+#[test]
+fn vbap_on_a_box_moves_smoothly_across_a_side() {
+    let mut boxed = Vec::new();
+    for x in [-4.0, 4.0] {
+        for y in [0.5, 5.5] {
+            for z in [-3.0, 3.0] {
+                boxed.push([x, y, z]);
+            }
+        }
+    }
+    let p = Panner::new(&boxed, Method::Vbap);
+    let centre = [0.0f32, 3.0, 0.0];
+    for (from, to) in [
+        // Across the front side (z = -3), corner to corner both ways.
+        ([-1.0f32, -0.9, -1.0], [1.0f32, 0.9, -1.0]),
+        ([-1.0, 0.9, -1.0], [1.0, -0.9, -1.0]),
+        // Across the top.
+        ([-1.0, 1.0, -0.9], [1.0, 1.0, 0.9]),
+    ] {
+        let mut last: Option<Vec<f32>> = None;
+        for i in 0..=2000 {
+            let t = i as f32 / 2000.0;
+            let d = [
+                from[0] + (to[0] - from[0]) * t,
+                from[1] + (to[1] - from[1]) * t,
+                from[2] + (to[2] - from[2]) * t,
+            ];
+            let src = [
+                centre[0] + 10.0 * d[0],
+                centre[1] + 10.0 * d[1],
+                centre[2] + 10.0 * d[2],
+            ];
+            let g = gains(&p, src, 0.0);
+            if let Some(l) = &last {
+                let jump = g
+                    .iter()
+                    .zip(l)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0, f32::max);
+                assert!(
+                    jump < 0.02,
+                    "step {i} of {from:?} -> {to:?}: {jump} ({l:?} -> {g:?})"
+                );
+            }
+            last = Some(g);
+        }
+    }
+}
