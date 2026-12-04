@@ -8450,6 +8450,52 @@ fn edge_blend_editor(ui: &mut Ui, d: &mut OutputConfig, size: (u32, u32)) {
                     }
                 });
             }
+            if let Some(light) = d.blend.light.clone() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(if light.is_kept() {
+                        "A brightness and colour match this NewQ can't read (a later NewQ's) is \
+                         kept as it was and written back, but not drawn here."
+                            .to_string()
+                    } else {
+                        let mut what = Vec::new();
+                        if let Some(g) = light.gains() {
+                            what.push(format!("a gain map ({} × {} points)", g.cols(), g.rows()));
+                        }
+                        if light.channels() != [1.0; 3] {
+                            let c = light.channels();
+                            what.push(format!(
+                                "red, green and blue at {:.0}%, {:.0}%, {:.0}%",
+                                c[0] * 100.0,
+                                c[1] * 100.0,
+                                c[2] * 100.0
+                            ));
+                        }
+                        if light.matrix().is_some() {
+                            what.push("a colour matrix".into());
+                        }
+                        if what.is_empty() {
+                            what.push("nothing to change".into());
+                        }
+                        format!(
+                            "Brightness and colour match, from {}: {}.",
+                            settings::ALIGN_CAMERA.path(),
+                            what.join(", ")
+                        )
+                    });
+                    let r = ui.small_button("Remove");
+                    stage_edit::note(
+                        ui,
+                        &format!(
+                            "Displays ▸ {} ▸ Remove the brightness and colour match",
+                            d.name
+                        ),
+                        &r,
+                    );
+                    if r.clicked() {
+                        d.blend.light = None;
+                    }
+                });
+            }
             ui.label(
                 RichText::new(
                     "Fade the picture to black this far in from an edge, where another \
@@ -14432,7 +14478,7 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
                 && st.align.epoch == st.show_epoch
             {
                 let o = o.clone();
-                match crate::align::session::apply(show, &o) {
+                match crate::align::session::apply(show, &o, &st.align.light) {
                     Ok((_, words)) => {
                         log::info!("align: {words}");
                         st.align.applied = Some(words);

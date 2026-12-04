@@ -34,6 +34,9 @@ pub struct Settings {
     /// How long a projector's white may take to show in the camera before
     /// it is taken as unseen (seconds).
     pub wait_s: f32,
+    /// Also match the projectors' brightness and colour (flat fields after
+    /// the stripes, the camera opened in colour).
+    pub light: bool,
 }
 
 impl Default for Settings {
@@ -45,6 +48,7 @@ impl Default for Settings {
             displays: Vec::new(),
             latency_ms: 200,
             wait_s: 4.0,
+            light: true,
         }
     }
 }
@@ -124,6 +128,11 @@ pub struct AlignUi {
     /// The show the capture was started in (`UiState::show_epoch`): a result
     /// is applied only to that show.
     pub epoch: u64,
+    /// How the brightness and colour are matched (the result's *Match* and
+    /// colour choice), and whether the camera's still shows the wall as it
+    /// will be after.
+    pub light: super::light::Choice,
+    pub show_after: bool,
 }
 
 /// The picture the aligned displays share: the one they already all show a
@@ -138,10 +147,16 @@ pub fn shared_picture(show: &Show, displays: &[OutputId]) -> Option<OutputId> {
 /// picture (the one they share, or a new display "Aligned picture" of the
 /// solve's size, which cues are then sent to), with its mesh and its blend
 /// map; its corner pin, black level and gamma are kept, its faded edges are
-/// set to none (the map does their work). Returns the picture's display and
-/// the words to say; Err (and nothing written) when none of the solved
-/// displays is in the show any more.
-pub fn apply(show: &mut Show, outcome: &Outcome) -> Result<(OutputId, String), String> {
+/// set to none (the map does their work), and its brightness and colour
+/// match as `light` chooses (none when it wasn't captured or can't be
+/// trusted: one made for an earlier warp would be wrong). Returns the
+/// picture's display and the words to say; Err (and nothing written) when
+/// none of the solved displays is in the show any more.
+pub fn apply(
+    show: &mut Show,
+    outcome: &Outcome,
+    light: &super::light::Choice,
+) -> Result<(OutputId, String), String> {
     let here: Vec<OutputId> = outcome
         .solved
         .projectors
@@ -208,18 +223,46 @@ pub fn apply(show: &mut Show, outcome: &Outcome) -> Result<(OutputId, String), S
         o.blend.top = 0.0;
         o.blend.bottom = 0.0;
         o.blend.map = Some(Arc::new(p.blend.clone()));
+        o.blend.light = match &outcome.solved.light {
+            Some(Ok(l)) => l
+                .projectors
+                .iter()
+                .find(|lp| lp.index == p.index)
+                .and_then(|lp| l.light_match(lp, light))
+                .map(Arc::new),
+            _ => None,
+        };
         done.push(name.clone());
     }
+    let light_words = match &outcome.solved.light {
+        Some(Ok(l)) => {
+            let e = l.evenness(light);
+            format!(
+                " Brightness matched to {:.0}% evenness (it was {:.0}%){}.",
+                e.after * 100.0,
+                e.before * 100.0,
+                match light.colour {
+                    _ if !l.colour => "",
+                    super::light::Colour::Off => "",
+                    super::light::Colour::Channels => ", and the whites",
+                    super::light::Colour::Matrix => ", and the whites and primaries",
+                }
+            )
+        }
+        Some(Err(_)) => " Brightness and colour weren't matched (see why above).".into(),
+        None => String::new(),
+    };
     let words = if made {
         format!(
             "Aligned {}. They show parts of a new display, \"Aligned picture\": send cues to \
-             it. Each one's warp can still be moved by hand, and Undo puts them back.",
+             it. Each one's warp can still be moved by hand, and Undo puts them \
+             back.{light_words}",
             done.join(", ")
         )
     } else {
         format!(
             "Aligned {}. Each one's warp can still be moved by hand, and Undo puts them \
-             back.{shape_words}",
+             back.{shape_words}{light_words}",
             done.join(", ")
         )
     };

@@ -1,6 +1,7 @@
 //! The camera's frames for alignment: FFmpeg opens the camera as a camera
 //! cue would (`media::camera::input_args`) and hands over grey frames at
-//! the size asked for; a thread keeps the latest, numbered, and another
+//! the size asked for (or colour ones, `rgb24`, for the brightness and
+//! colour match: their luma worked out here, `Frame::from_rgb`); a thread keeps the latest, numbered, and another
 //! keeps FFmpeg's last line of complaint for the error the window shows.
 //! Closed (and FFmpeg ended, waited for a few seconds at most, on a thread)
 //! when dropped.
@@ -54,12 +55,14 @@ pub struct CameraFeed {
 }
 
 impl CameraFeed {
-    /// Open `device` at `size` and `fps` (as a camera cue names devices).
+    /// Open `device` at `size` and `fps` (as a camera cue names devices), in
+    /// colour when `colour`.
     pub fn open(
         ff: &Ffmpeg,
         device: &str,
         size: (u32, u32),
         fps: u32,
+        colour: bool,
     ) -> Result<CameraFeed, String> {
         let input = input_args(
             Platform::current(),
@@ -80,7 +83,7 @@ impl CameraFeed {
             "-vf",
             &format!("scale={}:{}", size.0, size.1),
             "-pix_fmt",
-            "gray",
+            if colour { "rgb24" } else { "gray" },
             "-f",
             "rawvideo",
             "-",
@@ -123,7 +126,7 @@ impl CameraFeed {
                         g.error = Some("The camera's reader stopped unexpectedly.".into());
                     }
                 });
-                let len = (size.0 * size.1) as usize;
+                let len = (size.0 * size.1) as usize * if colour { 3 } else { 1 };
                 let mut n = 0u64;
                 loop {
                     let mut buf = vec![0u8; len];
@@ -140,7 +143,12 @@ impl CameraFeed {
                     }
                     n += 1;
                     if let Ok(mut g) = s.lock() {
-                        g.latest = Some((n, Frame::new(size.0, size.1, buf)));
+                        let frame = if colour {
+                            Frame::from_rgb(size.0, size.1, buf)
+                        } else {
+                            Frame::new(size.0, size.1, buf)
+                        };
+                        g.latest = Some((n, frame));
                     }
                 }
             });
@@ -203,8 +211,8 @@ mod tests {
             );
             return;
         };
-        let feed =
-            CameraFeed::open(&ff, crate::show::TEST_PATTERN_DEVICE, (160, 90), 30).expect("opens");
+        let feed = CameraFeed::open(&ff, crate::show::TEST_PATTERN_DEVICE, (160, 90), 30, false)
+            .expect("opens");
         let limit = Instant::now() + Duration::from_secs(20);
         let mut seen = Vec::new();
         while seen.len() < 3 && Instant::now() < limit {
@@ -212,6 +220,7 @@ mod tests {
                 && seen.last() != Some(&n)
             {
                 assert_eq!((f.width, f.height, f.luma.len()), (160, 90, 160 * 90));
+                assert!(f.rgb.is_none());
                 seen.push(n);
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -223,6 +232,29 @@ mod tests {
         );
         assert!(seen.windows(2).all(|w| w[1] > w[0]));
         drop(feed);
+        // In colour (the brightness and colour match): the test pattern's
+        // bars are coloured, and the luma is worked out from them.
+        let feed = CameraFeed::open(&ff, crate::show::TEST_PATTERN_DEVICE, (160, 90), 30, true)
+            .expect("opens");
+        let limit = Instant::now() + Duration::from_secs(20);
+        let mut frame = None;
+        while frame.is_none() && Instant::now() < limit {
+            frame = feed.latest().map(|(_, f)| f);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let f = frame.unwrap_or_else(|| panic!("no colour frame: {:?}", feed.error()));
+        let rgb = f.rgb.clone().expect("in colour");
+        assert_eq!(rgb.len(), 160 * 90 * 3);
+        assert!(
+            rgb.as_chunks::<3>()
+                .0
+                .iter()
+                .any(|p| p[0].abs_diff(p[2]) > 60),
+            "no colour in the test pattern"
+        );
+        for (i, p) in rgb.as_chunks::<3>().0.iter().enumerate().step_by(97) {
+            assert_eq!(f.luma[i], crate::align::luma_of(p[0], p[1], p[2]));
+        }
     }
 
     /// A camera that isn't there: the error says so with FFmpeg's own last
@@ -237,7 +269,8 @@ mod tests {
             );
             return;
         };
-        let feed = CameraFeed::open(&ff, "/dev/video-not-here", (160, 90), 30).expect("spawned");
+        let feed =
+            CameraFeed::open(&ff, "/dev/video-not-here", (160, 90), 30, false).expect("spawned");
         let limit = Instant::now() + Duration::from_secs(20);
         let mut error = None;
         while Instant::now() < limit {

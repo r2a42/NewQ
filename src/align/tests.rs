@@ -550,7 +550,7 @@ fn apply_writes_parts_meshes_and_blend_maps_and_nothing_else() {
     let before = show.clone();
     // Not sharing a picture: one is made.
     assert_eq!(shared_picture(&show, &[left, right]), None);
-    let (picture, words) = apply(&mut show, &outcome).expect("applied");
+    let (picture, words) = apply(&mut show, &outcome, &Default::default()).expect("applied");
     assert!(words.contains("Aligned picture"), "{words}");
     assert_eq!(show.outputs.len(), before.outputs.len() + 1);
     let pic = show.output(picture).unwrap();
@@ -582,7 +582,7 @@ fn apply_writes_parts_meshes_and_blend_maps_and_nothing_else() {
     // Again, now that they share it: no new display.
     let n = show.outputs.len();
     assert_eq!(shared_picture(&show, &[left, right]), Some(picture));
-    let (again, words) = apply(&mut show, &outcome).expect("applied");
+    let (again, words) = apply(&mut show, &outcome, &Default::default()).expect("applied");
     assert_eq!((again, show.outputs.len()), (picture, n));
     assert!(!words.contains("new display"), "{words}");
     assert!(!words.contains("stretched"), "the same shape: {words}");
@@ -593,7 +593,7 @@ fn apply_writes_parts_meshes_and_blend_maps_and_nothing_else() {
         .find(|o| o.id == picture)
         .unwrap()
         .picture = Some((1000, 1000));
-    let (_, words) = apply(&mut show, &outcome).expect("applied");
+    let (_, words) = apply(&mut show, &outcome, &Default::default()).expect("applied");
     assert!(
         words.contains("1000×1000") && words.contains("stretched"),
         "{words}"
@@ -603,7 +603,12 @@ fn apply_writes_parts_meshes_and_blend_maps_and_nothing_else() {
     // "Aligned picture").
     let mut empty = Show::default();
     let before = serde_json::to_string(&empty).unwrap();
-    let e = apply(&mut empty, &outcome_for(OutputId(900), OutputId(901))).unwrap_err();
+    let e = apply(
+        &mut empty,
+        &outcome_for(OutputId(900), OutputId(901)),
+        &Default::default(),
+    )
+    .unwrap_err();
     assert!(e.contains("nothing was applied"), "{e}");
     assert_eq!(serde_json::to_string(&empty).unwrap(), before);
 }

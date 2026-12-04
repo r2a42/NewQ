@@ -229,6 +229,7 @@ pub struct Capture {
 
 impl Capture {
     /// A capture of displays of `sizes` pixels (named `names`).
+    #[cfg(test)]
     pub fn new(sizes: Vec<(u32, u32)>, names: Vec<String>, timing: Timing) -> Capture {
         Capture::with_light(sizes, names, timing, false)
     }
