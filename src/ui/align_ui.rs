@@ -47,8 +47,9 @@ pub(super) fn section(ui: &mut Ui, actions: &mut Vec<Action>) {
                 "A camera that sees the whole projection surface lines up projectors that \
                  overlap: each \
                  shows stripes in turn while the camera watches, and NewQ works out each one's \
-                 warp and the blend between them. Nothing in the show changes until you apply \
-                 the result. (So far tried only in simulation, not with a real camera.)",
+                 warp and the blend between them, and can match their brightness and colour \
+                 too. Nothing in the show changes until you apply the result. (So far tried \
+                 only in simulation, not with a real camera.)",
             )
             .weak()
             .small(),
@@ -186,7 +187,13 @@ fn body(
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(100));
         }
-        Status::Solved(o) => result(ui, &o, st, actions),
+        // (Scrolled: with the brightness and colour part it can be taller
+        // than the window.)
+        Status::Solved(o) => {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, true])
+                .show(ui, |ui| result(ui, &o, st, actions));
+        }
     }
 }
 
@@ -515,7 +522,8 @@ fn result(ui: &mut Ui, o: &Arc<Outcome>, st: &mut UiState, actions: &mut Vec<Act
                 if cx >= cols || cy >= rows {
                     return None;
                 }
-                (cover[cy * cols + cx] >= 2).then_some(Color32::from_rgb(255, 140, 0))
+                // (Not over the wall as it will be: its overlap is what to see.)
+                (!after && cover[cy * cols + cx] >= 2).then_some(Color32::from_rgb(255, 140, 0))
             };
             let t = texture_of(ui.ctx(), "align still", &still, 960, Some(&tint));
             ui.data_mut(|d| d.insert_temp(key, (stamp, t.clone())));
