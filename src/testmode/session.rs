@@ -128,6 +128,9 @@ enum Phase {
     /// The network test: its media being made ready here, and it running.
     NetPrep(Box<super::network::NetPrep>),
     Network(Box<super::network::NetRun>),
+    /// The ceiling part: its clips being made, and it stepping.
+    CeilPrep(Box<super::ceiling_run::CeilPrep>),
+    Ceiling(Box<super::ceiling_run::CeilRun>),
     /// Across a show network: the test show is in place, on its way to the
     /// computers with its media (`TestMode::fleet`).
     Spreading(Box<Spread>),
@@ -604,6 +607,8 @@ impl Run {
 /// A test that has ended and put the show back.
 pub struct Done {
     pub compare: Option<CompareResult>,
+    /// It was the ceiling part: a sentence per kind of load.
+    pub ceiling: Option<Vec<String>>,
     pub flavour: Flavour,
     /// It was the full check: how each kind of cue came out (passed, failed, not run).
     pub full: Option<Vec<(&'static str, usize, usize, usize)>>,
@@ -650,6 +655,8 @@ pub enum View<'a> {
     Checking(&'a super::full::FullRun),
     NetPreparing(&'a super::network::NetPrep),
     Network(&'a super::network::NetRun),
+    CeilPreparing(&'a super::ceiling_run::CeilPrep),
+    Ceiling(&'a super::ceiling_run::CeilRun),
     Spreading(&'a Spread, &'a super::fleet::Fleet),
     /// A test across a show network playing: its computers.
     Closing,
@@ -733,6 +740,8 @@ impl TestMode {
             Phase::Full(r) => View::Checking(r),
             Phase::NetPrep(p) => View::NetPreparing(p),
             Phase::Network(r) => View::Network(r),
+            Phase::CeilPrep(p) => View::CeilPreparing(p),
+            Phase::Ceiling(r) => View::Ceiling(r),
             Phase::Spreading(s) => match &self.fleet {
                 Some(f) => View::Spreading(s, f),
                 None => View::Idle,
@@ -758,6 +767,8 @@ impl TestMode {
                 | Phase::Full(_)
                 | Phase::NetPrep(_)
                 | Phase::Network(_)
+                | Phase::CeilPrep(_)
+                | Phase::Ceiling(_)
                 | Phase::Spreading(_)
                 | Phase::Closing(_)
         )
@@ -786,6 +797,7 @@ impl TestMode {
             cue_list: flavour == Flavour::Cues,
             timeline: flavour == Flavour::Timeline,
             network: false,
+            ceiling: false,
         };
         self.stage3d = flavour == Flavour::Stage;
         self.set_level(level);
@@ -872,7 +884,43 @@ impl TestMode {
                     go.heavy,
                 );
             }
+            None if p.part == super::choice::Part::Ceiling => self.start_ceiling(
+                go.ff.clone(),
+                &go.log_dir,
+                go.displays.clone(),
+                go.sound.clone(),
+            ),
             None => self.start_network(go.ff.clone(), &go.log_dir, p.laps, go.displays.clone()),
+        }
+    }
+
+    /// Begin the ceiling part: the test film made ready, then its clips.
+    pub fn start_ceiling(
+        &mut self,
+        ff: Ffmpeg,
+        log_dir: &Path,
+        displays: Vec<DisplayChoice>,
+        sound: SoundChoice,
+    ) {
+        if self.busy() {
+            return;
+        }
+        self.notice = None;
+        self.phase = Phase::CeilPrep(Box::new(super::ceiling_run::CeilPrep::start(
+            ff,
+            log_dir,
+            displays,
+            sound,
+            self.download,
+        )));
+    }
+
+    /// The ceiling part under way, if it is.
+    #[cfg(test)]
+    pub fn ceiling_run(&self) -> Option<&super::ceiling_run::CeilRun> {
+        match &self.phase {
+            Phase::Ceiling(r) => Some(r),
+            _ => None,
         }
     }
 
@@ -1043,6 +1091,8 @@ impl TestMode {
             Phase::Full(r) => r.stop = true,
             Phase::NetPrep(p) => p.cancel(),
             Phase::Network(r) => r.request_stop(),
+            Phase::CeilPrep(p) => p.cancel(),
+            Phase::Ceiling(r) => r.request_stop(),
             Phase::Spreading(s) => s.stop = true,
             _ => {}
         }
@@ -1285,6 +1335,42 @@ impl TestMode {
     ) {
         match &mut self.phase {
             Phase::Idle | Phase::Done(_) => {}
+            Phase::CeilPrep(p) => {
+                let Some(res) = p.ready(st.users_show(show)) else {
+                    return;
+                };
+                let Phase::CeilPrep(p) = std::mem::replace(&mut self.phase, Phase::Idle) else {
+                    return;
+                };
+                match res {
+                    _ if p.cancelled() => {
+                        self.notice = Some("Cancelled. Nothing was changed.".into());
+                    }
+                    Err(why) if why == "Cancelled" => {
+                        self.notice = Some("Cancelled. Nothing was changed.".into());
+                    }
+                    Err(why) => {
+                        log::error!("test mode: the ceiling part did not start: {why}");
+                        self.notice = Some(format!(
+                            "Finding the ceiling did not start: {why}. Nothing was changed."
+                        ));
+                    }
+                    Ok(made) => {
+                        match super::ceiling_run::CeilRun::launch(*p, made, show, engine, st) {
+                            Ok(run) => self.phase = Phase::Ceiling(Box::new(run)),
+                            Err(why) => self.notice = Some(why),
+                        }
+                    }
+                }
+            }
+            Phase::Ceiling(r) => {
+                if let Some(end) = r.tick(show, engine, Instant::now()) {
+                    let Phase::Ceiling(r) = std::mem::replace(&mut self.phase, Phase::Idle) else {
+                        return;
+                    };
+                    self.phase = Phase::Done(Box::new(r.finish(end, show, engine, st)));
+                }
+            }
             Phase::Spreading(s) => {
                 let Some(f) = &mut self.fleet else {
                     self.phase = Phase::Idle;
@@ -1689,6 +1775,10 @@ impl TestMode {
             Phase::Preparing(p) => p.fetch.cancel(),
             Phase::FullPrep(p) => p.cancel(),
             Phase::NetPrep(p) => p.cancel(),
+            Phase::CeilPrep(p) => p.cancel(),
+            Phase::Ceiling(r) => {
+                self.phase = Phase::Done(Box::new(r.finish(End::Quit, show, engine, st)));
+            }
             Phase::Network(mut r) => {
                 // The computers are told it is over; the show comes back here.
                 r.fleet.end(now);
@@ -1950,6 +2040,7 @@ fn compare_done(
     use super::decode::Advice;
     let verdict = Verdict::of(&findings);
     Done {
+        ceiling: None,
         parts: Vec::new(),
         full: None,
         network: None,
@@ -2654,6 +2745,7 @@ fn finish(
         (_, Verdict::ProblemsFound) => "Problems were found.".into(),
     };
     Done {
+        ceiling: None,
         parts: Vec::new(),
         compare: None,
         full: None,

@@ -152,6 +152,7 @@ impl From<PickFile> for TestPick {
             cue_list: f.flavour != Some(Flavour::Timeline),
             timeline: f.flavour == Some(Flavour::Timeline),
             network: false,
+            ceiling: false,
         });
         TestPick {
             level: f.level,
@@ -343,6 +344,7 @@ mod tests {
                     cue_list: false,
                     timeline: true,
                     network: false,
+                    ceiling: false,
                 },
             },
         };
@@ -444,6 +446,7 @@ mod tests {
             cue_list,
             timeline,
             network,
+            ceiling: false,
         };
         // 0.24's words: a level of a flavour, or the debug test.
         let p = read("{\"test_pick\":{\"level\":\"Long\",\"debug\":true}}");

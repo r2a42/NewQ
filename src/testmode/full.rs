@@ -881,6 +881,7 @@ pub fn could_not_start(folder: &Path, log_dir: &Path, why: &str) -> Done {
     let _ = std::fs::create_dir_all(folder);
     let _ = std::fs::write(folder.join("report.txt"), &report);
     Done {
+        ceiling: None,
         parts: Vec::new(),
         flavour: super::Flavour::Cues,
         compare: None,
@@ -1138,6 +1139,7 @@ pub fn finish(
         super::bundle::TIDY,
     );
     Done {
+        ceiling: None,
         parts: Vec::new(),
         flavour: super::Flavour::Cues,
         compare: None,

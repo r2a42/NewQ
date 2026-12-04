@@ -30,6 +30,7 @@ pub fn window(ctx: &egui::Context, engine: &Engine, st: &mut UiState) {
     let facts = Facts {
         refusal: st.test_refusal(),
         decode_refusal: st.decode_refusal(),
+        ceiling_refusal: super::ceiling_run::refusal(st),
         across: super::session::across(st),
         net: net_facts(st),
     };
@@ -270,6 +271,8 @@ struct Facts {
     /// Why no test can start now (unsaved show, not in step, a follower).
     refusal: Option<String>,
     decode_refusal: Option<String>,
+    /// Why the ceiling part can't run here now (Show mode, a show network).
+    ceiling_refusal: Option<String>,
     /// Tests started here play on every computer of the show network.
     across: bool,
     net: super::choice::NetFacts,
@@ -442,6 +445,42 @@ fn body(
             }
             ui.label(RichText::new(unchanged).weak().small());
         }
+        View::CeilPreparing(p) => {
+            ui.label(RichText::new("Getting the ceiling part ready").strong());
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(format!(
+                    "{} ({} s)…",
+                    p.doing.lock().as_str(),
+                    p.since.elapsed().as_secs()
+                ));
+            });
+            ui.label(
+                RichText::new(
+                    "The clips are made from the test film on this computer, once, and kept for next time.",
+                )
+                .weak()
+                .small(),
+            );
+            if ui.button("Cancel").clicked() {
+                test.stop();
+            }
+            ui.label(RichText::new(unchanged).weak().small());
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        View::Ceiling(r) => {
+            ceiling_running(ui, r);
+            ui.separator();
+            if ui.button("Stop the test").clicked() {
+                test.stop();
+            }
+            ui.label(
+                RichText::new("Stopping keeps what was found so far, and still makes the zip.")
+                    .weak()
+                    .small(),
+            );
+        }
         View::Comparing(c) => {
             comparing(ui, c);
             ui.separator();
@@ -565,6 +604,14 @@ fn body(
                     .weak()
                     .small(),
                 );
+            } else if let Some(lines) = &d.ceiling {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(word).size(22.0).strong().color(colour));
+                    ui.label(format!("Ceiling, {}", clock(d.elapsed)));
+                });
+                for l in lines {
+                    ui.label(RichText::new(format!("• {l}")).small());
+                }
             } else if let Some(n) = &d.network {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(word).size(22.0).strong().color(colour));
@@ -784,6 +831,20 @@ fn idle(
                         "How closely every computer keeps in time with this one, with a Sync flash to film.",
                     ),
                 };
+                let e = ui
+                    .add_enabled_ui(facts.ceiling_refusal.is_none(), |ui| {
+                        ui.checkbox(&mut test.parts.ceiling, "Ceiling")
+                    })
+                    .inner;
+                let e = match &facts.ceiling_refusal {
+                    Some(why) => e.on_disabled_hover_text(why.as_str()),
+                    None => e.on_hover_text(
+                        "How much this computer can play: more and more layers of video, then sound, until it can't keep up. At most 10 minutes.",
+                    ),
+                };
+                #[cfg(test)]
+                note_choice(ui, "Ceiling".into(), &e);
+                let _ = e;
                 #[cfg(test)]
                 {
                     note_choice(ui, "Cue list".into(), &a);
@@ -859,6 +920,12 @@ fn idle(
     // 5. Start.
     let why = choice::start_refusal(&plan, offered, ticked)
         .map(str::to_string)
+        .or_else(|| {
+            plan.iter()
+                .any(|p| p.part == choice::Part::Ceiling)
+                .then(|| facts.ceiling_refusal.clone())
+                .flatten()
+        })
         .or_else(|| facts.refusal.clone())
         .or_else(|| {
             engine.ff.is_none().then(|| {
@@ -1582,6 +1649,35 @@ fn checking(ui: &mut egui::Ui, r: &super::full::FullRun) {
     ui.label(RichText::new(r.folder.display().to_string()).small());
 }
 
+/// The ceiling part stepping: the step under way and what is found so far.
+fn ceiling_running(ui: &mut egui::Ui, r: &super::ceiling_run::CeilRun) {
+    ui.label(RichText::new("Finding this computer's ceiling").strong());
+    let limit = super::ceiling::TIME_LIMIT_SECS;
+    let spent = r.elapsed().as_secs_f64();
+    ui.add(
+        egui::ProgressBar::new((spent / limit).clamp(0.0, 1.0) as f32).text(format!(
+            "{} of at most {}",
+            clock(r.elapsed()),
+            clock(std::time::Duration::from_secs_f64(limit))
+        )),
+    );
+    if let Some(words) = r.step_words() {
+        ui.label(format!("Playing {words}"));
+    }
+    for line in r.so_far() {
+        ui.label(RichText::new(format!("• {line}")).small());
+    }
+    ui.label(
+        RichText::new(
+            "Frames late or dropped on the displays while it runs are what it is looking for: the steps go up until they come.",
+        )
+        .weak()
+        .small(),
+    );
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(500));
+}
+
 fn comparing(ui: &mut egui::Ui, c: &super::decode::Compare) {
     use super::decode::Stage;
     ui.label(RichText::new("Comparing hardware decoding").strong());
@@ -1921,6 +2017,7 @@ mod tests {
             cue_list: true,
             timeline: true,
             network: false,
+            ceiling: false,
         };
         assert_eq!((st.test.level, st.test.parts), (Level::Medium, both));
         let saved = crate::prefs::Prefs::load(&dir).test_pick;

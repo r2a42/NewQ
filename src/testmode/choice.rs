@@ -21,6 +21,14 @@ pub struct Parts {
     pub timeline: bool,
     #[serde(default)]
     pub network: bool,
+    /// How much this computer can play (`ceiling`); left out of the file
+    /// while unticked, so what an older NewQ wrote reads the same.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ceiling: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 impl Default for Parts {
@@ -30,6 +38,7 @@ impl Default for Parts {
             cue_list: true,
             timeline: false,
             network: false,
+            ceiling: false,
         }
     }
 }
@@ -41,6 +50,8 @@ pub enum Part {
     Timeline,
     Stage3d,
     Network,
+    /// How much this computer can play (`ceiling`).
+    Ceiling,
 }
 
 impl Part {
@@ -51,6 +62,7 @@ impl Part {
             Part::Timeline => "Timeline",
             Part::Stage3d => "3D stage",
             Part::Network => "Network",
+            Part::Ceiling => "Ceiling",
         }
     }
 
@@ -61,6 +73,7 @@ impl Part {
             Part::Timeline => "timeline",
             Part::Stage3d => "stage3d",
             Part::Network => "network",
+            Part::Ceiling => "ceiling",
         }
     }
 
@@ -70,7 +83,7 @@ impl Part {
             Part::CueList => Some(super::Flavour::Cues),
             Part::Timeline => Some(super::Flavour::Timeline),
             Part::Stage3d => Some(super::Flavour::Stage),
-            Part::Network => None,
+            Part::Network | Part::Ceiling => None,
         }
     }
 }
@@ -91,6 +104,7 @@ impl PartPlan {
     pub fn secs(&self) -> f64 {
         match self.part {
             Part::Network => f64::from(self.laps) * super::network::LAP_SECS,
+            Part::Ceiling => super::ceiling::TIME_LIMIT_SECS,
             _ if self.minutes > 0 => f64::from(self.minutes) * 60.0,
             Part::Stage3d => STAGE_SHORT_SECS,
             _ => SHORT_SECS,
@@ -145,6 +159,14 @@ pub fn plan_with(level: Level, parts: Parts, stage: bool, network_ok: bool) -> V
         minutes: 0,
         laps: network_laps(level),
     });
+    // The ceiling takes its own time (at most `ceiling::TIME_LIMIT_SECS`)
+    // at every length.
+    let ceiling = parts.ceiling.then_some(PartPlan {
+        part: Part::Ceiling,
+        level,
+        minutes: 0,
+        laps: 1,
+    });
     let played: Vec<Part> = [
         (parts.cue_list, Part::CueList),
         (parts.timeline, Part::Timeline),
@@ -155,7 +177,9 @@ pub fn plan_with(level: Level, parts: Parts, stage: bool, network_ok: bool) -> V
     .collect();
     // Medium and Long are the whole run's length: the network part's laps
     // first, the rest shared out, never under 20 minutes a part.
-    let left = f64::from(whole_minutes(level)) - net.map_or(0.0, |n| n.secs() / 60.0);
+    let left = f64::from(whole_minutes(level))
+        - net.map_or(0.0, |n| n.secs() / 60.0)
+        - ceiling.map_or(0.0, |c| c.secs() / 60.0);
     let minutes = if level == Level::Short || played.is_empty() {
         0
     } else {
@@ -170,6 +194,7 @@ pub fn plan_with(level: Level, parts: Parts, stage: bool, network_ok: bool) -> V
         });
     }
     v.extend(net);
+    v.extend(ceiling);
     v
 }
 
@@ -220,10 +245,12 @@ pub fn summary(plan: &[PartPlan]) -> String {
             (0, Part::Timeline) => "Timeline",
             (0, Part::Stage3d) => "The 3D stage",
             (0, Part::Network) => "The network check",
+            (0, Part::Ceiling) => "Finding the ceiling",
             (_, Part::CueList) => "cue list",
             (_, Part::Timeline) => "timeline",
             (_, Part::Stage3d) => "the 3D stage",
             (_, Part::Network) => "the network check",
+            (_, Part::Ceiling) => "finding the ceiling",
         })
         .collect();
     if words.is_empty() {
@@ -259,17 +286,19 @@ fn parse_ticks(text: &str) -> (Parts, bool) {
         cue_list: false,
         timeline: false,
         network: false,
+        ceiling: false,
     };
     for word in text.split([',', ' ', '+']).map(str::trim) {
         match word.to_lowercase().as_str() {
             "cue" | "cues" | "cue-list" | "cuelist" => p.cue_list = true,
             "timeline" => p.timeline = true,
             "network" | "net" => p.network = true,
+            "ceiling" | "limit" => p.ceiling = true,
             "stage" | "3d" | "stage3d" | "3d-stage" => stage = true,
             _ => {}
         }
     }
-    if !(p.cue_list || p.timeline || p.network || stage) {
+    if !(p.cue_list || p.timeline || p.network || p.ceiling || stage) {
         p.network = true;
     }
     (p, stage)
@@ -281,12 +310,13 @@ pub fn what_it_does(p: &PartPlan) -> String {
     let text = match p.part.flavour() {
         Some(super::Flavour::Stage) => super::stage::WHAT_IT_DOES,
         Some(f) => f.summary(p.level),
+        None if p.part == Part::Ceiling => super::ceiling_run::WHAT_IT_DOES,
         None => {
             "Plays a short show of its own on every monitor of every computer and measures how closely each keeps to this one: the clock, each GO, the pictures, corrections and stalls. It opens with a Sync flash you can film in slow motion across two screens. Its media is sent to every computer first."
         }
     };
     let text = match p.part {
-        Part::Network | Part::Stage3d => text,
+        Part::Network | Part::Stage3d | Part::Ceiling => text,
         _ => text.split_once(". ").map_or(text, |(_, rest)| rest),
     };
     format!("{}: {text}", p.part.name())
@@ -352,6 +382,7 @@ mod tests {
             cue_list,
             timeline,
             network,
+            ceiling: false,
         }
     }
 

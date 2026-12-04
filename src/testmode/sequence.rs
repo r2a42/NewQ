@@ -171,6 +171,7 @@ impl Sequence {
             super::bundle::TIDY,
         );
         Some(Done {
+            ceiling: None,
             compare: None,
             flavour: super::Flavour::Cues,
             full: None,
@@ -533,6 +534,7 @@ mod tests {
 
     fn done(verdict: Verdict, ended: End, report: &str) -> Box<Done> {
         Box::new(Done {
+            ceiling: None,
             compare: None,
             flavour: crate::testmode::Flavour::Cues,
             full: None,
