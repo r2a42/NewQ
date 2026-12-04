@@ -237,16 +237,22 @@ pub fn apply(
     let light_words = match &outcome.solved.light {
         Some(Ok(l)) => {
             let e = l.evenness(light);
+            use super::light::Colour;
+            let colour = match light.colour {
+                _ if !l.colour => Colour::Off,
+                Colour::Matrix if !l.has_matrix() => Colour::Channels,
+                c => c,
+            };
             format!(
-                " Brightness matched to {:.0}% evenness (it was {:.0}%){}.",
-                e.after * 100.0,
+                " Brightness matched{} (the darkest white was {:.0}% of the brightest; worked \
+                 out from the camera's readings, {:.0}% now: look at the projection surface).",
+                match colour {
+                    Colour::Off => "",
+                    Colour::Channels => ", and the whites",
+                    Colour::Matrix => ", and the whites and primaries",
+                },
                 e.before * 100.0,
-                match light.colour {
-                    _ if !l.colour => "",
-                    super::light::Colour::Off => "",
-                    super::light::Colour::Channels => ", and the whites",
-                    super::light::Colour::Matrix => ", and the whites and primaries",
-                }
+                e.after * 100.0,
             )
         }
         Some(Err(_)) => " Brightness and colour weren't matched (see why above).".into(),

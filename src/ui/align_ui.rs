@@ -717,7 +717,7 @@ fn light_section(ui: &mut Ui, light: Option<&Result<LightSolved, String>>, st: &
                         .fixed_decimals(0),
                 )
                 .on_hover_text(
-                    "How even the wall's brightness is made: 100% fully even (every part as \
+                    "How even the projection surface's brightness is made: 100% fully even (every part as \
                      bright as the dimmest part can be), 0% left as it is. Evenness costs \
                      brightness: nothing is ever made brighter.",
                 );
@@ -763,8 +763,9 @@ fn light_section(ui: &mut Ui, light: Option<&Result<LightSolved, String>>, st: &
     };
     let e = l.evenness(&choice);
     ui.label(format!(
-        "Across the wall the darkest white is {:.0}% of the brightest now, {:.0}% after; the \
-         brightest white after is {:.0}% of what it is now.",
+        "Across the projection surface the darkest white is {:.0}% of the brightest now; \
+         worked out from these readings, it would be {:.0}% after, and the brightest white \
+         {:.0}% of what it is now.",
         e.before * 100.0,
         e.after * 100.0,
         e.kept * 100.0
@@ -776,6 +777,6 @@ fn light_section(ui: &mut Ui, light: Option<&Result<LightSolved, String>>, st: &
              camera sees colour)."
         ));
     }
-    let r = ui.checkbox(&mut a.show_after, "Show the wall as it will be");
-    stage_edit::note(ui, &format!("{TITLE} ▸ Show the wall as it will be"), &r);
+    let r = ui.checkbox(&mut a.show_after, "Show it as it would be after");
+    stage_edit::note(ui, &format!("{TITLE} ▸ Show it as it would be after"), &r);
 }

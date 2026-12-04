@@ -61,6 +61,11 @@ pub const CELL: usize = COVER_CELL;
 /// first white, in light, before the exposure is said to have moved.
 pub const EXPOSURE_MOST: f64 = 0.03;
 
+/// How much darker than white a fully lit coarse stripe may read before
+/// the exposure is said to have followed the picture (less light bounces
+/// round the room and flares in the lens with half the picture dark).
+const STRIPES_DARKER_MOST: f64 = 0.10;
+
 /// The most of a projector's white that may be at the top of the camera's
 /// range.
 const CLIPPED_MOST: f32 = 0.02;
@@ -779,7 +784,10 @@ pub fn solve_light(
         if let Some(d) = r.stripe_drift {
             let w = linear(r.white_level, 2.2);
             let ratio = linear(r.white_level + d, 2.2) / w.max(1e-9);
-            if (ratio - 1.0).abs() > EXPOSURE_MOST {
+            // Brighter is an exposure opening up for a darker picture; a
+            // little darker is the room's bounce and the lens's flare
+            // missing with half the picture dark, so only much darker counts.
+            if ratio - 1.0 > EXPOSURE_MOST || 1.0 - ratio > STRIPES_DARKER_MOST {
                 return Err(format!(
                     "The camera's exposure followed the picture: where {}'s coarsest stripes lit \
                      it fully, it read {:.0}% {} than in white. Turn off the camera's automatic \

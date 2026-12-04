@@ -567,8 +567,12 @@ restart and `adapters::look_every`.
   makes stripe + inverse = white + black in light, worst 5% left out; misfit over 5% refuses
   ("not one curve"); too few pixels assumes 2.2 and says so. `solve_light` (from `solve`, when
   every fitted projector has readings; `Solved::light`): refuses in words for a clipped white
-  (> 2%), a stripe drift or a white-again ratio over `EXPOSURE_MOST` (3%) (drift checked before
-  the fit, it spoils it); per projector its cells eroded one (an edge cell reads low), their
+  (> 2%), a white-again ratio off by over `EXPOSURE_MOST` (3%) either way, or a stripe drift
+  brighter by over 3% or darker by over `STRIPES_DARKER_MOST` (10%: with half the picture
+  dark a real room bounces and a lens flares less light; checked before the fit, it spoils
+  it). The figures after are worked out from the readings (at 100% "fully even" by making;
+  the simulated truth was 0.93), worded so in the window and Apply. Thresholds untuned on any
+  real camera; per projector its cells eroded one (an edge cell reads low), their
   luminance smoothed 3 × 3 and carried outward by `extend` (each step continues the slope);
   primaries `P` (columns, normalised to the white's luminance) from its cells in the canvas;
   target white the mean; channels `P⁻¹ w_t` over its largest (≤ 0.05 anywhere: left as is);
@@ -590,7 +594,7 @@ restart and `adapters::look_every`.
   projectors at 100% with channel gains: evenness 0.56 → 0.93 (≥ 0.9), whites ΔE 22 → 0.14
   (≤ 2), a mid grey as even; the matrix: whites ≤ 2, primaries ≤ 3 (red 44 → 2.6); Match 0/50/
   100% ordered, 0% none; exposure moved, followed the picture, clipped: refused; a grey camera:
-  brightness only; a camera with 20% vignetting leaves 0.7-0.95 (the documented limit); through
+  brightness only; a camera with 20% vignetting: 0.947 → 0.900 (the documented limit); through
   the sequencer; Apply), `blend.rs`/`show.rs` (sums, file), gpu.rs
   `a_light_match_draws_as_the_reference_says` and deep_tests
   `a_light_match_is_drawn_at_16_bits` (lavapipe), `ui/projection_tests.rs` (Remove by mouse),
