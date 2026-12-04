@@ -584,13 +584,18 @@ pub fn codec_words(codec: &str) -> &str {
 /// transparency ("ProRes · 10-bit · transparency"). NotchLC's frames
 /// always come with an alpha plane, so FFmpeg can't say whether a NotchLC
 /// file has transparency: its words say nothing of it ("NotchLC · 12-bit").
-pub fn coding_words(v: &VideoInfo) -> String {
+///
+/// `read_here`: the picture was read from a file on this computer. In a
+/// show network a file not here yet is known by what the primary said of
+/// it (`net::media::card::info_from`), which has no depth: then none is
+/// said ("ProRes · transparency"), rather than a depth that wasn't read.
+pub fn coding_words(v: &VideoInfo, read_here: bool) -> String {
     let mut parts = Vec::new();
     let codec = codec_words(&v.codec);
     if !codec.is_empty() {
         parts.push(codec.to_string());
     }
-    if v.bits > 8 {
+    if read_here && v.bits > 8 {
         parts.push(format!("{}-bit", v.bits));
     }
     if v.has_alpha && v.codec != "notchlc" {
@@ -696,20 +701,26 @@ mod tests {
         let info = |json: String| parse_probe(json.as_bytes()).unwrap().video.unwrap();
         // NotchLC always has an alpha plane: no word for transparency.
         assert_eq!(
-            coding_words(&info(notchlc_probe(1920, 1080))),
+            coding_words(&info(notchlc_probe(1920, 1080)), true),
             "NotchLC · 12-bit"
         );
         let prores = notchlc_probe(1920, 1080)
             .replace("notchlc", "prores")
             .replace("yuva444p12le", "yuva444p10le");
         assert_eq!(
-            coding_words(&info(prores)),
+            coding_words(&info(prores.clone()), true),
             "ProRes · 10-bit · transparency"
         );
         let h264 = notchlc_probe(1920, 1080)
             .replace("notchlc", "h264")
             .replace("yuva444p12le", "yuv420p");
-        assert_eq!(coding_words(&info(h264)), "H.264");
+        assert_eq!(coding_words(&info(h264), true), "H.264");
+        // Not read here (a show network's file on its way): no depth said.
+        assert_eq!(
+            coding_words(&info(notchlc_probe(1920, 1080)), false),
+            "NotchLC"
+        );
+        assert_eq!(coding_words(&info(prores), false), "ProRes · transparency");
     }
 
     #[test]

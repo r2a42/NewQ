@@ -94,9 +94,11 @@ Cargo.lock or build.rs. `CHECK_CARGO_ARGS` passes extra cargo arguments. `script
   merge, run the **Mirror FFmpeg** workflow (owner only), then a release dry run.
   NotchLC (Dec 2026): the pinned 9.0.2 builds have the `notchlc` decoder (Linux build run, NewQ's
   NotchLC tests pass on it with `NEWQ_FFMPEG_DIR`; Mac from its configure flags, not run). FFmpeg's
-  sources after 9.0.2 correct its reading of partly transparent NotchLC pixels (9.0.2's is wrong
-  for real files' soft edges) and widen chroma slightly differently: **a reason to bump the pin**
-  once a released FFmpeg has it; NewQ's tests pass with both readings (`media-and-streams.md`,
+  master (9.2-dev) corrects its reading of partly transparent NotchLC pixels; every release up to
+  9.1 has the old one (reviewed in `notchlc.c` at n6.1 to n9.1, release/9.0, release/9.1): no
+  division by 7, and `alpha0`/`alpha1` unsigned, so a descending pair wraps and values can pass
+  4095. Real files' soft edges are wrong with the pin. **Move the pin once a release carries
+  master's `notchlc.c`** (master also widens chroma `c << 4 | c >> 4`, up to 15 codes off 9.0.2); NewQ's tests pass with both readings (`media-and-streams.md`,
   "NotchLC"). CI's FFmpeg (apt, Homebrew, Chocolatey) is a full build with FFmpeg's native
   decoders, which include `notchlc`: not checked on Windows or Mac.
 - **MediaMTX is mirrored the same way** (`scripts/mediamtx_pins.txt`): MediaMTX's own release builds,

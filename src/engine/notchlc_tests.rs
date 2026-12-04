@@ -126,33 +126,16 @@ fn composited(
     }
 }
 
-/// FFmpeg's own RGBA of a film's first frame at 16 bits, as numbers of 1.
-fn ffmpegs_own(ff: &Ffmpeg, file: &Path) -> Vec<f32> {
-    let out = ff
-        .command()
-        .args(["-hide_banner", "-loglevel", "error", "-i"])
-        .arg(file)
-        .args([
-            "-frames:v",
-            "1",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgba64le",
-            "pipe:1",
-        ])
-        .output()
-        .expect("ffmpeg runs");
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    out.stdout
+/// FFmpeg's RGBA of a film's first frame at 16 bits, converted as BT.601
+/// full range (`notchlc_tests::BT601`: said, not FFmpeg's default), as
+/// numbers of 1.
+fn ffmpegs_bt601(ff: &Ffmpeg, file: &Path) -> Vec<f32> {
+    use crate::media::notchlc_tests::{BT601, decoded_through};
+    decoded_through(ff, file, BT601, "rgba64le")
         .as_chunks::<2>()
         .0
         .iter()
-        .map(|b| f32::from(u16::from_le_bytes([b[0], b[1]])) / 65535.0)
+        .map(|b| f32::from(u16::from_le_bytes(*b)) / 65535.0)
         .collect()
 }
 
@@ -181,7 +164,7 @@ fn gpu_that_reads_deep() -> Option<Gpu> {
 /// half white so that the 16-bit picture's half floats hold every 12-bit
 /// step) played on a 16-bit display: decoded as 16-bit RGBA, composited at
 /// 16 bits, more than 900 levels across 1024 pixels, each within a 12-bit
-/// code (and the half float's step) of FFmpeg's own picture. On an 8-bit
+/// code (and the half float's step) of FFmpeg's BT.601 picture. On an 8-bit
 /// display: 8-bit RGBA, at most 256 levels, each within a level of FFmpeg's.
 #[test]
 fn a_notchlc_film_keeps_its_12_bits_on_a_16_bit_display() {
@@ -195,7 +178,7 @@ fn a_notchlc_film_keeps_its_12_bits_on_a_16_bit_display() {
     let file = dir.join("ramp.mov");
     let p = Picture::new((N, H), |x, _| 400 + x as u16, |_, _| (0x88, 0x88), None);
     film(&file, &p, Packing::Lz4, 25, 5);
-    let theirs = ffmpegs_own(&ff, &file);
+    let theirs = ffmpegs_bt601(&ff, &file);
     let row = |px: &[f32], ch: usize| -> Vec<f32> {
         px.chunks(4)
             .skip((N * (H / 2)) as usize)
@@ -218,7 +201,7 @@ fn a_notchlc_film_keeps_its_12_bits_on_a_16_bit_display() {
         for (x, (o, t)) in ours.iter().zip(&want).enumerate() {
             assert!(
                 (o - t).abs() <= code + half_step(*t),
-                "channel {ch} at {x}: {o} against FFmpeg's {t}"
+                "channel {ch} at {x}: {o} against FFmpeg's BT.601 {t}"
             );
         }
     }
@@ -233,7 +216,7 @@ fn a_notchlc_film_keeps_its_12_bits_on_a_16_bit_display() {
         for (x, (o, t)) in ours.iter().zip(&want).enumerate() {
             assert!(
                 (o - t).abs() <= 1.0 / 255.0 + 1e-4,
-                "8-bit channel {ch} at {x}: {o} against FFmpeg's {t}"
+                "8-bit channel {ch} at {x}: {o} against FFmpeg's BT.601 {t}"
             );
         }
     }
@@ -266,7 +249,7 @@ fn a_notchlc_films_transparency_is_kept() {
         Some(&alpha),
     );
     film(&file, &p, Packing::Stored, 25, 5);
-    let theirs = ffmpegs_own(&ff, &file);
+    let theirs = ffmpegs_bt601(&ff, &file);
     for (deep, precision, tolerance) in [
         (true, Precision::Sixteen, 1.0 / 4095.0),
         (false, Precision::Eight, 1.5 / 255.0),

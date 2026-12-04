@@ -338,35 +338,47 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   keeping the 12 bits; 8 bytes a pixel through the pipe even for an opaque film: accepted, NewQ
   can't tell), `ffmpeg::matrix_of` BT.601 whatever the size (FFmpeg's scaler takes a `gbr`-tagged
   YUV frame as BT.601: NewQ's `in_color_matrix=bt601` gives FFmpeg's default picture byte for
-  byte, 6.1 and 9.0.2; whether that is Notch's own colour is unverified). Words:
+  byte, 6.1 and 9.0.2, but a default for a `gbr`-tagged frame is a fallback, so the tests hold
+  NewQ to BT.601 said (`notchlc_tests::BT601`) and to BT.601's sums; whether that is Notch's own
+  colour is unverified). Above half white a 16-bit display's half floats hold 11 bits. Words:
   `ffmpeg::codec_words` (pure table, unknown names as FFmpeg says them) and `coding_words`
-  ("NotchLC · 12-bit": no "transparency" for NotchLC, FFmpeg can't say), on the cue's file row
-  (`ui.rs`, the info line) and the Media manager's row (`ProbeCache::known`: what was read, no new
-  probe). *Convert to Hap* stays offered and adds `ui::notchlc_to_hap()` (a playback codec
-  already; convert only if the processor can't keep up; Hap is 8-bit). Decode speed here, a
+  ("NotchLC · 12-bit": no "transparency" for NotchLC, FFmpeg can't say; `read_here` false, a show
+  network's file still on its way known by `card::info_from` with 8 bits, says no depth:
+  `ProbeCache::read_here`), on the cue's file row (`ui::file_info_words`) and the Media manager's
+  row (`ui::media_row_coding`: asks `ProbeCache::get`, so the Media manager reads a listed file it
+  hasn't yet, once; nothing else is sure to have asked for every cue's file: the cue list's
+  Duration column asks for the rows it draws, the modern layout may not show it)). *Convert to Hap* (`ui::hap_offer`) stays offered and adds
+  `ui::notchlc_to_hap()` (a playback codec already; convert only if the processor can't keep up;
+  Hap is 8-bit). Tests: `ui.rs`'s `the_media_manager_names_a_films_codec_and_nothing_elses`
+  (`ProbeCache::put`: a film yes; a still, a sequence, a missing file no),
+  `a_cues_file_line_says_its_films_coding`, `convert_to_hap_says_notchlc_is_a_playback_codec`,
+  `card.rs`'s `a_file_on_its_way_is_named_without_a_depth`. Decode speed here, a
   synthetic 1080p file (2 bits a sample, flat chroma, LZ4 literals only: a best case): about
   100 frames a second on one core, about 50 frames a second of a core's time with the RGBA
   conversion; a real 4K60 NotchLC film may want several cores.
   **Test media**: `media/notchlc_test_encoder.rs` (`#[cfg(test)]`), written from the format as
   FFmpeg's decoder reads it (its module note has the layout), LZ4 (one literal run) or stored,
-  exact luma when a 4 × 4 spans 3 codes or fewer, one chroma pair a 16 × 16, alpha 0/255/one value
+  exact luma when a 4 × 4 spans 3 codes or fewer (else 4 bits a sample, `Picture::luma_read`
+  the level written: tested), one chroma pair a 16 × 16, alpha 0/255/one value
   a 16 × 16, its own minimal QuickTime writer (`nclc` sample entry). **FFmpeg's reading changed
   after 9.0.2** (FFmpeg master): chroma and alpha widen `c << 4 | c >> 4` (was `| c & 15`), and
   between-valued alpha reads a record per 4 × 4 with a 3-bit choice a pixel (was one record a
   16 × 16). The writer is read alike by both (nibble-equal chroma bytes, one alpha value a 16 × 16 with
   both end points equal, the record repeated); `alpha_range` allows the 15 codes between readings
   of that degenerate record. **For real files the shipped reading is wrong, not a few codes off**:
-  9.0.2 computes between-valued alpha as `(a0 + (a1 - a0) * choice) << 4` (no division by 7: a
-  choice past 1 extrapolates) from one record a 16 × 16 with one choice a 4 × 4; the later reading
+  every release to 9.1 computes between-valued alpha as `(a0 + (a1 - a0) * choice) << 4` (no
+  division by 7: a choice past 1 extrapolates; `a0`/`a1` unsigned, so a descending pair wraps and
+  values can pass 4095; only master, 9.2-dev, is fixed) from one record a 16 × 16 with one choice a 4 × 4; the later reading
   interpolates a choice a pixel. Soft alpha edges of a real Notch file may be plainly wrong with
   the pinned FFmpeg; 0/255 areas are right; chroma differs by at most 15 codes. Fix: a deliberate
   pin bump once a released FFmpeg has the newer `notchlc.c` (`packaging.md`). The tests pass under
   either reading (run on 6.1 and, with `NEWQ_FFMPEG_DIR`, the pinned 9.0.2; never on the newer one).
   Tests: `media/notchlc_tests.rs` (FFmpeg reads the writer's frames as written, LZ4 and stored,
-  opaque and alpha; NewQ's probe and words; NewQ's 8- and 16-bit decode equals FFmpeg's default
-  picture, within a level and within 16 of 65535), `engine/notchlc_tests.rs` (lavapipe: a video cue
+  opaque and alpha; NewQ's probe and words; NewQ's 8- and 16-bit decode, 720 high, within 2 levels
+  of BT.601's sums and within a level / 16 of 65535 of FFmpeg's BT.601 conversion; temporary
+  folders removed by `Folder`), `engine/notchlc_tests.rs` (lavapipe: a video cue
   played by `Engine::for_tests` on a 16-bit display, a 1024-code ramp below half white (half
-  floats hold 12-bit steps only there) keeps > 900 levels within a 12-bit code of FFmpeg's; on an
+  floats hold 12-bit steps only there) keeps > 900 levels within a 12-bit code (and a half float's step) of FFmpeg's BT.601; on an
   8-bit display at most 256, within a level; transparency over black at both), `ffmpeg.rs`'s pure
   tests (matrix, words). Never tried: a file from Notch, Notch's own player's colours.
 
