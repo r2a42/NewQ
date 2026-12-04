@@ -637,3 +637,29 @@ fn aligning_with_a_camera_is_refused_asked_and_let_go_as_it_should() {
     assert!(matches!(st.align.status, Status::Idle));
     assert_eq!(st.align.request, None);
 }
+
+/// A display's brightness and colour match (camera alignment's) is said in
+/// its edge blend and removed by mouse, leaving the rest of the blend.
+#[test]
+fn a_light_match_is_shown_and_removed_by_mouse() {
+    for modern in [false, true] {
+        let (mut show, mut st, display) = displays_page(modern);
+        let o = show.outputs.iter_mut().find(|o| o.id == display).unwrap();
+        o.blend.right = 0.1;
+        o.blend.light = Some(std::sync::Arc::new(crate::blend::LightMatch::new(
+            None,
+            [1.0, 0.9, 0.8],
+            None,
+        )));
+        let mut w = Win::new();
+        w.settle(&mut show, &mut st);
+        w.press(
+            &mut show,
+            &mut st,
+            "Displays ▸ Left ▸ Remove the brightness and colour match",
+        );
+        let b = &show.output(display).unwrap().blend;
+        assert!(b.light.is_none(), "modern {modern}");
+        assert_eq!(b.right, 0.1, "modern {modern}");
+    }
+}
