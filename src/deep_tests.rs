@@ -89,6 +89,7 @@ pub(crate) fn scene(gpu: &Gpu) -> Scene {
             gamma: 2.2,
             black: 0.02,
             map: None,
+            light: None,
         },
     }
 }

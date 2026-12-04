@@ -1280,6 +1280,16 @@ pub struct EdgeBlend {
         with = "crate::blend::map_serde"
     )]
     pub map: Option<Arc<crate::blend::BlendMap>>,
+    /// A brightness and colour match (`blend::LightMatch`, camera
+    /// alignment's): gains over the display and per channel, and maybe a
+    /// 3 × 3, in light, never above 1. None, and unwritten, as before; one
+    /// this NewQ can't read is kept as it was and not drawn.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::blend::light_serde"
+    )]
+    pub light: Option<Arc<crate::blend::LightMatch>>,
 }
 
 fn is_zero_f32(v: &f32) -> bool {
@@ -1304,14 +1314,23 @@ impl Default for EdgeBlend {
             gamma: default_blend_gamma(),
             black: 0.0,
             map: None,
+            light: None,
         }
     }
 }
 
 impl EdgeBlend {
-    /// No fade at all: no faded edges and no blend map.
+    /// No fade at all: no faded edges, no blend map and no brightness and
+    /// colour match.
     pub fn is_off(&self) -> bool {
-        self.edges_off() && !self.has_map()
+        self.edges_off() && !self.has_map() && !self.has_light()
+    }
+
+    /// A brightness and colour match this NewQ draws, that changes something.
+    pub fn has_light(&self) -> bool {
+        self.light
+            .as_ref()
+            .is_some_and(|l| l.is_valid() && !l.is_identity())
     }
 
     /// A blend map this NewQ draws (one kept from a later NewQ isn't).
@@ -1322,13 +1341,14 @@ impl EdgeBlend {
     /// What tells one blend from another, cheaply: the numbers' bits and the
     /// map's stamp (every map made has its own, never reused, unlike an
     /// address), for keys that are made every pass.
-    pub fn key(&self) -> [u64; 4] {
+    pub fn key(&self) -> [u64; 5] {
         let bits = |a: f32, b: f32| ((a.to_bits() as u64) << 32) | b.to_bits() as u64;
         [
             bits(self.left, self.right),
             bits(self.top, self.bottom),
             bits(self.gamma, self.black),
             self.map.as_ref().map_or(0, |m| m.stamp()),
+            self.light.as_ref().map_or(0, |m| m.stamp()),
         ]
     }
 
@@ -1340,7 +1360,7 @@ impl EdgeBlend {
     /// Nothing to write: no fades and no black-level lift (a lift kept with
     /// no fades does nothing, but is not forgotten).
     pub fn is_unset(&self) -> bool {
-        self.is_off() && self.black == 0.0 && self.map.is_none()
+        self.is_off() && self.black == 0.0 && self.map.is_none() && self.light.is_none()
     }
 
     /// Whether the black-level lift is drawn: a level, and faded edges for it
@@ -1377,6 +1397,7 @@ impl EdgeBlend {
                 0.0
             },
             map: self.map.clone().filter(|m| m.is_valid()),
+            light: self.light.clone().filter(|l| l.is_valid()),
         }
     }
 }
@@ -6445,6 +6466,7 @@ mod tests {
             gamma: 99.0,
             black: 9.0,
             map: None,
+            light: None,
         };
         right_o.picture = Some((0, 100_000));
         let path = dir.join("bad.newq");
@@ -6579,6 +6601,103 @@ mod tests {
             let want: serde_json::Value = serde_json::from_str(odd).unwrap();
             let got: serde_json::Value = serde_json::from_str(&written).unwrap();
             assert_eq!(got["outputs"][0]["blend"]["map"], want, "{odd}");
+        }
+    }
+
+    /// A brightness and colour match (camera alignment, 0.39): unwritten when
+    /// none (a 0.38 show is written byte for byte as it was), written alone
+    /// when it is the only part of the blend, round-trips, keys apart, and
+    /// one this NewQ can't read (a later NewQ's, or broken) loads, isn't
+    /// drawn, and is written back as it was.
+    #[test]
+    fn a_light_match_is_written_only_when_set_and_one_not_understood_is_kept() {
+        use crate::blend::{BlendMap, LightMatch};
+        let mut show = Show::default();
+        show.outputs[0].blend.left = 0.1;
+        let plain = serde_json::to_string(&show).unwrap();
+        assert!(!plain.contains("\"light\""), "{plain}");
+        let back: Show = serde_json::from_str(&plain).unwrap();
+        assert_eq!(back.outputs[0].blend.light, None);
+        assert_eq!(serde_json::to_string(&back).unwrap(), plain);
+        // A match alone is a blend that is written and drawn.
+        let gains = BlendMap::new(2, 2, &[1.0, 0.8, 0.9, 0.7]).unwrap();
+        let light = LightMatch::new(Some(gains), [1.0, 0.9, 0.95], None);
+        show.outputs[0].blend = EdgeBlend {
+            light: Some(Arc::new(light.clone())),
+            gamma: 2.4,
+            ..EdgeBlend::default()
+        };
+        let b = &show.outputs[0].blend;
+        assert!(!b.is_off() && !b.is_unset() && b.has_light() && !b.lifts());
+        let set = serde_json::to_string(&show).unwrap();
+        assert!(
+            set.contains("\"light\":{\"gains\":{\"cols\":2,\"rows\":2,\"shares\":\"")
+                && set.contains("\"channels\":[1.0,0.9,0.95]")
+                && !set.contains("\"matrix\""),
+            "{set}"
+        );
+        let back: Show = serde_json::from_str(&set).unwrap();
+        assert_eq!(back.outputs[0].blend.light.as_deref(), Some(&light));
+        assert_eq!(serde_json::to_string(&back).unwrap(), set);
+        // Channel gains of 1 aren't written; a matrix is.
+        let m = [0.9, 0.05, 0.0, 0.0, 0.95, 0.02, 0.01, 0.0, 0.9];
+        show.outputs[0].blend.light = Some(Arc::new(LightMatch::new(None, [1.0; 3], Some(m))));
+        let with_matrix = serde_json::to_string(&show).unwrap();
+        assert!(
+            with_matrix
+                .contains("\"light\":{\"matrix\":[0.9,0.05,0.0,0.0,0.95,0.02,0.01,0.0,0.9]}"),
+            "{with_matrix}"
+        );
+        let back: Show = serde_json::from_str(&with_matrix).unwrap();
+        assert_eq!(
+            back.outputs[0].blend.light.as_ref().unwrap().matrix(),
+            Some(m)
+        );
+        // A match that changes nothing is kept but draws nothing.
+        show.outputs[0].blend.light = Some(Arc::new(LightMatch::new(None, [1.0; 3], None)));
+        assert!(show.outputs[0].blend.is_off() && !show.outputs[0].blend.is_unset());
+        // Every match has its own key.
+        let key = |l: LightMatch| {
+            EdgeBlend {
+                light: Some(Arc::new(l)),
+                ..EdgeBlend::default()
+            }
+            .key()
+        };
+        let one = LightMatch::new(None, [0.9; 3], None);
+        assert_ne!(key(one.clone()), key(LightMatch::new(None, [0.9; 3], None)));
+        assert_eq!(key(one.clone()), key(one));
+        assert_eq!(EdgeBlend::default().key()[4], 0);
+        // Not understood: the show loads, the match isn't drawn, the rest of
+        // the blend is kept, and it is written back as it was.
+        for odd in [
+            r#"{"gains":{"cols":3,"rows":2,"shares":"not base64!"}}"#,
+            r#"{"channels":[1.0,0.9]}"#,
+            r#"{"channels":[1.0,0.9,0.8],"per_pixel":"x.exr"}"#,
+            r#"{"matrix":"wide"}"#,
+            r#"42"#,
+        ] {
+            let start = set.find("\"light\":").unwrap();
+            let end = start + set[start..].find("]}").unwrap() + 2;
+            let text = set.replacen(&set[start..end], &format!("\"light\":{odd}"), 1);
+            let back: Show = serde_json::from_str(&text)
+                .unwrap_or_else(|e| panic!("{odd} stopped the show loading: {e}\n{text}"));
+            let b = &back.outputs[0].blend;
+            assert!(b.light.as_ref().is_some_and(|l| l.is_kept()), "{odd}");
+            assert!(
+                !b.has_light() && b.is_off() && b.clamped().light.is_none() && !b.is_unset(),
+                "{odd}"
+            );
+            assert_eq!(b.gamma, 2.4, "{odd}");
+            assert_eq!(
+                crate::blend::drawn_rgb(b, 0.5, 0.5, [0.5; 3]),
+                [0.5; 3],
+                "{odd}"
+            );
+            let written = serde_json::to_string(&back).unwrap();
+            let want: serde_json::Value = serde_json::from_str(odd).unwrap();
+            let got: serde_json::Value = serde_json::from_str(&written).unwrap();
+            assert_eq!(got["outputs"][0]["blend"]["light"], want, "{odd}");
         }
     }
 
