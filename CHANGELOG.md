@@ -9,6 +9,14 @@ release page, and a release is refused if it has none.
 - Pressing *Start* in Test Mode no longer freezes the window for a few seconds on Windows: what
   FFmpeg and MediaMTX say about themselves, for the test's system report, is asked in the
   background.
+- **Place projectors on the 3D stage with the alignment camera.** After a camera alignment, the
+  projectors on the 3D stage whose displays were captured can be placed there from what the
+  camera saw: drag four or more of the screens' corners onto the camera's picture once (NewQ
+  keeps them), press *Place the projectors*, and each is moved to where it truly stands, with its
+  throw and lens shift where the screens aren't all flat, without clicking any points for the
+  projectors. It says how far off each was and is, names a projector the camera didn't see, and
+  Apply is one Undo step. Tried only in simulation, never with a real camera or projector; the
+  camera's own lens distortion isn't modelled.
 
 ## 0.39.0
 

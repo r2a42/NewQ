@@ -918,6 +918,38 @@ stays on the computer until you send it yourself.
   noise: there the projection surface's darkest white came within 10% of its brightest
   from under 60%, and the whites within ΔE 2 of each other from over 5), never
   with a real camera or projector.
+- **Place the projectors on the 3D stage with the same camera:** when a display
+  captured is a projector's on the 3D stage (its *Display*; a *Mapped*
+  projector's display can be captured too, labelled with the projector), the
+  result has *Place the projectors on the 3D stage*: NewQ works out where each
+  of those projectors truly stands, which way it points and, where the light
+  lands on screens turned different ways (a curved screen, walls at an angle),
+  its throw and lens shift, with no points clicked for the projectors. First
+  the camera's own place: the screens' corners are drawn on the camera's
+  picture where the camera would see them from where NewQ thinks it is; drag
+  four or more onto those corners in the picture (*These dots are right*
+  takes them as they are, for a camera that hasn't moved since last time).
+  Six or more on screens turned different ways also give the camera's field
+  of view; otherwise enter it (*Field of view across*), since a wrong one
+  moves every projector. Then *Place the projectors*: for each, how many of
+  the camera's points it was placed from, how far off they were where it
+  stood and are now (pixels), what of its lens was worked out, and how far it
+  moves and turns; a projector the camera didn't see on any screen, or that
+  can't be placed, is named and left as it was. *Apply to the 3D stage*
+  moves them, with their lenses, in one Undo step (*Back to before line-up*
+  on the Projectors tab puts one back too), keeps the camera's corners and
+  place in the show for next time, and the Projectors tab says each was
+  placed by the camera; refused if the stage was changed since. A mapped
+  projector's display gets no 2D warp: the 3D stage is its picture. Limits: a
+  pinhole camera (its lens's own distortion isn't modelled: use a long lens
+  or a camera that corrects it), one camera that sees every projector's
+  light, screens where they stand at home (not moved by a cue), and light on
+  the venue model isn't used. Tried only in simulation (a known stage, camera
+  and projectors, the patterns rendered in 3D through noise, blur and an
+  occluder and read by the real decoding: projectors placed within 2 cm on
+  a flat screen and within 5 cm, 0.2° and 1% of the throw on curved and
+  angled screens, under a pixel against the truth), never with a real camera
+  or projector.
 - **Send a display out as video (virtual camera, OBS, streaming):** a display's
   *Send out* section sends its picture (the one cues are sent to, without any
   corner pin or blend) to a video call, OBS or a stream, as an FFmpeg output

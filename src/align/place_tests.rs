@@ -623,6 +623,7 @@ fn the_screens_ray_test_is_picks() {
     let screens = Screens::of(&scene);
     let camera = camera_at([0.7, 2.5, 8.0], [0.0, 2.0, 0.0], 60.0);
     let mut met = 0;
+    let mut disagree = 0;
     for j in 0..40 {
         for i in 0..64 {
             let c = [20.0 * i as f64 + 10.0, 18.0 * j as f64 + 9.0];
@@ -645,9 +646,11 @@ fn the_screens_ray_test_is_picks() {
                 (a, b) => {
                     let p = a.map(|h| h.point).or(b.map(|h| h.point.map(|v| v as f64)));
                     eprintln!("disagree at {c:?}: {p:?}");
+                    disagree += 1;
                 }
             }
         }
     }
     assert!(met > 500, "{met}");
+    assert!(disagree * 100 <= met, "{disagree} of {met}");
 }

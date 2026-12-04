@@ -452,24 +452,33 @@ fn points_grid(ui: &mut Ui, show: &Show, st: &mut UiState) {
         _ => Vec::new(),
     };
     let mut remove = None;
-    egui::Grid::new("align_place_points")
-        .num_columns(4)
-        .spacing([12.0, 2.0])
+    let n = st.align.place.camera.points.len();
+    // (A curved screen has many corners: the list folds away when long.)
+    egui::CollapsingHeader::new(format!("The camera's points ({n})"))
+        .id_salt("align_place_points_list")
+        .default_open(n <= 8)
         .show(ui, |ui| {
-            for (i, p) in st.align.place.camera.points.iter().enumerate() {
-                ui.label(format!("{}", i + 1));
-                ui.label(corner_name(show, &corners, p));
-                ui.label(match residuals.get(i).copied().flatten() {
-                    Some(e) => format!("({:.0}, {:.0}) px, {e:.1} px off", p.pixel[0], p.pixel[1]),
-                    None => format!("({:.0}, {:.0}) px", p.pixel[0], p.pixel[1]),
+            egui::Grid::new("align_place_points")
+                .num_columns(4)
+                .spacing([12.0, 2.0])
+                .show(ui, |ui| {
+                    for (i, p) in st.align.place.camera.points.iter().enumerate() {
+                        ui.label(format!("{}", i + 1));
+                        ui.label(corner_name(show, &corners, p));
+                        ui.label(match residuals.get(i).copied().flatten() {
+                            Some(e) => {
+                                format!("({:.0}, {:.0}) px, {e:.1} px off", p.pixel[0], p.pixel[1])
+                            }
+                            None => format!("({:.0}, {:.0}) px", p.pixel[0], p.pixel[1]),
+                        });
+                        let r = ui.small_button("Remove");
+                        stage_edit::note(ui, &format!("{TITLE} ▸ Remove point {}", i + 1), &r);
+                        if r.clicked() {
+                            remove = Some(i);
+                        }
+                        ui.end_row();
+                    }
                 });
-                let r = ui.small_button("Remove");
-                stage_edit::note(ui, &format!("{TITLE} ▸ Remove point {}", i + 1), &r);
-                if r.clicked() {
-                    remove = Some(i);
-                }
-                ui.end_row();
-            }
         });
     if let Some(i) = remove {
         st.align.place.camera.points.remove(i);
