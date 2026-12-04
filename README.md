@@ -2840,7 +2840,8 @@ your show back exactly as it was. Nothing to type. The window asks, top to botto
   minutes*). *What does this do?* opens a few words on each part.
 - **Test**: *Cue list*, *Timeline*, *3D stage*, *Network*, *Ceiling*, any of them. Ticked
   together they run one after another (in that order) as one test. *Ceiling* (below) runs on a
-  computer alone: it is greyed in Show mode and with the show network on, and says why. *3D stage* (below) is ticked by itself
+  computer alone: it is greyed in Show mode and with the show network on, and says why; a tick
+  left from before is then left out of the test, and the other parts still start. *3D stage* (below) is ticked by itself
   when your show has a projector or a display that shows the stage, and not otherwise; it isn't
   remembered. *Network* can be ticked only on the computer
   that runs a show network, with another computer in step; otherwise it is greyed and the
@@ -2888,12 +2889,15 @@ on a display*, with a sentence for each kind under it.
 
 It then compares your show's heaviest moment with that: the most video layers your cues put on
 one display at once (a GO with its auto-continues, a group that starts its children together,
-a timeline's clips by their times, on top of loops still playing that nothing replaced or
-stopped), their sizes and codecs (a picture smaller than 1080p counts for its pixels: a 640x360 clip is a
+a timeline's clips by their times, each from its in to its out point at its speed, on top of
+loops still playing that nothing replaced or stopped; a cut, crossfade or dip replaces what it
+covers, in the same GO too), their sizes and codecs (a picture smaller than 1080p counts for its pixels: a 640x360 clip is a
 ninth of a 1080p layer), and the most sound channels at once. It is an estimate from
 the cues: a clip that doesn't loop is taken to have ended by the next GO. Near the ceiling
 (over 80% of it) or over it is a problem in the result; a codec it couldn't make a clip of is
-said, not compared.
+said, not compared. Where the ceiling is only a lower bound (a kind that never failed, or the
+time ran out before the steps between the last good and the first bad were tried) the result
+says what was measured and what the show needs, as a note: over it isn't proven.
 
 At most 10 minutes, making the clips included; the time is shared between the kinds, and a kind
 the time ran out on says what it learnt (*kept up with 4 layers at least*). The clips are made
