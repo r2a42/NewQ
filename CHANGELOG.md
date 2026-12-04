@@ -6,6 +6,8 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+## 0.39.0
+
 - **Test Mode finds this computer's ceiling.** Tick *Ceiling* in *Tools ▸ Test Mode* and it steps
   the load up until this computer can't keep up, then steps back to find where: layers of 1080p
   and 4K video (H.264 and Hap, and your show's own codecs where it can make them), then sound
