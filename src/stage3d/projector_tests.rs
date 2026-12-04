@@ -637,6 +637,7 @@ fn a_projectors_mapping_fields_are_written_only_when_set_and_read_leniently() {
             pixels: (1920, 1080),
             points_key: 42,
             places_key: 0,
+            from_camera: 0,
             extra: Default::default(),
         }),
         before: Some(Before::default()),
@@ -958,4 +959,86 @@ fn a_line_up_reads_as_out_of_date_once_its_screen_is_moved_in_the_model() {
     assert!(!old.places_moved(&moved.stage3d));
     let v = serde_json::to_value(&old).unwrap();
     assert!(v["solved"].get("places_key").is_none(), "{v}");
+}
+
+/// The alignment camera (`Stage3d::camera`) and a line-up placed by the
+/// camera (`Solved::from_camera`): an older file reads with neither, neither
+/// is written at its default, both round-trip, a later NewQ's fields in
+/// them are kept, an unreadable camera doesn't stop the show loading, and
+/// the camera changes no part of the scene (`shape_key`).
+#[test]
+fn the_alignment_camera_and_a_camera_placement_are_kept_unwritten_at_default() {
+    // An older stage and line-up: none, 0.
+    let old: Stage3d = serde_json::from_str(r#"{"surfaces":[]}"#).unwrap();
+    assert_eq!(old.camera, None);
+    let s: Solved = serde_json::from_str(r#"{"rung":"Throw","rms_px":0.5}"#).unwrap();
+    assert_eq!(s.from_camera, 0);
+    // Not written at the default.
+    let json = serde_json::to_string(&Stage3d::default()).unwrap();
+    assert!(!json.contains("camera"), "{json}");
+    let json = serde_json::to_string(&Solved::default()).unwrap();
+    assert!(!json.contains("from_camera"), "{json}");
+    let json = serde_json::to_string(&AlignCamera::default()).unwrap();
+    assert_eq!(json, "{}");
+    // Round trip.
+    let cam = AlignCamera {
+        points: vec![LinePoint::on_screen(
+            SurfaceId(5),
+            [1.0, 0.5, 0.0],
+            [640.0, 300.0],
+        )],
+        pixels: (1280, 720),
+        placement: Some(Placement {
+            position: [0.5, 2.0, 9.0],
+            yaw: 3.0,
+            ..Placement::default()
+        }),
+        lens: Some(Lens {
+            throw: 0.9,
+            ..Lens::default()
+        }),
+        extra: Default::default(),
+    };
+    let mut stage = Stage3d {
+        surfaces: vec![flat(4.0, 2.0, Placement::default())],
+        ..Stage3d::default()
+    };
+    let key = stage.shape_key();
+    stage.camera = Some(cam.clone());
+    assert_eq!(
+        stage.shape_key(),
+        key,
+        "the camera changes no part of the scene"
+    );
+    let back: Stage3d = serde_json::from_str(&serde_json::to_string(&stage).unwrap()).unwrap();
+    assert_eq!(back.camera.as_ref(), Some(&cam));
+    let s = Solved {
+        from_camera: 1234,
+        ..Solved::default()
+    };
+    let back: Solved = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+    assert_eq!(back.from_camera, 1234);
+    // A later NewQ's fields kept and written back.
+    let later: Stage3d = serde_json::from_str(
+        r#"{"camera":{"pixels":[1280,720],"distortion":[0.1,0.0]},"surfaces":[]}"#,
+    )
+    .unwrap();
+    let c = later.camera.as_ref().unwrap();
+    assert_eq!(c.pixels, (1280, 720));
+    assert!(
+        serde_json::to_string(&later)
+            .unwrap()
+            .contains("distortion")
+    );
+    let s: Solved = serde_json::from_str(r#"{"from_camera":7,"how":"rays"}"#).unwrap();
+    assert_eq!(s.from_camera, 7);
+    assert!(serde_json::to_string(&s).unwrap().contains("rays"));
+    // A camera this NewQ can't read is left out, not the show refused; a
+    // part of one it can't read is its default.
+    let odd: Stage3d = serde_json::from_str(r#"{"camera":"a later kind","surfaces":[]}"#).unwrap();
+    assert_eq!(odd.camera, None);
+    let odd: Stage3d =
+        serde_json::from_str(r#"{"camera":{"placement":7,"pixels":[640,360]}}"#).unwrap();
+    assert_eq!(odd.camera.as_ref().unwrap().placement, None);
+    assert_eq!(odd.camera.as_ref().unwrap().pixels, (640, 360));
 }

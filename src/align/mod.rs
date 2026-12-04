@@ -18,8 +18,11 @@
 //! - `light`: the brightness and colour match: the camera's response, each
 //!   projector's colour and the wall's brightness from flat fields, and what
 //!   each display's light is multiplied by (`blend::LightMatch`);
+//! - `place`: in 3D, each projector's place and lens on the 3D stage from
+//!   what the camera saw, the camera's own place found from stage corners
+//!   matched in its picture (the line-up solver, `calib`, for both);
 //! - `sim`: a simulated rig (the tests', and the simulated camera offered
-//!   with `NEWQ_ALIGN_SIMULATE=1`).
+//!   with `NEWQ_ALIGN_SIMULATE=1`); `sim3d` its 3D world.
 //!
 //! Pure except `camera`. Tried only in simulation: no real camera or
 //! projector has been near it.
@@ -30,12 +33,16 @@ pub mod decode;
 pub mod fit;
 pub mod light;
 pub mod patterns;
+pub(crate) mod place;
 pub mod session;
 pub mod sim;
+pub(crate) mod sim3d;
 pub mod solve;
 
 #[cfg(test)]
 mod light_tests;
+#[cfg(test)]
+mod place_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 

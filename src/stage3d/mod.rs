@@ -105,6 +105,15 @@ pub struct Stage3d {
         deserialize_with = "lenient"
     )]
     pub units: LengthUnit,
+    /// The alignment camera (`projector::AlignCamera`): where it was found
+    /// to be from points matched in its picture. Changes no part of the
+    /// scene (left out of `shape_key`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_option"
+    )]
+    pub camera: Option<projector::AlignCamera>,
     /// What a later NewQ wrote that this one doesn't know: kept as it was.
     #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -1073,13 +1082,16 @@ impl Stage3d {
         let mut h = Hashing(Fnv::new());
         // A projector's fine-tune and line-up points change no part of the
         // scene (nor a lens map): left out, so dragging one rebuilds nothing.
-        if self
-            .projectors
-            .iter()
-            .any(|p| p.fine.is_some() || p.line_up.is_some())
+        // Nor does the alignment camera.
+        if self.camera.is_some()
+            || self
+                .projectors
+                .iter()
+                .any(|p| p.fine.is_some() || p.line_up.is_some())
         {
             let still = Stage3d {
                 projectors: self.projectors.iter().map(|p| p.without_tuning()).collect(),
+                camera: None,
                 ..self.clone()
             };
             let _ = serde_json::to_writer(&mut h, &still);

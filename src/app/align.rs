@@ -21,12 +21,15 @@ use crate::align::camera::CameraFeed;
 use crate::align::capture::{Camera, Capture, Displays};
 use crate::align::decode::{Decoded, Settings as DecodeSettings, decode};
 use crate::align::patterns::Pattern;
-use crate::align::session::{Outcome, Request, SIMULATED_CAMERA, Status, simulate};
+use crate::align::place::Placed;
+use crate::align::session::{Outcome, PlacedRun, Request, SIMULATED_CAMERA, Status, simulate};
 use crate::align::sim::{Rig, SimFeed};
+use crate::align::sim3d::World;
 use crate::align::solve::{CanvasChoice, ProjectorIn, SolveSettings, solve};
 use crate::gpu::{self, Geometry, LayerTexture};
 use crate::render::{OutputGroup, OutputLayer};
 use crate::show::{ColorAdjust, Fit, OutputId};
+use crate::stage3d::projector::AlignCamera;
 use crossbeam_channel::Receiver;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -76,6 +79,9 @@ struct FeedKey {
     displays: Vec<(u32, u32)>,
     /// In colour (for the brightness and colour match).
     colour: bool,
+    /// For the simulated rig in the 3D stage's world: the screens' key
+    /// (`sim_stage_key`), else 0.
+    stage: u64,
 }
 
 impl FeedKey {
@@ -91,6 +97,7 @@ impl FeedKey {
             size,
             displays: if simulated { displays } else { Vec::new() },
             colour,
+            stage: 0,
         }
     }
 }
@@ -215,11 +222,46 @@ impl Running {
     }
 }
 
+/// The projectors being placed on a thread.
+struct Placing {
+    answer: Receiver<Vec<Placed>>,
+    camera: AlignCamera,
+    shape_key: u64,
+    epoch: u64,
+}
+
+/// The key of the screens a simulated 3D world is made of, and the displays
+/// and their sizes: the same world while it is the same.
+fn sim_stage_key(show: &crate::show::Show, displays: &[(OutputId, (u32, u32))]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |b: &[u8]| {
+        for x in b {
+            h ^= u64::from(*x);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    if let Ok(b) = serde_json::to_vec(&show.stage3d.surfaces) {
+        eat(&b);
+    }
+    for (d, size) in displays {
+        eat(&d.0.to_le_bytes());
+        eat(&size.0.to_le_bytes());
+        eat(&size.1.to_le_bytes());
+    }
+    h.max(1)
+}
+
 #[derive(Default)]
 pub(super) struct AlignState {
     feed: Option<Feed>,
     run: Option<Running>,
     solving: Option<Receiver<Result<Outcome, String>>>,
+    /// Placing the projectors on the 3D stage: the answer, the camera, the
+    /// stage's key and the show it was asked in.
+    placing: Option<Placing>,
+    /// The simulated camera's 3D world, kept while the screens and displays
+    /// are the same (so a projector truly stays where it is after Apply).
+    sim_world: Option<(u64, World)>,
     /// Each monitor's pattern texture, and what it shows.
     textures: HashMap<usize, ((usize, Pattern), Arc<LayerTexture>)>,
     /// The monitors the overlay covered at the last pass.
@@ -250,7 +292,35 @@ impl App {
         let s = self.ui.align.settings.clone();
         let simulated = s.camera == SIMULATED_CAMERA && simulate();
         let sizes: Vec<(u32, u32)> = s.displays.iter().map(|d| self.align_size(*d)).collect();
-        let key = FeedKey::of(&s.camera, s.size, simulated, sizes.clone(), s.light);
+        // The simulated camera sees the 3D stage when every display chosen
+        // is a projector's on it (with screens to see).
+        let on_stage: Option<Vec<(crate::stage3d::Projector, (u32, u32))>> = simulated
+            .then(|| {
+                s.displays
+                    .iter()
+                    .zip(&sizes)
+                    .map(|(d, size)| {
+                        self.show
+                            .stage3d
+                            .projectors
+                            .iter()
+                            .find(|p| p.display == Some(*d))
+                            .map(|p| (p.clone(), *size))
+                    })
+                    .collect::<Option<Vec<_>>>()
+            })
+            .flatten()
+            .filter(|v| !v.is_empty() && !self.show.stage3d.surfaces.is_empty());
+        let mut key = FeedKey::of(&s.camera, s.size, simulated, sizes.clone(), s.light);
+        if on_stage.is_some() {
+            let ds: Vec<(OutputId, (u32, u32))> = s
+                .displays
+                .iter()
+                .copied()
+                .zip(sizes.iter().copied())
+                .collect();
+            key.stage = sim_stage_key(&self.show, &ds);
+        }
         // Open for these: kept. Another camera, size or rig: opened again.
         if self.align.feed.is_some() && self.align.opened.as_ref() == Some(&key) {
             return true;
@@ -263,7 +333,27 @@ impl App {
             } else {
                 sizes
             };
-            let mut rig = Rig::demo((960, 540), &sizes);
+            let mut rig = match &on_stage {
+                Some(projectors) => {
+                    let kept = self
+                        .align
+                        .sim_world
+                        .as_ref()
+                        .filter(|(k, _)| *k == key.stage)
+                        .map(|(_, w)| w.clone());
+                    let world = kept.or_else(|| {
+                        World::from_show(&self.show, &self.ui.stage.models, (960, 540), projectors)
+                    });
+                    match world {
+                        Some(w) => {
+                            self.align.sim_world = Some((key.stage, w.clone()));
+                            Rig::in_world(w)
+                        }
+                        None => Rig::demo((960, 540), &sizes),
+                    }
+                }
+                None => Rig::demo((960, 540), &sizes),
+            };
             rig.colour = s.light;
             self.align.feed = Some(Feed::Sim(SimFeed::start(rig)));
             self.align.opened = Some(key);
@@ -376,8 +466,21 @@ impl App {
     }
 
     /// Solve on a thread, from the displays' decodes (waited for there) or
-    /// from what was decoded before (to set the canvas again).
+    /// from what was decoded before (to set the canvas again). The displays
+    /// of mapped projectors are left out of the 2D solve (their picture is
+    /// the stage's); every display captured is kept for the 3D stage.
     fn align_solve(&mut self, work: Work, displays: Vec<(OutputId, String)>, canvas: CanvasChoice) {
+        let two_d: Vec<bool> = displays
+            .iter()
+            .map(|(d, _)| self.show.mapped_projector(*d).is_none())
+            .collect();
+        let on_stage = displays.iter().any(|(d, _)| {
+            self.show
+                .stage3d
+                .projectors
+                .iter()
+                .any(|p| p.display == Some(*d))
+        });
         let (tx, rx) = crossbeam_channel::bounded(1);
         let said = tx.clone();
         let spawned = std::thread::Builder::new()
@@ -389,7 +492,7 @@ impl App {
                             .to_string(),
                     ));
                 });
-                let (decoded, still) = match work {
+                let (all, still, kept) = match work {
                     Work::Captured(decodes, whites) => {
                         let mut decoded = Vec::new();
                         for (i, d) in decodes.into_iter().enumerate() {
@@ -405,13 +508,28 @@ impl App {
                                 }
                             }
                         }
-                        (decoded, still_of(&whites))
+                        (decoded, still_of(&whites), None)
                     }
-                    Work::Again(decoded, still) => (decoded, still),
+                    Work::Again(decoded, still, stage) => (decoded, still, Some(stage)),
                 };
+                let stage: Vec<(OutputId, String, Arc<Decoded>)> = kept.unwrap_or_else(|| {
+                    displays
+                        .iter()
+                        .zip(&all)
+                        .map(|((id, name), d)| (*id, name.clone(), d.clone()))
+                        .collect()
+                });
+                let mut flat_displays = Vec::new();
+                let mut decoded = Vec::new();
+                for ((d, ok), dec) in displays.iter().zip(&two_d).zip(&all) {
+                    if *ok {
+                        flat_displays.push(d.clone());
+                        decoded.push(dec.clone());
+                    }
+                }
                 let inputs: Vec<ProjectorIn> = decoded
                     .iter()
-                    .zip(&displays)
+                    .zip(&flat_displays)
                     .map(|(d, (_, name))| ProjectorIn {
                         name: name.clone(),
                         decoded: d,
@@ -421,11 +539,25 @@ impl App {
                     canvas,
                     ..SolveSettings::default()
                 };
-                let result = solve(&inputs, &settings).map(|solved| Outcome {
+                let solved = if inputs.is_empty() {
+                    Ok(crate::align::solve::Solved::none(vec![
+                        "Each display captured is a projector mapped on the 3D stage: place                          them there, below."
+                            .into(),
+                    ]))
+                } else {
+                    match solve(&inputs, &settings) {
+                        // The 2D answer couldn't be had, but the projectors on
+                        // the 3D stage can still be placed.
+                        Err(e) if on_stage => Ok(crate::align::solve::Solved::none(vec![e])),
+                        r => r,
+                    }
+                };
+                let result = solved.map(|solved| Outcome {
                     solved,
                     still,
-                    displays: displays.clone(),
-                    decoded: decoded.clone(),
+                    displays: flat_displays,
+                    decoded,
+                    stage,
                 });
                 let _ = tx.send(result);
             });
@@ -438,6 +570,58 @@ impl App {
                 self.ui.align.status =
                     Status::Failed(format!("Working out the alignment couldn't start: {e}"));
             }
+        }
+    }
+
+    /// Place the projectors on the 3D stage (`align::place`) on a thread,
+    /// from the result's decodes and the camera solved in the window.
+    fn align_place(&mut self) {
+        let Status::Solved(o) = &self.ui.align.status else {
+            return;
+        };
+        let place = &self.ui.align.place;
+        let (Some((_, Ok(cs))), Some((shape_key, screens))) = (&place.solved, &place.screens)
+        else {
+            return;
+        };
+        if self.align.placing.is_some() || *shape_key != self.show.stage3d.shape_key() {
+            return;
+        }
+        let targets = crate::align::place::targets(&self.show, &o.stage);
+        let camera = cs.camera;
+        let screens = screens.clone();
+        let mut kept = place.camera.clone();
+        kept.placement = Some(camera.pose.placement());
+        kept.lens = Some(camera.kept_lens());
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let said = tx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("align-place".into())
+            .spawn(move || {
+                let _said = crate::crash::OnPanic(move || {
+                    log::warn!("align: placing the projectors stopped unexpectedly");
+                    let _ = said.try_send(Vec::new());
+                });
+                let placed = crate::align::place::place_all(
+                    &targets,
+                    &camera,
+                    &screens,
+                    &crate::align::place::Settings::default(),
+                );
+                let _ = tx.send(placed);
+            });
+        match spawned {
+            Ok(_) => {
+                self.align.placing = Some(Placing {
+                    answer: rx,
+                    camera: kept,
+                    shape_key: *shape_key,
+                    epoch: self.ui.show_epoch(),
+                });
+                self.ui.align.place.placing = true;
+                self.ui.align.place.placed = None;
+            }
+            Err(e) => log::warn!("align: placing couldn't start: {e}"),
         }
     }
 
@@ -494,11 +678,18 @@ impl App {
                     if self.align.solving.take().is_some() {
                         log::info!("align: working out the result was stopped");
                     }
+                    self.align.placing = None;
+                    self.ui.align.place.placing = false;
                     self.ui.align.status = Status::Idle;
                 }
+                Request::Place => self.align_place(),
                 Request::Resolve(canvas) => {
                     if let Status::Solved(outcome) = &self.ui.align.status {
-                        let work = Work::Again(outcome.decoded.clone(), outcome.still.clone());
+                        let work = Work::Again(
+                            outcome.decoded.clone(),
+                            outcome.still.clone(),
+                            outcome.stage.clone(),
+                        );
                         let displays = outcome.displays.clone();
                         self.align_solve(work, displays, canvas);
                     }
@@ -600,6 +791,21 @@ impl App {
                 }
             };
         }
+        if let Some(p) = &self.align.placing
+            && let Ok(placed) = p.answer.try_recv()
+        {
+            for pl in &placed {
+                log::info!("align: {}", pl.words());
+            }
+            let p = self.align.placing.take().expect("placing");
+            self.ui.align.place.placing = false;
+            self.ui.align.place.placed = Some(Arc::new(PlacedRun {
+                placed,
+                camera: p.camera,
+                shape_key: p.shape_key,
+                epoch: p.epoch,
+            }));
+        }
         // Nothing needs the camera: let it go.
         let wanted = self.align.run.is_some() || (self.ui.align.open && self.ui.align.looking);
         if !wanted {
@@ -617,8 +823,11 @@ impl App {
     }
 
     pub(super) fn align_wake(&self, now: Instant) -> Option<Instant> {
-        (self.align.feed.is_some() || self.align.run.is_some() || self.align.solving.is_some())
-            .then(|| now + ALIGN_TICK)
+        (self.align.feed.is_some()
+            || self.align.run.is_some()
+            || self.align.solving.is_some()
+            || self.align.placing.is_some())
+        .then(|| now + ALIGN_TICK)
     }
 
     /// Each covered monitor's list while a capture runs: its pattern full
@@ -719,7 +928,13 @@ impl App {
 enum Work {
     /// Each display's decode (None: never handed over) and white frame.
     Captured(Vec<Option<Receiver<Arc<Decoded>>>>, Vec<Option<Frame>>),
-    Again(Vec<Arc<Decoded>>, Frame),
+    /// The 2D displays' decodes, the still, and every display's for the
+    /// 3D stage (kept as they were).
+    Again(
+        Vec<Arc<Decoded>>,
+        Frame,
+        Vec<(OutputId, String, Arc<Decoded>)>,
+    ),
 }
 
 /// The camera's picture with every projector white: the brightest of their

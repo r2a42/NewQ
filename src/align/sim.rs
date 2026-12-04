@@ -119,6 +119,10 @@ pub struct Rig {
     /// From this frame on the camera's exposure is this much more (an
     /// automatic exposure moving).
     pub exposure_change: Option<(u64, f64)>,
+    /// A 3D world (`sim3d`) the camera and projectors are in instead of
+    /// the homographies, bow, bump and camera lens: each camera pixel's
+    /// projector place comes from it.
+    pub world: Option<Arc<super::sim3d::World>>,
     homographies: Vec<Homography>,
     inverses: Vec<Homography>,
     /// Per projector, per camera pixel: the projector place it sees (NaN
@@ -158,6 +162,7 @@ impl Rig {
             photometry: Vec::new(),
             colour: false,
             exposure_change: None,
+            world: None,
             homographies: Vec::new(),
             inverses: Vec::new(),
             lookups: Vec::new(),
@@ -167,8 +172,75 @@ impl Rig {
         r
     }
 
+    /// A rig in a 3D world (`sim3d`): its camera's picture and its
+    /// projectors are the world's, with the usual imperfections.
+    pub fn in_world(world: super::sim3d::World) -> Rig {
+        let projectors = world
+            .projectors
+            .iter()
+            .map(|l| SimProjector {
+                size: l.pixels,
+                corners: [[0.0; 2]; 4],
+            })
+            .collect();
+        let camera = world.camera.pixels;
+        let mut r = Rig::new(camera, Vec::new());
+        r.projectors = projectors;
+        r.world = Some(Arc::new(world));
+        r.prepare();
+        r
+    }
+
+    /// The lookups of a rig in a 3D world: each camera pixel's spot found
+    /// once, then each projector's place for it; a footprint's reach from
+    /// how far apart neighbouring pixels' places are (the median).
+    fn prepare_world(&mut self, world: &super::sim3d::World) {
+        let (cw, ch) = self.camera;
+        let seen: Vec<Option<[f64; 3]>> = (0..ch)
+            .flat_map(|y| (0..cw).map(move |x| (x, y)))
+            .map(|(x, y)| world.seen([x as f64 + 0.5, y as f64 + 0.5]))
+            .collect();
+        self.homographies.clear();
+        self.inverses.clear();
+        self.lookups = (0..self.projectors.len())
+            .map(|k| {
+                seen.iter()
+                    .map(|x| match x.and_then(|x| world.lights(k, x)) {
+                        Some(p) => [p[0] as f32, p[1] as f32],
+                        None => [f32::NAN, f32::NAN],
+                    })
+                    .collect()
+            })
+            .collect();
+        self.reach = self
+            .lookups
+            .iter()
+            .map(|look| {
+                let mut steps: Vec<f64> = Vec::new();
+                for (i, p) in look.iter().enumerate() {
+                    let next = look
+                        .get(i + 1)
+                        .filter(|_| !(i as u32 + 1).is_multiple_of(cw));
+                    if let Some(q) = next
+                        && !p[0].is_nan()
+                        && !q[0].is_nan()
+                    {
+                        steps.push(((p[0] - q[0]) as f64).hypot((p[1] - q[1]) as f64));
+                    }
+                }
+                steps.sort_by(|a, b| a.total_cmp(b));
+                let per = steps.get(steps.len() / 2).copied().unwrap_or(1.0);
+                (0.5 + self.blur) * per.max(1e-6)
+            })
+            .collect();
+    }
+
     /// Work out the lookups again (after changing the bow or projectors).
     pub fn prepare(&mut self) {
+        if let Some(world) = self.world.clone() {
+            self.prepare_world(&world);
+            return;
+        }
         self.homographies = self
             .projectors
             .iter()
@@ -256,6 +328,9 @@ impl Rig {
 
     /// Where projector `k`'s place `p` (its pixels) is in the camera.
     pub fn to_camera(&self, k: usize, p: [f64; 2]) -> [f64; 2] {
+        if let Some(w) = &self.world {
+            return w.to_camera(k, p).unwrap_or([f64::NAN; 2]);
+        }
         let q = self.homographies[k].apply(p);
         let b = self.surface_at(q);
         let x = [q[0] + b[0], q[1] + b[1]];
@@ -267,6 +342,9 @@ impl Rig {
     /// Which place of projector `k` the camera sees at `c` (exactly: the
     /// lens and the surface undone by iteration), or None past its horizon.
     pub fn to_projector(&self, k: usize, c: [f64; 2]) -> Option<[f64; 2]> {
+        if let Some(w) = &self.world {
+            return w.to_projector(k, c);
+        }
         let (hw, hh) = (self.camera.0 as f64 / 2.0, self.camera.1 as f64 / 2.0);
         let mut x = c;
         if self.lens != 0.0 {

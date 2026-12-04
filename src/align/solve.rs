@@ -190,6 +190,24 @@ pub struct Solved {
     pub light: Option<Result<super::light::LightSolved, String>>,
 }
 
+impl Solved {
+    /// No 2D result, with why in words: only projectors on the 3D stage
+    /// were captured (they are placed there instead), or the 2D solve
+    /// couldn't be done but they can still be placed.
+    pub fn none(words: Vec<String>) -> Solved {
+        Solved {
+            canvas: [[0.0; 2]; 4],
+            projectors: Vec::new(),
+            unseen: Vec::new(),
+            cover: Vec::new(),
+            cover_size: (0, 0),
+            picture: (1920, 1080),
+            words,
+            light: None,
+        }
+    }
+}
+
 /// The size of a cell of the coverage grid, in camera pixels.
 pub const COVER_CELL: usize = 8;
 

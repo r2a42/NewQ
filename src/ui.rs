@@ -1,5 +1,6 @@
 //! The control window UI: transport, cue list, inspector, active cues and outputs.
 
+pub(crate) mod align_place;
 pub(crate) mod align_ui;
 mod audio_buses;
 mod canvas_layout;
@@ -1141,6 +1142,9 @@ enum Action {
     OpenAlign,
     /// Write the solved camera alignment into the show (`align::session::apply`).
     ApplyAlignment,
+    /// Write the projectors the camera alignment placed on the 3D stage into
+    /// the show (`align::place::apply`).
+    PlaceOnStage,
     /// Make a display show part of another's picture (or its own again).
     ShowPartOf(OutputId, Option<OutputId>),
     SetTransition(CueId, Transition),
@@ -1244,6 +1248,7 @@ impl Action {
                 | Action::PutOnScreen(..)
                 | Action::AddBlendedPair
                 | Action::ApplyAlignment
+                | Action::PlaceOnStage
                 | Action::ShowPartOf(..)
                 | Action::SetTransition(..)
                 | Action::GroupCue(_)
@@ -14492,6 +14497,7 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
                 }
             }
         }
+        Action::PlaceOnStage => align_place::apply(show, st),
         Action::ShowPartOf(id, source) => match source {
             None => {
                 if let Some(o) = show.outputs.iter_mut().find(|o| o.id == id) {
