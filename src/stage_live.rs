@@ -959,6 +959,14 @@ impl StageLive {
         self.given_maps.insert(projector, map);
     }
 
+    /// Whether the feeds are drawn at 16 bits (`FeedJob::deep`): a display
+    /// that shows the stage has a 16-bit target (`output_layer_at(.., deep)`).
+    pub fn feeds_deep(&self) -> bool {
+        self.targets
+            .iter()
+            .any(|(k, t)| matches!(k, ViewKey::Output(_)) && t.is_deep_target())
+    }
+
     /// Whether display `id` is a canvas that a mapped projector this
     /// computer draws (for a window or a stream) uses, or a display such a
     /// canvas is drawn from (the whole picture, its sub displays): its
@@ -1215,8 +1223,10 @@ impl StageLive {
                     let feeds = if views.is_empty() {
                         Vec::new()
                     } else {
-                        // At 16 bits while a 16-bit display shows the stage.
-                        let deep = views.iter().any(|v| v.target.is_deep_target());
+                        // At 16 bits while a 16-bit display shows the stage:
+                        // from what is kept, not this job's views, so a job
+                        // of previews alone leaves the feeds' format alone.
+                        let deep = self.feeds_deep();
                         feed_jobs(show, &self.scene, pictures, scale, deep)
                     };
                     self.serial += 1;

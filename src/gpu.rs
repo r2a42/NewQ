@@ -705,8 +705,8 @@ fn vs(@builtin(vertex_index) vi: u32) -> VOut {
 
 // The layer's picture at `uv`, in RGB.
 fn layer_at(uv: vec2<f32>) -> vec4<f32> {
-    // 0 RGBA; 3 RGBA of half floats, which may hold light past SDR white
-    // (an EXR's: `media::linear`).
+    // 0 RGBA; 3 RGBA of uploaded half floats, which may hold light past SDR
+    // white (an EXR's: `media::linear`).
     if (p.mode == 0u || p.mode == 3u) {
         return textureSampleLevel(t0, s, uv, 0.0);
     }
@@ -2242,7 +2242,9 @@ impl LayerTexture {
             mode: match &self.planes {
                 Planes::Yuv(_) => 1,
                 Planes::Bc(_, HapFormat::Dxt5YCoCg) => 2,
-                Planes::Rgba(t) if t.format() == wgpu::TextureFormat::Rgba16Float => 3,
+                // An uploaded half-float picture (an EXR's), not a 16-bit
+                // target drawn into (those hold no light past white).
+                Planes::Rgba(_) if self.is_float() => 3,
                 _ => 0,
             },
             key_on: u32::from(color.key.is_some()),

@@ -635,18 +635,25 @@ is a piece of a longer entry that covered several areas.
   and is seen on a 16-bit display (`Show::decodes_deep(source)`) gets an `Rgba16Float` target
   (`StageLive::output_layer_at`, `target(.., deep)`, remade when that changes), and
   `stage_render` draws the view at the target's format. **Feeds at 16 bits (0.38)**:
-  `FeedJob::deep`, set by `stage_live` for every feed of a job one of whose views is drawn into a
-  16-bit target (`is_deep_target`: a 16-bit display shows the stage); `StageDrawer` makes the feed
+  `FeedJob::deep`, set by `stage_live` from what it keeps (`StageLive::feeds_deep`: a display that
+  shows the stage has a 16-bit target, `ViewKey::Output`), not from one job's views, so a job of
+  previews alone (someone orbiting a 3D view) leaves the feeds' format alone; `StageJob::merged`
+  ORs the two jobs' `deep` (a 16-bit display's view is never drawn from an 8-bit feed); `StageDrawer` makes the feed
   `deep::DEEP` (`Feed::format`, made again when it changes) and composites it with a second
   compositor pipeline made at the first 16-bit feed (`deep_compositor`); 8-bit shows draw exactly
   the 0.37 feeds. The picture behind the feed is decoded deep too: `Show::decodes_deep` is true
-  for a display (canvas or not, and its sub displays) whose whole picture a screen shows while a
-  16-bit display with a monitor shows the stage. Previews drawn in the same job sample the 16-bit
+  for a display (canvas or not, and its sub displays) whose whole picture a visible screen shows
+  while a 16-bit display with a monitor shows the stage. A display's own stage target follows
+  `Show::drawn_deep` (its own window's precision, without the feeds' clause), so an 8-bit display
+  that shows the stage and is also a screen's feed keeps an 8-bit target. Previews drawn in the same job sample the 16-bit
   feeds (no cost to the governor beyond the bigger texture). The throws (previews' light) and
   mapped projectors' bakes stay `FORMAT`. Tests:
   `stage_live_tests::a_16_bit_display_that_shows_the_stage_is_drawn_at_16_bits`,
   `stage_render_tests::a_16_bit_feed_carries_its_low_bits_to_a_16_bit_view` (a 256-level ramp
   inside 16 8-bit codes on a screen: 14 levels across the view from an 8-bit feed, many times that
   from a 16-bit one; run failing first),
-  `show/precision_tests::a_canvas_on_a_screen_is_decoded_deep_when_a_16_bit_display_shows_the_stage`.
+  `show/precision_tests::a_canvas_on_a_screen_is_decoded_deep_when_a_16_bit_display_shows_the_stage`
+  (a hidden screen counts for nothing: run failing first; `drawn_deep` of an 8-bit stage view
+  that is a feed), `stage_live_tests::the_feeds_are_16_bit_while_a_16_bit_display_shows_the_stage_whatever_a_job_draws`,
+  `stage_render_tests::merged_jobs_keep_a_feed_at_16_bits_if_either_asked` (run failing first).
   Lavapipe only.

@@ -392,22 +392,28 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   depth gets a new texture), and on a card without 16-bit textures a deep still is left out, said
   once (`WIDE_REFUSED`), as a 10-bit film. 8-bit files and 8-bit displays: the command line of
   0.37, byte for byte (`deep_still_tests::as_before`). 16-bit PNG/TIFF and 10/12-bit DPX
-  (`gbrp10le` widened by FFmpeg as `code << 6 | code >> 4`), `dpx` added to the image extensions.
+  (`gbrp10le` widened by FFmpeg, `code << 6 | code >> 4` in 6.1 and 9), `dpx` added to the image extensions.
   **Deep sequences.** `spawn_decoding` decodes a deep sequence as `rgba64le` (RGBA, the alpha path
   with `in_color_matrix`, `out_range=pc`): stills are RGB, so 4:2:0 would throw away chroma and
-  the RGB → YUV → RGB round trip; 8 bytes a pixel.
+  the RGB → YUV → RGB round trip; 8 bytes a pixel (66 MB a 4K frame, where 0.37's 10-bit 4:2:0
+  was about 25).
   **EXR** (`media/linear.rs`, pure; `exr` in the image and sequence extensions). FFmpeg's EXR
-  decoder gives linear floats (`gbrpf32le`/`gbrapf32le` in 6.1; possibly half formats in 9), but
+  decoder gives linear floats (`gbrpf32le`/`gbrapf32le` in 6.1 whatever the file holds; the pinned
+  9.0.2 gives `gbrpf16le`/`gbrapf16le` for a half-float EXR, f32 for a float one), but
   swscale clips floats at 1 on any conversion or scale (checked: `scale=`, and even
   `gbrpf32le` → `gbrapf32le`; zscale keeps them but isn't in every build). So an EXR is read in
   its decoder's own format (`VideoInfo::pix_fmt`, new, from FFprobe; empty from a card), at its
   own size, with no `-vf` scale and no `-pix_fmt` (`video::linear_args`, and the sequence path's
   `linear` branch: `setpts` only), and `linear::convert` makes it RGBA: `layout` reads planar or
-  packed, f32 or f16, grey, grey + alpha, RGB(A) (little-endian; others refuse in words); a whole
-  `step` down towards the wanted size averages k × k pixels of premultiplied linear light
-  (`stepped`: the remainder under k at the right and bottom left out); alpha (premultiplied in EXR)
-  is divided out; NaN is 0, ±∞ ±65504; then each channel goes through a 65,536-entry table by its
-  half float: **the rule**: linear 1.0 is SDR white; the composite holds sRGB-encoded values, so
+  packed, f32 or f16, grey, grey + alpha, RGB(A) (little-endian; others refuse in words), a row
+  at a time sliced from its plane (`read_row`); the picture is made `out_size` (never larger than
+  the fitted size wanted, nor than itself) by an area average of premultiplied linear light
+  (`spans`: each output pixel the source pixels it covers, a partly covered one for its part, so
+  a 3839-wide file is 1920 for a 1920 display and nothing at the edges is dropped; at its own size
+  a straight copy); alpha (premultiplied in EXR) is divided out and the result held at 65504 (a
+  faint alpha could make it infinity, which the table would read as black); a pixel of alpha 0
+  keeps its colour as stored and shows nothing (an additive glow vanishes: in the README); NaN is
+  0, ±∞ ±65504; then each channel goes through a 65,536-entry table by its half float: **the rule**: linear 1.0 is SDR white; the composite holds sRGB-encoded values, so
   light goes through the sRGB curve (IEC 61966-2-1) continued past 1 (`srgb_encode`: 4.0 → 1.79),
   negative light black. For a 16-bit display (`deep`): half floats (`ImageDepth::Float`,
   `VideoPlayer::float`, `LayerTexture::new_rgba_float`, `Rgba16Float`) kept past 1; a 16-bit window
@@ -423,28 +429,42 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   have to be written identically in each. No display peak is known (wgpu gives no metadata), so
   HDR is clipped at the signal's top and the monitor's own tone mapping does the rest. The EXR's
   own chromaticities are not read: taken as BT.709/sRGB primaries (the common ACEScg or
-  P3-linear renders would look off). Cost: an EXR sequence is read at full size in floats
-  (16 bytes a pixel at f32: 133 MB a 4K frame through the pipe) and converted on the reader
-  thread in bands of rows on up to 8 scoped threads (`convert`). Measured here
-  (`linear_tests::time_a_1080p_frame`, ignored, by hand; 4 shared cores): a 1080p f32 frame
-  104 ms on one thread, 26 ms on four, so HD at 25 a second just fits and 4K (about 100 ms)
-  does not: a 4K EXR sequence plays late, frames held. Not measured with FFmpeg's own decode
-  beside it.
+  P3-linear renders would look off). **Memory**: a frame is read whole, so an EXR of more than
+  `MAX_PIXELS` (8K UHD's 33 Mpx, about 530 MB at f32 RGBA) is refused in words (`too_big`) before
+  FFmpeg is asked, by `load_linear` (the cue's message) and `spawn_decoding` (an error). **Threads**:
+  each frame is converted in bands of rows on `threads_for` threads (cores − 2, 1 to 4), each
+  started with `Builder::spawn_scoped` and its band converted on the calling thread if the system
+  refuses one (each band in a slot of its own). Measured here (`linear_tests::time_a_1080p_frame`,
+  ignored, by hand; 4 shared cores, so 2 threads): a 1080p f32 frame at its own size 36 ms (one
+  thread before the rewrite: 104), so HD at 25 a second only just fits beside FFmpeg's decode and
+  4K does not: a 4K EXR sequence plays late, frames held. A downscale (4K file, HD display) not
+  measured. **Mixed sequences**: a later frame of another size or channel count is fitted by
+  FFmpeg itself to the first's size and format (its filter graph is set up again; checked in 6.1
+  and 9.0.2), through swscale, so that frame's light is clipped at white; frames are never
+  scrambled (`-reinit_filter 0`, tried, did scramble them; not used). Said in the README, not in
+  the app.
   Tests: `media/linear_tests.rs` (half floats both ways, every finite half round trip, ties to
   even; the curve, rising past 1, undone by `srgb_linear`; layouts; the rule at 16 and 8 bits with
-  NaN/∞/negatives; premultiplied alpha; whole steps averaging light, half input equal to float
-  input, short data black), `deep_still_tests.rs` (real FFmpeg, pictures made in the test: a
+  NaN/∞/negatives; premultiplied alpha; the area average, half input equal to float input,
+  short data black; a 3 → 2 resample by the part covered, 3839 → 1920; a faint alpha bright,
+  never black (run failing first); the 8K limit in words), `deep_still_tests.rs` (real FFmpeg, pictures made in the test: a
   16-bit PNG whose 256 levels differ below 8 bits, exact at 16 and through the 16-bit compositor,
   ≤ 17 levels at 8 and byte for byte as 0.37; a 10-bit DPX; the engine choosing the depth; an
   EXR of 0…16× white decoded both ways, the compositor keeping > 1, an 8-bit SDR surface 255 from
   white up, PQ and HLG on an `Rgb10a2Unorm` target each level the CPU reference within a code,
   rising, 4× white at PQ's 812 nits; `an_exr_faded_is_clipped_before_the_fade_on_sdr_and_kept_on_hdr`,
-  run failing first), `engine/sequence_tests.rs`
+  run failing first; `an_exr_with_alpha_in_floats_and_halves_is_read_end_to_end` (FFmpeg makes
+  it: 6.1's encoder stores what it is given, 9's premultiplies it, so the helper reads it back and
+  makes it again from straight colour when it was premultiplied twice);
+  `an_exr_too_big_is_refused_in_words`), `engine/sequence_tests.rs`
   (`a_16_bit_sequence_is_decoded_at_16_bits_for_a_16_bit_display`: three frames whose green
   differ by 64 of 65535 stay apart, 8-bit display and 8-bit files as before;
-  `an_exr_sequence_keeps_light_past_white_for_a_16_bit_display`), `app::tests::pictures::
-  a_16_bit_still_gets_a_16_bit_texture_and_none_on_a_card_without`. Only lavapipe and FFmpeg 6.1
-  here: no real EXR from a renderer, no HDR monitor, FFmpeg 9 (the pinned build) not tried.
+  `an_exr_sequence_keeps_light_past_white_for_a_16_bit_display`;
+  `a_mixed_exr_sequence_gives_whole_frames_never_scrambled_ones`), `app::tests::pictures::
+  a_16_bit_still_gets_a_16_bit_texture_and_none_on_a_card_without`. The EXR, DPX and sequence
+  tests pass with FFmpeg 6.1 and with the pinned Linux 9.0.2 (`NEWQ_FFMPEG_DIR`); the DPX test
+  asserts only the top 10 bits (`green >> 6 == code`; how FFmpeg fills the low bits is its own).
+  Lavapipe only: no real EXR from a renderer, no HDR monitor, FFmpeg on Windows or a Mac not run.
 
 ## Camera alignment's camera reader
 

@@ -235,7 +235,9 @@ fn a_10_bit_dpx_still_is_decoded_at_16_bits_for_a_16_bit_display() {
     let green = channel(&img.data, 2, 1);
     for x in 0..w {
         let c = code(x);
-        assert_eq!(green[x as usize], (c << 6) | (c >> 4), "pixel {x}");
+        // Its 10 bits on top (how FFmpeg fills the bits below them is its
+        // own: `c << 6 | c >> 4` in 6.1 and 9).
+        assert_eq!(green[x as usize] >> 6, c, "pixel {x}");
     }
     assert_eq!(distinct(&green[..w as usize]), 256);
     let eight = loaded(load_image(&ff, &dpx, (w, h), false));
@@ -298,36 +300,88 @@ fn a_still_is_decoded_at_16_bits_only_for_a_16_bit_display_and_a_deep_file() {
 /// `gbrpf32le` written raw by the test): None (the test skips) where this
 /// FFmpeg has no EXR encoder, unless `NEWQ_REQUIRE_MEDIA` is set.
 pub(crate) fn exr(ff: &Ffmpeg, dir: &Path, name: &str, light: &[f32], h: u32) -> Option<PathBuf> {
-    let w = light.len() as u32;
-    let mut raw = Vec::new();
-    for _plane in 0..3 {
-        for _ in 0..h {
-            for v in light {
-                raw.extend_from_slice(&v.to_le_bytes());
+    let px: Vec<[f32; 4]> = light.iter().map(|v| [*v, *v, *v, 1.0]).collect();
+    exr_of(ff, dir, name, &px, h, false, false)
+}
+
+/// An EXR of `px` across (straight RGBA light), `h` rows: with `alpha` its
+/// alpha stored (and the colour premultiplied, as EXR keeps it), with
+/// `half` in half floats (which FFmpeg 9 decodes as `gbr(a)pf16le`).
+pub(crate) fn exr_of(
+    ff: &Ffmpeg,
+    dir: &Path,
+    name: &str,
+    px: &[[f32; 4]],
+    h: u32,
+    alpha: bool,
+    half: bool,
+) -> Option<PathBuf> {
+    let w = px.len() as u32;
+    let path = dir.join(name);
+    // FFmpeg 6.1's EXR encoder stores the colour it is given; 9's takes it
+    // as straight and premultiplies it. Made premultiplied first, read
+    // back, and made again from straight colour if it was premultiplied
+    // twice: the file holds `px` premultiplied either way.
+    let make = |premultiplied: bool| -> bool {
+        let mut raw = Vec::new();
+        let planes: &[usize] = if alpha { &[1, 2, 0, 3] } else { &[1, 2, 0] };
+        for &c in planes {
+            for _ in 0..h {
+                for p in px {
+                    let v = if c == 3 || !alpha || !premultiplied {
+                        p[c]
+                    } else {
+                        p[c] * p[3]
+                    };
+                    raw.extend_from_slice(&v.to_le_bytes());
+                }
             }
         }
-    }
-    let raw_path = dir.join(format!("{name}.raw"));
-    std::fs::write(&raw_path, raw).unwrap();
-    let path = dir.join(name);
-    let out = ff
-        .command()
-        .args(["-y", "-hide_banner", "-loglevel", "error"])
-        .args(["-f", "rawvideo", "-pix_fmt", "gbrpf32le", "-s"])
-        .arg(format!("{w}x{h}"))
-        .arg("-i")
-        .arg(&raw_path)
-        .args(["-frames:v", "1", "-c:v", "exr"])
-        .arg(&path)
-        .output()
-        .expect("ffmpeg runs");
-    if !out.status.success() {
-        assert!(
-            std::env::var_os("NEWQ_REQUIRE_MEDIA").is_none(),
-            "ffmpeg could not make the EXR: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let raw_path = dir.join(format!("{name}.raw"));
+        std::fs::write(&raw_path, raw).unwrap();
+        let out = ff
+            .command()
+            .args(["-y", "-hide_banner", "-loglevel", "error"])
+            .args(["-f", "rawvideo", "-pix_fmt"])
+            .arg(if alpha { "gbrapf32le" } else { "gbrpf32le" })
+            .arg("-s")
+            .arg(format!("{w}x{h}"))
+            .arg("-i")
+            .arg(&raw_path)
+            .args(["-frames:v", "1", "-c:v", "exr", "-format"])
+            .arg(if half { "half" } else { "float" })
+            .arg(&path)
+            .output()
+            .expect("ffmpeg runs");
+        if !out.status.success() {
+            assert!(
+                std::env::var_os("NEWQ_REQUIRE_MEDIA").is_none(),
+                "ffmpeg could not make the EXR: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        out.status.success()
+    };
+    if !make(true) {
         return None;
+    }
+    // A pixel part clear with colour: is its colour, read back straight, px's?
+    if let Some((x, p)) = px
+        .iter()
+        .enumerate()
+        .find(|(_, p)| alpha && p[3] > 0.0 && p[3] < 1.0 && p[0] > 0.0)
+    {
+        let info = ff.probe(&path).expect("probe");
+        let vi = info.video.expect("a picture");
+        let back = loaded(load_linear(ff, &path, &vi, vi.coded, true));
+        let red = crate::media::linear::half_to_f32(u16::from_le_bytes([
+            back.data[8 * x],
+            back.data[8 * x + 1],
+        ]));
+        let want = crate::media::linear::srgb_encode(p[0]);
+        if (red - want).abs() > want * 0.01 && !make(false) {
+            return None;
+        }
     }
     Some(path)
 }
@@ -549,4 +603,89 @@ fn an_exr_faded_is_clipped_before_the_fade_on_sdr_and_kept_on_hdr() {
         "4x white at half is past white: {}",
         hdr[24]
     );
+}
+
+/// A real EXR with alpha (premultiplied as EXR keeps it), in floats and in
+/// half floats, end to end: probed as having alpha, its colour divided back
+/// out, its alpha kept, light past white kept at 16 bits and clipped at 8;
+/// through the compositor at 16 bits, a half-clear pixel is half its light.
+#[test]
+fn an_exr_with_alpha_in_floats_and_halves_is_read_end_to_end() {
+    let Some(ff) = ffmpeg() else { return };
+    let dir = folder("exr_alpha");
+    let px = [
+        [0.5, 0.5, 0.5, 1.0],
+        [4.0, 2.0, 0.18, 0.5],
+        [1.0, 1.0, 1.0, 0.25],
+        [0.3, 0.3, 0.3, 0.0],
+    ];
+    for half in [false, true] {
+        let name = if half { "half.exr" } else { "float.exr" };
+        let Some(path) = exr_of(&ff, &dir, name, &px, 2, true, half) else {
+            return;
+        };
+        let info = ff.probe(&path).expect("probe");
+        let vi = info.video.as_ref().expect("a picture");
+        eprintln!("{name}: FFmpeg decodes it as {}", vi.pix_fmt);
+        assert!(vi.has_alpha, "{}", vi.pix_fmt);
+        assert!(
+            crate::media::linear::is_linear(&vi.codec, &vi.pix_fmt),
+            "{name}: {} is read",
+            vi.pix_fmt
+        );
+        let deep = loaded(load_linear(&ff, &path, vi, (4, 2), true));
+        let got = halves(&deep.data);
+        let tol = if half { 4e-3 } else { 1e-3 };
+        for (x, p) in px.iter().enumerate().take(3) {
+            for c in 0..3 {
+                let want = crate::media::linear::srgb_encode(p[c]);
+                assert!(
+                    (got[4 * x + c] - want).abs() <= want * tol + 1e-3,
+                    "{name} pixel {x}.{c}: {} for {want}",
+                    got[4 * x + c]
+                );
+            }
+            assert!((got[4 * x + 3] - p[3]).abs() < 1e-3, "{name} alpha {x}");
+        }
+        assert_eq!(got[4 * 3 + 3], 0.0, "{name}: clear stays clear");
+        assert!(got[4] > 1.7, "{name}: 4.0 past white under half alpha");
+        let eight = loaded(load_linear(&ff, &path, vi, (4, 2), false));
+        assert_eq!(&eight.data[4..8], &[255, 255, 118, 128], "{name} at 8 bits");
+        let Some(gpu) = gpu() else { return };
+        if !reads_deep(&gpu) {
+            return;
+        }
+        // Over black at 16 bits, SDR: pixel 2 (white at a quarter) is a
+        // quarter white; pixel 1 (past white at half) half white, clipped
+        // before its alpha.
+        let (_, pic) = drawn_on(
+            &gpu,
+            &texture_of(&gpu, &deep),
+            wgpu::TextureFormat::Rgba8Unorm,
+            Encode::Sdr,
+        );
+        assert!((pic[8] - 0.25).abs() < 3e-3, "{name}: {}", pic[8]);
+        assert!((pic[4] - 0.5).abs() < 3e-3, "{name}: {}", pic[4]);
+    }
+}
+
+/// An EXR larger than `linear::MAX_PIXELS` is refused in words before
+/// FFmpeg reads it into memory (its probe's size is taken: the file here is
+/// small, its probe said otherwise).
+#[test]
+fn an_exr_too_big_is_refused_in_words() {
+    let Some(ff) = ffmpeg() else { return };
+    let dir = folder("exr_big");
+    let Some(path) = exr(&ff, &dir, "big.exr", &EXR_LIGHT, 2) else {
+        return;
+    };
+    let info = ff.probe(&path).expect("probe");
+    let mut vi = info.video.clone().expect("a picture");
+    vi.coded = (16384, 16384);
+    let err = load_linear(&ff, &path, &vi, (1920, 1080), true)
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the loader answers")
+        .err()
+        .expect("refused");
+    assert!(err.contains("16384 x 16384") && err.contains("8K"), "{err}");
 }

@@ -356,7 +356,13 @@ impl VideoPlayer {
         let (size, convert) = match linear {
             Some(layout) => {
                 let native = info.coded;
-                let k = super::linear::step(native, size);
+                // Read whole, a frame at a time: refused in words when
+                // larger than `MAX_PIXELS` (memory, not the display, would
+                // bound it).
+                if let Some(why) = super::linear::too_big(native) {
+                    anyhow::bail!(why);
+                }
+                let out = super::linear::out_size(native, size);
                 let depth = if deep {
                     ImageDepth::Float
                 } else {
@@ -365,11 +371,11 @@ impl VideoPlayer {
                 let convert = Convert {
                     raw_len: layout.len(native),
                     float: deep,
-                    f: Box::new(move |raw, out| {
-                        super::linear::convert(raw, &layout, native, k, depth, out);
+                    f: Box::new(move |raw, buf| {
+                        super::linear::convert(raw, &layout, native, out, depth, buf);
                     }),
                 };
-                (super::linear::stepped(native, k), Some(convert))
+                (out, Some(convert))
             }
             None => (size, None),
         };
@@ -1117,7 +1123,7 @@ fn linear_args(path: &Path) -> Vec<std::ffi::OsString> {
 
 /// Decode a scene-linear still (an EXR: `media::linear::is_linear`) on a
 /// background thread: read in its own pixel format (`info.pix_fmt`) at its
-/// own size, made smaller by whole steps towards `size`, and turned into
+/// own size, made `linear::out_size` (never larger than `size`), and turned into
 /// RGBA by the rule in `media::linear`: half floats past SDR white with
 /// `deep` (`ImageDepth::Float`), 8 bits clipped at white without.
 pub fn load_linear(
@@ -1130,8 +1136,8 @@ pub fn load_linear(
     let (tx, rx) = bounded(1);
     let layout = super::linear::layout(&info.pix_fmt);
     let native = info.coded;
-    let k = super::linear::step(native, size);
-    let (w, h) = super::linear::stepped(native, k);
+    let (w, h) = super::linear::out_size(native, size);
+    let big = super::linear::too_big(native);
     let depth = if deep {
         ImageDepth::Float
     } else {
@@ -1144,6 +1150,10 @@ pub fn load_linear(
         .name("image-loader".into())
         .spawn(move || {
             let result = (|| {
+                // Refused before FFmpeg is asked: it would be read whole.
+                if let Some(why) = big {
+                    return Err(why);
+                }
                 let layout = layout
                     .ok_or_else(|| format!("this picture's pixel format ({pix_fmt}) isn't read"))?;
                 let out = cmd.output().map_err(|e| format!("starting ffmpeg: {e}"))?;
@@ -1154,7 +1164,7 @@ pub fn load_linear(
                     ));
                 }
                 let mut data = Vec::new();
-                super::linear::convert(&out.stdout, &layout, native, k, depth, &mut data);
+                super::linear::convert(&out.stdout, &layout, native, (w, h), depth, &mut data);
                 Ok(RgbaImage {
                     width: w,
                     height: h,
