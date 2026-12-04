@@ -1027,6 +1027,7 @@ pub fn finish(
         let _ = f.flush();
     }
     Done {
+        ceiling: None,
         parts: Vec::new(),
         compare: None,
         full: None,

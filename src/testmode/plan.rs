@@ -582,6 +582,84 @@ pub fn build_decode(
     }
 }
 
+/// The ceiling part's show (`ceiling_run`): for each kind of load, as many
+/// cues of its clip as a step plays at most, none continuing to the next (the
+/// part fires and stops them itself). Video fills the display, each on a layer
+/// of its own fading in over the others (a plain cut would take the place of
+/// the layers under it), the upper ones half see-through so every layer is
+/// drawn; sound plays quietly, so that many at once stay under full scale.
+/// Everything loops until stopped. The cue ids of each kind, in order.
+pub fn build_ceiling(
+    original: &Show,
+    clips: &[(super::ceiling::Load, std::path::PathBuf)],
+    displays: &[DisplayChoice],
+    sound: &SoundChoice,
+) -> (Built, Vec<Vec<CueId>>) {
+    use super::ceiling::Load;
+    let mut show = original.clone();
+    show.cues.clear();
+    show.lists.clear();
+    show.main_list_name = None;
+    // Each layer its own: a cue replaces only its own layer.
+    show.own_layers = true;
+    let notes = use_displays(&mut show, displays);
+    use_sound(&mut show, sound);
+    show.name = "Test Mode: ceiling".into();
+    let audio = show.audio_outputs.first().map(|a| a.id);
+    let res = HashMap::new();
+    let mut b = Builder {
+        show,
+        res: &res,
+        audio,
+        notes,
+        used: Vec::new(),
+        list: 0,
+    };
+    let mut ids = Vec::new();
+    for (load, clip) in clips {
+        let mut these = Vec::new();
+        for i in 0..load.most() {
+            let (ty, name) = match load {
+                Load::Video { .. } => (CueType::Video, format!("{} layer {}", load.name(), i + 1)),
+                Load::Audio { .. } => (CueType::Audio, format!("Sound {}", i + 1)),
+            };
+            let video = matches!(load, Load::Video { .. });
+            let id = b.cue(ty, Some(clip.clone()), &name, None, |c| {
+                let m = media(c);
+                m.loop_media = true;
+                m.loop_count = 0;
+                if video {
+                    m.transition = Transition::FadeIn;
+                    m.layer = i as i32;
+                    if i > 0 {
+                        m.opacity = 0.5;
+                    }
+                } else {
+                    m.volume_db = -36.0;
+                }
+            });
+            these.push(id);
+        }
+        ids.push(these);
+    }
+    let first = ids.iter().flatten().next().copied();
+    let cues = b.show.cues.len();
+    (
+        Built {
+            show: b.show,
+            first: first.unwrap_or(CueId(0)),
+            repeats: false,
+            lap_secs: 0.0,
+            cues,
+            notes: b.notes,
+            used: b.used,
+            timeline: None,
+            stage: None,
+        },
+        ids,
+    )
+}
+
 /// The test show for `level`, built from `original`'s settings.
 #[cfg(test)]
 pub fn build(

@@ -52,7 +52,7 @@ use crate::show::*;
 use egui::{Align, Color32, CornerRadius, Key, Layout, RichText, Sense, Stroke, Ui, Vec2, pos2};
 pub use settings::SettingsPage;
 pub(crate) use settings::{
-    PROGRAMS, RECOVERY_AND_LOGS, STREAMING_SERVER, TEST_MODE_ITEM, path as settings_path,
+    DECODING, PROGRAMS, RECOVERY_AND_LOGS, STREAMING_SERVER, TEST_MODE_ITEM, path as settings_path,
 };
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -784,6 +784,12 @@ impl UiState {
     /// Whether the user's show is put aside between the parts of a run.
     pub fn holds_test(&self) -> bool {
         self.test_carry.held.is_some()
+    }
+
+    /// The user's show: the one put aside between the parts of a run, if one
+    /// is, else `show` (no test show is in place).
+    pub fn users_show<'a>(&'a self, show: &'a Show) -> &'a Show {
+        self.test_carry.held.as_ref().map_or(show, |s| &s.show)
     }
 
     /// Put back for good a show kept between the parts of a run (if one is).
@@ -15742,6 +15748,7 @@ mod tests {
             cue_list: false,
             timeline: true,
             network: true,
+            ceiling: false,
         };
         st.prefs.test_pick = crate::prefs::TestPick {
             level: Level::Long,

@@ -77,6 +77,69 @@ impl Drop for ReaderDone {
     }
 }
 
+/// How a clip's frames kept up with its clock (`VideoPlayer::update`),
+/// added up over every clip by the engine (`Engine::keeping`) for Test Mode's
+/// ceiling part.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Keeping {
+    /// Frames put on show.
+    pub shown: u64,
+    /// Frames passed over: the one after was due already when they came up
+    /// (the main loop was late, or the frames came late all at once).
+    pub dropped: u64,
+    /// Looks at a clip that had a frame, and those that found its decoding
+    /// behind: no newer frame had come, and the one shown was more than a
+    /// frame late.
+    pub looks: u64,
+    pub behind: u64,
+    /// The most a frame was late at a look, in seconds.
+    pub worst_lag: f64,
+}
+
+impl Keeping {
+    pub fn add(&mut self, k: Keeping) {
+        self.shown += k.shown;
+        self.dropped += k.dropped;
+        self.looks += k.looks;
+        self.behind += k.behind;
+        self.worst_lag = self.worst_lag.max(k.worst_lag);
+    }
+
+    /// What changed since `earlier` (the worst lag is this one's own: see
+    /// `Engine::restart_worst_lag`).
+    pub fn since(&self, earlier: &Keeping) -> Keeping {
+        Keeping {
+            shown: self.shown.saturating_sub(earlier.shown),
+            dropped: self.dropped.saturating_sub(earlier.dropped),
+            looks: self.looks.saturating_sub(earlier.looks),
+            behind: self.behind.saturating_sub(earlier.behind),
+            worst_lag: self.worst_lag,
+        }
+    }
+}
+
+/// One look of `update`: `taken` frames came up (all but the last passed
+/// over), the one shown is at `shown` (None: none yet), `newer` says a
+/// newer frame has come (or the file is over), the clock is at `t` and a
+/// frame lasts `period`. Behind: nothing newer, and the frame shown is more
+/// than a frame later than it should be.
+fn keeping(taken: u64, shown: Option<f64>, newer: bool, t: f64, period: f64) -> Keeping {
+    let mut k = Keeping {
+        shown: taken.min(1),
+        dropped: taken.saturating_sub(1),
+        ..Keeping::default()
+    };
+    if let Some(pts) = shown {
+        k.looks = 1;
+        if !newer {
+            let lag = (t - pts - period).max(0.0);
+            k.behind = u64::from(lag > period.max(0.02));
+            k.worst_lag = lag;
+        }
+    }
+    k
+}
+
 pub struct VideoPlayer {
     pub width: u32,
     pub height: u32,
@@ -96,6 +159,9 @@ pub struct VideoPlayer {
     error: Arc<Mutex<Option<String>>>,
     current: Option<VideoFrame>,
     pending: Option<VideoFrame>,
+    /// The time between the last two frames taken one after the other (a
+    /// frame's length, for `update`'s measure of decoding behind).
+    period: f64,
     /// Increments every time `current` changes, so renderers know when to re-upload.
     pub serial: u64,
     /// A camera: show the newest frame, whatever its time stamp says.
@@ -646,6 +712,7 @@ impl VideoPlayer {
             error,
             current: None,
             pending: None,
+            period: 1.0 / 30.0,
             serial: 0,
             live: false,
             frozen: false,
@@ -894,6 +961,7 @@ impl VideoPlayer {
             error,
             current: None,
             pending: None,
+            period: 1.0 / 30.0,
             serial: 0,
             live,
             frozen: false,
@@ -916,13 +984,16 @@ impl VideoPlayer {
 
     /// Advance to the frame that should be on screen at media time `t`. A frozen
     /// camera keeps the frame it shows and lets go of the ones that arrive.
-    pub fn update(&mut self, t: f64) {
+    /// Says how it kept up (`Keeping`; nothing for a camera, which shows its
+    /// newest frame whatever its time).
+    pub fn update(&mut self, t: f64) -> Keeping {
         if self.frozen && self.current.is_some() {
             for f in self.pending.take().into_iter().chain(self.rx.try_iter()) {
                 let _ = self.recycle.send(f.data);
             }
-            return;
+            return Keeping::default();
         }
+        let mut taken = 0u64;
         loop {
             self.fill_pending();
             let due = match &self.pending {
@@ -934,10 +1005,27 @@ impl VideoPlayer {
             }
             let next = self.pending.take();
             if let Some(old) = std::mem::replace(&mut self.current, next) {
+                if let Some(now) = &self.current {
+                    let step = now.pts - old.pts;
+                    if step > 0.0 && step < 1.0 {
+                        self.period = step;
+                    }
+                }
                 let _ = self.recycle.send(old.data);
             }
             self.serial += 1;
+            taken += 1;
         }
+        if self.live {
+            return Keeping::default();
+        }
+        keeping(
+            taken,
+            self.current.as_ref().map(|c| c.pts),
+            self.pending.is_some() || self.eof.load(Ordering::Acquire),
+            t,
+            self.period,
+        )
     }
 
     /// When the next frame is due, if it has arrived (for tests that put the
@@ -1002,6 +1090,7 @@ impl VideoPlayer {
                 data,
             }),
             pending: None,
+            period: 1.0 / 30.0,
             serial: 1,
             live: false,
             frozen: false,
@@ -1750,6 +1839,50 @@ mod tests {
         let text = "[in#0 @ 0x1] Referenced QT chapter track not found\n";
         assert_eq!(last_complaint(text), Some((text.trim_end(), true)));
         assert_eq!(last_complaint("\n  \n"), None);
+    }
+
+    #[test]
+    fn a_look_says_whether_decoding_keeps_up() {
+        let frame = 1.0 / 30.0;
+        // One frame, on time; the next not due yet.
+        let k = keeping(1, Some(1.0), true, 1.0 + 0.5 * frame, frame);
+        assert_eq!((k.shown, k.dropped, k.looks, k.behind), (1, 0, 1, 0));
+        // Three came up at once: two passed over.
+        let k = keeping(3, Some(1.0), true, 1.0, frame);
+        assert_eq!((k.shown, k.dropped), (1, 2));
+        // Nothing newer has come and the frame shown is far behind its time.
+        let k = keeping(0, Some(1.0), false, 1.3, frame);
+        assert_eq!((k.shown, k.looks, k.behind), (0, 1, 1));
+        assert!((k.worst_lag - (0.3 - frame)).abs() < 1e-9);
+        // Waiting a little for the next frame is no lag.
+        let k = keeping(0, Some(1.0), false, 1.0 + 1.5 * frame, frame);
+        assert_eq!(k.behind, 0);
+        // The file is over: its last frame is held, not late.
+        let k = keeping(0, Some(1.0), true, 5.0, frame);
+        assert_eq!((k.behind, k.worst_lag), (0, 0.0));
+        // No frame yet: not a look.
+        assert_eq!(keeping(0, None, false, 1.0, frame).looks, 0);
+        let mut sum = Keeping::default();
+        sum.add(Keeping {
+            shown: 2,
+            worst_lag: 0.1,
+            ..Keeping::default()
+        });
+        sum.add(Keeping {
+            shown: 1,
+            worst_lag: 0.05,
+            ..Keeping::default()
+        });
+        assert_eq!(sum.shown, 3);
+        assert_eq!(sum.worst_lag, 0.1);
+        assert_eq!(
+            sum.since(&Keeping {
+                shown: 1,
+                ..Keeping::default()
+            })
+            .shown,
+            2
+        );
     }
 
     #[test]

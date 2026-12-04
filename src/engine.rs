@@ -1262,6 +1262,9 @@ pub type ModesAnswer = Result<Vec<camera::DeviceMode>, String>;
 
 pub struct Engine {
     pub ff: Option<Ffmpeg>,
+    /// How every clip's frames kept up with their clocks this run
+    /// (`media::video::Keeping`): Test Mode's ceiling part reads it.
+    keeping: crate::media::video::Keeping,
     pub audio: AudioOut,
     pub active: Vec<ActiveCue>,
     pub pending: Vec<PendingCue>,
@@ -1409,6 +1412,7 @@ impl Engine {
             next_instance: 1,
             seeks: 0,
             started_before_show: 0,
+            keeping: Default::default(),
             started_early: HashMap::new(),
             cameras: vec![TEST_PATTERN_DEVICE.to_string()],
             camera_scan: None,
@@ -1470,6 +1474,7 @@ impl Engine {
             next_instance: 1,
             seeks: 0,
             started_before_show: 0,
+            keeping: Default::default(),
             started_early: HashMap::new(),
             cameras: vec![TEST_PATTERN_DEVICE.to_string()],
             camera_scan: None,
@@ -4328,6 +4333,8 @@ impl Engine {
         let mut turn: Option<(CueId, Instant)> = None;
         // Jumps that landed this tick (`jolts`).
         let seeks_done = std::cell::Cell::new(0u64);
+        // How the clips' frames kept up (`keeping`).
+        let mut keeping = crate::media::video::Keeping::default();
         let note = |turn: &mut Option<(CueId, Instant)>| {
             if let Some((id, at)) = turn.take() {
                 let took = at.elapsed();
@@ -4477,7 +4484,7 @@ impl Engine {
                             a.elapsed - a.seek_base + lead
                         });
                         v.picture_at = (t - video_lag).max(0.0);
-                        v.player.update(v.picture_at);
+                        keeping.add(v.player.update(v.picture_at));
                         // Its sound keeps to the clock as far as a sound can.
                         a.sound_zero = match (&v.voice, pinned, shared) {
                             (Some(vo), Some(_), now) if !vo.finished() => {
@@ -4986,6 +4993,7 @@ impl Engine {
         });
         note(&mut turn);
         self.seeks += seeks_done.get();
+        self.keeping.add(keeping);
         self.slowest_cue = slowest.get();
         self.crumbs
             .lap("playing the cues (and dropping those that ended)");
@@ -5552,6 +5560,30 @@ impl Engine {
     /// (`PlayState::started`), and its display computers' start-up cards go.
     pub fn started_since_show(&self) -> bool {
         self.started_total() > self.started_before_show
+    }
+
+    /// How every clip's frames kept up with their clocks since this engine
+    /// began (`media::video::Keeping`; the worst lag since `restart_worst_lag`).
+    pub fn keeping(&self) -> crate::media::video::Keeping {
+        self.keeping
+    }
+
+    /// Count the worst lag afresh from now (a measured stretch begins).
+    pub fn restart_worst_lag(&mut self) {
+        self.keeping.worst_lag = 0.0;
+    }
+
+    /// How many of `ids` are playing: a video showing a frame, anything
+    /// else started.
+    pub fn playing_of(&self, ids: &[CueId]) -> usize {
+        self.active
+            .iter()
+            .filter(|a| ids.contains(&a.cue_id) && a.started)
+            .filter(|a| match &a.kind {
+                ActiveKind::Video(v) => v.player.current().is_some(),
+                _ => true,
+            })
+            .count()
     }
 
     pub fn picture_layers(&self) -> u32 {

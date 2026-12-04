@@ -198,6 +198,7 @@ fn the_results_give_each_computer_its_verdict_in_words() {
         let (mut show, mut e, mut st) = (Show::default(), Engine::for_tests(), UiState::default());
         let mut test = TestMode::default();
         test.show_done(Done {
+            ceiling: None,
             parts: Vec::new(),
             compare: None,
             full: None,
@@ -247,6 +248,7 @@ fn the_zip_note_says_which_computers_logs_are_in_it_and_which_did_not_come() {
             c.log = l.map(str::to_string);
         }
         Done {
+            ceiling: None,
             parts: Vec::new(),
             compare: None,
             full: None,
@@ -473,6 +475,7 @@ fn a_run_of_several_parts_reads_overall_first_then_a_section_per_part() {
     use crate::testmode::sequence::PartDone;
     let j = judge(&[ComputerNotes::new("Right")], 120.0, Vec::new());
     let one = |verdict, network: Option<NetDone>, headline: &str| Done {
+        ceiling: None,
         parts: Vec::new(),
         compare: None,
         full: None,
