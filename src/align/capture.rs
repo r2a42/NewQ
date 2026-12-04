@@ -30,7 +30,7 @@
 
 use super::Frame;
 use super::decode::Captures;
-use super::patterns::{Pattern, sequence};
+use super::patterns::{Pattern, light_sequence, sequence};
 use std::time::{Duration, Instant};
 
 /// The camera, as the sequencer sees it: its latest frame and that frame's
@@ -230,9 +230,34 @@ pub struct Capture {
 impl Capture {
     /// A capture of displays of `sizes` pixels (named `names`).
     pub fn new(sizes: Vec<(u32, u32)>, names: Vec<String>, timing: Timing) -> Capture {
+        Capture::with_light(sizes, names, timing, false)
+    }
+
+    /// The same, and with `light` each display's flat fields after its
+    /// stripes (`patterns::light_sequence`) for the brightness and colour
+    /// match. The first display's white again comes last of all, so the
+    /// camera's exposure is checked across the whole capture.
+    pub fn with_light(
+        sizes: Vec<(u32, u32)>,
+        names: Vec<String>,
+        timing: Timing,
+        light: bool,
+    ) -> Capture {
         let mut todo = Vec::new();
+        let n = sizes.len();
         for (d, size) in sizes.iter().enumerate() {
             todo.extend(sequence(*size).into_iter().map(|p| (d, p)));
+            if light {
+                todo.extend(
+                    light_sequence()
+                        .into_iter()
+                        .filter(|p| !(d == 0 && n > 1 && *p == Pattern::Again))
+                        .map(|p| (d, p)),
+                );
+            }
+        }
+        if light && n > 1 {
+            todo.push((0, Pattern::Again));
         }
         let n = sizes.len();
         Capture {
@@ -520,6 +545,12 @@ impl Capture {
                             .as_ref()
                             .map_or(1.0, |r| blocks.changed(r, level));
                     }
+                    // Colour only where the light match reads it (a stripe
+                    // picture's would triple what is kept).
+                    let frame = match p {
+                        Pattern::Stripes { .. } => frame.grey(),
+                        _ => frame,
+                    };
                     self.captures[d].frames.insert(p, frame);
                     self.reference = Some(blocks);
                     // An inverse that changed nothing: its stripes are too
@@ -589,7 +620,8 @@ mod tests {
             None => 20,
             Some((d, _)) if Some(d) == blind => 20,
             Some((_, Pattern::Black)) => 20,
-            Some((d, Pattern::White)) => 200 + d as u8,
+            Some((d, Pattern::White | Pattern::Again)) => 200 + d as u8,
+            Some((d, Pattern::Flat([r, g, b]))) => 60 + d as u8 + (r / 3 + g / 2 + b / 10) / 2,
             Some((_, Pattern::Stripes { bit, .. })) if bit >= blur_from => 100,
             Some((d, Pattern::Stripes { axis, bit, inverse })) => {
                 (30 + d * 70) as u8 + bit * 6 + inverse as u8 * 40 + (axis == Axis::Rows) as u8

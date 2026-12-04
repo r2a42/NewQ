@@ -1,7 +1,9 @@
 //! What a projector throws while it is aligned: white, black, then Gray-code
 //! stripes for its columns and its rows, most significant first, each
 //! followed by its inverse (a pixel's bit is whichever of the two the camera
-//! saw brighter, so no threshold has to be guessed).
+//! saw brighter, so no threshold has to be guessed). For the brightness and
+//! colour match (`light.rs`), then flat fields: red, green, blue and a mid
+//! grey, and white again (`light_sequence`).
 
 /// Which way the stripes code: columns (x) or rows (y).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -22,6 +24,11 @@ pub enum Pattern {
         bit: u8,
         inverse: bool,
     },
+    /// The whole picture one colour (a flat field, for the brightness and
+    /// colour match): red, green, blue or a grey, as 8-bit signals.
+    Flat([u8; 3]),
+    /// White again, last: whether the camera's exposure moved meanwhile.
+    Again,
 }
 
 /// How many bits code `0..n`.
@@ -48,6 +55,24 @@ pub fn from_gray(mut g: u32) -> u32 {
     v
 }
 
+/// The flat fields of the brightness and colour match, in order: full red,
+/// green and blue (each projector's primaries), a mid grey (its gamma), then
+/// white again (`Pattern::Again`: the camera's exposure is checked against
+/// the first white). The camera's own response comes from the stripes
+/// (`light::response`), so no grey levels are needed for it.
+pub fn light_sequence() -> Vec<Pattern> {
+    vec![
+        Pattern::Flat([255, 0, 0]),
+        Pattern::Flat([0, 255, 0]),
+        Pattern::Flat([0, 0, 255]),
+        Pattern::Flat(MID_GREY),
+        Pattern::Again,
+    ]
+}
+
+/// The mid grey's signal (half of 255, rounded up).
+pub const MID_GREY: [u8; 3] = [128, 128, 128];
+
 /// The whole sequence for a projector of `size` pixels: black, white, the
 /// columns' bits and the rows', each bit then its inverse.
 pub fn sequence(size: (u32, u32)) -> Vec<Pattern> {
@@ -66,7 +91,8 @@ impl Pattern {
     /// Whether pixel (`x`, `y`) of a projector of `size` is lit.
     pub fn lit(&self, x: u32, y: u32, size: (u32, u32)) -> bool {
         match *self {
-            Pattern::White => true,
+            Pattern::White | Pattern::Again => true,
+            Pattern::Flat(rgb) => rgb != [0, 0, 0],
             Pattern::Black => false,
             Pattern::Stripes { axis, bit, inverse } => {
                 let (v, n) = match axis {
@@ -128,7 +154,10 @@ impl Pattern {
             }
         };
         match *self {
-            Pattern::White | Pattern::Black => (1, 1, px(self.lit(0, 0, size)).to_vec()),
+            Pattern::White | Pattern::Black | Pattern::Again => {
+                (1, 1, px(self.lit(0, 0, size)).to_vec())
+            }
+            Pattern::Flat([r, g, b]) => (1, 1, vec![r, g, b, 255]),
             Pattern::Stripes {
                 axis: Axis::Columns,
                 ..
@@ -152,6 +181,13 @@ impl Pattern {
         match *self {
             Pattern::White => "white".into(),
             Pattern::Black => "black".into(),
+            Pattern::Again => "white again (is the camera's exposure steady?)".into(),
+            Pattern::Flat([r, g, b]) => match (r, g, b) {
+                (_, 0, 0) => "red, for its colour".into(),
+                (0, _, 0) => "green, for its colour".into(),
+                (0, 0, _) => "blue, for its colour".into(),
+                _ => "grey, for its gamma".into(),
+            },
             Pattern::Stripes { axis, bit, inverse } => {
                 let (name, n) = match axis {
                     Axis::Columns => ("columns", size.0),

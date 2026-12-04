@@ -14,7 +14,11 @@ use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 /// A projector whose corners are given as fractions of the camera's picture.
-fn projector(size: (u32, u32), camera: (u32, u32), corners: [[f64; 2]; 4]) -> SimProjector {
+pub(super) fn projector(
+    size: (u32, u32),
+    camera: (u32, u32),
+    corners: [[f64; 2]; 4],
+) -> SimProjector {
     SimProjector {
         size,
         corners: corners.map(|c| [c[0] * camera.0 as f64, c[1] * camera.1 as f64]),
@@ -23,7 +27,7 @@ fn projector(size: (u32, u32), camera: (u32, u32), corners: [[f64; 2]; 4]) -> Si
 
 /// Two projectors side by side, at slightly different angles, overlapping by
 /// about a quarter of each, on a surface bowed by `bow` of the camera's height.
-fn two(camera: (u32, u32), size: (u32, u32), bow: f64) -> Rig {
+pub(super) fn two(camera: (u32, u32), size: (u32, u32), bow: f64) -> Rig {
     let mut rig = Rig::new(
         camera,
         vec![
@@ -45,7 +49,7 @@ fn two(camera: (u32, u32), size: (u32, u32), bow: f64) -> Rig {
 }
 
 /// Three across.
-fn three(camera: (u32, u32), size: (u32, u32), bow: f64) -> Rig {
+pub(super) fn three(camera: (u32, u32), size: (u32, u32), bow: f64) -> Rig {
     let mut rig = Rig::new(
         camera,
         vec![
@@ -96,7 +100,7 @@ fn decode_all(rig: &Rig, captures: &[Captures]) -> Vec<Decoded> {
         .collect()
 }
 
-fn solve_all(decoded: &[Decoded], canvas: CanvasChoice) -> Result<Solved, String> {
+pub(super) fn solve_all(decoded: &[Decoded], canvas: CanvasChoice) -> Result<Solved, String> {
     let inputs: Vec<ProjectorIn> = decoded
         .iter()
         .enumerate()
@@ -419,10 +423,10 @@ fn black_brighter_than_white_never_flips_a_bit() {
 
 /// The rig as the sequencer's camera and displays: the camera sees what the
 /// displays showed a frame ago (and nothing until the upload is done).
-struct SimCamera<'a> {
-    rig: &'a Rig,
+pub(super) struct SimCamera<'a> {
+    pub(super) rig: &'a Rig,
     /// The latest frame, and its number.
-    frame: RefCell<Option<(u64, Frame)>>,
+    pub(super) frame: RefCell<Option<(u64, Frame)>>,
 }
 
 impl Camera for SimCamera<'_> {
@@ -431,10 +435,10 @@ impl Camera for SimCamera<'_> {
     }
 }
 
-struct SimDisplays {
-    showing: Cell<Option<(usize, Pattern)>>,
-    upload: Cell<u32>,
-    restored: Cell<u32>,
+pub(super) struct SimDisplays {
+    pub(super) showing: Cell<Option<(usize, Pattern)>>,
+    pub(super) upload: Cell<u32>,
+    pub(super) restored: Cell<u32>,
 }
 
 impl Displays for SimDisplays {

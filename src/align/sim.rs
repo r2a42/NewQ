@@ -7,6 +7,13 @@
 //! light, darkened towards the corners (vignetting), through the camera's
 //! gamma, with noise, quantised to 8 bits. An occluder and a light that
 //! comes on during the black frames can be added.
+//!
+//! For the brightness and colour match each projector has its own light
+//! (`Photometry`: how bright, how much darker its corners, its primaries as
+//! the camera sees them, its gamma), the camera can give colour (each
+//! channel through its gamma with its own noise), and its exposure can
+//! change part way (an automatic exposure). `wall_light` is the truth the
+//! tests measure against: the light on the surface, before the camera.
 
 use super::Frame;
 use super::fit::Homography;
@@ -20,6 +27,59 @@ pub struct SimProjector {
     /// Where its picture's corners land on the (flat) surface, in camera
     /// pixels before the bow: top left, top right, bottom right, bottom left.
     pub corners: [[f64; 2]; 4],
+}
+
+/// One projector's light.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Photometry {
+    /// Its white's brightness (1: the others' as made).
+    pub brightness: f64,
+    /// How much darker its picture's corners are than its middle (0.3: 30%).
+    pub falloff: f64,
+    /// Its full red, green and blue as the camera's linear red, green and
+    /// blue (columns: `primaries[c][p]` is primary `p`'s channel `c`).
+    pub primaries: [[f64; 3]; 3],
+    /// Its signal's gamma (light = signal^gamma, per channel).
+    pub gamma: f64,
+}
+
+impl Default for Photometry {
+    fn default() -> Self {
+        Photometry {
+            brightness: 1.0,
+            falloff: 0.0,
+            primaries: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            gamma: 2.2,
+        }
+    }
+}
+
+impl Photometry {
+    /// Its light (camera-linear red, green, blue) for a signal (0..1 each)
+    /// at `(u, v)` of its picture (0..1), with no black level.
+    pub fn light(&self, signal: [f64; 3], u: f64, v: f64) -> [f64; 3] {
+        let lin = signal.map(|s| s.clamp(0.0, 1.0).powf(self.gamma));
+        let k = self.brightness * self.fall(u, v);
+        let p = &self.primaries;
+        [0, 1, 2].map(|c| k * (p[c][0] * lin[0] + p[c][1] * lin[1] + p[c][2] * lin[2]))
+    }
+
+    /// Its falloff's factor at `(u, v)`: 1 in the middle, `1 - falloff` at
+    /// the corners.
+    pub fn fall(&self, u: f64, v: f64) -> f64 {
+        1.0 - self.falloff * ((u - 0.5).powi(2) + (v - 0.5).powi(2)) / 0.5
+    }
+
+    /// Its white's colour (camera-linear).
+    pub fn white(&self) -> [f64; 3] {
+        let p = &self.primaries;
+        [0, 1, 2].map(|c| p[c][0] + p[c][1] + p[c][2])
+    }
+}
+
+/// Luminance from (camera-)linear red, green and blue (BT.709's weights).
+pub fn luminance(v: [f64; 3]) -> f64 {
+    0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]
 }
 
 #[derive(Clone, Debug)]
@@ -51,6 +111,14 @@ pub struct Rig {
     /// A bump in the surface: centre (camera pixels), width (its sigma) and
     /// how far it pushes outward from its centre at most.
     pub bump: Option<([f64; 2], f64, f64)>,
+    /// Each projector's light (missing ones are plain: `Photometry::default`).
+    pub photometry: Vec<Photometry>,
+    /// Whether the camera gives colour (`Frame::rgb`; its luma then worked
+    /// out from it, as from a real camera opened in colour).
+    pub colour: bool,
+    /// From this frame on the camera's exposure is this much more (an
+    /// automatic exposure moving).
+    pub exposure_change: Option<(u64, f64)>,
     homographies: Vec<Homography>,
     inverses: Vec<Homography>,
     /// Per projector, per camera pixel: the projector place it sees (NaN
@@ -87,6 +155,9 @@ impl Rig {
             black_light: None,
             lens: 0.0,
             bump: None,
+            photometry: Vec::new(),
+            colour: false,
+            exposure_change: None,
             homographies: Vec::new(),
             inverses: Vec::new(),
             lookups: Vec::new(),
@@ -213,6 +284,39 @@ impl Rig {
         (w > 0.0).then_some(p)
     }
 
+    /// Projector `k`'s light.
+    pub fn photometry(&self, k: usize) -> Photometry {
+        self.photometry.get(k).cloned().unwrap_or_default()
+    }
+
+    /// The light on the surface at camera point `c` (camera-linear red,
+    /// green, blue, before the camera: no vignetting, curve or noise), with
+    /// projector `k` showing `signal(k, u, v)` at its place `(u, v)` (0..1),
+    /// black level included, ambient light not.
+    #[cfg(test)]
+    pub fn wall_light(
+        &self,
+        c: [f64; 2],
+        signal: &dyn Fn(usize, f64, f64) -> [f64; 3],
+    ) -> [f64; 3] {
+        let mut out = [0.0; 3];
+        for k in 0..self.projectors.len() {
+            let Some(p) = self.to_projector(k, c).filter(|p| self.inside(k, *p)) else {
+                continue;
+            };
+            let (w, h) = self.projectors[k].size;
+            let (u, v) = (p[0] / w as f64, p[1] / h as f64);
+            let ph = self.photometry(k);
+            let lit = ph.light(signal(k, u, v), u, v);
+            let white = ph.white();
+            let fall = ph.brightness * ph.fall(u, v);
+            for ch in 0..3 {
+                out[ch] += self.black_level * fall * white[ch] + (1.0 - self.black_level) * lit[ch];
+            }
+        }
+        out
+    }
+
     /// Whether projector `k`'s place `p` is inside its picture.
     #[cfg(test)]
     pub fn inside(&self, k: usize, p: [f64; 2]) -> bool {
@@ -247,7 +351,7 @@ impl Rig {
                 let all = |_: u32| true;
                 Some(match pattern {
                     Pattern::Black => return None,
-                    Pattern::White => Lines {
+                    Pattern::White | Pattern::Again | Pattern::Flat(_) => Lines {
                         cols: sums(&all, w),
                         rows: sums(&all, h),
                     },
@@ -277,28 +381,72 @@ impl Rig {
             };
             (at(b) - at(a)) / (b - a)
         };
+        // Each projector's lit light per channel (camera-linear, before its
+        // falloff and brightness): its white, or a flat field's colour.
+        let lit_signal: Vec<[f64; 3]> = (0..self.projectors.len())
+            .map(|k| match shown.get(k).copied().flatten() {
+                Some(Pattern::Flat(rgb)) => rgb.map(|v| v as f64 / 255.0),
+                _ => [1.0; 3],
+            })
+            .collect();
+        let photometry: Vec<Photometry> = (0..self.projectors.len())
+            .map(|k| self.photometry(k))
+            .collect();
+        let whites: Vec<[f64; 3]> = photometry.iter().map(|p| p.white()).collect();
+        let lit_light: Vec<[f64; 3]> = (0..self.projectors.len())
+            .map(|k| {
+                let mut p = photometry[k].clone();
+                p.brightness = 1.0;
+                p.falloff = 0.0;
+                p.light(lit_signal[k], 0.5, 0.5)
+            })
+            .collect();
+        let plain: Vec<bool> = photometry
+            .iter()
+            .zip(&lit_signal)
+            .map(|(p, s)| *p == Photometry::default() && *s == [1.0; 3])
+            .collect();
+        let exposure = self.exposure
+            * match self.exposure_change {
+                Some((from, f)) if frame >= from => f,
+                _ => 1.0,
+            };
         let black_on = shown.contains(&Some(Pattern::Black));
         let (hw, hh) = (cw as f64 / 2.0, ch as f64 / 2.0);
         let mut luma = Vec::with_capacity((cw * ch) as usize);
+        let mut rgb = Vec::with_capacity(if self.colour {
+            (cw * ch * 3) as usize
+        } else {
+            0
+        });
+        let noise_of =
+            |seed: u64| (hash01(seed * 2) + hash01(seed * 2 + 1) - 1.0) * self.noise * 6f64.sqrt();
         for y in 0..ch {
             for x in 0..cw {
                 let i = (y * cw + x) as usize;
                 let c = [x as f64 + 0.5, y as f64 + 0.5];
-                let noise = (hash01(frame * 0x1_0000_0000 + i as u64 * 2)
-                    + hash01(frame * 0x1_0000_0000 + i as u64 * 2 + 1)
-                    - 1.0)
-                    * self.noise
-                    * 6f64.sqrt();
+                let noise = noise_of(frame * 0x8000_0000 + i as u64);
+                // Each channel's own noise (colour).
+                let noises = [0u64, 1, 2].map(|k| {
+                    noise_of(0x2000_0000_0000_0000 + frame * 0x2_0000_0000 + i as u64 * 4 + k)
+                });
                 if let Some([l, t, r, b]) = self.occluder
                     && c[0] >= l
                     && c[0] < r
                     && c[1] >= t
                     && c[1] < b
                 {
-                    luma.push((18.0 + noise).round().clamp(0.0, 255.0) as u8);
+                    if self.colour {
+                        let px = noises.map(|n| (18.0 + n).round().clamp(0.0, 255.0) as u8);
+                        rgb.extend_from_slice(&px);
+                        luma.push(super::luma_of(px[0], px[1], px[2]));
+                    } else {
+                        luma.push((18.0 + noise).round().clamp(0.0, 255.0) as u8);
+                    }
                     continue;
                 }
                 let mut light = self.ambient;
+                let mut colour = [self.ambient; 3];
                 for (k, look) in self.lookups.iter().enumerate() {
                     let p = look[i];
                     if p[0].is_nan() {
@@ -310,12 +458,32 @@ impl Rig {
                     let span = |a: f64, b: f64, n: f64| (b.min(n) - a.max(0.0)).max(0.0) / (b - a);
                     let full_x = span(px - r, px + r, w as f64);
                     let full_y = span(py - r, py + r, h as f64);
-                    // Its black, wherever its picture is.
-                    light += self.black_level * full_x * full_y;
-                    if let Some(lines) = &lines[k] {
-                        let lit =
-                            share(&lines.cols, px - r, px + r) * share(&lines.rows, py - r, py + r);
+                    let lit = lines.get(k).and_then(|l| l.as_ref()).map_or(0.0, |lines| {
+                        share(&lines.cols, px - r, px + r) * share(&lines.rows, py - r, py + r)
+                    });
+                    if plain[k] {
+                        // Its black, wherever its picture is.
+                        light += self.black_level * full_x * full_y;
                         light += (1.0 - self.black_level) * lit;
+                        for v in &mut colour {
+                            *v +=
+                                self.black_level * full_x * full_y + (1.0 - self.black_level) * lit;
+                        }
+                    } else {
+                        let ph = &photometry[k];
+                        let fall = ph.brightness
+                            * ph.fall(
+                                (px / w as f64).clamp(0.0, 1.0),
+                                (py / h as f64).clamp(0.0, 1.0),
+                            );
+                        let mut here = [0.0; 3];
+                        for (ch, v) in here.iter_mut().enumerate() {
+                            *v = fall
+                                * (self.black_level * full_x * full_y * whites[k][ch]
+                                    + (1.0 - self.black_level) * lit * lit_light[k][ch]);
+                            colour[ch] += *v;
+                        }
+                        light += luminance(here);
                     }
                 }
                 if let Some(([l, t, r, b], extra)) = self.black_light
@@ -326,15 +494,32 @@ impl Rig {
                     && c[1] < b
                 {
                     light += extra;
+                    for v in &mut colour {
+                        *v += extra;
+                    }
                 }
                 let d2 = ((c[0] - hw) / hw).powi(2) + ((c[1] - hh) / hh).powi(2);
-                let v =
-                    (self.exposure * light * (1.0 - self.vignetting * d2 / 2.0)).clamp(0.0, 1.0);
-                let level = 255.0 * v.powf(1.0 / self.camera_gamma) + noise;
-                luma.push(level.round().clamp(0.0, 255.0) as u8);
+                let seen = exposure * (1.0 - self.vignetting * d2 / 2.0);
+                let code = |light: f64, noise: f64| {
+                    let v = (seen * light).clamp(0.0, 1.0);
+                    (255.0 * v.powf(1.0 / self.camera_gamma) + noise)
+                        .round()
+                        .clamp(0.0, 255.0) as u8
+                };
+                if self.colour {
+                    let px = [0, 1, 2].map(|k| code(colour[k], noises[k]));
+                    rgb.extend_from_slice(&px);
+                    luma.push(super::luma_of(px[0], px[1], px[2]));
+                } else {
+                    luma.push(code(light, noise));
+                }
             }
         }
-        Frame::new(cw, ch, luma)
+        if self.colour {
+            Frame::from_rgb(cw, ch, rgb)
+        } else {
+            Frame::new(cw, ch, luma)
+        }
     }
 
     /// A rig for trying the steps (`NEWQ_ALIGN_SIMULATE=1`): projectors of
