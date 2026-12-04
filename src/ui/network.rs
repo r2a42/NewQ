@@ -737,6 +737,20 @@ fn blend_maps_unknown_there(show: &Show, version: &str) -> Option<String> {
     })
 }
 
+/// The words when a computer's NewQ (`version`) predates brightness and
+/// colour matches (camera alignment's, `blend::LIGHT_AFTER`) and the show has
+/// one: it draws those displays unmatched there.
+fn light_matches_unknown_there(show: &Show, version: &str) -> Option<String> {
+    let uses = show.outputs.iter().any(|o| o.blend.has_light());
+    (uses && crate::show::compat::at_most(version, crate::blend::LIGHT_AFTER)).then(|| {
+        format!(
+            "NewQ {version} there doesn't know brightness and colour matches (camera \
+             alignment): a display it shows with one is drawn unmatched, brighter or another \
+             colour than its neighbours. Update it to this NewQ."
+        )
+    })
+}
+
 fn computer_row(
     ui: &mut Ui,
     show: &Show,
@@ -881,6 +895,13 @@ fn computer_row(
         .status
         .as_ref()
         .and_then(|s| blend_maps_unknown_there(show, &s.version))
+    {
+        warning(ui, &w);
+    }
+    if let Some(w) = p
+        .status
+        .as_ref()
+        .and_then(|s| light_matches_unknown_there(show, &s.version))
     {
         warning(ui, &w);
     }

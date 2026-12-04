@@ -1226,3 +1226,27 @@ fn a_computer_whose_newq_predates_blend_maps_is_named_when_the_show_has_one() {
     assert_eq!(blend_maps_unknown_there(&show, "0.40.0"), None);
     assert_eq!(blend_maps_unknown_there(&show, "not a version"), None);
 }
+
+/// A follower whose NewQ predates brightness and colour matches is named
+/// when the show has one that draws; not when it hasn't, nor for a NewQ that
+/// knows them.
+#[test]
+fn a_computer_whose_newq_predates_light_matches_is_named_when_the_show_has_one() {
+    let mut show = Show::default();
+    assert_eq!(light_matches_unknown_there(&show, "0.38.0"), None);
+    show.outputs[0].blend.light = Some(Arc::new(crate::blend::LightMatch::new(
+        None,
+        [1.0, 0.9, 0.9],
+        None,
+    )));
+    let w = light_matches_unknown_there(&show, "0.38.0").expect("named");
+    assert!(w.contains("0.38.0") && w.contains("unmatched"), "{w}");
+    assert!(light_matches_unknown_there(&show, "0.36.0").is_some());
+    assert_eq!(light_matches_unknown_there(&show, "0.39.0"), None);
+    assert_eq!(light_matches_unknown_there(&show, "not a version"), None);
+    // One that changes nothing isn't named.
+    show.outputs[0].blend.light = Some(Arc::new(crate::blend::LightMatch::new(
+        None, [1.0; 3], None,
+    )));
+    assert_eq!(light_matches_unknown_there(&show, "0.38.0"), None);
+}

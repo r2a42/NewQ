@@ -3286,6 +3286,7 @@ mod tests {
             gamma: 2.2,
             black: 0.0,
             map: None,
+            light: None,
         };
         let out = render_faded(
             &gpu,
@@ -3499,6 +3500,7 @@ mod tests {
             gamma: 2.2,
             black: 0.0,
             map: None,
+            light: None,
         };
         let draw =
             |b: EdgeBlend| render_faded(&gpu, &pixels, SIZE, identity_geometry(SIZE), Some(b));
