@@ -534,6 +534,7 @@ pub struct Stepper {
 
 impl Stepper {
     /// Step through `loads` in order, done by `deadline` (on the same clock as `now`).
+    #[cfg(test)]
     pub fn new(loads: Vec<Load>, now: f64, deadline: f64) -> Stepper {
         Stepper::timed(loads, now, deadline, Timing::default())
     }
@@ -1031,7 +1032,7 @@ pub fn moments(show: &crate::show::Show, clip: impl Fn(&Path) -> Option<Clip>) -
             .collect();
         let mut carry: Vec<OnAir> = Vec::new();
         // The GO moments: each a set of (thing, offset) with the cue that began it.
-        let mut sets: Vec<(String, Vec<(OnAir, f64, bool)>, Vec<Stops>)> = Vec::new();
+        let mut sets: Vec<GoSet> = Vec::new();
         if is_timeline {
             let set: Vec<_> = top.iter().filter_map(|c| item(c)).collect();
             if let Some(c) = top.first() {
@@ -1047,7 +1048,7 @@ pub fn moments(show: &crate::show::Show, clip: impl Fn(&Path) -> Option<Clip>) -
                         let kids = show.children(c.id);
                         match g.mode {
                             GroupMode::Timeline => {
-                                things.extend(kids.iter().filter_map(|k| item(k)));
+                                things.extend(kids.iter().filter_map(&item));
                                 stops.extend(kids.iter().filter_map(stops_of));
                             }
                             GroupMode::Playlist => {
@@ -1105,6 +1106,10 @@ pub fn moments(show: &crate::show::Show, clip: impl Fn(&Path) -> Option<Clip>) -
     }
     out
 }
+
+/// What one GO starts: the cue that began it, what plays (with its offset
+/// and whether it replaces what it covers), and what it stops.
+type GoSet = (String, Vec<(OnAir, f64, bool)>, Vec<Stops>);
 
 /// What a stop or fade cue takes away from what plays.
 enum Stops {
