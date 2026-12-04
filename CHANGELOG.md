@@ -12,8 +12,9 @@ release page, and a release is refused if it has none.
   (*NotchLC · 12-bit*, *ProRes · 10-bit · transparency*, *H.264*). *Convert to Hap* says that
   NotchLC is already made for playback and to convert only if the computer can't keep up: NewQ
   decodes NotchLC on the processor. Tried only with NotchLC files NewQ's own tests write, never a
-  file from Notch; half-transparent edges in a real file may differ a little from Notch's own
-  player.
+  file from Notch. Known limit: the FFmpeg NewQ ships reads NotchLC's partly transparent pixels
+  (soft edges) in a way FFmpeg has since corrected, so those may look wrong in a real file;
+  fully clear and fully opaque areas are right.
 
 ## 0.37.0
 

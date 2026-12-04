@@ -192,10 +192,13 @@ stays on the computer until you send it yourself.
   16 bits. NotchLC is already a playback codec, so *Convert to Hap* says to
   use it only if the computer can't keep up (Hap drops to 8 bits). Colours are
   FFmpeg's own picture of the file (BT.601). Tried only with NotchLC files
-  NewQ's tests write (FFmpeg can't write NotchLC), never a file from Notch;
-  FFmpeg's reading of NotchLC's soft alpha edges and chroma changed after the
-  FFmpeg NewQ ships (9.0.2), so a real file's half-transparent edges may
-  differ slightly from Notch's.
+  NewQ's tests write (FFmpeg can't write NotchLC), never a file from Notch.
+  *Known limit:* the FFmpeg NewQ ships (9.0.2) reads NotchLC's partly
+  transparent pixels (soft edges, fades in the alpha) in a way FFmpeg has
+  since corrected, so in a real file they may come out plainly wrong until
+  NewQ moves to an FFmpeg with the correction; fully clear and fully opaque
+  areas, and the colours, are unaffected (the colours by at most a fraction
+  of an 8-bit level).
 - **Image sequences.** Numbered pictures (a render's frames: `shot_0001.png`
   to `shot_2400.png`, in PNG, TIFF, JPEG, DPX, TGA or BMP) play as a video,
   at the frame rate you choose (25 to start with: 24, 25, 30, 50 and 60 are a
