@@ -3844,6 +3844,17 @@ mod tests {
                 2.0,
             ),
             (
+                "with a faded edge and a black-level lift (the lift pass)",
+                EdgeBlend {
+                    left: 0.2,
+                    gamma: 2.2,
+                    black: 0.02,
+                    light: light(None),
+                    ..EdgeBlend::default()
+                },
+                2.0,
+            ),
+            (
                 "with a matrix",
                 EdgeBlend {
                     gamma: 2.2,
@@ -3865,7 +3876,9 @@ mod tests {
             ),
         ];
         for (what, blend, most) in cases {
-            let colour = blend.light.as_ref().is_some_and(|l| l.matrix().is_some());
+            // (A pass that reads the 8-bit picture: the matrix's or the lift's.)
+            let colour =
+                blend.light.as_ref().is_some_and(|l| l.matrix().is_some()) || blend.lifts();
             let out = render_faded(
                 &gpu,
                 &pixels,

@@ -426,18 +426,26 @@ fn a_grey_camera_matches_brightness_only() {
 }
 
 /// The camera's own lens falloff can't be told from the wall's: it is
-/// taken as the wall's (documented), so a camera 20% darker at its corners
-/// leaves the wall up to about that much brighter there. This pins what the
-/// README says.
+/// taken as the wall's (documented), so a camera darker at its corners
+/// leaves the wall brighter there: the result is measurably less even than
+/// with a camera without falloff. This pins what the README says.
 #[test]
 fn camera_vignetting_is_taken_as_the_walls() {
-    let mut rig = coloured(two((640, 360), (480, 270), 0.02));
-    rig.vignetting = 0.2;
-    let (s, l) = solved(&rig);
-    let matched = blends(&rig, &s, &l, Some(&Choice::default()));
-    let after = evenness(&wall(&rig, &s, &matched, [1.0; 3]));
-    eprintln!("with a vignetting camera: {after:.3}");
-    assert!(after < 0.95 && after > 0.7, "{after}");
+    let plain = coloured(two((640, 360), (480, 270), 0.02));
+    let even = |rig: &Rig| {
+        let (s, l) = solved(rig);
+        let matched = blends(rig, &s, &l, Some(&Choice::default()));
+        evenness(&wall(rig, &s, &matched, [1.0; 3]))
+    };
+    let without = even(&plain);
+    let mut vignetting = plain.clone();
+    vignetting.vignetting = 0.2;
+    let with = even(&vignetting);
+    eprintln!("evenness after: {without:.3} with a plain camera, {with:.3} with a vignetting one");
+    // Worse by the camera's own falloff over the canvas (its corners are
+    // well inside the frame's: 0.947 to 0.900 when written), but not wildly.
+    assert!(without - with > 0.03, "{without} {with}");
+    assert!(with > 0.7, "{with}");
 }
 
 /// Through the sequencer (the app's order and waits, the camera a frame
@@ -534,7 +542,7 @@ fn apply_writes_each_displays_match_as_chosen() {
     };
     let (_, words) = apply(&mut show, &outcome, &Choice::default()).expect("applied");
     assert!(
-        words.contains("Brightness matched to") && words.contains("whites"),
+        words.contains("Brightness matched, and the whites") && words.contains("look at"),
         "{words}"
     );
     for id in [left, right] {

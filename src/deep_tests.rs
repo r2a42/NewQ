@@ -1686,8 +1686,8 @@ fn a_window_says_which_top_layer_it_presented() {
 /// A brightness and colour match at 16 bits (camera alignment): its gains
 /// and its matrix's pass work on the 16-bit picture (the same shaders), each
 /// pixel of a many-coloured picture within 2e-3 of `blend::drawn_rgb`
-/// (the half float's step is under 1e-3), where 8 bits is within a step or
-/// two; and an 8-bit window with one draws it too.
+/// (the half float's step is under 1e-3), with the window presenting SDR,
+/// PQ or HLG; and an 8-bit window with one draws it within a step or two.
 #[test]
 fn a_light_match_is_drawn_at_16_bits() {
     use crate::blend::{BlendMap, LightMatch};
@@ -1734,9 +1734,17 @@ fn a_light_match_is_drawn_at_16_bits() {
         ))),
         ..EdgeBlend::default()
     };
-    for precision in [Precision::Sixteen, Precision::Eight] {
+    // 16 bits for SDR, then for PQ and HLG (the composite is the same; the
+    // half-float layer's light past white is kept there, none here), then 8.
+    for (precision, encode) in [
+        (Precision::Sixteen, Encode::Sdr),
+        (Precision::Sixteen, Encode::Pq { white: 203.0 }),
+        (Precision::Sixteen, Encode::Hlg { white: 203.0 }),
+        (Precision::Eight, Encode::Sdr),
+    ] {
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let mut kit = WindowKit::new(&gpu, format);
+        kit.set_encode(encode);
         let t = target_of(&gpu, format, size);
         let cmds = kit.draw(
             &gpu,
@@ -1780,7 +1788,7 @@ fn a_light_match_is_drawn_at_16_bits() {
                 assert!(deep.is_some());
                 assert!(
                     worst <= 2e-3,
-                    "16-bit: a pixel is {worst} from the reference"
+                    "16-bit, {encode:?}: a pixel is {worst} from the reference"
                 );
             }
             _ => {
