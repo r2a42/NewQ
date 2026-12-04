@@ -85,6 +85,9 @@ pub struct VideoPlayer {
     /// Frames are 10 bits a sample in 16 (yuv420p10le, rgba64le): a film of
     /// more than 8 bits for a 16-bit display (`decodes_deep`).
     pub deep: bool,
+    /// Frames are RGBA half floats (`Rgba16Float`, with `rgba` and `deep`):
+    /// an EXR sequence's light for a 16-bit display (`media::linear`).
+    pub float: bool,
     pub matrix: ColorMatrix,
     rx: Receiver<VideoFrame>,
     recycle: Sender<Vec<u8>>,
@@ -134,6 +137,7 @@ fn read_at_speed(
     frame_len: usize,
     first_pass: Option<u64>,
     per_pass: Option<u64>,
+    convert: &mut Option<(Convert, Vec<u8>)>,
 ) {
     let mut current = vec![0u8; frame_len];
     // The file's frame that `current` holds (none yet), counting through the passes.
@@ -152,7 +156,7 @@ fn read_at_speed(
         if limit.is_some_and(|l| in_pass * 2 >= l) {
             feed.prefetch();
         }
-        if feed.stdout().read_exact(current).is_err() {
+        if !read_frame(feed, current, convert) {
             // A pass that is cut short holds its last frame to its length; one
             // that gave nothing, or no pass at all, is the end.
             if in_pass == 0 || limit.is_none() {
@@ -247,6 +251,39 @@ fn wanted_deinterlacer(ff: &Ffmpeg) -> Option<&'static str> {
     }
 }
 
+/// How a reader turns what FFmpeg writes into frames: an EXR sequence's
+/// floats in the decoder's own format, `raw_len` bytes a frame, made RGBA
+/// (`media::linear::convert`).
+pub(crate) struct Convert {
+    raw_len: usize,
+    /// The frames are half floats (`VideoPlayer::float`).
+    float: bool,
+    f: ConvertFn,
+}
+
+/// What FFmpeg wrote (`raw_len` bytes) into a frame.
+type ConvertFn = Box<dyn Fn(&[u8], &mut Vec<u8>) + Send>;
+
+/// Read the next frame into `buf` (through `convert`, if there is one):
+/// false at the end of the pass.
+fn read_frame(
+    feed: &mut PassFeed,
+    buf: &mut Vec<u8>,
+    convert: &mut Option<(Convert, Vec<u8>)>,
+) -> bool {
+    match convert {
+        None => feed.stdout().read_exact(buf).is_ok(),
+        Some((c, raw)) => {
+            raw.resize(c.raw_len, 0);
+            if feed.stdout().read_exact(raw).is_err() {
+                return false;
+            }
+            (c.f)(raw, buf);
+            true
+        }
+    }
+}
+
 fn file_filters(deinterlace: Option<&str>, setpts: &str, w: u32, h: u32, tail: &str) -> String {
     let first = deinterlace.map(|d| format!("{d},")).unwrap_or_default();
     format!("{first}{setpts}scale={w}:{h}:flags=bicubic:{tail}")
@@ -306,11 +343,37 @@ impl VideoPlayer {
         deinterlace: bool,
         deep: bool,
     ) -> Result<VideoPlayer> {
-        let (w, h) = size;
         let fps = info.fps;
         // A film of more than 8 bits for a 16-bit display: 10 bits a sample
         // (the compositor turns YUV to RGB on the card as for 8).
         let deep = decodes_deep(info, deep);
+        // An EXR sequence: read in its decoder's own format at its own size
+        // and made RGBA here (`media::linear`): half floats for a 16-bit
+        // display, 8 bits clipped at white for any other.
+        let linear = super::linear::is_linear(&info.codec, &info.pix_fmt)
+            .then(|| super::linear::layout(&info.pix_fmt))
+            .flatten();
+        let (size, convert) = match linear {
+            Some(layout) => {
+                let native = info.coded;
+                let k = super::linear::step(native, size);
+                let depth = if deep {
+                    ImageDepth::Float
+                } else {
+                    ImageDepth::Eight
+                };
+                let convert = Convert {
+                    raw_len: layout.len(native),
+                    float: deep,
+                    f: Box::new(move |raw, out| {
+                        super::linear::convert(raw, &layout, native, k, depth, out);
+                    }),
+                };
+                (super::linear::stepped(native, k), Some(convert))
+            }
+            None => (size, None),
+        };
+        let (w, h) = size;
         let (yuv, rgba) = if deep {
             ("yuv420p10le", "rgba64le")
         } else {
@@ -320,7 +383,7 @@ impl VideoPlayer {
         // range its file says, since the compositor's yuv path has no alpha.
         // So is a deep image sequence: its stills are RGB of up to 16 bits,
         // kept whole (`Rgba16Unorm`) rather than made 10-bit 4:2:0.
-        let alpha = info.has_alpha || (deep && info.sequence.is_some());
+        let alpha = info.has_alpha || (deep && info.sequence.is_some()) || convert.is_some();
         let matrix_name = match info.matrix {
             ColorMatrix::Bt601 => "bt601",
             ColorMatrix::Bt709 => "bt709",
@@ -356,6 +419,7 @@ impl VideoPlayer {
             };
             // The first pass of a jump into a loop starts part way in.
             let calls = std::sync::atomic::AtomicUsize::new(0);
+            let linear = convert.is_some();
             move || {
                 let first = calls.fetch_add(1, Ordering::Relaxed) == 0;
                 let mut cmd = ff.command();
@@ -384,24 +448,28 @@ impl VideoPlayer {
                 } else {
                     None
                 };
+                cmd.args(["-map", "0:v:0", "-an", "-sn", "-dn"]);
+                if linear {
+                    // No scale and no pixel format: FFmpeg's own would clip
+                    // the floats (`media::linear`); only the rate is changed.
+                    if let Some(f) = setpts.strip_suffix(',') {
+                        cmd.args(["-vf", f]);
+                    }
+                } else {
+                    cmd.args(["-vf", &file_filters(deint, &setpts, w, h, &scale_tail)]);
+                }
                 cmd.args([
-                    "-map",
-                    "0:v:0",
-                    "-an",
-                    "-sn",
-                    "-dn",
-                    "-vf",
-                    &file_filters(deint, &setpts, w, h, &scale_tail),
                     "-fps_mode",
                     "cfr",
                     "-r",
                     &format!("{fps:.6}"),
                     "-f",
                     "rawvideo",
-                    "-pix_fmt",
-                    pix_fmt,
-                    "pipe:1",
                 ]);
+                if !linear {
+                    cmd.args(["-pix_fmt", pix_fmt]);
+                }
+                cmd.arg("pipe:1");
                 cmd
             }
         };
@@ -420,8 +488,9 @@ impl VideoPlayer {
             size,
             false,
             alpha,
-            deep,
+            deep || convert.as_ref().is_some_and(|c| c.float),
             speed,
+            convert,
         )
     }
 
@@ -562,6 +631,7 @@ impl VideoPlayer {
             height: h,
             rgba: false,
             deep: false,
+            float: false,
             matrix: info.matrix,
             rx,
             recycle,
@@ -624,6 +694,7 @@ impl VideoPlayer {
             false,
             false,
             None,
+            None,
         )
     }
 
@@ -668,6 +739,7 @@ impl VideoPlayer {
             false,
             false,
             None,
+            None,
         )
     }
 
@@ -684,8 +756,10 @@ impl VideoPlayer {
         rgba: bool,
         deep: bool,
         speed: Option<SpeedPlan>,
+        convert: Option<Convert>,
     ) -> Result<VideoPlayer> {
         let (w, h) = size;
+        let float = convert.as_ref().is_some_and(|c| c.float);
         let children = Children::new();
         let error = Arc::new(Mutex::new(None));
         // FFmpeg is started by the reader thread, not here: starting a process
@@ -730,6 +804,7 @@ impl VideoPlayer {
                         return;
                     }
                 };
+                let mut convert = convert.map(|c| (c, Vec::new()));
                 if let Some(plan) = speed {
                     read_at_speed(
                         &plan,
@@ -740,6 +815,7 @@ impl VideoPlayer {
                         frame_len,
                         first_pass,
                         per_pass,
+                        &mut convert,
                     );
                     eof2.store(true, Ordering::Release);
                     return;
@@ -759,7 +835,7 @@ impl VideoPlayer {
                             .try_recv()
                             .unwrap_or_else(|_| vec![0u8; frame_len]);
                         buf.resize(frame_len, 0);
-                        if feed.stdout().read_exact(&mut buf).is_err() {
+                        if !read_frame(&mut feed, &mut buf, &mut convert) {
                             break;
                         }
                         let frame = VideoFrame {
@@ -803,6 +879,7 @@ impl VideoPlayer {
             height: h,
             rgba,
             deep,
+            float,
             matrix,
             rx,
             recycle,
@@ -906,6 +983,7 @@ impl VideoPlayer {
             height,
             rgba: false,
             deep: false,
+            float: false,
             matrix: ColorMatrix::Bt709,
             rx,
             recycle,
@@ -1012,6 +1090,10 @@ pub enum ImageDepth {
     /// `rgba64le`, for `Rgba16Unorm`: a still of more than 8 bits for a
     /// 16-bit display (`load_image(.., deep)`).
     Sixteen,
+    /// Half floats (little-endian), for `Rgba16Float`: an EXR's light for a
+    /// 16-bit display, sRGB-encoded and kept past SDR white
+    /// (`media::linear`, `load_linear`).
+    Float,
 }
 
 impl ImageDepth {
@@ -1019,9 +1101,70 @@ impl ImageDepth {
     pub fn sample_bytes(self) -> usize {
         match self {
             ImageDepth::Eight => 1,
-            ImageDepth::Sixteen => 2,
+            ImageDepth::Sixteen | ImageDepth::Float => 2,
         }
     }
+}
+
+/// FFmpeg's arguments for a scene-linear picture's first frame as its
+/// decoder gives it: its own size and pixel format, no filter (FFmpeg's
+/// conversions clip floats at 1: `media::linear`).
+fn linear_args(path: &Path) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = vec!["-i".into(), path.into()];
+    args.extend(["-frames:v", "1", "-f", "rawvideo", "pipe:1"].map(std::ffi::OsString::from));
+    args
+}
+
+/// Decode a scene-linear still (an EXR: `media::linear::is_linear`) on a
+/// background thread: read in its own pixel format (`info.pix_fmt`) at its
+/// own size, made smaller by whole steps towards `size`, and turned into
+/// RGBA by the rule in `media::linear`: half floats past SDR white with
+/// `deep` (`ImageDepth::Float`), 8 bits clipped at white without.
+pub fn load_linear(
+    ff: &Ffmpeg,
+    path: &Path,
+    info: &VideoInfo,
+    size: (u32, u32),
+    deep: bool,
+) -> Receiver<Result<RgbaImage, String>> {
+    let (tx, rx) = bounded(1);
+    let layout = super::linear::layout(&info.pix_fmt);
+    let native = info.coded;
+    let k = super::linear::step(native, size);
+    let (w, h) = super::linear::stepped(native, k);
+    let depth = if deep {
+        ImageDepth::Float
+    } else {
+        ImageDepth::Eight
+    };
+    let mut cmd = ff.command();
+    cmd.args(linear_args(path));
+    let pix_fmt = info.pix_fmt.clone();
+    let _ = std::thread::Builder::new()
+        .name("image-loader".into())
+        .spawn(move || {
+            let result = (|| {
+                let layout = layout
+                    .ok_or_else(|| format!("this picture's pixel format ({pix_fmt}) isn't read"))?;
+                let out = cmd.output().map_err(|e| format!("starting ffmpeg: {e}"))?;
+                if out.stdout.len() < layout.len(native) {
+                    return Err(format!(
+                        "image decode failed: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ));
+                }
+                let mut data = Vec::new();
+                super::linear::convert(&out.stdout, &layout, native, k, depth, &mut data);
+                Ok(RgbaImage {
+                    width: w,
+                    height: h,
+                    data,
+                    depth,
+                })
+            })();
+            let _ = tx.send(result);
+        });
+    rx
 }
 
 /// FFmpeg's arguments for a still decoded at `size` in `pix_fmt`.

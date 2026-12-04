@@ -703,7 +703,9 @@ fn vs(@builtin(vertex_index) vi: u32) -> VOut {
 
 // The layer's picture at `uv`, in RGB.
 fn layer_at(uv: vec2<f32>) -> vec4<f32> {
-    if (p.mode == 0u) {
+    // 0 RGBA; 3 RGBA of half floats, which may hold light past SDR white
+    // (an EXR's: `media::linear`).
+    if (p.mode == 0u || p.mode == 3u) {
         return textureSampleLevel(t0, s, uv, 0.0);
     }
     if (p.mode == 2u) {
@@ -745,6 +747,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         uv = (floor(uv / cell) + 0.5) * cell;
     }
     var rgba = layer_at(uv);
+    // What a colour may reach: SDR white, or for half floats the largest
+    // half (light past white kept for an HDR display, `deep.rs`).
+    let top = select(1.0, 65504.0, p.mode == 3u);
     // Blur: the average of samples spread over a disc, turned a different
     // way at each pixel so the pattern doesn't show (fx::blur_taps).
     if (p.fx0.x >= 0.25) {
@@ -762,7 +767,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     if (p.fx0.y >= 0.01) {
         let near = (layer_at(uv + vec2<f32>(texel.x, 0.0)) + layer_at(uv - vec2<f32>(texel.x, 0.0))
             + layer_at(uv + vec2<f32>(0.0, texel.y)) + layer_at(uv - vec2<f32>(0.0, texel.y))) * 0.25;
-        rgba = vec4<f32>(clamp(rgba.rgb + p.fx0.y * (rgba.rgb - near.rgb), vec3<f32>(0.0), vec3<f32>(1.0)), rgba.a);
+        rgba = vec4<f32>(clamp(rgba.rgb + p.fx0.y * (rgba.rgb - near.rgb), vec3<f32>(0.0), vec3<f32>(top)), rgba.a);
     }
     // Key out the screen colour (and pull its spill from what stays), then
     // correct the colour. This is what color::apply does, number for number.
@@ -783,7 +788,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
             dot(p.cm0.xyz, rgb) + p.cm0.w,
             dot(p.cm1.xyz, rgb) + p.cm1.w,
             dot(p.cm2.xyz, rgb) + p.cm2.w),
-        vec3<f32>(0.0), vec3<f32>(1.0));
+        vec3<f32>(0.0), vec3<f32>(top));
     rgb = mix(rgb, vec3<f32>(1.0) - rgb, p.fx0.w);
     if (p.fx1.x > 0.0) {
         // Darker towards the corners of the picture (fx::vignette_factor).
@@ -1900,9 +1905,38 @@ impl LayerTexture {
         }
     }
 
-    /// Its uploads are 16 bits a sample (`new_yuv_deep`, `new_rgba_deep`).
+    /// For an EXR's light at a 16-bit display (`media::linear`): RGBA half
+    /// floats (`Rgba16Float`), sRGB-encoded, past 1 above SDR white. (Half
+    /// floats are core: no 16-bit feature is needed, but the app shows them
+    /// only where `Gpu::reads_deep`, as the other 16-bit pictures.)
+    pub fn new_rgba_float(gpu: &Gpu, w: u32, h: u32) -> LayerTexture {
+        let tex = plane(&gpu.device, w, h, wgpu::TextureFormat::Rgba16Float);
+        let view = tex.create_view(&Default::default());
+        let dummy = &gpu.compositor.dummy;
+        LayerTexture {
+            wide: true,
+            ..Self::finish(
+                gpu,
+                Planes::Rgba(tex),
+                [&view, dummy, dummy],
+                w,
+                h,
+                ColorMatrix::Bt709,
+            )
+        }
+    }
+
+    /// Its uploads are 16 bits a sample (`new_yuv_deep`, `new_rgba_deep`,
+    /// `new_rgba_float`).
     pub fn is_wide(&self) -> bool {
         self.wide
+    }
+
+    /// Made by `new_rgba_float`: uploaded half floats.
+    pub fn is_float(&self) -> bool {
+        matches!(&self.planes, Planes::Rgba(t)
+            if t.format() == wgpu::TextureFormat::Rgba16Float
+                && !t.usage().contains(wgpu::TextureUsages::RENDER_ATTACHMENT))
     }
 
     /// A target drawn in the 16-bit format (`new_target_deep`).
@@ -2204,6 +2238,7 @@ impl LayerTexture {
             mode: match &self.planes {
                 Planes::Yuv(_) => 1,
                 Planes::Bc(_, HapFormat::Dxt5YCoCg) => 2,
+                Planes::Rgba(t) if t.format() == wgpu::TextureFormat::Rgba16Float => 3,
                 _ => 0,
             },
             key_on: u32::from(color.key.is_some()),

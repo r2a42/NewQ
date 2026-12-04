@@ -3121,7 +3121,12 @@ impl Engine {
                 let size = video::decode_size((vi.width, vi.height), sig.size, m.fit == Fit::Cover);
                 // A still of more than 8 bits seen on a 16-bit display: 16.
                 let deep = sig.deep && vi.bits > 8;
-                PreparedKind::Image(video::load_image(ff, &file, size, deep))
+                // An EXR's light: past SDR white on a 16-bit display.
+                PreparedKind::Image(if crate::media::linear::is_linear(&vi.codec, &vi.pix_fmt) {
+                    video::load_linear(ff, &file, vi, size, deep)
+                } else {
+                    video::load_image(ff, &file, size, deep)
+                })
             }
             CueKind::Audio(_) => {
                 if !info.has_audio {
@@ -8826,6 +8831,7 @@ mod tests {
                 has_alpha: false,
                 bits,
                 codec: "test".into(),
+                pix_fmt: String::new(),
                 coded: (64, 36),
                 interlaced: false,
                 sequence: None,

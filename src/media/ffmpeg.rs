@@ -320,6 +320,9 @@ pub struct VideoInfo {
     pub bits: u8,
     /// The video codec's name as FFmpeg says it (`h264`, `hap`, ...).
     pub codec: String,
+    /// Its pixel format as FFprobe names it (`yuv420p`, `gbrapf32le`; empty
+    /// when not known): an EXR's floats are read in it (`media::linear`).
+    pub pix_fmt: String,
     /// The picture's size as it is coded, before any sample aspect ratio or rotation.
     pub coded: (u32, u32),
     /// The stream says it is interlaced (a field order, `tt`, `bb`, `tb` or
@@ -510,6 +513,7 @@ fn parse_probe(json: &[u8]) -> Result<MediaInfo> {
                     has_alpha: s.pix_fmt.as_deref().is_some_and(pix_fmt_has_alpha),
                     bits: s.pix_fmt.as_deref().map_or(8, pix_fmt_bits),
                     codec: s.codec_name.clone().unwrap_or_default(),
+                    pix_fmt: s.pix_fmt.clone().unwrap_or_default(),
                     coded: (w, h),
                     interlaced: is_interlaced(s.field_order.as_deref()),
                     sequence: None,
