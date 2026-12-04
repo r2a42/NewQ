@@ -311,9 +311,15 @@ restart and `adapters::look_every`.
   `new_rgba_float` (Rgba16Float, uploaded half floats: an EXR's light, `is_float`; `wide`, so two
   bytes a sample; 0.38), `new_target_deep` (Rgba16Float, drawn into: `is_deep_target`, by
   `target_format`, not `wide`). Every Rgba16Float texture draws in the compositor's **mode 3**
-  (sampled as mode 0; the colour matrix's and sharpen's clamps go to 65504, `top`, instead of 1,
-  so light past SDR white is kept; values ≤ 1 come out the same); a deep target holds ≤ 1 unless
-  an EXR was drawn into it;
+  (sampled as mode 0). Its colour matrix's and sharpen's clamps go to 65504 (`top`) instead of 1
+  only when the uniform's `past_white` is set: `Gpu::composite_past_white(.., true)`, which only
+  `WindowKit::draw` uses, for a 16-bit window whose present pass encodes PQ or HLG. Every other
+  draw (`Gpu::composite`: SDR windows, previews, streams, mapped/MPCDI targets, stage feeds)
+  clips a half-float layer at white in the layer pass, before opacity, the fade and the edge
+  blend, so an EXR faded on an SDR display is what its 8-bit decode faded is (found in review:
+  clipping only at the present pass made 4× white at half opacity near white, and a band in a
+  blend overlap). Values ≤ 1 come out the same either way. So an EXR's highlights reach an HDR
+  display only drawn straight onto it, not through a mapped/MPCDI picture or the 3D stage;
   `upload_yuv`/`upload_rgba` take two bytes a sample for a wide texture. `app.rs::video_texture`
   picks by `VideoPlayer::{rgba,deep,float}`; `picture_layers`' `fits` compares `is_wide` and
   `is_float` (stills: `image_texture`/`image_fits` by `ImageDepth`), and a deep

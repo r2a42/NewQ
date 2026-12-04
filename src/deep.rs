@@ -1088,7 +1088,16 @@ impl WindowKit {
             kit.fade.set(&gpu.queue, blend);
             &kit.fade
         });
-        let composite = gpu.composite(&kit.pipeline, slot, &picture.view, groups, faded);
+        // Light past SDR white (an EXR's) only for PQ or HLG.
+        let past_white = self.encode != Encode::Sdr;
+        let composite = gpu.composite_past_white(
+            &kit.pipeline,
+            slot,
+            &picture.view,
+            groups,
+            faded,
+            past_white,
+        );
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {

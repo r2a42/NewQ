@@ -456,7 +456,9 @@ struct LayerUniform {
     mode: u32,
     /// Whether the chroma key is on (0 or 1).
     key_on: u32,
-    _pad: u32,
+    /// 1: a half-float layer keeps light past SDR white (a draw for an HDR
+    /// present pass, `Gpu::composite_past_white`); 0: clipped at white.
+    past_white: u32,
     /// YUV→RGB rows: (y, u, v, offset).
     r: [f32; 4],
     g: [f32; 4],
@@ -536,7 +538,7 @@ struct Params {
     opacity: f32,
     mode: u32,
     key_on: u32,
-    pad: u32,
+    past_white: u32,
     r: vec4<f32>,
     g: vec4<f32>,
     b: vec4<f32>,
@@ -747,9 +749,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         uv = (floor(uv / cell) + 0.5) * cell;
     }
     var rgba = layer_at(uv);
-    // What a colour may reach: SDR white, or for half floats the largest
-    // half (light past white kept for an HDR display, `deep.rs`).
-    let top = select(1.0, 65504.0, p.mode == 3u);
+    // What a colour may reach: SDR white, or for half floats drawn for an
+    // HDR display the largest half (light past white, `deep.rs`). Anywhere
+    // else it is clipped here, before the fade, as an 8-bit decode is.
+    let top = select(1.0, 65504.0, p.mode == 3u && p.past_white != 0u);
     // Blur: the average of samples spread over a disc, turned a different
     // way at each pixel so the pattern doesn't show (fx::blur_taps).
     if (p.fx0.x >= 0.25) {
@@ -2210,6 +2213,7 @@ impl LayerTexture {
         geometry: &Geometry,
         opacity: f32,
         look: &Look,
+        past_white: bool,
     ) {
         let Look {
             fit,
@@ -2242,7 +2246,7 @@ impl LayerTexture {
                 _ => 0,
             },
             key_on: u32::from(color.key.is_some()),
-            _pad: 0,
+            past_white: u32::from(past_white),
             r: rows[0],
             g: rows[1],
             b: rows[2],
@@ -2372,6 +2376,22 @@ impl Gpu {
         groups: &[DrawGroup],
         blend: Option<&BlendPass>,
     ) -> wgpu::CommandBuffer {
+        self.composite_past_white(pipeline, slot, target, groups, blend, false)
+    }
+
+    /// `composite`, with half-float layers (an EXR's) keeping their light
+    /// past SDR white when `past_white` (a 16-bit window presenting PQ or
+    /// HLG, `deep::WindowKit`); everywhere else it is clipped at white
+    /// before opacity and the edge blend touch it.
+    pub fn composite_past_white(
+        &self,
+        pipeline: &wgpu::RenderPipeline,
+        slot: Slot,
+        target: &wgpu::TextureView,
+        groups: &[DrawGroup],
+        blend: Option<&BlendPass>,
+        past_white: bool,
+    ) -> wgpu::CommandBuffer {
         for g in groups {
             for l in &g.layers {
                 l.texture.write_uniform(
@@ -2385,6 +2405,7 @@ impl Gpu {
                         color: l.color,
                         fx: l.fx,
                     },
+                    past_white,
                 );
             }
         }

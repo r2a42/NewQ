@@ -344,10 +344,21 @@ fn drawn_on(
     format: wgpu::TextureFormat,
     encode: Encode,
 ) -> (Vec<u8>, Vec<f32>) {
+    faded_on(gpu, tex, format, encode, 1.0)
+}
+
+/// `drawn_on` with the layer at `opacity`.
+fn faded_on(
+    gpu: &Gpu,
+    tex: &LayerTexture,
+    format: wgpu::TextureFormat,
+    encode: Encode,
+    opacity: f32,
+) -> (Vec<u8>, Vec<f32>) {
     let size = (tex.width, tex.height);
     let identity = corner_pin(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
     let groups = vec![DrawGroup {
-        layers: vec![layer(tex, 1.0)],
+        layers: vec![layer(tex, opacity)],
         geometry: Geometry {
             canvas: size,
             warp: identity,
@@ -437,13 +448,14 @@ fn an_exr_still_goes_above_sdr_white_in_hdr_and_is_clipped_in_sdr() {
     }
     let tex = texture_of(&gpu, &deep);
     assert!(tex.is_float());
-    // SDR at 16 bits, an 8-bit surface: white and past it all 255.
+    // SDR at 16 bits, an 8-bit surface: the layer clipped at white in the
+    // compositor (before any fade), and white and past it all 255.
     let (out, picture) = drawn_on(&gpu, &tex, wgpu::TextureFormat::Rgba8Unorm, Encode::Sdr);
     for x in 0..w as usize {
-        let want = crate::media::linear::srgb_encode(EXR_LIGHT[x]);
+        let want = crate::media::linear::srgb_encode(EXR_LIGHT[x]).min(1.0);
         assert!(
             (picture[4 * x] - want).abs() <= want * 2e-3 + 2e-3,
-            "the compositor keeps pixel {x}: {} for {want}",
+            "SDR: pixel {x} is {} for {want}",
             picture[4 * x]
         );
     }
@@ -489,5 +501,52 @@ fn an_exr_still_goes_above_sdr_white_in_hdr_and_is_clipped_in_sdr() {
     assert!(
         (f64::from(code) - want).abs() <= 1.5,
         "{code} for {want:.1}"
+    );
+}
+
+/// An EXR faded to half: on an SDR display its light is clipped at white
+/// before the fade, as its 8-bit decode is (every pixel from white up is
+/// half white, never white); on an HDR one light past white is faded as
+/// light (4x white at half is still above white).
+#[test]
+fn an_exr_faded_is_clipped_before_the_fade_on_sdr_and_kept_on_hdr() {
+    let Some(ff) = ffmpeg() else { return };
+    let dir = folder("exr_fade");
+    let Some(path) = exr(&ff, &dir, "light.exr", &EXR_LIGHT, 2) else {
+        return;
+    };
+    let info = ff.probe(&path).expect("probe");
+    let vi = info.video.as_ref().expect("a picture");
+    let (w, h) = (EXR_LIGHT.len() as u32, 2);
+    let deep = loaded(load_linear(&ff, &path, vi, (w, h), true));
+    let Some(gpu) = gpu() else { return };
+    if !reads_deep(&gpu) {
+        return;
+    }
+    let tex = texture_of(&gpu, &deep);
+    let (_, sdr) = faded_on(
+        &gpu,
+        &tex,
+        wgpu::TextureFormat::Rgba8Unorm,
+        Encode::Sdr,
+        0.5,
+    );
+    for x in 4..w as usize {
+        assert!(
+            (sdr[4 * x] - 0.5).abs() < 2e-3,
+            "SDR, pixel {x} at half: {} (white at half is 0.5)",
+            sdr[4 * x]
+        );
+    }
+    let (_, hdr) = faded_on(&gpu, &tex, TEN_BIT, Encode::Pq { white: 203.0 }, 0.5);
+    assert!(
+        (hdr[4 * 4] - 0.5).abs() < 2e-3,
+        "white at half: {}",
+        hdr[16]
+    );
+    assert!(
+        hdr[4 * 6] > 0.85,
+        "4x white at half is past white: {}",
+        hdr[24]
     );
 }

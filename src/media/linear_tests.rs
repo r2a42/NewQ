@@ -204,3 +204,23 @@ fn a_picture_is_made_smaller_by_whole_steps_averaging_light() {
     convert(&raw[..8], &l, (2, 2), 1, ImageDepth::Eight, &mut out);
     assert_eq!(out, vec![0; 16]);
 }
+
+/// (Not a check: a measure, run by hand with `--ignored --nocapture`.) How
+/// long one 1920 x 1080 frame of `gbrapf32le` takes to become half floats,
+/// as an EXR sequence's reader does each frame.
+#[test]
+#[ignore]
+fn time_a_1080p_frame() {
+    let (w, h) = (1920u32, 1080u32);
+    let l = layout("gbrapf32le").unwrap();
+    let raw: Vec<u8> = (0..l.len((w, h)) / 4)
+        .flat_map(|i| ((i % 977) as f32 * 0.01).to_le_bytes())
+        .collect();
+    let mut out = Vec::new();
+    convert(&raw, &l, (w, h), 1, ImageDepth::Float, &mut out);
+    let t0 = std::time::Instant::now();
+    for _ in 0..10 {
+        convert(&raw, &l, (w, h), 1, ImageDepth::Float, &mut out);
+    }
+    eprintln!("1080p frame: {:?} each", t0.elapsed() / 10);
+}

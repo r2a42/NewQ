@@ -132,47 +132,66 @@ pub fn convert(
         return;
     }
     let tables = tables();
-    let mut at = 0;
-    for y in 0..h {
-        for x in 0..w {
-            // The average of the k x k pixels, premultiplied as stored.
-            let mut sum = [0.0f32; 4];
-            for yy in y * k..(y * k + k).min(nh) {
-                for xx in x * k..(x * k + k).min(nw) {
-                    let p = layout.pixel(raw, n, yy * nw + xx);
-                    for c in 0..4 {
-                        sum[c] += sane(p[c]);
+    let px = if eight { 4 } else { 8 };
+    // Bands of rows on a few threads (a 1080p frame is about 2 million
+    // pixels; one thread is slower than a frame at 25 a second).
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .clamp(1, 8)
+        .min(h);
+    let band = h.div_ceil(threads.max(1)).max(1);
+    let rows = |y0: usize, part: &mut [u8]| {
+        let mut at = 0;
+        for y in y0..y0 + part.len() / (w * px) {
+            for x in 0..w {
+                // The average of the k x k pixels, premultiplied as stored.
+                let mut sum = [0.0f32; 4];
+                for yy in y * k..(y * k + k).min(nh) {
+                    for xx in x * k..(x * k + k).min(nw) {
+                        let p = layout.pixel(raw, n, yy * nw + xx);
+                        for c in 0..4 {
+                            sum[c] += sane(p[c]);
+                        }
                     }
                 }
-            }
-            let cells = (k * k) as f32;
-            let a = (sum[3] / cells).clamp(0.0, 1.0);
-            for c in 0..3 {
-                let mut v = sum[c] / cells;
-                // Straight alpha (nothing to divide where it is clear).
-                if a > 0.0 && a < 1.0 {
-                    v /= a;
+                let cells = (k * k) as f32;
+                let a = (sum[3] / cells).clamp(0.0, 1.0);
+                for c in 0..3 {
+                    let mut v = sum[c] / cells;
+                    // Straight alpha (nothing to divide where it is clear).
+                    if a > 0.0 && a < 1.0 {
+                        v /= a;
+                    }
+                    let h = f32_to_half(v.max(0.0));
+                    if eight {
+                        part[at + c] = tables.eight[usize::from(h)];
+                    } else {
+                        let e = tables.float[usize::from(h)].to_le_bytes();
+                        part[at + 2 * c] = e[0];
+                        part[at + 2 * c + 1] = e[1];
+                    }
                 }
-                let h = f32_to_half(v.max(0.0));
                 if eight {
-                    out[at + c] = tables.eight[usize::from(h)];
+                    part[at + 3] = (a * 255.0).round() as u8;
                 } else {
-                    let e = tables.float[usize::from(h)].to_le_bytes();
-                    out[at + 2 * c] = e[0];
-                    out[at + 2 * c + 1] = e[1];
+                    let e = f32_to_half(a).to_le_bytes();
+                    part[at + 6] = e[0];
+                    part[at + 7] = e[1];
                 }
-            }
-            if eight {
-                out[at + 3] = (a * 255.0).round() as u8;
-                at += 4;
-            } else {
-                let e = f32_to_half(a).to_le_bytes();
-                out[at + 6] = e[0];
-                out[at + 7] = e[1];
-                at += 8;
+                at += px;
             }
         }
+    };
+    if threads <= 1 {
+        rows(0, out);
+        return;
     }
+    std::thread::scope(|s| {
+        for (i, part) in out.chunks_mut(band * w * px).enumerate() {
+            let rows = &rows;
+            s.spawn(move || rows(i * band, part));
+        }
+    });
 }
 
 /// NaN as 0, infinity as the largest half float, a number as itself.
@@ -250,7 +269,7 @@ pub fn f32_to_half(v: f32) -> u16 {
         // (65520 and up round to infinity.)
         return sign | 0x7c00;
     }
-    if a < 2.0f32.powi(-25) {
+    if a < f32::from_bits(0x3300_0000) {
         // Rounds to zero (half of the smallest subnormal and under; the
         // tie at exactly 2^-25 goes to even, zero).
         return sign;
@@ -258,7 +277,7 @@ pub fn f32_to_half(v: f32) -> u16 {
     let exp = ((bits >> 23) & 0xff) as i32 - 127;
     if exp < -14 {
         // Subnormal: a whole number of 2^-24, rounded to even.
-        let m = a * 2.0f32.powi(24);
+        let m = a * 16_777_216.0;
         let r = round_even(m) as u16;
         return sign | r;
     }

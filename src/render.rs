@@ -1828,6 +1828,7 @@ impl OutputPreview {
                         color: l.color,
                         fx: l.fx,
                     },
+                    false,
                 );
             }
         }
