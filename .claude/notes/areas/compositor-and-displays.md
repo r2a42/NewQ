@@ -563,9 +563,11 @@ restart and `adapters::look_every`.
   The solve (`align/light.rs`, pure): `read` (decode thread: per 8-px cell mean codes of black,
   white, the flats and white again; cells lit all over; up to 40 000 partly lit stripe pixels
   (white, black, stripe, inverse); the coarsest stripes' fully lit pixels against white
-  (`stripe_drift`); the white's share at 250+). `response`: the camera's gamma (1.0-3.6) that
-  makes stripe + inverse = white + black in light, worst 5% left out; misfit over 5% refuses
-  ("not one curve"); too few pixels assumes 2.2 and says so. `solve_light` (from `solve`, when
+  (`stripe_drift`); the white's share at 250+; `response` fitted there, once, so *Use these
+  corners* doesn't fit again). `response`: the camera's gamma (1.0-3.6) that makes stripe +
+  inverse = white + black in light, worst 5% left out; the solve takes the projectors' fits
+  together (gamma weighted by pixels, the worst misfit); misfit over 5% refuses ("not one
+  curve"); too few pixels assumes 2.2 and says so. `solve_light` (from `solve`, when
   every fitted projector has readings; `Solved::light`): refuses in words for a clipped white
   (> 2%), a white-again ratio off by over `EXPOSURE_MOST` (3%) either way, or a stripe drift
   brighter by over 3% or darker by over `STRIPES_DARKER_MOST` (10%: with half the picture
@@ -573,8 +575,14 @@ restart and `adapters::look_every`.
   it). The figures after are worked out from the readings (at 100% "fully even" by making;
   the simulated truth was 0.93), worded so in the window and Apply. Thresholds untuned on any
   real camera; per projector its cells eroded one (an edge cell reads low), their
-  luminance smoothed 3 × 3 and carried outward by `extend` (each step continues the slope);
+  luminance smoothed 3 × 3 and carried outward by `extend` (each step continues the slope,
+  kept within the measured range, so a carried slope can't become a near-0 floor); a floor
+  under `FLOOR_LOW` (40%) of the median is `LightSolved::warning` naming the projector whose
+  light is most of it there;
   primaries `P` (columns, normalised to the white's luminance) from its cells in the canvas;
+  a projector whose primaries the camera barely tells apart (`separation`: |det P| over the
+  columns' lengths, under `SEPARATION_LEAST` 0.05) makes it brightness only, said ("doesn't see
+  colour well enough"; `Readings::colour` only says how the feed was opened);
   target white the mean; channels `P⁻¹ w_t` over its largest (≤ 0.05 anywhere: left as is);
   matrix (only if every projector's R+G+B is its white within 5%): mean primaries moved towards
   white by the least λ (bisection to 0.9) with every `P⁻¹ T ≥ -0.005`, negatives dropped, scaled

@@ -95,8 +95,10 @@ pub struct Readings {
     pub lit: Vec<bool>,
     /// Whether the camera gave colour (else every channel is its luma).
     pub colour: bool,
-    /// Pixels partly lit by a stripe: (white, black, stripe, inverse) luma.
-    pub pairs: Vec<[u8; 4]>,
+    /// The camera's response fitted to this projector's partly lit stripe
+    /// pixels (`response`), once, on the decode thread (setting the canvas
+    /// again doesn't fit it again); None with too few of them.
+    pub response: Option<Response>,
     /// Where the coarsest stripes light a pixel fully: how far it read
     /// from the same pixel in white (median, levels; None: too few).
     pub stripe_drift: Option<f32>,
@@ -272,7 +274,7 @@ pub fn read(cap: &Captures, lit: &[bool]) -> Option<Readings> {
         again,
         lit: lit_cells,
         colour: white.rgb.is_some(),
-        pairs,
+        response: response(&pairs),
         stripe_drift,
         white_level,
         clipped: clipped as f32 / lit_n.max(1) as f32,
@@ -835,12 +837,20 @@ pub fn solve_light(
             }
         }
     }
-    // The camera's response, from every projector's stripes.
-    let pairs: Vec<[u8; 4]> = inputs
-        .iter()
-        .flat_map(|p| p.readings.pairs.iter().copied())
-        .collect();
-    let response = match response(&pairs) {
+    // The camera's response: each projector's fit (made as its frames were
+    // read), together: the gamma weighted by their pixels, the worst misfit.
+    let fits_read: Vec<Response> = inputs.iter().filter_map(|p| p.readings.response).collect();
+    let samples: usize = fits_read.iter().map(|r| r.samples).sum();
+    let together = (samples > 0).then(|| Response {
+        gamma: fits_read
+            .iter()
+            .map(|r| r.gamma * r.samples as f64)
+            .sum::<f64>()
+            / samples as f64,
+        misfit: fits_read.iter().map(|r| r.misfit).fold(0.0, f64::max),
+        samples,
+    });
+    let response = match together {
         Some(r) if r.misfit > MISFIT_MOST => {
             return Err(format!(
                 "The camera's response to light doesn't follow one curve (it is {:.0}% off at \
@@ -869,7 +879,7 @@ pub fn solve_light(
             Response {
                 gamma: 2.2,
                 misfit: 0.0,
-                samples: pairs.len(),
+                samples: 0,
             }
         }
     };
