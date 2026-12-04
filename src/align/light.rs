@@ -430,6 +430,9 @@ pub struct LightSolved {
     pub delta_e: (f64, [f64; 3]),
     /// Whether a colour camera was used (else only brightness is offered).
     pub colour: bool,
+    /// Something the user should see before applying (a dimmest part far
+    /// below the rest).
+    pub warning: Option<String>,
     /// The result in words, a line each.
     pub words: Vec<String>,
 }
@@ -661,8 +664,16 @@ fn fill(v: &mut [f32], cols: usize, rows: usize) {
 /// Fill a grid's unknown values (NaN) outward from the known ones, each
 /// carrying on the slope of the two known before it in that direction
 /// (where there are two; else as `fill`), so a falloff towards a picture's
-/// edge carries on past its last good reading. Never below 0.
+/// edge carries on past its last good reading. Kept within the measured
+/// values' range: a slope carried far could otherwise reach nearly nothing
+/// and, as the projection surface's dimmest part, dim every display.
 fn extend(v: &mut [f32], cols: usize, rows: usize) {
+    let known = v.iter().filter(|x| x.is_finite());
+    let lo = known.clone().cloned().fold(f32::MAX, f32::min);
+    let hi = known.cloned().fold(f32::MIN, f32::max);
+    if lo > hi {
+        return;
+    }
     loop {
         let mut next = Vec::new();
         for j in 0..rows {
@@ -688,7 +699,7 @@ fn extend(v: &mut [f32], cols: usize, rows: usize) {
                     }
                 }
                 if n > 0 {
-                    next.push((j * cols + i, sum / n as f32));
+                    next.push((j * cols + i, (sum / n as f32).clamp(lo, hi)));
                 }
             }
         }
@@ -700,6 +711,10 @@ fn extend(v: &mut [f32], cols: usize, rows: usize) {
         }
     }
 }
+
+/// The share of the median below which the projection surface's dimmest
+/// part is said: matching everything down to it costs most of the light.
+pub const FLOOR_LOW: f32 = 0.4;
 
 /// The mean of each known cell and its known neighbours (3 × 3).
 fn smooth(v: &[f32], cols: usize, rows: usize) -> Vec<f32> {
@@ -1168,6 +1183,37 @@ pub fn solve_light(
                 .into(),
         );
     }
+    // A dimmest part far below the rest: said, with the projector whose
+    // light is most of it there.
+    let mut warning = None;
+    {
+        let mut known: Vec<(f32, usize)> = after[Colour::Off.at()]
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.is_finite())
+            .map(|(k, v)| (*v, k))
+            .collect();
+        let mut values: Vec<f32> = known.iter().map(|(v, _)| *v).collect();
+        let typical = median(&mut values).unwrap_or(0.0);
+        known.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some(&(low, k)) = known.first()
+            && typical > 0.0
+            && low < FLOOR_LOW * typical
+        {
+            let sh = shares(fits, centre(k));
+            let most = (0..sh.len()).max_by(|a, b| sh[*a].total_cmp(&sh[*b]));
+            let name = most
+                .and_then(|j| inputs.get(j))
+                .map_or("a projector", |p| p.name.as_str());
+            warning = Some(format!(
+                "The dimmest part of the projection surface, in {name}'s light, is only {:.0}% as \
+                 bright as most of it: matching everything to it would dim every display that \
+                 much. Check {name} (its lamp, a shutter, something in the way, its edge past \
+                 the screen) or move the canvas off that part, or lower Match.",
+                low / typical * 100.0
+            ));
+        }
+    }
     let ratio: [Vec<f32>; 3] = std::array::from_fn(|c| {
         let floor = after[c]
             .iter()
@@ -1252,6 +1298,29 @@ pub fn solve_light(
         ratio,
         delta_e: delta,
         colour,
+        warning,
         words,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A slope carried past the last good readings stays within their
+    /// range: a falloff steep at a picture's edge carried over a hole would
+    /// otherwise reach nearly nothing and, as the dimmest part, dim every
+    /// display.
+    #[test]
+    fn a_carried_slope_stays_within_the_readings() {
+        let n = f32::NAN;
+        // A row falling fast, then six unknown cells.
+        let mut v = vec![1.0, 0.8, 0.6, n, n, n, n, n, n];
+        extend(&mut v, 9, 1);
+        assert!(v.iter().all(|x| *x >= 0.6 - 1e-6 && *x <= 1.0), "{v:?}");
+        // Within the range the slope still carries (a cell past 0.8, 0.6).
+        let mut w = vec![0.2, 0.6, 0.4, n];
+        extend(&mut w, 4, 1);
+        assert!((w[3] - 0.2).abs() < 1e-6, "{w:?}");
+    }
 }
