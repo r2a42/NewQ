@@ -654,3 +654,63 @@ fn the_screens_ray_test_is_picks() {
     assert!(met > 500, "{met}");
     assert!(disagree * 100 <= met, "{disagree} of {met}");
 }
+
+/// A camera much finer than the projector: neighbouring grid nodes read the
+/// same projector pixel. They are kept once, so the solver (which refuses
+/// two points at one pixel) still places it.
+#[test]
+fn a_camera_finer_than_the_projector_still_places_it() {
+    let (show, _) = flat_stage();
+    let small = (48, 30);
+    let lamp = Lamp {
+        pose: Pose {
+            position: [0.2, 2.0, 7.0],
+            yaw: 1.0,
+            pitch: -0.5,
+            roll: 0.2,
+        },
+        lens: LensFit {
+            throw: 1.8,
+            shift: [0.0, 0.0],
+            aspect: 1.6,
+        },
+        pixels: small,
+    };
+    let screens = screens_of(&show);
+    let camera = camera_at([0.4, 2.6, 9.5], [0.0, 2.0, 0.0], 55.0);
+    let mut rig = Rig::in_world(World {
+        screens: screens.clone(),
+        camera,
+        projectors: vec![lamp],
+    });
+    rig.prepare();
+    let decoded = capture_and_decode(&rig).remove(0);
+    let found = correspondences(&decoded, &camera, &screens, &Settings::default());
+    for (i, a) in found.points.iter().enumerate() {
+        for b in &found.points[i + 1..] {
+            let d = (a.0.pixel[0] - b.0.pixel[0]).hypot(a.0.pixel[1] - b.0.pixel[1]);
+            assert!(d >= 0.75, "two points {d} px apart");
+        }
+    }
+    let mut p = Projector::new(ProjectorId(1), "Small".into());
+    p.placement = Placement {
+        position: [0.3, 2.1, 7.2],
+        yaw: 2.0,
+        ..Placement::default()
+    };
+    p.lens = lens(1.8, [0.0, 0.0]);
+    p.resolution = Some(small);
+    let placed = place(
+        &Target {
+            projector: p,
+            decoded,
+        },
+        &camera,
+        &screens,
+        &Settings::default(),
+    );
+    eprintln!("{}", placed.words());
+    let ok = placed.result.expect("placed");
+    let d = linalg::norm(linalg::sub(ok.solution.pose.position, lamp.pose.position));
+    assert!(d < 0.05, "{d}");
+}

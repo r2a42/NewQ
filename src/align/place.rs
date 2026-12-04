@@ -709,6 +709,31 @@ pub fn correspondences(d: &Decoded, camera: &CameraFix, screens: &Screens, s: &S
         y += step;
     }
     out.all = out.points.len();
+    // Two points at one projector pixel or one spot on the screen (a camera
+    // much finer than the projector) tell the solver nothing more and are
+    // refused by it as the same: the first is kept.
+    // (Found through a grid of projector pixels: neighbours only.)
+    let mut cells: std::collections::HashMap<(i64, i64), Vec<usize>> = Default::default();
+    let mut kept: Vec<(RoomPoint, SurfaceId)> = Vec::with_capacity(out.points.len());
+    for p in std::mem::take(&mut out.points) {
+        let cell = (p.0.pixel[0].floor() as i64, p.0.pixel[1].floor() as i64);
+        let twin = (-1..=1).any(|dx| {
+            (-1..=1).any(|dy| {
+                cells.get(&(cell.0 + dx, cell.1 + dy)).is_some_and(|ks| {
+                    ks.iter().any(|&k| {
+                        let k = &kept[k].0;
+                        (k.pixel[0] - p.0.pixel[0]).hypot(k.pixel[1] - p.0.pixel[1]) < 0.75
+                            || linalg::norm(linalg::sub(k.world, p.0.world)) < 2e-3
+                    })
+                })
+            })
+        });
+        if !twin {
+            cells.entry(cell).or_default().push(kept.len());
+            kept.push(p);
+        }
+    }
+    out.points = kept;
     if out.points.len() > s.most.max(1) {
         // Every k-th, in the grid's order: spread over the whole picture.
         let k = out.points.len() as f64 / s.most.max(1) as f64;
@@ -1075,8 +1100,7 @@ pub fn apply(show: &mut Show, camera: &AlignCamera, placed: &[Placed]) -> Result
     }
     show.stage3d.camera = Some(camera.clone());
     let mut w = format!(
-        "Placed {} on the 3D stage from what the camera saw. Undo puts {} back, and so does \
-         \"Back to before line-up\" on the 3D stage's Projectors tab.",
+        "Placed {} on the 3D stage from what the camera saw. Undo puts {} back.",
         done.join(", "),
         if done.len() == 1 { "it" } else { "them" }
     );

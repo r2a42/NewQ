@@ -102,9 +102,10 @@ pub struct PlaceUi {
     pub camera: AlignCamera,
     /// The field of view across entered (degrees; 0 until set).
     pub fov: f64,
-    /// The outcome the draft was set up for (its address: a new result
-    /// sets it up again).
-    pub for_outcome: usize,
+    /// Whether the draft is set up for the result in the window: the app
+    /// clears it (with the rest) when a new capture is solved, so a new
+    /// capture starts again while setting the canvas again keeps it.
+    pub set_up: bool,
     /// The stage's screens, for the `Stage3d::shape_key` they were made at.
     pub screens: Option<(u64, Arc<Screens>)>,
     /// The camera solved from the points, for the key they were solved at
