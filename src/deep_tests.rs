@@ -1682,3 +1682,115 @@ fn a_window_says_which_top_layer_it_presented() {
     }
     let _ = thread.quit().join();
 }
+
+/// A brightness and colour match at 16 bits (camera alignment): its gains
+/// and its matrix's pass work on the 16-bit picture (the same shaders), each
+/// pixel of a many-coloured picture within 2e-3 of `blend::drawn_rgb`
+/// (the half float's step is under 1e-3), where 8 bits is within a step or
+/// two; and an 8-bit window with one draws it too.
+#[test]
+fn a_light_match_is_drawn_at_16_bits() {
+    use crate::blend::{BlendMap, LightMatch};
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter here; skipping the 16-bit light match test");
+        return;
+    };
+    let size = (64u32, 16u32);
+    let signal = |x: u32, y: u32| -> [u8; 3] {
+        [
+            (x * 4) as u8,
+            (255 - y * 12) as u8,
+            ((x * 9 + y * 5) % 256) as u8,
+        ]
+    };
+    let mut pixels = Vec::new();
+    for y in 0..size.1 {
+        for x in 0..size.0 {
+            pixels.extend_from_slice(&signal(x, y));
+            pixels.push(255);
+        }
+    }
+    let tex = LayerTexture::new_rgba(&gpu, size.0, size.1);
+    tex.upload_rgba(&gpu.queue, &pixels);
+    let identity = corner_pin(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+    let groups = vec![DrawGroup {
+        layers: vec![layer(&tex, 1.0)],
+        geometry: Geometry {
+            canvas: size,
+            warp: identity,
+            pin: identity,
+            mesh: None,
+            slice: Geometry::WHOLE,
+        },
+    }];
+    let gains = BlendMap::new(3, 2, &[1.0, 0.7, 0.9, 0.6, 0.8, 0.95]).unwrap();
+    let blend = EdgeBlend {
+        right: 0.25,
+        gamma: 2.2,
+        light: Some(Arc::new(LightMatch::new(
+            Some(gains),
+            [0.95, 1.0, 0.8],
+            Some([0.9, 0.08, 0.0, 0.02, 0.93, 0.03, -0.02, 0.04, 0.95]),
+        ))),
+        ..EdgeBlend::default()
+    };
+    for precision in [Precision::Sixteen, Precision::Eight] {
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut kit = WindowKit::new(&gpu, format);
+        let t = target_of(&gpu, format, size);
+        let cmds = kit.draw(
+            &gpu,
+            Slot::Window(0),
+            &t.create_view(&Default::default()),
+            &groups,
+            &blend,
+            precision,
+        );
+        let shown = read(&gpu, &t, cmds);
+        let deep = kit
+            .deep_texture()
+            .map(|d| halves(&read(&gpu, &d, Vec::new())));
+        let mut worst = 0.0f32;
+        for y in 0..size.1 {
+            for x in 0..size.0 {
+                let s = signal(x, y).map(|v| f32::from(v) / 255.0);
+                let want = crate::blend::drawn_rgb(
+                    &blend,
+                    (x as f32 + 0.5) / size.0 as f32,
+                    (y as f32 + 0.5) / size.1 as f32,
+                    s,
+                );
+                let k = ((y * size.0 + x) * 4) as usize;
+                for c in 0..3 {
+                    let got = match &deep {
+                        Some(d) => d[k + c],
+                        None => f32::from(shown[k + c]) / 255.0,
+                    };
+                    // At 8 bits, near black the light counts (see gpu.rs's
+                    // test): within 0.002 of white's.
+                    let light = |v: f32| v.max(0.0).powf(2.2);
+                    if deep.is_some() || (light(got) - light(want[c])).abs() > 0.002 {
+                        worst = worst.max((got - want[c]).abs());
+                    }
+                }
+            }
+        }
+        match precision {
+            Precision::Sixteen => {
+                assert!(deep.is_some());
+                assert!(
+                    worst <= 2e-3,
+                    "16-bit: a pixel is {worst} from the reference"
+                );
+            }
+            _ => {
+                assert!(deep.is_none());
+                assert!(
+                    worst <= 2.0 / 255.0,
+                    "8-bit: a pixel is {} steps from the reference",
+                    worst * 255.0
+                );
+            }
+        }
+    }
+}
