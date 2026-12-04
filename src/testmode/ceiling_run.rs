@@ -680,8 +680,8 @@ impl CeilRun {
         let (built, cues) = super::plan::build_ceiling(&users, &clips, &prep.displays, &prep.sound);
         let mut notes = built.notes.clone();
         let hw_decode = st.prefs.hw_decode;
-        let _ = std::fs::write(
-            folder.join("system.txt"),
+        super::session::write_system(
+            &folder,
             super::session::system_report(
                 engine,
                 st,
@@ -692,6 +692,7 @@ impl CeilRun {
                 &prep.sound,
                 false,
             ),
+            engine.ff.clone(),
         );
         if prep.displays.is_empty() {
             notes.push(

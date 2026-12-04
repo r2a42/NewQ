@@ -6,6 +6,10 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+- Pressing *Start* in Test Mode no longer freezes the window for a few seconds on Windows: what
+  FFmpeg and MediaMTX say about themselves, for the test's system report, is asked in the
+  background.
+
 ## 0.39.0
 
 - **Test Mode finds this computer's ceiling.** Tick *Ceiling* in *Tools ▸ Test Mode* and it steps

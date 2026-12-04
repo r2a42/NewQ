@@ -14,8 +14,9 @@ Still open:
   test film with no download (`testmode/ceiling_run.rs`). The cue list's heavy lap still has none.
 - **Find the ceiling.** Done (0.39): Test Mode's *Ceiling* part (`testmode/ceiling.rs`, `ceiling_run.rs`). Tried
   only under Xvfb with lavapipe; real computers' ceilings not yet seen.
-- **Windows: 5.4 s freeze when Start is pressed** (system report and FFmpeg probes on the main thread).
-- **Log noise:** "Referenced QT chapter track not found" for the 5.1 trailer, a warning every lap.
+- **Windows: 5.4 s freeze when Start is pressed.** Fixed (0.40): the system report's FFmpeg and MediaMTX
+  questions (`session::write_system`) are asked on a thread, each stopped after 5 s. To check on Windows.
+- **Log noise:** "Referenced QT chapter track not found". Done: `media/video.rs` `HARMLESS` keeps it out of the log.
 
 ## Plan agreed after 0.16.0 (one at a time)
 
