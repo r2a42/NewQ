@@ -433,6 +433,47 @@ mod tests {
     }
 
     #[test]
+    fn the_ceiling_tick_is_written_only_when_ticked_and_an_older_file_reads_without_it() {
+        use crate::testmode::choice::Parts;
+        let dir = std::env::temp_dir().join(format!("newq_prefs_ceiling_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Unticked: not in the file.
+        let mut p = Prefs::default();
+        p.test_pick.parts.timeline = true;
+        p.save(&dir).unwrap();
+        let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        assert!(
+            text.contains("\"timeline\":true") && !text.contains("ceiling"),
+            "{text}"
+        );
+        // Ticked: written, and read back.
+        p.test_pick.parts.ceiling = true;
+        p.save(&dir).unwrap();
+        let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        assert!(text.contains("\"ceiling\":true"), "{text}");
+        assert!(Prefs::load(&dir).test_pick.parts.ceiling);
+        assert_eq!(Prefs::load(&dir), p);
+        // A file from before the tick (0.38) reads with it off.
+        std::fs::write(
+            dir.join(FILE),
+            "{\"test_pick\":{\"level\":\"Short\",\"parts\":{\"cue_list\":true,\"timeline\":false,\"network\":true}}}",
+        )
+        .unwrap();
+        let parts = Prefs::load(&dir).test_pick.parts;
+        assert_eq!(
+            parts,
+            Parts {
+                cue_list: true,
+                timeline: false,
+                network: true,
+                ceiling: false,
+            }
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_test_chosen_before_the_ticks_is_chosen_again_as_ticks() {
         use crate::testmode::Level;
         use crate::testmode::choice::Parts;

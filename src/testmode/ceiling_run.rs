@@ -74,7 +74,7 @@ pub struct Made {
 /// show's files read on a thread.
 pub struct CeilPrep {
     fetch: Option<Fetch>,
-    rx: Option<Receiver<Made>>,
+    rx: Option<Receiver<Result<Made, String>>>,
     cancel: Arc<AtomicBool>,
     pub since: Instant,
     pub displays: Vec<DisplayChoice>,
@@ -177,6 +177,9 @@ impl CeilPrep {
             let started = std::thread::Builder::new()
                 .name("ceiling-clips".into())
                 .spawn(move || {
+                    let _said = crate::crash::OnPanic(|| {
+                        log::error!("test mode: the thread making the ceiling's clips stopped")
+                    });
                     let _ = tx.send(make_all(
                         &ff, &source, &dir, &show, &files, &cancel, &doing, limit,
                     ));
@@ -193,13 +196,14 @@ impl CeilPrep {
                 Some(Err("making the clips stopped unexpectedly".into()))
             }
             Ok(_) if self.cancelled() => Some(Err("Cancelled".into())),
-            Ok(m) if m.clips.is_empty() => Some(Err(format!(
+            Ok(Err(why)) => Some(Err(why)),
+            Ok(Ok(m)) if m.clips.is_empty() => Some(Err(format!(
                 "no clip could be made here ({})",
                 m.unmade
                     .first()
                     .map_or("none was tried".to_string(), |u| u.1.clone())
             ))),
-            Ok(m) => Some(Ok(m)),
+            Ok(Ok(m)) => Some(Ok(m)),
         }
     }
 }
@@ -314,8 +318,9 @@ fn make_all(
     cancel: &Arc<AtomicBool>,
     doing: &parking_lot::Mutex<String>,
     limit: Duration,
-) -> Made {
+) -> Result<Made, String> {
     let began = Instant::now();
+    sweep_parts(dir, STALE_PART);
     *doing.lock() = "Reading your show's clips".into();
     let mut read: HashMap<PathBuf, Clip> = HashMap::new();
     for f in files {
@@ -364,15 +369,19 @@ fn make_all(
         moments,
         notes: Vec::new(),
     };
-    // A watch that ends the making when its time is up.
-    let time_up = Arc::new(AtomicBool::new(false));
+    // A watch that ends the making when its time is up. Without it FFmpeg
+    // could run on with no limit: then nothing is made.
+    let time_up = Arc::new(AtomicBool::new(began.elapsed() >= limit));
     let stop = Arc::new(AtomicBool::new(false));
     {
         let (time_up, stop, cancel) = (time_up.clone(), stop.clone(), cancel.clone());
         let until = began + limit;
-        let _ = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("ceiling-clock".into())
             .spawn(move || {
+                let _said = crate::crash::OnPanic(|| {
+                    log::error!("test mode: the ceiling's clock for making clips stopped")
+                });
                 while !stop.load(Ordering::Relaxed) {
                     if cancel.load(Ordering::Relaxed) {
                         time_up.store(true, Ordering::Relaxed);
@@ -384,7 +393,8 @@ fn make_all(
                     }
                     std::thread::sleep(Duration::from_millis(100));
                 }
-            });
+            })
+            .map_err(|e| format!("no thread to keep the time of making the clips on: {e}"))?;
     }
     for (codec, size) in wanted {
         let load = Load::Video {
@@ -394,11 +404,8 @@ fn make_all(
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        if time_up.load(Ordering::Relaxed) {
-            made.unmade
-                .push((load, "the time for making the clips ran out".into()));
-            continue;
-        }
+        // (A clip kept from an earlier run is used even when the time is
+        // spent: `make_video` looks for it before it makes one.)
         *doing.lock() = format!("Making the {} clip", load.name());
         match make_video(ff, source, dir, &codec, size, &time_up, &has) {
             Ok((path, how)) => {
@@ -423,7 +430,33 @@ fn make_all(
         }
     }
     stop.store(true, Ordering::Relaxed);
-    made
+    Ok(made)
+}
+
+/// A clip half made by a run that is gone is let go after this long.
+const STALE_PART: Duration = Duration::from_secs(3600);
+
+/// Remove the ceiling's half-made clips (`ceiling_*.part.*`, any run's)
+/// older than `age` from `dir`: a run that was killed leaves them.
+fn sweep_parts(dir: &Path, age: Duration) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !(name.starts_with("ceiling_") && name.contains(".part.")) {
+            continue;
+        }
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|a| a >= age);
+        if old && std::fs::remove_file(e.path()).is_ok() {
+            log::info!("test mode: removed a half-made clip left by an earlier run: {name}");
+        }
+    }
 }
 
 /// The clip of `codec` at `size` in `dir`: kept from an earlier run when it
@@ -765,7 +798,9 @@ impl CeilRun {
             }
         }
         for id in &want {
-            if !self.playing.contains(id) {
+            // Fired again when it isn't playing any more (its clip failed).
+            let alive = engine.active.iter().any(|a| a.cue_id == *id && !a.stopping);
+            if !self.playing.contains(id) || !alive {
                 engine.fire(show, *id);
             }
         }
@@ -796,7 +831,12 @@ impl CeilRun {
         }
         if self.stepper.step() != self.set_for {
             self.set_cues(show, engine);
+            // Nothing of the step before is this step's.
             self.snap = None;
+            self.problems.clear();
+            self.memory_over = false;
+            self.gap_ms = 0.0;
+            self.audio_load = None;
             let words = self.step_words().unwrap_or_default();
             self.log(&format!("step: {words}"));
             // What the engine said before this step is not this step's.
@@ -870,6 +910,7 @@ impl CeilRun {
             ready_secs: ready_secs.max(0.0),
             problems: self.problems.clone(),
             memory_over: self.memory_over,
+            cut_short: self.stepper.out_of_time(t),
             ..StepStats::default()
         };
         if let Some(snap) = &self.snap {
@@ -1100,12 +1141,150 @@ mod tests {
         let r = assets::check(&ff, &path, Kind::Video).unwrap();
         assert_eq!((r.codec.as_str(), r.width, r.height), ("hap", 1920, 1080));
         let (again, how) = make_video(&ff, &clip, &dir, "hap", Size::Hd, &never, &has).unwrap();
-        assert_eq!((again, how.as_str()), (path, "kept from an earlier run"));
+        assert_eq!(
+            (again, how.as_str()),
+            (path.clone(), "kept from an earlier run")
+        );
+        // Kept from an earlier run: used even when the time is spent.
+        let spent = AtomicBool::new(true);
+        let (kept, how) = make_video(&ff, &clip, &dir, "hap", Size::Hd, &spent, &has).unwrap();
+        assert_eq!(
+            (kept, how.as_str()),
+            (path.clone(), "kept from an earlier run")
+        );
+        // The whole making with no time left: the kept clip is used, the
+        // others are said not made.
+        let made = make_all(
+            &ff,
+            &clip,
+            &dir,
+            &Show::default(),
+            &[],
+            &Arc::new(AtomicBool::new(false)),
+            &parking_lot::Mutex::new(String::new()),
+            Duration::ZERO,
+        )
+        .unwrap();
+        let hap_hd = Load::Video {
+            codec: "hap".into(),
+            size: Size::Hd,
+        };
+        assert!(
+            made.clips.iter().any(|(l, _)| *l == hap_hd),
+            "{:?}",
+            made.unmade
+        );
+        assert!(
+            made.unmade
+                .iter()
+                .any(|(l, why)| l.name() == "4K Hap" && why.contains("ran out")),
+            "{:?}",
+            made.unmade
+        );
         // Cancelled (its time ran out): said, nothing left behind.
         let stopped = AtomicBool::new(true);
         let e = make_video(&ff, &clip, &dir, "hap", Size::Uhd, &stopped, &has).unwrap_err();
         assert!(e.contains("ran out"), "{e}");
         assert!(!dir.join("ceiling_4k_hap.mov").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn half_made_clips_an_earlier_run_left_are_swept_away() {
+        let dir = std::env::temp_dir().join(format!("newq_ceiling_sweep_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("ceiling_4k_hap.12345.part.mov");
+        let fresh = dir.join("ceiling_4k_hap.67890.part.mov");
+        let kept = dir.join("ceiling_4k_hap.mov");
+        let other = dir.join("compare_4k_h264.mp4.part");
+        for f in [&old, &fresh, &kept, &other] {
+            std::fs::write(f, b"x").unwrap();
+        }
+        let hours_ago = std::time::SystemTime::now() - Duration::from_secs(2 * 3600);
+        for f in [&old, &kept, &other] {
+            std::fs::File::options()
+                .write(true)
+                .open(f)
+                .unwrap()
+                .set_modified(hours_ago)
+                .unwrap();
+        }
+        sweep_parts(&dir, STALE_PART);
+        assert!(!old.exists(), "an old half-made clip is let go");
+        assert!(fresh.exists(), "one being made now is left alone");
+        assert!(
+            kept.exists() && other.exists(),
+            "only the ceiling's half-made clips"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One warning from the engine (a clip that failed) belongs to its step:
+    /// the next kind's first step is judged on its own, not at once with the
+    /// old words.
+    #[test]
+    fn an_engine_warning_fails_only_its_own_step() {
+        let _heavy = super::super::heavy();
+        let Some((ff, clip)) = crate::media::test_media("testsrc_10s.mp4") else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("newq_ceiling_warn_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut show = Show::default();
+        let mut engine = Engine::for_tests();
+        engine.ff = Some(ff.clone());
+        engine.audio = crate::media::audio::AudioOut::silent();
+        let mut st = UiState::default();
+        let timing = ceiling::Timing {
+            ready_limit: 30.0,
+            settle: 0.2,
+            hold: ceiling::MIN_JUDGED + 0.5,
+            most: Some(1),
+        };
+        let prep = CeilPrep::for_tests(ff, &dir, timing);
+        let video = |codec: &str| Load::Video {
+            codec: codec.into(),
+            size: Size::Hd,
+        };
+        let made = Made {
+            clips: vec![(video("h264"), clip.clone()), (video("hap"), clip)],
+            unmade: Vec::new(),
+            moments: Vec::new(),
+            notes: Vec::new(),
+        };
+        let mut test = TestMode::default();
+        test.launch_ceiling(prep, made, &mut show, &mut engine, &mut st)
+            .unwrap();
+        let mut last = Instant::now();
+        let end = Instant::now() + Duration::from_secs(120);
+        let mut warned = false;
+        while !matches!(test.view(), View::Done(_)) && Instant::now() < end {
+            let now = Instant::now();
+            engine.tick(&show, now.duration_since(last).as_secs_f64());
+            last = now;
+            test.update(&mut show, &mut engine, &mut st);
+            // During the first step, once it has begun: a warning.
+            if !warned {
+                engine.problem("Cue 1: a made-up warning");
+                warned = true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let View::Done(d) = test.view() else {
+            panic!("the ceiling part did not finish");
+        };
+        let csv = std::fs::read_to_string(d.folder.join("ceiling.csv")).unwrap();
+        let rows: Vec<&str> = csv.lines().skip(1).collect();
+        assert_eq!(rows.len(), 2, "{csv}");
+        assert!(
+            rows[0].contains("made-up warning"),
+            "the first step's own: {csv}"
+        );
+        assert!(
+            !rows[1].contains("made-up warning"),
+            "the next kind's step was judged on the old warning: {csv}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1193,10 +1372,12 @@ mod tests {
         let rows: Vec<&str> = csv.lines().skip(1).collect();
         assert_eq!(rows.len(), 2, "{csv}");
         assert!(rows[0].starts_with("1080p-h264,1,") && rows[1].starts_with("audio-2ch,1,2,"));
+        // A step that kept up, failed, or (a look late on a busy machine
+        // left it measured too briefly) wasn't judged: each is legitimate.
         for row in &rows {
             assert!(
-                row.contains(",kept up,") || row.contains(",failed,"),
-                "a step neither kept up nor failed: {row}"
+                row.contains(",kept up,") || row.contains(",failed,") || row.contains(",unjudged,"),
+                "a step neither kept up, failed nor went unjudged: {row}"
             );
         }
         // A step that kept up showed frames; one that failed says why.
@@ -1217,6 +1398,8 @@ mod tests {
             "{}",
             d.report
         );
+        // The show has no video and no sound: nothing to compare, nothing wrong.
+        assert!(!d.report.contains("heaviest moment"), "{}", d.report);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -198,6 +198,17 @@ pub fn plan_with(level: Level, parts: Parts, stage: bool, network_ok: bool) -> V
     v
 }
 
+/// The ticks that can run now: the Ceiling tick is left out while the
+/// ceiling part is refused here (Show mode, a show network: `ceiling_ok`
+/// false), as Network is while it can't run, so a tick kept from before
+/// never stops the other parts from starting.
+pub fn usable(parts: Parts, ceiling_ok: bool) -> Parts {
+    Parts {
+        ceiling: parts.ceiling && ceiling_ok,
+        ..parts
+    }
+}
+
 /// About how long the whole plan takes, in seconds.
 pub fn total_secs(plan: &[PartPlan]) -> f64 {
     plan.iter().map(PartPlan::secs).sum()
@@ -548,6 +559,30 @@ mod tests {
             serde_json::from_str("{\"cue_list\":true,\"timeline\":false,\"network\":true}")
                 .unwrap();
         assert_eq!(old, ticks(true, false, true));
+    }
+
+    #[test]
+    fn a_ceiling_tick_that_cant_run_is_left_out_and_the_rest_still_start() {
+        let ticked = Parts {
+            ceiling: true,
+            ..ticks(true, false, false)
+        };
+        // Refused here (a show network on, Show mode): left out, the cue list runs.
+        let p = plan_with(Level::Short, usable(ticked, false), false, true);
+        let order: Vec<Part> = p.iter().map(|p| p.part).collect();
+        assert_eq!(order, [Part::CueList]);
+        assert_eq!(start_refusal(&p, 0, 0), None);
+        // Allowed: last, its own time at every length.
+        let p = plan_with(Level::Medium, usable(ticked, true), false, false);
+        let order: Vec<Part> = p.iter().map(|p| p.part).collect();
+        assert_eq!(order, [Part::CueList, Part::Ceiling]);
+        assert_eq!(p[1].secs(), crate::testmode::ceiling::TIME_LIMIT_SECS);
+        assert_eq!(p[0].minutes, 50, "the hour less the ceiling's ten minutes");
+        assert_eq!(
+            summary(&plan_with(Level::Short, usable(ticked, true), false, false)),
+            "Cue list, then finding the ceiling: about 11 minutes"
+        );
+        assert!(parse_parts("ceiling").ceiling);
     }
 
     #[test]
