@@ -1368,3 +1368,71 @@ fn a_16_bit_display_that_shows_the_stage_is_drawn_at_16_bits() {
         mean * 255.0
     );
 }
+
+/// The feeds' format follows the show (a display that shows the stage has a
+/// 16-bit target), not the views of one job: a pass that draws only
+/// previews (someone orbiting a 3D view) keeps them at 16 bits.
+#[test]
+fn the_feeds_are_16_bit_while_a_16_bit_display_shows_the_stage_whatever_a_job_draws() {
+    let Some(gpu) = crate::gpu::Gpu::headless() else {
+        assert!(std::env::var_os("NEWQ_REQUIRE_GPU").is_none(), "no GPU");
+        return;
+    };
+    let mut show = Show::default();
+    let a = show.outputs[0].id;
+    let b = show.add_display();
+    let c = show.add_display();
+    let s = show.add_surface(None);
+    show.stage3d.surface_mut(s).unwrap().feed = Feed::Display {
+        output: a,
+        region: WHOLE,
+    };
+    for id in [b, c] {
+        show.outputs.iter_mut().find(|o| o.id == id).unwrap().source = Some(StageSource::default());
+    }
+    let mut live = StageLive::default();
+    let mut shared = StageShared::default();
+    let mut said = Vec::new();
+    live.begin(&show, &mut shared, &mut said);
+    assert!(!live.feeds_deep());
+    let _eight = live.output_layer_at(&gpu, b, (320, 180), false);
+    assert!(!live.feeds_deep(), "an 8-bit display alone: 8-bit feeds");
+    let _deep = live.output_layer_at(&gpu, c, (320, 180), true);
+    assert!(live.feeds_deep());
+    // A pass in which no display is drawn (their windows not due: only a
+    // preview would be): still 16 bits.
+    let camera = show.stage_camera(
+        &StageSource::default(),
+        shared.bounds.map(|b| (b.min, b.max)),
+        16.0 / 9.0,
+    );
+    let unseen = |id| StageOutput {
+        due: false,
+        seen: false,
+        ..seen(id, camera)
+    };
+    let pictures: HashMap<OutputId, PictureLayers> = HashMap::new();
+    live.send(
+        &gpu,
+        &show,
+        &mut shared,
+        &[unseen(b), unseen(c)],
+        &pictures,
+        &[],
+        &[],
+        false,
+    );
+    assert!(live.feeds_deep());
+    // The 16-bit display gone (no longer shows the stage): 8 bits.
+    live.send(
+        &gpu,
+        &show,
+        &mut shared,
+        &[unseen(b)],
+        &pictures,
+        &[],
+        &[],
+        false,
+    );
+    assert!(!live.feeds_deep());
+}

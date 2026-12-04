@@ -189,8 +189,11 @@ impl StageJob {
         views.sort_by_key(|v| !v.display);
         let mut feeds = newer.feeds;
         for f in self.feeds {
-            if !feeds.iter().any(|n| n.output == f.output) {
-                feeds.push(f);
+            match feeds.iter_mut().find(|n| n.output == f.output) {
+                // 16 bits if either asked: a 16-bit display's view is never
+                // drawn from an 8-bit feed.
+                Some(n) => n.deep |= f.deep,
+                None => feeds.push(f),
             }
         }
         // The newer pictures of the projectors, and the older ones of those

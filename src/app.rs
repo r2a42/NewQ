@@ -2907,7 +2907,9 @@ impl App {
                 if preview_only && upload {
                     self.preview_uploads.insert(id, now);
                 }
-                let deep = self.show.decodes_deep(source);
+                // (Its own window's precision: a display that shows the
+                // stage and is also a screen's feed isn't 16-bit for that.)
+                let deep = self.show.drawn_deep(source);
                 vec![self.stage.output_layer_at(gpu, source, canvas, deep)]
             } else if upload {
                 if preview_only {

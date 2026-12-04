@@ -4501,6 +4501,25 @@ impl Show {
         sdr_white_nits(o.sdr_white)
     }
 
+    /// Whether display `id`'s own picture is drawn by a 16-bit window: the
+    /// display itself (a sub display's display) when it has a monitor, or a
+    /// display with a monitor that shows part of its picture. (Not counting
+    /// the 3D stage's feeds: `decodes_deep`.) A display that shows the stage
+    /// gets a 16-bit target for it by this (`app.rs`).
+    pub fn drawn_deep(&self, id: OutputId) -> bool {
+        let Some(o) = self.output(id) else {
+            return false;
+        };
+        let top = o.within.and_then(|w| self.output(w)).unwrap_or(o);
+        let deep = |d: &OutputConfig| self.precision_of(d.id).is_deep();
+        (top.monitor.is_some() && deep(top))
+            || self.outputs.iter().any(|d| {
+                d.monitor.is_some()
+                    && d.part_of.as_ref().is_some_and(|p| p.display == top.id)
+                    && deep(d)
+            })
+    }
+
     /// Whether what is sent to display `id` is composited by a 16-bit
     /// display's window, so a source of more than 8 bits is worth decoding
     /// deep (`deep.rs`): the display itself (a sub display's display) when
@@ -4516,13 +4535,8 @@ impl Show {
         };
         let top = o.within.and_then(|w| self.output(w)).unwrap_or(o);
         let deep = |d: &OutputConfig| self.precision_of(d.id).is_deep();
-        (top.monitor.is_some() && deep(top))
-            || self.outputs.iter().any(|d| {
-                d.monitor.is_some()
-                    && d.part_of.as_ref().is_some_and(|p| p.display == top.id)
-                    && deep(d)
-            })
-            || (self.stage3d.surfaces.iter().any(|s| {
+        self.drawn_deep(id)
+            || (self.stage3d.surfaces.iter().filter(|s| s.visible).any(|s| {
                 s.feed
                     .output()
                     .is_some_and(|f| self.whole_picture(f) == top.id)

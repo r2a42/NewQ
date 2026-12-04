@@ -175,9 +175,29 @@ fn a_canvas_on_a_screen_is_decoded_deep_when_a_16_bit_display_shows_the_stage() 
     show.outputs[0].precision = Precision::Eight;
     show.outputs[3].precision = Precision::SixteenTo10;
     assert_eq!(deep(&show), vec![4]);
-    // The stage view at 16 but no screen shows the canvas: only the view.
+    // The stage view at 16 but the screen hidden: only the view.
     show.outputs[0].precision = Precision::Sixteen;
     show.outputs[3].precision = Precision::Eight;
+    show.stage3d.surface_mut(s).unwrap().visible = false;
+    assert_eq!(deep(&show), vec![1]);
+    show.stage3d.surface_mut(s).unwrap().visible = true;
+    assert_eq!(deep(&show), vec![1, 2, 3]);
+    // An 8-bit display that shows the stage and is a screen's feed: its
+    // cues are decoded deep (the 16-bit view sees them), but its own
+    // picture isn't drawn at 16 (`drawn_deep`: its stage target stays 8).
+    let mut eight = display(5, "8-bit stage view");
+    eight.source = Some(StageSource::default());
+    show.outputs.push(eight);
+    let s2 = show.add_surface(None);
+    show.stage3d.surface_mut(s2).unwrap().feed = Feed::Display {
+        output: OutputId(5),
+        region: WHOLE,
+    };
+    assert!(show.decodes_deep(OutputId(5)) && !show.drawn_deep(OutputId(5)));
+    assert!(show.drawn_deep(OutputId(1)));
+    show.outputs.pop();
+    show.stage3d.surfaces.retain(|x| x.id != s2);
+    // No screen shows the canvas: only the view.
     show.stage3d.surface_mut(s).unwrap().feed = Feed::default();
     assert_eq!(deep(&show), vec![1]);
 }

@@ -757,3 +757,71 @@ fn an_exr_sequence_keeps_light_past_white_for_a_16_bit_display() {
     );
     assert_eq!(&px[..4], &[255, 255, 255, 255], "2.0 clipped at white");
 }
+
+/// An EXR sequence whose later frames differ from the first (another size;
+/// alpha where the first has none): FFmpeg fits each to the first's size
+/// and format, so every frame is whole, never a scrambled picture; such a
+/// frame's light may come clipped at white (FFmpeg's converter), which is
+/// the most it may differ by.
+#[test]
+fn a_mixed_exr_sequence_gives_whole_frames_never_scrambled_ones() {
+    use crate::media::linear::{half_to_f32, srgb_encode};
+    let Some(ff) = ffmpeg() else { return };
+    let dir = folder("exr_mixed");
+    let still = |name: &str, w: usize, alpha: bool| {
+        let px = vec![[4.0f32, 4.0, 4.0, 1.0]; w];
+        crate::deep::still_tests::exr_of(&ff, &dir, name, &px, 4, alpha, false)
+    };
+    if still("shot_0001.exr", 8, false).is_none()
+        || still("shot_0002.exr", 12, false).is_none()
+        || still("shot_0003.exr", 8, true).is_none()
+    {
+        return;
+    }
+    let file = dir.join("shot_%04d.exr");
+    let mut show = Show::default();
+    let id = sequence_cue(
+        &mut show,
+        &file,
+        ImageSequence {
+            start: 1,
+            count: 3,
+            fps: 25.0,
+        },
+    );
+    let (mut e, out) = engine_on(ff.clone(), &show, (8, 4));
+    e.deep_outputs.insert(out);
+    e.tick_shared(&show, 5.0);
+    e.playhead = Some(id);
+    e.go(&show);
+    for i in 0..3 {
+        let at = (i as f64 + 0.5) / 25.0;
+        let t0 = Instant::now();
+        let (len, px) = loop {
+            e.tick_shared(&show, 5.0 + at);
+            if let Some(LayerSource::Video(p)) = e.layers(out).first().map(|l| &l.source)
+                && let Some(f) = p.current()
+                && (f.pts - (at - 0.02)).abs() < 1e-6
+            {
+                break (f.data.len(), f.data.clone());
+            }
+            assert!(
+                t0.elapsed() < Duration::from_secs(30),
+                "no frame {i}: {}",
+                why(&e)
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert_eq!(len, 8 * 4 * 8, "frame {i}: the first's size");
+        let (kept, clipped) = (srgb_encode(4.0), 1.0);
+        for (n, p) in px.as_chunks::<8>().0.iter().enumerate() {
+            for c in 0..3 {
+                let v = half_to_f32(u16::from_le_bytes([p[2 * c], p[2 * c + 1]]));
+                assert!(
+                    (v - kept).abs() < 2e-3 || (v - clipped).abs() < 2e-3,
+                    "frame {i} pixel {n}.{c}: {v}"
+                );
+            }
+        }
+    }
+}

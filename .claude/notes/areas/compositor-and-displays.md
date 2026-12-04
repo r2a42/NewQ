@@ -310,8 +310,8 @@ restart and `adapters::look_every`.
   (code - 512)/896 from a sample of code/65535), `new_rgba_deep` (Rgba16Unorm, rgba64le: ProRes 4444, and NotchLC whose 12 bits it keeps),
   `new_rgba_float` (Rgba16Float, uploaded half floats: an EXR's light, `is_float`; `wide`, so two
   bytes a sample; 0.38), `new_target_deep` (Rgba16Float, drawn into: `is_deep_target`, by
-  `target_format`, not `wide`). Every Rgba16Float texture draws in the compositor's **mode 3**
-  (sampled as mode 0). Its colour matrix's and sharpen's clamps go to 65504 (`top`) instead of 1
+  `target_format`, not `wide`). An uploaded half-float texture (`is_float`; not a 16-bit target,
+  which holds no light past white) draws in the compositor's **mode 3** (sampled as mode 0). Its colour matrix's and sharpen's clamps go to 65504 (`top`) instead of 1
   only when the uniform's `past_white` is set: `Gpu::composite_past_white(.., true)`, which only
   `WindowKit::draw` uses, for a 16-bit window whose present pass encodes PQ or HLG. Every other
   draw (`Gpu::composite`: SDR windows, previews, streams, mapped/MPCDI targets, stage feeds)

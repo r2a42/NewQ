@@ -743,11 +743,18 @@ stays on the computer until you send it yourself.
   8-bit display, a stream or a preview everything from white up is shown as
   white (clipped), never wrapped round. An EXR's colours are taken as
   BT.709/sRGB primaries (an ACEScg or P3 render looks off), its transparency
-  is kept, and it is read at full size and made smaller by NewQ itself: an HD EXR
-  sequence just keeps up at 25 frames a second on a 4-core computer, a 4K
-  one does not (use 16-bit PNG, TIFF or DPX for those). *Cost:* such a film takes twice the memory and twice the upload of an
+  is kept (pixels with no opacity but some colour, as additive glows are
+  rendered, show nothing), and it is read at full size and made the
+  display's size by NewQ itself: an HD EXR sequence just keeps up at 25
+  frames a second on a 4-core computer, a 4K one does not (use 16-bit PNG,
+  TIFF or DPX for those). An EXR larger than 8K (7680 × 4320 pixels' worth)
+  is refused, saying so: it would be read whole into memory. A sequence
+  whose pictures change size or channels part way is fitted to its first
+  picture by FFmpeg, and those pictures lose their light past white.
+  *Cost:* such a film takes twice the memory and twice the upload of an
   8-bit one (a 4K frame is about 25 MB instead of 12, with transparency 66
-  MB instead of 33), and the display's picture takes 8 bytes a pixel of
+  MB instead of 33; a 16-bit image sequence is sent whole, about 66 MB a 4K
+  frame where 0.37 sent about 25), and the display's picture takes 8 bytes a pixel of
   graphics memory instead of 4 (16 MB more at 1080p, 66 MB at 4K) plus one
   more pass a frame. Not at 16 bits: previews in the main window, streams
   (*Send out*), Hap, cameras, NDI, and 8-bit pictures. A canvas on a screen

@@ -12,7 +12,10 @@
 //!
 //! FFmpeg's own conversions (swscale) clip floats at 1, so a picture is read
 //! in the decoder's own pixel format at its own size, with no filter, and
-//! made smaller here by whole steps (`step`), averaging linear light.
+//! made smaller here to the size wanted (`out_size`), each pixel the
+//! average of the linear light it covers (partly covered pixels counted for
+//! the part covered). A picture of more than `MAX_PIXELS` is refused in
+//! words before FFmpeg is asked: it would be read whole into memory.
 
 use super::video::ImageDepth;
 
@@ -68,130 +71,206 @@ impl Layout {
         w as usize * h as usize * self.channels * self.bytes
     }
 
-    /// Sample `c` (a plane or a place in the pixel) of pixel `i` of `n`.
-    fn sample(&self, raw: &[u8], n: usize, i: usize, c: usize) -> f32 {
-        let at = if self.planar {
-            (c * n + i) * self.bytes
-        } else {
-            (i * self.channels + c) * self.bytes
+    /// Row `y` of a picture `nw` x `nh` in `raw`, as premultiplied linear
+    /// RGBA (alpha 1 without one; NaN 0, infinity the largest half), into
+    /// `row` (`nw` long).
+    fn read_row(&self, raw: &[u8], (nw, nh): (usize, usize), y: usize, row: &mut [[f32; 4]]) {
+        let b = self.bytes;
+        let value = |s: &[u8]| -> f32 {
+            sane(match b {
+                2 => half_to_f32(u16::from_le_bytes([s[0], s[1]])),
+                _ => f32::from_le_bytes([s[0], s[1], s[2], s[3]]),
+            })
         };
-        match self.bytes {
-            2 => half_to_f32(u16::from_le_bytes([raw[at], raw[at + 1]])),
-            _ => f32::from_le_bytes([raw[at], raw[at + 1], raw[at + 2], raw[at + 3]]),
+        for px in row.iter_mut() {
+            *px = [0.0, 0.0, 0.0, 1.0];
         }
-    }
-
-    /// Pixel `i` of `n` as straight-alpha linear RGBA (alpha 1 without one).
-    fn pixel(&self, raw: &[u8], n: usize, i: usize) -> [f32; 4] {
-        let mut px = [0.0, 0.0, 0.0, 1.0];
-        for (k, at) in self.order.iter().enumerate() {
-            if let Some(c) = at {
-                px[k] = self.sample(raw, n, i, *c);
+        if self.planar {
+            for (k, at) in self.order.iter().enumerate() {
+                let Some(c) = at else { continue };
+                let start = ((c * nh + y) * nw) * b;
+                let plane = &raw[start..start + nw * b];
+                for (px, s) in row.iter_mut().zip(plane.chunks_exact(b)) {
+                    px[k] = value(s);
+                }
+            }
+        } else {
+            let start = y * nw * self.channels * b;
+            let line = &raw[start..start + nw * self.channels * b];
+            for (px, p) in row.iter_mut().zip(line.chunks_exact(self.channels * b)) {
+                for (k, at) in self.order.iter().enumerate() {
+                    if let Some(c) = at {
+                        px[k] = value(&p[c * b..]);
+                    }
+                }
             }
         }
-        px
     }
 }
 
-/// The whole step a picture `native` is made smaller by on its way to a
-/// display that wants `want` (1: kept as it is): as many whole times as it
-/// is larger both ways.
-pub fn step(native: (u32, u32), want: (u32, u32)) -> u32 {
-    let k = (native.0 / want.0.max(1)).min(native.1 / want.1.max(1));
-    k.max(1)
+/// The most pixels an EXR may have (8K UHD, 7680 x 4320): its frame is read
+/// whole, up to 16 bytes a pixel (about 530 MB here).
+pub const MAX_PIXELS: u64 = 7680 * 4320;
+
+/// Why a picture of `native` size isn't read (None: it is).
+pub fn too_big(native: (u32, u32)) -> Option<String> {
+    (u64::from(native.0) * u64::from(native.1) > MAX_PIXELS).then(|| {
+        format!(
+            "this EXR is {} x {} pixels: NewQ reads EXR pictures of up to 8K (7680 x 4320 pixels' worth); make it smaller",
+            native.0, native.1
+        )
+    })
 }
 
-/// The size of a picture `native` made smaller by `k` (what is left over
-/// at its right and bottom, under `k` pixels, is left out).
-pub fn stepped(native: (u32, u32), k: u32) -> (u32, u32) {
-    let k = k.max(1);
-    ((native.0 / k).max(1), (native.1 / k).max(1))
+/// The size a picture `native` is made for a display that wants `want`
+/// (fitted already, `video::decode_size`): never larger than either.
+pub fn out_size(native: (u32, u32), want: (u32, u32)) -> (u32, u32) {
+    (native.0.min(want.0).max(1), native.1.min(want.1).max(1))
+}
+
+/// For each of `n_out` pixels across, the pixels of `n_in` it covers and
+/// how much of each (summing to 1): an area average, partly covered pixels
+/// counted for the part covered.
+fn spans(n_in: usize, n_out: usize) -> Vec<Vec<(usize, f32)>> {
+    let s = n_in as f64 / n_out.max(1) as f64;
+    (0..n_out)
+        .map(|i| {
+            let (a, b) = (i as f64 * s, (i as f64 + 1.0) * s);
+            let mut out = Vec::new();
+            let mut j = a.floor() as usize;
+            while (j as f64) < b && j < n_in {
+                let w = (b.min(j as f64 + 1.0) - a.max(j as f64)) / s;
+                if w > 1e-9 {
+                    out.push((j, w as f32));
+                }
+                j += 1;
+            }
+            out
+        })
+        .collect()
+}
+
+/// How many threads a frame is converted on: leaves two cores to the rest
+/// (the outputs, the sound), at most 4, at least 1.
+fn threads_for(rows: usize) -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .saturating_sub(2)
+        .clamp(1, 4)
+        .min(rows.max(1))
 }
 
 /// A picture of `raw` floats (`layout`, `native` in size) as RGBA of
-/// `depth` (`Eight`: bytes; `Float`: half floats, little-endian), made
-/// smaller by `k` (`step`) averaging premultiplied linear light, into `out`
-/// (sized here). `Sixteen` is not made here: it is taken as `Float`.
+/// `depth` (`Eight`: bytes; `Float`: half floats, little-endian), `size`
+/// big (`out_size`; each pixel the average of the light it covers), into
+/// `out` (sized here). `Sixteen` is not made here: it is taken as `Float`.
 pub fn convert(
     raw: &[u8],
     layout: &Layout,
     native: (u32, u32),
-    k: u32,
+    size: (u32, u32),
     depth: ImageDepth,
     out: &mut Vec<u8>,
 ) {
-    let k = k.max(1) as usize;
     let (nw, nh) = (native.0 as usize, native.1 as usize);
-    let (w, h) = stepped(native, k as u32);
-    let (w, h) = (w as usize, h as usize);
-    let n = nw * nh;
+    let (w, h) = (size.0.max(1) as usize, size.1.max(1) as usize);
     let eight = depth == ImageDepth::Eight;
+    let px = if eight { 4 } else { 8 };
     out.clear();
-    out.resize(w * h * 4 * if eight { 1 } else { 2 }, 0);
+    out.resize(w * h * px, 0);
     if raw.len() < layout.len(native) || nw == 0 || nh == 0 {
         return;
     }
     let tables = tables();
-    let px = if eight { 4 } else { 8 };
-    // Bands of rows on a few threads (a 1080p frame is about 2 million
-    // pixels; one thread is slower than a frame at 25 a second).
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .clamp(1, 8)
-        .min(h);
-    let band = h.div_ceil(threads.max(1)).max(1);
+    let (across, down) = (spans(nw, w), spans(nh, h));
+    let same = (nw, nh) == (w, h);
     let rows = |y0: usize, part: &mut [u8]| {
-        let mut at = 0;
-        for y in y0..y0 + part.len() / (w * px) {
-            for x in 0..w {
-                // The average of the k x k pixels, premultiplied as stored.
-                let mut sum = [0.0f32; 4];
-                for yy in y * k..(y * k + k).min(nh) {
-                    for xx in x * k..(x * k + k).min(nw) {
-                        let p = layout.pixel(raw, n, yy * nw + xx);
+        let mut line = vec![[0.0f32; 4]; nw];
+        let mut acc = vec![[0.0f32; 4]; w];
+        for (r, dst) in part.chunks_exact_mut(w * px).enumerate() {
+            if same {
+                // At its own size: each pixel as it is.
+                layout.read_row(raw, (nw, nh), y0 + r, &mut line);
+                for (a, d) in line.iter().zip(dst.chunks_exact_mut(px)) {
+                    encode(a, eight, tables, d);
+                }
+                continue;
+            }
+            for a in acc.iter_mut() {
+                *a = [0.0; 4];
+            }
+            for &(j, wy) in &down[y0 + r] {
+                layout.read_row(raw, (nw, nh), j, &mut line);
+                for (a, span) in acc.iter_mut().zip(&across) {
+                    for &(i, wx) in span {
+                        let k = wx * wy;
+                        let p = &line[i];
                         for c in 0..4 {
-                            sum[c] += sane(p[c]);
+                            a[c] += p[c] * k;
                         }
                     }
                 }
-                let cells = (k * k) as f32;
-                let a = (sum[3] / cells).clamp(0.0, 1.0);
-                for c in 0..3 {
-                    let mut v = sum[c] / cells;
-                    // Straight alpha (nothing to divide where it is clear).
-                    if a > 0.0 && a < 1.0 {
-                        v /= a;
-                    }
-                    let h = f32_to_half(v.max(0.0));
-                    if eight {
-                        part[at + c] = tables.eight[usize::from(h)];
-                    } else {
-                        let e = tables.float[usize::from(h)].to_le_bytes();
-                        part[at + 2 * c] = e[0];
-                        part[at + 2 * c + 1] = e[1];
-                    }
-                }
-                if eight {
-                    part[at + 3] = (a * 255.0).round() as u8;
-                } else {
-                    let e = f32_to_half(a).to_le_bytes();
-                    part[at + 6] = e[0];
-                    part[at + 7] = e[1];
-                }
-                at += px;
+            }
+            for (a, d) in acc.iter().zip(dst.chunks_exact_mut(px)) {
+                encode(a, eight, tables, d);
             }
         }
     };
+    let threads = threads_for(h);
+    let band = h.div_ceil(threads);
     if threads <= 1 {
         rows(0, out);
         return;
     }
+    // Each band in a slot of its own, so a band whose thread the system
+    // won't give is converted here instead.
+    let slots: Vec<std::sync::Mutex<Option<&mut [u8]>>> = out
+        .chunks_mut(band * w * px)
+        .map(|p| std::sync::Mutex::new(Some(p)))
+        .collect();
+    let run = |i: usize| {
+        let part = slots[i].lock().ok().and_then(|mut p| p.take());
+        if let Some(part) = part {
+            rows(i * band, part);
+        }
+    };
     std::thread::scope(|s| {
-        for (i, part) in out.chunks_mut(band * w * px).enumerate() {
-            let rows = &rows;
-            s.spawn(move || rows(i * band, part));
+        for i in 0..slots.len() {
+            let run = &run;
+            let spawned = std::thread::Builder::new()
+                .name("exr-rows".into())
+                .spawn_scoped(s, move || run(i));
+            if let Err(e) = spawned {
+                log::warn!("an EXR frame's thread could not start ({e}); converting it here");
+                run(i);
+            }
         }
     });
+}
+
+/// One pixel of premultiplied linear light `a` into `out` (4 bytes, or 4
+/// half floats): alpha divided out, the curve, clipped at white for 8 bits.
+fn encode(a: &[f32; 4], eight: bool, tables: &Tables, out: &mut [u8]) {
+    let alpha = a[3].clamp(0.0, 1.0);
+    for c in 0..3 {
+        let mut v = a[c];
+        // Straight alpha (nothing to divide where it is clear); a faint
+        // alpha can make it huge: the largest half, never infinity.
+        if alpha > 0.0 && alpha < 1.0 {
+            v /= alpha;
+        }
+        let h = f32_to_half(v.clamp(0.0, HALF_MAX));
+        if eight {
+            out[c] = tables.eight[usize::from(h)];
+        } else {
+            out[2 * c..2 * c + 2].copy_from_slice(&tables.float[usize::from(h)].to_le_bytes());
+        }
+    }
+    if eight {
+        out[3] = (alpha * 255.0).round() as u8;
+    } else {
+        out[6..8].copy_from_slice(&f32_to_half(alpha).to_le_bytes());
+    }
 }
 
 /// NaN as 0, infinity as the largest half float, a number as itself.

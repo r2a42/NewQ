@@ -121,7 +121,7 @@ fn above_white_is_kept_at_16_bits_and_clipped_at_8() {
     let raw = gbrap(&px, false);
     let l = layout("gbrpf32le").unwrap();
     let mut out = Vec::new();
-    convert(&raw, &l, (4, 1), 1, ImageDepth::Float, &mut out);
+    convert(&raw, &l, (4, 1), (4, 1), ImageDepth::Float, &mut out);
     assert_eq!(out.len(), 4 * 8);
     let f = halves(&out);
     let near = |a: f32, b: f32| (a - b).abs() <= b.abs() * 1e-3 + 1e-4;
@@ -135,7 +135,7 @@ fn above_white_is_kept_at_16_bits_and_clipped_at_8() {
     assert!(f[4] > 1.7, "4.0 stays above white: {}", f[4]);
     assert!(f[12] > 1.0 && f[12].is_finite());
     assert!(f[10].is_finite() && f[10] > 50.0, "infinity: the largest");
-    convert(&raw, &l, (4, 1), 1, ImageDepth::Eight, &mut out);
+    convert(&raw, &l, (4, 1), (4, 1), ImageDepth::Eight, &mut out);
     assert_eq!(out.len(), 16);
     assert_eq!(&out[0..4], &[0, 118, 255, 255]);
     // Above white: white (clipped, not wrapped); negative and NaN black.
@@ -155,26 +155,25 @@ fn premultiplied_alpha_is_divided_out() {
     let raw = gbrap(&px, true);
     let l = layout("gbrapf32le").unwrap();
     let mut out = Vec::new();
-    convert(&raw, &l, (4, 1), 1, ImageDepth::Float, &mut out);
+    convert(&raw, &l, (4, 1), (4, 1), ImageDepth::Float, &mut out);
     let f = halves(&out);
     assert!((f[0] - srgb_encode(0.5)).abs() < 1e-3);
     assert!((f[1] - srgb_encode(4.0)).abs() < 2e-3);
     assert!((f[3] - 0.5).abs() < 1e-3);
     assert!((f[4] - 1.0).abs() < 1e-3 && (f[7] - 0.25).abs() < 1e-3);
     assert_eq!(f[11], 0.0, "clear");
-    convert(&raw, &l, (4, 1), 1, ImageDepth::Eight, &mut out);
+    convert(&raw, &l, (4, 1), (4, 1), ImageDepth::Eight, &mut out);
     assert_eq!(out[3], 128);
     assert_eq!(&out[4..8], &[255, 255, 255, 64]);
 }
 
 #[test]
-fn a_picture_is_made_smaller_by_whole_steps_averaging_light() {
-    assert_eq!(step((3840, 2160), (1920, 1080)), 2);
-    assert_eq!(step((3840, 2160), (1280, 720)), 3);
-    assert_eq!(step((1920, 1080), (1920, 1080)), 1);
-    assert_eq!(step((1000, 1000), (1920, 1080)), 1);
-    assert_eq!(step((100, 100), (0, 0)), 100);
-    assert_eq!(stepped((4097, 2161), 2), (2048, 1080));
+fn a_picture_is_made_smaller_averaging_light() {
+    // Never larger than the display wants, never larger than it is.
+    assert_eq!(out_size((3840, 2160), (1920, 1080)), (1920, 1080));
+    assert_eq!(out_size((3839, 2159), (1920, 1080)), (1920, 1080));
+    assert_eq!(out_size((1000, 1000), (1920, 1080)), (1000, 1000));
+    assert_eq!(out_size((100, 100), (0, 0)), (1, 1));
     // 2 x 2 of 0 and 4.0 light: 2.0 (light averaged, not its code).
     let px = [
         [0.0, 0.0, 0.0, 1.0],
@@ -185,7 +184,7 @@ fn a_picture_is_made_smaller_by_whole_steps_averaging_light() {
     let raw = gbrap(&px, false);
     let l = layout("gbrpf32le").unwrap();
     let mut out = Vec::new();
-    convert(&raw, &l, (2, 2), 2, ImageDepth::Float, &mut out);
+    convert(&raw, &l, (2, 2), (1, 1), ImageDepth::Float, &mut out);
     let f = halves(&out);
     assert_eq!(f.len(), 4);
     assert!((f[0] - srgb_encode(2.0)).abs() < 2e-3, "{}", f[0]);
@@ -198,10 +197,10 @@ fn a_picture_is_made_smaller_by_whole_steps_averaging_light() {
         .collect();
     let l16 = layout("gbrpf16le").unwrap();
     let mut out16 = Vec::new();
-    convert(&raw16, &l16, (2, 2), 2, ImageDepth::Float, &mut out16);
+    convert(&raw16, &l16, (2, 2), (1, 1), ImageDepth::Float, &mut out16);
     assert_eq!(out16, out);
     // Too little data: black, not a panic.
-    convert(&raw[..8], &l, (2, 2), 1, ImageDepth::Eight, &mut out);
+    convert(&raw[..8], &l, (2, 2), (2, 2), ImageDepth::Eight, &mut out);
     assert_eq!(out, vec![0; 16]);
 }
 
@@ -217,10 +216,88 @@ fn time_a_1080p_frame() {
         .flat_map(|i| ((i % 977) as f32 * 0.01).to_le_bytes())
         .collect();
     let mut out = Vec::new();
-    convert(&raw, &l, (w, h), 1, ImageDepth::Float, &mut out);
+    convert(&raw, &l, (w, h), (w, h), ImageDepth::Float, &mut out);
     let t0 = std::time::Instant::now();
     for _ in 0..10 {
-        convert(&raw, &l, (w, h), 1, ImageDepth::Float, &mut out);
+        convert(&raw, &l, (w, h), (w, h), ImageDepth::Float, &mut out);
     }
     eprintln!("1080p frame: {:?} each", t0.elapsed() / 10);
+}
+
+/// A width that isn't a whole multiple: each pixel the average of the light
+/// it covers, a partly covered pixel counted for its part; nothing at the
+/// edges left out.
+#[test]
+fn a_picture_is_resampled_by_the_part_of_each_pixel_covered() {
+    // 3 across to 2: the first is p0 + half p1, the second half p1 + p2.
+    let px = [
+        [3.0, 3.0, 3.0, 1.0],
+        [1.5, 1.5, 1.5, 1.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let raw = gbrap(&px, false);
+    let l = layout("gbrpf32le").unwrap();
+    let mut out = Vec::new();
+    convert(&raw, &l, (3, 1), (2, 1), ImageDepth::Float, &mut out);
+    let f = halves(&out);
+    let want = [(3.0 + 0.75) / 1.5, 0.75 / 1.5];
+    for (i, v) in want.iter().enumerate() {
+        assert!(
+            (f[4 * i] - srgb_encode(*v)).abs() < 2e-3,
+            "pixel {i}: {} for {}",
+            f[4 * i],
+            srgb_encode(*v)
+        );
+    }
+    // A 3839-wide picture for a 1920-wide display: 1920 wide, the last
+    // pixel from the last of the picture (a ramp of light).
+    let (nw, w) = (3839u32, 1920u32);
+    let ramp: Vec<[f32; 4]> = (0..nw)
+        .map(|x| [x as f32 / 1000.0, 0.0, 0.0, 1.0])
+        .collect();
+    let raw = gbrap(&ramp, false);
+    convert(&raw, &l, (nw, 1), (w, 1), ImageDepth::Float, &mut out);
+    assert_eq!(out.len(), w as usize * 8);
+    let f = halves(&out);
+    let last = (nw as f32 - 1.0) / 1000.0;
+    assert!(
+        (f[4 * (w as usize - 1)] - srgb_encode(last)).abs() < 3e-3,
+        "{} for {}",
+        f[4 * (w as usize - 1)],
+        srgb_encode(last)
+    );
+}
+
+/// A faint alpha with colour (an additive glow, or rounding) divided out is
+/// the largest half float, past white, never infinity (which would be read
+/// as black); alpha 0 keeps its colour as stored (shown as nothing).
+#[test]
+fn a_faint_alpha_divided_out_is_bright_never_black() {
+    let px: [[f32; 4]; 2] = [[1.0, 1.0, 1.0, 1e-30], [2.0, 2.0, 2.0, 0.0]];
+    let mut raw = Vec::new();
+    for c in [1usize, 2, 0, 3] {
+        for p in &px {
+            raw.extend_from_slice(&p[c].to_le_bytes());
+        }
+    }
+    let l = layout("gbrapf32le").unwrap();
+    let mut out = Vec::new();
+    convert(&raw, &l, (2, 1), (2, 1), ImageDepth::Float, &mut out);
+    let f = halves(&out);
+    assert!(f[0] > 50.0 && f[0].is_finite(), "{}", f[0]);
+    assert_eq!(f[7], 0.0);
+    convert(&raw, &l, (2, 1), (2, 1), ImageDepth::Eight, &mut out);
+    assert_eq!(out[0], 255);
+}
+
+/// More than 8K's worth of pixels is refused in words: it would be read
+/// whole into memory.
+#[test]
+fn a_picture_too_big_is_refused_in_words() {
+    assert!(too_big((7680, 4320)).is_none());
+    assert!(too_big((4320, 7680)).is_none());
+    assert!(too_big((1, 1)).is_none());
+    let why = too_big((7681, 4320)).expect("refused");
+    assert!(why.contains("7681 x 4320") && why.contains("8K"), "{why}");
+    assert!(too_big((u32::MAX, u32::MAX)).is_some());
 }

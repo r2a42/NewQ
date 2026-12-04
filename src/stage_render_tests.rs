@@ -895,3 +895,31 @@ fn a_16_bit_feed_carries_its_low_bits_to_a_16_bit_view() {
         "a 16-bit feed keeps them: {deep} levels against {eight}"
     );
 }
+
+/// Two jobs merged (the thread hadn't drawn the older): a feed is 16-bit if
+/// either asked, so a 16-bit display's view is never drawn from an 8-bit one.
+#[test]
+fn merged_jobs_keep_a_feed_at_16_bits_if_either_asked() {
+    let feed = |output: u64, deep: bool| FeedJob {
+        output: OutputId(output),
+        groups: Vec::new(),
+        size: PICTURE,
+        deep,
+    };
+    for (older, newer) in [(true, false), (false, true), (true, true)] {
+        let old = StageJob {
+            feeds: vec![feed(1, older), feed(2, false)],
+            ..StageJob::default()
+        };
+        let new = StageJob {
+            feeds: vec![feed(1, newer)],
+            ..StageJob::default()
+        };
+        let m = old.merged(new);
+        assert_eq!(m.feeds.len(), 2);
+        let one = m.feeds.iter().find(|f| f.output == OutputId(1)).unwrap();
+        assert!(one.deep, "{older} {newer}");
+        let two = m.feeds.iter().find(|f| f.output == OutputId(2)).unwrap();
+        assert!(!two.deep);
+    }
+}
