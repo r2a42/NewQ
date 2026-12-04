@@ -160,9 +160,10 @@ mixer's load, `media-and-streams.md`'s area).
   a new frame. *Brightness and colour: Match them too* (`Settings::light`, on by default). The
   result (in a vertical scroll area) adds `light_section`: the refusal in words, or *Match*
   (`AlignUi::light`), *Colour* (`light::Colour`, the matrix greyed unless `has_matrix`), the
-  evenness and ΔE figures and *Show the wall as it will be* (`AlignUi::show_after`: `as_after`
-  scales the still per cell by `LightSolved::factor`, no overlap tint; texture keyed by the
-  choice). The result: the still with each projector's outline, overlaps tinted from
+  evenness and ΔE figures, `LightSolved::warning`, and *Show it as it would be after*
+  (`AlignUi::show_after`: `after_gains` is one multiplier a cell, `factor^(1/g)`, and
+  `texture_of`'s `level` multiplies only the pixels it keeps; no overlap tint; the texture is
+  keyed by the choice only while it is ticked). The result: the still with each projector's outline, overlaps tinted from
   `Solved::cover`, the canvas with four draggable corners (`AlignUi::corners`, *Use these
   corners*, *Largest rectangle*), the words, unseen displays as warnings, *Apply*
   (`Action::ApplyAlignment` -> `session::apply`, an ordinary show edit so one history step) and

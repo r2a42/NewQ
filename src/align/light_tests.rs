@@ -203,6 +203,32 @@ fn the_cameras_response_is_measured_from_the_stripes() {
     }
 }
 
+/// The camera's response is fitted once, as each projector's frames are
+/// read (on the decode thread), and a solve again (*Use these corners*)
+/// uses that fit instead of fitting again.
+#[test]
+fn the_cameras_response_is_fitted_once_when_read() {
+    let rig = coloured(two((640, 360), (480, 270), 0.02));
+    let mut decoded = decode_all(&rig, &capture(&rig));
+    for d in &decoded {
+        let r = d
+            .light
+            .as_ref()
+            .unwrap()
+            .response
+            .expect("fitted when read");
+        assert!((r.gamma - 2.2).abs() <= 0.05, "{r:?}");
+    }
+    // Change the kept fit: a solve again uses it as it is.
+    for d in &mut decoded {
+        let r = d.light.as_mut().unwrap().response.as_mut().unwrap();
+        r.gamma = 2.0;
+    }
+    let s = solve_all(&decoded, CanvasChoice::Largest).expect("solved");
+    let l = s.light.expect("read").expect("trusted");
+    assert!((l.response.gamma - 2.0).abs() < 1e-9, "{:?}", l.response);
+}
+
 /// Three projectors of different brightness, falloff and white point: at
 /// Match 100% with per-channel gains the wall's dimmest white is within 10%
 /// of its brightest (it was under 60%; 0.93 when written) and the whites

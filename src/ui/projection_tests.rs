@@ -639,7 +639,8 @@ fn aligning_with_a_camera_is_refused_asked_and_let_go_as_it_should() {
 }
 
 /// A display's brightness and colour match (camera alignment's) is said in
-/// its edge blend and removed by mouse, leaving the rest of the blend.
+/// its edge blend and removed by mouse, leaving the rest of the blend; Undo
+/// puts it back (an ordinary show edit, one step).
 #[test]
 fn a_light_match_is_shown_and_removed_by_mouse() {
     for modern in [false, true] {
@@ -653,6 +654,8 @@ fn a_light_match_is_shown_and_removed_by_mouse() {
         )));
         let mut w = Win::new();
         w.settle(&mut show, &mut st);
+        let before = serde_json::to_string(&show).unwrap();
+        st.history.reset(before.clone());
         w.press(
             &mut show,
             &mut st,
@@ -661,5 +664,16 @@ fn a_light_match_is_shown_and_removed_by_mouse() {
         let b = &show.output(display).unwrap().blend;
         assert!(b.light.is_none(), "modern {modern}");
         assert_eq!(b.right, 0.1, "modern {modern}");
+        let after = serde_json::to_string(&show).unwrap();
+        st.history.observe(&after, 1.0);
+        st.history
+            .observe(&after, 1.0 + crate::history::SETTLE + 0.1);
+        let undone = st.history.undo().expect("a step to undo");
+        assert_eq!(undone, before, "modern {modern}");
+        let back: Show = serde_json::from_str(&undone).unwrap();
+        assert!(
+            back.output(display).unwrap().blend.has_light(),
+            "modern {modern}"
+        );
     }
 }
