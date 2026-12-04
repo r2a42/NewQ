@@ -108,12 +108,9 @@ pub struct Stage3d {
     /// The alignment camera (`projector::AlignCamera`): where it was found
     /// to be from points matched in its picture. Changes no part of the
     /// scene (left out of `shape_key`).
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient_option"
-    )]
-    pub camera: Option<projector::AlignCamera>,
+    /// One this NewQ can't read is kept as written (`KeptCamera::Kept`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<projector::KeptCamera>,
     /// What a later NewQ wrote that this one doesn't know: kept as it was.
     #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub extra: serde_json::Map<String, serde_json::Value>,

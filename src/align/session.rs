@@ -106,16 +106,26 @@ pub struct PlaceUi {
     /// clears it (with the rest) when a new capture is solved, so a new
     /// capture starts again while setting the canvas again keeps it.
     pub set_up: bool,
-    /// The stage's screens, for the `Stage3d::shape_key` they were made at.
+    /// The show (`UiState::show_epoch`) the draft is for: another show
+    /// starts it again.
+    pub epoch: u64,
+    /// The stage's screens, for the key they were made at (`Stage3d::
+    /// shape_key` and the models' read state: a model read later counts).
     pub screens: Option<(u64, Arc<Screens>)>,
     /// The camera solved from the points, for the key they were solved at
-    /// (`place_ui::camera_key`).
+    /// (`align_place::camera_key`).
     pub solved: Option<(u64, Result<CameraSolved, Refusal>)>,
-    /// How many times it was solved (tests: only when the points change).
+    /// How many times it was solved (tests: only when the points change, not
+    /// while a dot is dragged).
     pub solves: usize,
+    /// The corner whose dot is being dragged (the camera is solved when it
+    /// is let go).
+    pub dragging: Option<usize>,
     /// Placing on a thread.
     pub placing: bool,
     pub placed: Option<Arc<PlacedRun>>,
+    /// Why *Place the projectors* didn't start, in words.
+    pub note: Option<String>,
 }
 
 /// The projectors placed, and what Apply writes with them.
@@ -124,9 +134,13 @@ pub struct PlacedRun {
     pub placed: Vec<Placed>,
     /// The camera as it was found (kept in the show by Apply).
     pub camera: AlignCamera,
-    /// The stage's `shape_key` and the show (`UiState::show_epoch`) they
-    /// were placed in: Apply refuses if either changed.
-    pub shape_key: u64,
+    /// The camera solve it was placed from (`PlaceUi::solved`'s key): an
+    /// answer for a camera that has changed since is neither shown nor
+    /// applied.
+    pub camera_key: u64,
+    /// What placing depended on in the show (`place::placing_key`) and the
+    /// show (`UiState::show_epoch`): Apply refuses if either changed.
+    pub stage_key: u64,
     pub epoch: u64,
 }
 

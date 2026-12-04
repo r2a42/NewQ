@@ -705,32 +705,63 @@ fn is_zero_u32(v: &u32) -> bool {
 pub struct AlignCamera {
     /// Points of the stage (as a line-up keeps them: on a screen, in its own
     /// frame) and where each is in the camera's picture (pixels).
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "super::lenient"
-    )]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub points: Vec<LinePoint>,
     /// The camera picture's size the points are in.
     #[serde(default, skip_serializing_if = "no_pixels")]
     pub pixels: (u32, u32),
     /// Where the camera was found to be (None until it has been).
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "super::lenient_option"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<Placement>,
     /// Its lens as found, in a projector's terms (throw = distance per width
     /// of the picture; shift).
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "super::lenient_option"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lens: Option<Lens>,
     #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// The alignment camera as the stage keeps it: one this NewQ reads, or one
+/// it can't (a later NewQ's, or a part of it in a shape this one doesn't
+/// know) kept whole as it was written and written back, never used.
+#[derive(Clone, Debug, PartialEq)]
+pub enum KeptCamera {
+    Known(AlignCamera),
+    Kept(serde_json::Value),
+}
+
+impl KeptCamera {
+    /// The camera, when this NewQ can read it.
+    pub fn known(&self) -> Option<&AlignCamera> {
+        match self {
+            KeptCamera::Known(c) => Some(c),
+            KeptCamera::Kept(_) => None,
+        }
+    }
+}
+
+impl Serialize for KeptCamera {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            KeptCamera::Known(c) => c.serialize(s),
+            KeptCamera::Kept(v) => v.serialize(s),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for KeptCamera {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = serde_json::Value::deserialize(d)?;
+        Ok(match AlignCamera::deserialize(&v) {
+            Ok(c) => KeptCamera::Known(c),
+            Err(e) => {
+                log::warn!(
+                    "3D stage: the alignment camera isn't known to this NewQ ({e}); kept as it is"
+                );
+                KeptCamera::Kept(v)
+            }
+        })
+    }
 }
 
 /// What *Back to before line-up* restores.

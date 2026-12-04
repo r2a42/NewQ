@@ -14487,8 +14487,27 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
                     Ok((_, words)) => {
                         log::info!("align: {words}");
                         st.align.applied = Some(words);
-                        st.align.status = crate::align::session::Status::Idle;
                         st.align.corners = None;
+                        // A capture with projectors on the 3D stage too keeps
+                        // its 3D part: they can still be placed.
+                        st.align.status = if crate::align::place::targets(show, &o.stage).is_empty()
+                        {
+                            crate::align::session::Status::Idle
+                        } else {
+                            crate::align::session::Status::Solved(std::sync::Arc::new(
+                                crate::align::session::Outcome {
+                                    solved: crate::align::solve::Solved::none(vec![
+                                        "The warps and blends are applied. The projectors \
+                                             on the 3D stage can still be placed, below."
+                                            .into(),
+                                    ]),
+                                    still: o.still.clone(),
+                                    displays: Vec::new(),
+                                    decoded: Vec::new(),
+                                    stage: o.stage.clone(),
+                                },
+                            ))
+                        };
                     }
                     Err(e) => {
                         log::warn!("align: {e}");
@@ -15517,6 +15536,38 @@ mod tests {
             assert_eq!(black_level_usable(&b), live, "{left} {:?}", b.map.is_some());
             assert_eq!(b.lifts(), live);
         }
+    }
+
+    #[test]
+    fn the_2d_apply_keeps_the_3d_part_of_a_capture_with_projectors_on_the_stage() {
+        use crate::align::session::Status;
+        let (mut show, mut e, mut st) = running();
+        let left = show.outputs[0].id;
+        let right = show.add_display();
+        let mut o = crate::align::tests::outcome_for(left, right);
+        // A projector on the 3D stage shows the left display.
+        let id = crate::stage3d::ProjectorId(show.alloc_id());
+        let mut p = crate::stage3d::Projector::new(id, "Projector 1".into());
+        p.display = Some(left);
+        show.stage3d.projectors.push(p);
+        o.stage = vec![(left, "Left".into(), o.decoded[0].clone())];
+        st.align.status = Status::Solved(std::sync::Arc::new(o));
+        apply(Action::ApplyAlignment, &mut show, &mut e, &mut st);
+        assert!(show.output(left).unwrap().mesh.is_some(), "the 2D applied");
+        match &st.align.status {
+            Status::Solved(o) => {
+                assert!(o.solved.projectors.is_empty(), "no 2D to apply again");
+                assert_eq!(o.stage.len(), 1, "the 3D part kept");
+            }
+            _ => panic!("the 3D part was thrown away"),
+        }
+        // Without a projector on the stage: done.
+        show.stage3d.projectors.clear();
+        st.align.status = Status::Solved(std::sync::Arc::new(crate::align::tests::outcome_for(
+            left, right,
+        )));
+        apply(Action::ApplyAlignment, &mut show, &mut e, &mut st);
+        assert!(matches!(st.align.status, Status::Idle));
     }
 
     #[test]

@@ -33,6 +33,7 @@ use crate::stage3d::projector::AlignCamera;
 use crossbeam_channel::Receiver;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// How often the loop comes round while the camera is open.
@@ -224,10 +225,21 @@ impl Running {
 
 /// The projectors being placed on a thread.
 struct Placing {
-    answer: Receiver<Vec<Placed>>,
+    /// The answer: Err when the thread stopped unexpectedly, Ok(None) when
+    /// it was stopped (`stop`).
+    answer: Receiver<Result<Option<Vec<Placed>>, ()>>,
+    /// Set to stop it (Cancel, the window closed, another Place).
+    stop: Arc<AtomicBool>,
     camera: AlignCamera,
-    shape_key: u64,
+    camera_key: u64,
+    stage_key: u64,
     epoch: u64,
+}
+
+impl Drop for Placing {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 /// The key of the screens a simulated 3D world is made of, and the displays
@@ -474,13 +486,17 @@ impl App {
             .iter()
             .map(|(d, _)| self.show.mapped_projector(*d).is_none())
             .collect();
-        let on_stage = displays.iter().any(|(d, _)| {
+        let here = |d: &OutputId| {
             self.show
                 .stage3d
                 .projectors
                 .iter()
                 .any(|p| p.display == Some(*d))
-        });
+        };
+        // (Setting the canvas again: the stage's displays aren't among the 2D
+        // ones, but are kept in the work.)
+        let on_stage = displays.iter().any(|(d, _)| here(d))
+            || matches!(&work, Work::Again(_, _, stage) if stage.iter().any(|(d, _, _)| here(d)));
         let (tx, rx) = crossbeam_channel::bounded(1);
         let said = tx.clone();
         let spawned = std::thread::Builder::new()
@@ -541,7 +557,8 @@ impl App {
                 };
                 let solved = if inputs.is_empty() {
                     Ok(crate::align::solve::Solved::none(vec![
-                        "Each display captured is a projector mapped on the 3D stage: place                          them there, below."
+                        "Each display captured is a projector mapped on the 3D stage: place \
+                         them there, below."
                             .into(),
                     ]))
                 } else {
@@ -576,23 +593,50 @@ impl App {
     /// Place the projectors on the 3D stage (`align::place`) on a thread,
     /// from the result's decodes and the camera solved in the window.
     fn align_place(&mut self) {
+        // One under way is stopped (dropping it sets its stop).
+        self.align.placing = None;
+        self.ui.align.place.placing = false;
+        let note = |st: &mut crate::ui::UiState, w: &str| {
+            log::warn!("align: {w}");
+            st.align.place.note = Some(w.to_string());
+        };
         let Status::Solved(o) = &self.ui.align.status else {
-            return;
+            return note(
+                &mut self.ui,
+                "There is no capture to place the projectors from.",
+            );
         };
+        let o = o.clone();
         let place = &self.ui.align.place;
-        let (Some((_, Ok(cs))), Some((shape_key, screens))) = (&place.solved, &place.screens)
-        else {
-            return;
+        let Some((camera_key, Ok(cs))) = &place.solved else {
+            return note(
+                &mut self.ui,
+                "The camera's place isn't found yet: match its corners.",
+            );
         };
-        if self.align.placing.is_some() || *shape_key != self.show.stage3d.shape_key() {
-            return;
-        }
+        let Some((_, screens)) = &place.screens else {
+            return note(
+                &mut self.ui,
+                "The 3D stage's screens aren't ready yet: try again.",
+            );
+        };
         let targets = crate::align::place::targets(&self.show, &o.stage);
+        if targets.is_empty() {
+            return note(
+                &mut self.ui,
+                "None of the displays captured is a projector's on the 3D stage any more.",
+            );
+        }
+        let ids: Vec<_> = targets.iter().map(|t| t.projector.id).collect();
+        let stage_key = crate::align::place::placing_key(&self.show, &ids);
+        let camera_key = *camera_key;
         let camera = cs.camera;
         let screens = screens.clone();
         let mut kept = place.camera.clone();
         kept.placement = Some(camera.pose.placement());
         kept.lens = Some(camera.kept_lens());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
         let (tx, rx) = crossbeam_channel::bounded(1);
         let said = tx.clone();
         let spawned = std::thread::Builder::new()
@@ -600,28 +644,34 @@ impl App {
             .spawn(move || {
                 let _said = crate::crash::OnPanic(move || {
                     log::warn!("align: placing the projectors stopped unexpectedly");
-                    let _ = said.try_send(Vec::new());
+                    let _ = said.try_send(Err(()));
                 });
                 let placed = crate::align::place::place_all(
                     &targets,
                     &camera,
                     &screens,
                     &crate::align::place::Settings::default(),
+                    &stopping,
                 );
-                let _ = tx.send(placed);
+                let _ = tx.send(Ok(placed));
             });
         match spawned {
             Ok(_) => {
                 self.align.placing = Some(Placing {
                     answer: rx,
+                    stop,
                     camera: kept,
-                    shape_key: *shape_key,
+                    camera_key,
+                    stage_key,
                     epoch: self.ui.show_epoch(),
                 });
                 self.ui.align.place.placing = true;
                 self.ui.align.place.placed = None;
             }
-            Err(e) => log::warn!("align: placing couldn't start: {e}"),
+            Err(e) => note(
+                &mut self.ui,
+                &format!("Placing the projectors couldn't start: {e}"),
+            ),
         }
     }
 
@@ -796,19 +846,35 @@ impl App {
             };
         }
         if let Some(p) = &self.align.placing
-            && let Ok(placed) = p.answer.try_recv()
+            && let Ok(answer) = p.answer.try_recv()
         {
-            for pl in &placed {
-                log::info!("align: {}", pl.words());
-            }
             let p = self.align.placing.take().expect("placing");
             self.ui.align.place.placing = false;
-            self.ui.align.place.placed = Some(Arc::new(PlacedRun {
-                placed,
-                camera: p.camera,
-                shape_key: p.shape_key,
-                epoch: p.epoch,
-            }));
+            match answer {
+                Ok(Some(placed)) => {
+                    for pl in &placed {
+                        log::info!("align: {}", pl.words());
+                    }
+                    self.ui.align.place.placed = Some(Arc::new(PlacedRun {
+                        placed,
+                        camera: p.camera.clone(),
+                        camera_key: p.camera_key,
+                        stage_key: p.stage_key,
+                        epoch: p.epoch,
+                    }));
+                }
+                Ok(None) => {}
+                Err(()) => {
+                    self.ui.align.place.note = Some(
+                        "Placing the projectors stopped unexpectedly (the log has why).".into(),
+                    )
+                }
+            }
+        }
+        // The window closed: placing stops.
+        if !self.ui.align.open && self.align.placing.is_some() {
+            self.align.placing = None;
+            self.ui.align.place.placing = false;
         }
         // Nothing needs the camera: let it go.
         let wanted = self.align.run.is_some() || (self.ui.align.open && self.ui.align.looking);
