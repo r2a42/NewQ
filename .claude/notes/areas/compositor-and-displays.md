@@ -305,7 +305,7 @@ restart and `adapters::look_every`.
   **Deep layers** (`gpu.rs`): `features_for` asks the device for `TEXTURE_FORMAT_16BIT_NORM`
   beside BC where offered (`Gpu::reads_deep`; no global flag: `deep_outputs` is empty without it).
   `LayerTexture::wide` (16-bit uploads): `new_yuv_deep` (R16Unorm planes of yuv420p10le; `yuv_rows_10`: Y' = (code - 64)/876, C =
-  (code - 512)/896 from a sample of code/65535), `new_rgba_deep` (Rgba16Unorm, rgba64le),
+  (code - 512)/896 from a sample of code/65535), `new_rgba_deep` (Rgba16Unorm, rgba64le: ProRes 4444, and NotchLC whose 12 bits it keeps),
   `new_target_deep` (Rgba16Float, drawn into: `is_deep_target`, by `target_format`, not `wide`);
   `upload_yuv`/`upload_rgba` take two bytes a sample for a wide texture. `app.rs::video_texture`
   picks by `VideoPlayer::{rgba,deep}`; `picture_layers`' `fits` compares `is_wide`, and a deep

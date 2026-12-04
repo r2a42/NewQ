@@ -14,7 +14,7 @@ unless one can't be reasoned out. This file holds the order, the rules of each p
 | next | **Audio buses and speaker processing**: named buses between cues and device outputs, a matrix per bus, EQ/delay/limiter per output, ducking, more fade curves; files with more than 8 channels. | Large. Rewrites the mix path: starts from LTC's merged result. |
 | next | **Live and generated pictures**: sound from NDI and cameras, deinterlace, a shader (WGSL/ISF) cue. | Medium, independent of buses. |
 | next | **Object audio**: sources placed in the room and panned over the speakers' positions (the 3D stage's or a 2D map), moved by fades. | Needs buses. |
-| later | **10-bit/HDR composite, NotchLC.** (Image sequences are in: `media/sequence.rs`, 8-bit, no EXR.) 16-bit composite, 10-bit decode and HDR output (PQ/HLG) are in (`deep.rs`, "Picture precision" and "HDR output" in `areas/compositor-and-displays.md`); NotchLC is not. | Large; the composite format ripples widely. |
+| later | **10-bit/HDR composite, NotchLC.** (Image sequences are in: `media/sequence.rs`, 8-bit, no EXR.) 16-bit composite, 10-bit decode and HDR output (PQ/HLG) are in (`deep.rs`, "Picture precision" and "HDR output" in `areas/compositor-and-displays.md`); NotchLC is in too (Dec 2026: "NotchLC" in `areas/media-and-streams.md`), tried only with files the tests write. | Large; the composite format ripples widely. |
 
 **HDR output (PQ/HLG), built (Dec 2026), tried only in simulation.** Parked at first with the
 16-bit composite (nothing here offers an HDR surface: Xvfb and lavapipe, `Bgra8Unorm: SRGB` only),

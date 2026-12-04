@@ -494,13 +494,11 @@ fn parse_probe(json: &[u8]) -> Result<MediaInfo> {
                             .filter(|f| *f > 1.0 && *f < 300.0)
                     })
                     .unwrap_or(30.0);
-                let matrix = match s.color_space.as_deref() {
-                    Some("bt709") => ColorMatrix::Bt709,
-                    Some("bt2020nc") | Some("bt2020c") => ColorMatrix::Bt2020,
-                    Some("bt470bg") | Some("smpte170m") | Some("fcc") => ColorMatrix::Bt601,
-                    _ if h >= 720 => ColorMatrix::Bt709,
-                    _ => ColorMatrix::Bt601,
-                };
+                let matrix = matrix_of(
+                    s.codec_name.as_deref().unwrap_or_default(),
+                    s.color_space.as_deref(),
+                    h,
+                );
                 if duration.is_none() {
                     duration = s.duration.as_deref().and_then(|d| d.parse().ok());
                 }
@@ -530,6 +528,75 @@ fn parse_probe(json: &[u8]) -> Result<MediaInfo> {
         audio_channels,
         is_still,
     })
+}
+
+/// The matrix a film's YUV is turned to RGB with: the one its file says, or
+/// by its height (HD and up BT.709, else BT.601) when it says none.
+///
+/// NotchLC is tagged `gbr` (RGB) by FFmpeg's decoder although its planes
+/// are luma and chroma (12-bit luma, 8-bit chroma and alpha): FFmpeg's own
+/// scaler then takes them as BT.601, so NewQ does too, and its picture
+/// (whether decoded to YUV for the compositor or to RGBA for its
+/// transparency) is FFmpeg's whatever its size. (Not compared with Notch's
+/// own player: no file from Notch was tried.)
+pub fn matrix_of(codec: &str, color_space: Option<&str>, height: u32) -> ColorMatrix {
+    match color_space {
+        _ if codec == "notchlc" => ColorMatrix::Bt601,
+        Some("bt709") => ColorMatrix::Bt709,
+        Some("bt2020nc") | Some("bt2020c") => ColorMatrix::Bt2020,
+        Some("bt470bg") | Some("smpte170m") | Some("fcc") => ColorMatrix::Bt601,
+        _ if height >= 720 => ColorMatrix::Bt709,
+        _ => ColorMatrix::Bt601,
+    }
+}
+
+/// A video codec's name in the words people who make shows know it by
+/// (`notchlc` NotchLC, `h264` H.264); one not in the list as FFmpeg names
+/// it, and nothing for none.
+pub fn codec_words(codec: &str) -> &str {
+    match codec {
+        "notchlc" => "NotchLC",
+        "hap" => "Hap",
+        "prores" => "ProRes",
+        "h264" => "H.264",
+        "hevc" => "H.265 (HEVC)",
+        "av1" => "AV1",
+        "vp8" => "VP8",
+        "vp9" => "VP9",
+        "dnxhd" => "DNxHD/DNxHR",
+        "mpeg2video" => "MPEG-2",
+        "mpeg4" => "MPEG-4",
+        "mjpeg" => "Motion JPEG",
+        "ffv1" => "FFV1",
+        "cfhd" => "CineForm",
+        "qtrle" => "QuickTime Animation",
+        "rawvideo" => "uncompressed",
+        "png" => "PNG",
+        "tiff" => "TIFF",
+        "dpx" => "DPX",
+        "exr" => "OpenEXR",
+        other => other,
+    }
+}
+
+/// What a cue's page and the Media manager say of a picture's coding: its
+/// codec in words, then its depth when more than 8 bits and its
+/// transparency ("ProRes · 10-bit · transparency"). NotchLC's frames
+/// always come with an alpha plane, so FFmpeg can't say whether a NotchLC
+/// file has transparency: its words say nothing of it ("NotchLC · 12-bit").
+pub fn coding_words(v: &VideoInfo) -> String {
+    let mut parts = Vec::new();
+    let codec = codec_words(&v.codec);
+    if !codec.is_empty() {
+        parts.push(codec.to_string());
+    }
+    if v.bits > 8 {
+        parts.push(format!("{}-bit", v.bits));
+    }
+    if v.has_alpha && v.codec != "notchlc" {
+        parts.push("transparency".to_string());
+    }
+    parts.join(" · ")
 }
 
 /// Whether a pixel format (as ffprobe names it) carries transparency.
@@ -583,6 +650,86 @@ pub fn pix_fmt_bits(pix_fmt: &str) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What FFprobe says of a NotchLC film: what FFmpeg's decoder sets, as
+    /// seen on the files NewQ's tests write (`notchlc_test_encoder`): `gbr`
+    /// with a YUV pixel format of 12 bits and transparency.
+    fn notchlc_probe(w: u32, h: u32) -> String {
+        format!(
+            r#"{{"streams":[{{"codec_type":"video","codec_name":"notchlc","width":{w},"height":{h},
+            "pix_fmt":"yuva444p12le","color_range":"pc","color_space":"gbr",
+            "avg_frame_rate":"60/1","r_frame_rate":"60/1"}}],
+            "format":{{"format_name":"mov,mp4,m4a,3gp,3g2,mj2","duration":"10.0"}}}}"#
+        )
+    }
+
+    #[test]
+    fn a_notchlc_film_is_bt601_with_12_bits_and_transparency_whatever_its_size() {
+        for (w, h) in [(640, 360), (1920, 1080), (3840, 2160)] {
+            let info = parse_probe(notchlc_probe(w, h).as_bytes()).unwrap();
+            let v = info.video.unwrap();
+            assert_eq!(v.codec, "notchlc");
+            assert_eq!(v.matrix, ColorMatrix::Bt601, "{w}x{h}");
+            assert_eq!(v.bits, 12);
+            assert!(v.has_alpha);
+        }
+    }
+
+    #[test]
+    fn codecs_are_named_in_words_and_an_unknown_one_as_ffmpeg_names_it() {
+        for (name, words) in [
+            ("notchlc", "NotchLC"),
+            ("hap", "Hap"),
+            ("prores", "ProRes"),
+            ("h264", "H.264"),
+            ("hevc", "H.265 (HEVC)"),
+            ("dnxhd", "DNxHD/DNxHR"),
+            ("someday_codec", "someday_codec"),
+            ("", ""),
+        ] {
+            assert_eq!(codec_words(name), words);
+        }
+    }
+
+    #[test]
+    fn a_pictures_coding_says_its_codec_depth_and_transparency() {
+        let info = |json: String| parse_probe(json.as_bytes()).unwrap().video.unwrap();
+        // NotchLC always has an alpha plane: no word for transparency.
+        assert_eq!(
+            coding_words(&info(notchlc_probe(1920, 1080))),
+            "NotchLC · 12-bit"
+        );
+        let prores = notchlc_probe(1920, 1080)
+            .replace("notchlc", "prores")
+            .replace("yuva444p12le", "yuva444p10le");
+        assert_eq!(
+            coding_words(&info(prores)),
+            "ProRes · 10-bit · transparency"
+        );
+        let h264 = notchlc_probe(1920, 1080)
+            .replace("notchlc", "h264")
+            .replace("yuva444p12le", "yuv420p");
+        assert_eq!(coding_words(&info(h264)), "H.264");
+    }
+
+    #[test]
+    fn notchlcs_matrix_is_bt601_and_others_keep_theirs() {
+        assert_eq!(
+            matrix_of("notchlc", Some("bt709"), 2160),
+            ColorMatrix::Bt601
+        );
+        assert_eq!(matrix_of("notchlc", None, 2160), ColorMatrix::Bt601);
+        assert_eq!(matrix_of("h264", Some("gbr"), 1080), ColorMatrix::Bt709);
+        assert_eq!(matrix_of("h264", Some("gbr"), 360), ColorMatrix::Bt601);
+        assert_eq!(
+            matrix_of("hevc", Some("bt2020nc"), 2160),
+            ColorMatrix::Bt2020
+        );
+        assert_eq!(
+            matrix_of("h264", Some("smpte170m"), 1080),
+            ColorMatrix::Bt601
+        );
+    }
 
     #[test]
     fn a_pixel_formats_depth_is_read_from_its_name() {
