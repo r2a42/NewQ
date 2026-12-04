@@ -1553,8 +1553,8 @@ impl TestMode {
                         return;
                     }
                     let orig = st.prefs.hw_decode;
-                    let _ = std::fs::write(
-                        folder.join("system.txt"),
+                    write_system(
+                        &folder,
                         system_report(
                             engine,
                             st,
@@ -1565,6 +1565,7 @@ impl TestMode {
                             &p.sound,
                             false,
                         ),
+                        engine.ff.clone(),
                     );
                     self.phase = Phase::Comparing(Box::new(Compare::begin(
                         ff,
@@ -2199,8 +2200,8 @@ fn launch(
         None => (built.repeats && prep.minutes > 0)
             .then(|| Duration::from_secs(u64::from(prep.minutes) * 60)),
     };
-    let _ = std::fs::write(
-        folder.join("system.txt"),
+    write_system(
+        &folder,
         system_report(
             engine,
             st,
@@ -2211,6 +2212,7 @@ fn launch(
             &prep.sound,
             prep.heavy,
         ),
+        engine.ff.clone(),
     );
     let media_notes = built.notes.clone();
     let previews = super::previews::Recorder::start(Some(&folder), st, engine.jolts());
@@ -3111,50 +3113,6 @@ pub(super) fn system_report(
         )),
         None => p("Sound: no output device".to_string()),
     }
-    if let Some(ff) = &engine.ff {
-        let mut version_cmd = std::process::Command::new(&ff.ffmpeg);
-        crate::media::ffmpeg::no_console(&mut version_cmd);
-        let version = version_cmd
-            .arg("-version")
-            .output()
-            .ok()
-            .and_then(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .next()
-                    .map(str::to_string)
-            })
-            .unwrap_or_default();
-        p(format!("FFmpeg: {version}"));
-        p(format!("  at {}", ff.ffmpeg.display()));
-        p(format!(
-            "  x264 encoder: {}, Hap encoder: {}",
-            ff.has_encoder("libx264"),
-            ff.has_encoder("hap")
-        ));
-    }
-    match crate::mediamtx::locate() {
-        Some(exe) => {
-            let mut cmd = std::process::Command::new(&exe);
-            cmd.arg("--version");
-            crate::media::ffmpeg::no_console(&mut cmd);
-            // (Not waited for without a limit: it is asked on the main loop.)
-            let never = std::sync::atomic::AtomicBool::new(false);
-            let limit = Instant::now() + Duration::from_secs(3);
-            let version = crate::media::ffmpeg::output_until(&mut cmd, &never, Some(limit))
-                .ok()
-                .and_then(|o| {
-                    String::from_utf8_lossy(&o.stdout)
-                        .lines()
-                        .next()
-                        .map(str::to_string)
-                })
-                .unwrap_or_else(|| "(it did not say)".into());
-            p(format!("MediaMTX: {version}"));
-            p(format!("  at {}", exe.display()));
-        }
-        None => p("MediaMTX: not with this copy of NewQ".to_string()),
-    }
     p(format!(
         "Streaming server allowed on this computer: {}",
         if st.prefs.allow_hosting { "yes" } else { "no" }
@@ -3203,6 +3161,86 @@ pub fn open_folder(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("Can't open {}: {e}", path.display()))
 }
 
+/// Writes `system.txt` in `folder`: `head` (the report's quick part, made on the
+/// main loop) and then what FFmpeg and MediaMTX say of themselves, asked on a
+/// thread of its own. Asking them runs those programs, which took seconds on
+/// Windows when it was done on the main loop as Start was pressed.
+pub(super) fn write_system(folder: &std::path::Path, head: String, ff: Option<Ffmpeg>) {
+    let path = folder.join("system.txt");
+    let spawned = std::thread::Builder::new()
+        .name("system-report".into())
+        .spawn({
+            let path = path.clone();
+            let head = head.clone();
+            move || {
+                let _said = crate::crash::OnPanic(|| {
+                    log::warn!("Test Mode: the system report stopped unexpectedly")
+                });
+                let mut text = head;
+                text.push_str(&tool_lines(ff.as_ref()));
+                let _ = std::fs::write(&path, text);
+            }
+        });
+    if spawned.is_err() {
+        let _ = std::fs::write(&path, head + "FFmpeg and MediaMTX: not asked (no thread)\n");
+    }
+}
+
+/// What a program prints when asked `args`, waited for at most
+/// a few seconds (and stopped then).
+fn said(exe: &std::path::Path, args: &[&str]) -> Option<String> {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(args);
+    crate::media::ffmpeg::no_console(&mut cmd);
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let limit = Instant::now() + Duration::from_secs(5);
+    let out = crate::media::ffmpeg::output_until(&mut cmd, &never, Some(limit)).ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// What FFmpeg and MediaMTX say of themselves, for `system.txt`. Runs them, so
+/// it is never called on the main loop.
+fn tool_lines(ff: Option<&Ffmpeg>) -> String {
+    let mut out = String::new();
+    let mut p = |s: String| {
+        out.push_str(&s);
+        out.push('\n');
+    };
+    if let Some(ff) = ff {
+        let version = said(&ff.ffmpeg, &["-version"])
+            .and_then(|t| t.lines().next().map(str::to_string))
+            .unwrap_or_default();
+        p(format!("FFmpeg: {version}"));
+        p(format!("  at {}", ff.ffmpeg.display()));
+        let encoders = said(
+            &ff.ffmpeg,
+            &["-hide_banner", "-loglevel", "error", "-encoders"],
+        )
+        .unwrap_or_default();
+        let has = |name: &str| {
+            encoders
+                .lines()
+                .any(|l| l.split_whitespace().nth(1) == Some(name))
+        };
+        p(format!(
+            "  x264 encoder: {}, Hap encoder: {}",
+            has("libx264"),
+            has("hap")
+        ));
+    }
+    match crate::mediamtx::locate() {
+        Some(exe) => {
+            let version = said(&exe, &["--version"])
+                .and_then(|t| t.lines().next().map(str::to_string))
+                .unwrap_or_else(|| "(it did not say)".into());
+            p(format!("MediaMTX: {version}"));
+            p(format!("  at {}", exe.display()));
+        }
+        None => p("MediaMTX: not with this copy of NewQ".to_string()),
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3216,6 +3254,41 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         false
+    }
+
+    /// Start's system report asks FFmpeg on a thread of its own, not on the
+    /// main loop: the quick part is written with what the programs say after it.
+    #[test]
+    fn the_system_report_asks_ffmpeg_off_the_main_loop_and_writes_it_all() {
+        let ff = Ffmpeg::locate();
+        if ff.is_none() {
+            assert!(
+                std::env::var("NEWQ_REQUIRE_MEDIA").is_err(),
+                "ffmpeg is required (NEWQ_REQUIRE_MEDIA)"
+            );
+        }
+        let dir = std::env::temp_dir().join(format!("newq-system-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("system.txt");
+        let with_ff = ff.is_some();
+        write_system(&dir, "NewQ test\nQuick: yes\n".into(), ff);
+        let mut text = String::new();
+        assert!(
+            wait_for(
+                || {
+                    text = std::fs::read_to_string(&path).unwrap_or_default();
+                    text.contains("MediaMTX:")
+                },
+                60
+            ),
+            "the report was never written whole: {text:?}"
+        );
+        assert!(text.starts_with("NewQ test\nQuick: yes\n"), "{text}");
+        if with_ff {
+            assert!(text.contains("FFmpeg: ffmpeg version"), "{text}");
+            assert!(text.contains("x264 encoder: "), "{text}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn watching(text: &str) -> Finding {

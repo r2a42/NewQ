@@ -416,8 +416,8 @@ pub fn launch(
     let events = std::fs::File::create(folder.join("events.log"))
         .ok()
         .map(std::io::BufWriter::new);
-    let _ = std::fs::write(
-        folder.join("system.txt"),
+    super::session::write_system(
+        &folder,
         super::session::system_report(
             engine,
             st,
@@ -428,6 +428,7 @@ pub fn launch(
             &prep.sound,
             false,
         ),
+        engine.ff.clone(),
     );
     let env: Vec<(String, String)> = std::env::vars().collect();
     let _ = std::fs::write(
