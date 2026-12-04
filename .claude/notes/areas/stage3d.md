@@ -322,7 +322,7 @@ is a piece of a longer entry that covered several areas.
   guesses: a flat set's homography, the 3x4 DLT (six or more, not flat; RQ split with `D = diag(1,-1,-1)`
   for the -Z lens and the downward v), a 64-direction ring of places facing the points (Horn; only
   when the others leave the points over a pixel out and there is no start or no linear guess); plus
-  `Problem::start` (the placement now). `linalg.rs` 3-vectors, row-major 3x3s, `from_euler`/`to_euler`
+  `Problem::start` (the placement now). `ray`/`project_pose` (f64, the solver's own sum and its inverse) let the camera alignment solve a camera as a projector and cast its rays; `Solution::lens_words` and `Note::words` are shared with it. `linalg.rs` 3-vectors, row-major 3x3s, `from_euler`/`to_euler`
   (straight up or down: roll 0, all yaw), cyclic Jacobi, Cholesky, `nearest_rotation` (Horn), `rq`.
   `solve(&Problem) -> Result<Solution, Refusal>`: checks first (`Refusal`: too few, no picture, not a
   number, same spot, same pixel, in a line, in a line in the picture, three of four flat points in a
@@ -478,7 +478,7 @@ is a piece of a longer entry that covered several areas.
   screen's mesh boundary, chained, through `calib::project`, cut behind the lens, at most
   `MAX_OUTLINE_PIECES`; empty on a refusal) is set with `outline_rev` counted when it changes.
   *Done* (`done`): `end_burst`, placement and `lens_onto`, the `LineUp` kept (its `extra` and first
-  `before` kept, `solved()`), observe, `end_burst`: one undo step. *Back* (`back_to_before`):
+  `before` kept, `solved()`), observe, `end_burst`: one undo step. The camera alignment (`align::place`, compositor-and-displays.md "Camera alignment, 3D") writes the same placement and lens, `before` if none, and `solved` with `Solved::from_camera` (points used; unwritten at 0; the row then says "Placed by the camera alignment"), keeping the hand points; it keeps its camera in `Stage3d::camera` (`projector::AlignCamera`: points, pixels, placement, lens, `extra`; lenient, unwritten at None, left out of `shape_key`). *Back* (`back_to_before`):
   placement and lens exactly `before`, `solved` cleared, points kept. The draft file
   (`DRAFT_FILE`, `lineup-draft.json` in `net::node::node_dir`, `DraftFile` with the show's path
   and name) is written (tmp + rename) whenever the serialised draft changes and removed by Done,

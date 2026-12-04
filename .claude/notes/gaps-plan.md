@@ -110,4 +110,8 @@ another agent's build can replace it.
   "Camera alignment"): one camera, Gray-code structured light, a mesh and a blend map per
   projector, Apply as one undo step. Tried only in simulation; a real camera and projectors are
   what is left (auto exposure, rolling shutter, a camera's own lens distortion: none modelled).
-  3D (projector poses from a camera) is not started.
+  **3D (projector poses from a camera), built Dec 2026** (`src/align/place.rs`, `sim3d.rs`,
+  `ui/align_place.rs`; `areas/compositor-and-displays.md` "Camera alignment, 3D"): the camera
+  solved as a projector from stage corners matched on its still, camera rays onto the screens,
+  each projector solved by `calib` from hundreds of points with a trimmed refit, Apply as one
+  undo step. Tried only in simulation; pinhole camera (no lens distortion).

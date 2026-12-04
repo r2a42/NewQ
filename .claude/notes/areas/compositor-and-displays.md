@@ -627,3 +627,64 @@ restart and `adapters::look_every`.
   again). Not tested: a real camera or projector, `align_lists` itself in a running app with a
   projector monitor (Xvfb offers one monitor; `xrandr --setmonitor` doesn't add one), auto
   exposure.
+
+## Camera alignment, 3D (gaps plan "Second round"; projection-plan 5.7 in 3D)
+
+  `src/align/place.rs` (pure; tried only in simulation): each projector's place and lens on the
+  3D stage from a capture. **Camera**: `solve_camera` = `calib::solve` on the operator's matched
+  stage corners (`projector::AlignCamera::points`, `LinePoint`s on screens, through `calib::
+  room_points`) with the still's pixels, throw free, shift fixed, from `guess` (the kept camera,
+  `CameraFix::kept`, else `first_guess`: in front of the screens' mean +Z, far enough for
+  `DEFAULT_FOV` 60°, looking at the middle of their box). `CameraFix` casts rays with
+  `calib::ray` and projects with `calib::project_pose` (f64; `model::bearing`'s inverse).
+  `CameraSolved::words`/`camera_refusal_words` are the camera's own words (Note::Flat says to
+  enter the field of view). **Screens**: `Screens::of(scene)` turns the screen parts (surface
+  Some, not lit: no venue, no bodies) into room triangles once, f64, per-part boxes;
+  `hit` is `render3d::pick`'s Möller–Trumbore both faces (pinned against `pick` by
+  `the_screens_ray_test_is_picks`). **Pairs** (`correspondences`): grid every `step` (6) camera
+  pixels; a node's projector pixel is a weighted affine fit (1/(spread²+1/12)) of the decoded
+  samples in a (2·`half`+1)² window (`fill` 60% present), kept when its RMS ≤ 2·spread + 0.5
+  (else an edge, a fold); the node's ray must meet a screen (`missed`), not under cos
+  `grazing` 0.26 (75°), and its four neighbours `half` px off must meet the same screen turned
+  within `crease` (6°) with the node at their middle (5% + 0.1 mm) (`edges`); at most `most`
+  (400) kept, every k-th in grid order. **Solve** (`place`): `Problem::new(projector, decoded
+  .projector, points)` (lens as entered, start where it stands), `solve_robust`: `calib::solve`
+  then up to `TRIM_ROUNDS` (4) refits with `trim` (off beyond 3 × the median error, never within
+  1.5 px) from the last pose; under `MIN_POINTS` (12) found or kept, or a refusal, is `Err` in
+  words (`projector_refusal_words`). `Placed::words`: points used, RMS/worst, `before_px` (the
+  same points where it stood), lens sentence (`Solution::lens_words`), notes in camera terms,
+  how far it moves and turns. `targets(show, outcome.stage)`: projectors whose `display` was
+  captured. `apply`: placement, `lens_onto`, `LineUp::before` if none, `solved` with
+  `from_camera` = points used (points_key 0: never `is_current` for hand points; the hand points
+  are kept, not replaced), `Stage3d::camera` = the camera; Err with none placed.
+  `sim3d.rs`: `World` (screens, a `CameraFix`, `Lamp`s): `seen`, `lights` (in the picture ±2 px
+  and its own ray meets the spot first), `to_projector`/`to_camera`; `Rig::in_world` feeds
+  `Rig`'s per-pixel lookups from it (`prepare_world`: each camera pixel's spot once; reach from
+  the median neighbour step), so `render` and `decode` run unchanged. `World::from_show` for the
+  app's simulated camera: the camera at `first_guess` (so *These dots are right* is right) and
+  each projector truly `TRULY_OFF` from the show's place. Session: `Outcome::stage` (every
+  captured display's decode; the 2D `displays`/`decoded` leave out mapped projectors' displays,
+  and with none left, or a 2D solve that fails while a captured display is on the stage, the
+  result is `Solved::none(words)`), `PlaceUi` (`AlignUi::place`: the camera draft, fov,
+  `screens` by `shape_key`, `solved` by `camera_key`, `solves`, `placing`, `placed`:
+  `PlacedRun` with `shape_key` and `epoch`), `Request::Place`. App: `align_place` spawns
+  "align-place" (`OnPanic`) with the targets, solved camera and screens; the answer is put in
+  `PlaceUi::placed` by `align_pass`; Cancel drops it. The simulated rig is the 3D world when
+  every chosen display is a stage projector's (`FeedKey::stage` = `sim_stage_key`: surfaces and
+  displays), kept in `AlignState::sim_world` so a projector truly stays put after Apply.
+  UI (`ui/align_place.rs`, in the result under the 2D part, or alone): the still (no new
+  preview) with every stage corner (`stage_corners` via `stage_lineup::corners`), hollow where
+  the camera guess puts it, filled and numbered where matched; drag one to match it; *Field of
+  view across*, *These dots are right* (`take_all`: every corner in the picture as drawn), *Clear
+  the points*, the points (folded past 8), the camera's words, *Place the projectors*, each
+  `Placed::words`, *Apply to the 3D stage* (`Action::PlaceOnStage`, in `edits_the_show`: one
+  undo step; refused for another show or a `shape_key` that changed). `candidates` now offers a
+  mapped projector's display, named with its projector. `stage_lineup::row_buttons` says
+  "Placed by the camera alignment from N points" for `from_camera`. Tests:
+  `align/place_tests.rs` (flat: pose to 2 cm/0.1°, rung Pose with the flat note, a projector
+  aimed away named; walls at 80° and a curved screen with three projectors: Shift rung, 5 cm,
+  0.2°, throw 1%, under a pixel against the truth; the camera from six corners exact and from
+  corners 3 px off; trimmed refit with every seventh point misread; screens vs `pick`),
+  `ui/align_place_tests.rs` (whole window, both interfaces: dots taken, solved once, Place asks,
+  Apply one undo step, refused after the stage moved), `projector_tests::the_alignment_camera_…`
+  (compat, `shape_key`). Limits: pinhole camera, one camera, screens at home, venue light unused.

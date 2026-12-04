@@ -1075,8 +1075,8 @@ pub fn apply(show: &mut Show, camera: &AlignCamera, placed: &[Placed]) -> Result
     }
     show.stage3d.camera = Some(camera.clone());
     let mut w = format!(
-        "Placed {} on the 3D stage from what the camera saw. Undo puts {} back; *Back to before \
-         line-up* on the Projectors tab too.",
+        "Placed {} on the 3D stage from what the camera saw. Undo puts {} back, and so does \
+         \"Back to before line-up\" on the 3D stage's Projectors tab.",
         done.join(", "),
         if done.len() == 1 { "it" } else { "them" }
     );
