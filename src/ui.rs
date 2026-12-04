@@ -17238,9 +17238,11 @@ mod tests {
         probes.put(&still, picture_info("png", 8, true));
         probes.put(&frames, picture_info("tiff", 16, false));
         probes.put(&gone, picture_info("prores", 10, false));
-        let mut st = UiState::default();
-        st.show_media = true;
-        st.missing.insert(gone.clone());
+        let mut st = UiState {
+            show_media: true,
+            missing: [gone.clone()].into_iter().collect(),
+            ..Default::default()
+        };
         let ctx = egui::Context::default();
         let mut words = String::new();
         for _ in 0..3 {
