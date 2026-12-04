@@ -157,7 +157,12 @@ mixer's load, `media-and-streams.md`'s area).
   this computer's displays (`candidates`: on a monitor here, not shared or mapped), *Look through
   the camera*; requests go to the app through `UiState::align.request` (`align::session`). The
   live camera picture asks the governor (`PreviewId::Other("align camera", 0)`) before uploading
-  a new frame. The result: the still with each projector's outline, overlaps tinted from
+  a new frame. *Brightness and colour: Match them too* (`Settings::light`, on by default). The
+  result (in a vertical scroll area) adds `light_section`: the refusal in words, or *Match*
+  (`AlignUi::light`), *Colour* (`light::Colour`, the matrix greyed unless `has_matrix`), the
+  evenness and ΔE figures and *Show the wall as it will be* (`AlignUi::show_after`: `as_after`
+  scales the still per cell by `LightSolved::factor`, no overlap tint; texture keyed by the
+  choice). The result: the still with each projector's outline, overlaps tinted from
   `Solved::cover`, the canvas with four draggable corners (`AlignUi::corners`, *Use these
   corners*, *Largest rectangle*), the words, unseen displays as warnings, *Apply*
   (`Action::ApplyAlignment` -> `session::apply`, an ordinary show edit so one history step) and

@@ -539,6 +539,64 @@ restart and `adapters::look_every`.
   Undo and Apply) keys a blend per pass (`stage_live`).
   `ui/network.rs` names a computer whose NewQ is `blend::MAPS_AFTER` (0.36.0) or older when the
   show has a map.
+  **Brightness and colour match** (0.39; `blend::LightMatch`, `EdgeBlend::light`, an
+  `Option<Arc<..>>` beside `map`): `gains` (a `BlendMap`: gains 0..1 on a grid; the solve makes
+  it on the blend map's grid), `channels` (per-channel gains, unwritten at 1) and `matrix` (rows,
+  in light, optional; terms kept within ±4). Serde: `light_serde` as `map_serde`; `WrittenLight`
+  is `deny_unknown_fields`, so a later NewQ's richer match is kept whole and not half drawn;
+  unwritten at None. `has_light` = valid and not `is_identity`; `is_off` counts it, `is_unset`
+  keeps a kept one, `key` is `[u64; 5]` (its stamp last), `clamped` drops an invalid one.
+  Reference: `blend::fade_grid` (map share × gain, sampled at the map's points when the grids
+  differ), `mask_rgb`, `drawn_rgb` (fade with gains, then the matrix in light
+  `(M s^γ)^(1/γ)`, below 0 is 0, not clipped at 1, then the lift). GPU (`BlendPass`): the gains
+  are a multiply like the fade, drawn by `LIGHT_SHADER` (the map shader plus a channel vec4, one
+  draw; `LightKit`, `light_kit` at the first match); the matrix needs the picture, so
+  `composite` takes the lift's scratch route when `colouring` and `record_after` draws
+  `COLOUR_SHADER` (matrix then lift; `ColourKit` with its own 80-byte uniform; the scratch's
+  bind group for it made once in `LiftScratch::colour`). With no match nothing new is made and
+  the commands and bytes are as before; with a match and a lift (no map) the plain uniform is
+  written too (the lift reads it). Through the colour pass an 8-bit window reads its faded
+  picture at 8 bits (near black a result can be steps off in signal, for no visible light).
+  `ui/network.rs::light_matches_unknown_there` names a computer at `blend::LIGHT_AFTER`
+  (0.38.0) or older when a display has one that draws. UI: `ui.rs` edge blend editor says it
+  and *Remove* ("Displays ▸ {name} ▸ Remove the brightness and colour match").
+  The solve (`align/light.rs`, pure): `read` (decode thread: per 8-px cell mean codes of black,
+  white, the flats and white again; cells lit all over; up to 40 000 partly lit stripe pixels
+  (white, black, stripe, inverse); the coarsest stripes' fully lit pixels against white
+  (`stripe_drift`); the white's share at 250+). `response`: the camera's gamma (1.0-3.6) that
+  makes stripe + inverse = white + black in light, worst 5% left out; misfit over 5% refuses
+  ("not one curve"); too few pixels assumes 2.2 and says so. `solve_light` (from `solve`, when
+  every fitted projector has readings; `Solved::light`): refuses in words for a clipped white
+  (> 2%), a stripe drift or a white-again ratio over `EXPOSURE_MOST` (3%) (drift checked before
+  the fit, it spoils it); per projector its cells eroded one (an edge cell reads low), their
+  luminance smoothed 3 × 3 and carried outward by `extend` (each step continues the slope);
+  primaries `P` (columns, normalised to the white's luminance) from its cells in the canvas;
+  target white the mean; channels `P⁻¹ w_t` over its largest (≤ 0.05 anywhere: left as is);
+  matrix (only if every projector's R+G+B is its white within 5%): mean primaries moved towards
+  white by the least λ (bisection to 0.9) with every `P⁻¹ T ≥ -0.005`, negatives dropped, scaled
+  so a row adds to ≤ 1; per colour choice the wall `Σ share · f_k · L_k` per canvas cell (not
+  smoothed: an overlap's ramp can be steep), `ratio = floor / W` (≤ 1), each display's gain map
+  sampled at its blend grid's camera points (`LightOut`, collected in `solve`'s blend loop).
+  `LightSolved::light_match(p, Choice)`: gains `ratio^match` (none at 0%), channels or matrix
+  by `Colour`; None when identity. `evenness`, `factor` (the view), `delta_e` (CIE 1976 at
+  equal luminance, camera RGB as linear sRGB). `session::apply` writes it (None when refused or
+  not captured: an old one, made for an earlier warp, goes) and says the evenness.
+  Capture: `Capture::with_light` appends `patterns::light_sequence` (Flat red, green, blue,
+  `MID_GREY`, `Again`) per display, the first display's `Again` last of all; stripe frames are
+  kept grey (`Frame::grey`). The sim (`sim.rs`): `Photometry` per projector (brightness,
+  falloff, primaries, gamma), `colour` (RGB codes, each channel's own noise, luma from them),
+  `exposure_change`, `wall_light` (the truth, before the camera); `Rig::demo` has unlike
+  projectors. Tests: `align/light_tests.rs` (camera gamma 1.8/2.2/2.6 within 0.05; three
+  projectors at 100% with channel gains: evenness 0.56 → 0.93 (≥ 0.9), whites ΔE 22 → 0.14
+  (≤ 2), a mid grey as even; the matrix: whites ≤ 2, primaries ≤ 3 (red 44 → 2.6); Match 0/50/
+  100% ordered, 0% none; exposure moved, followed the picture, clipped: refused; a grey camera:
+  brightness only; a camera with 20% vignetting leaves 0.7-0.95 (the documented limit); through
+  the sequencer; Apply), `blend.rs`/`show.rs` (sums, file), gpu.rs
+  `a_light_match_draws_as_the_reference_says` and deep_tests
+  `a_light_match_is_drawn_at_16_bits` (lavapipe), `ui/projection_tests.rs` (Remove by mouse),
+  `ui/network_tests.rs`. Tried headless with the simulated camera (capture, solve, Match,
+  colour, the after view, Apply). Never with a real camera or projector; the PQ/HLG present
+  pass was not run with a match (it reads the same composite).
   Tests: `align/tests.rs` (through `Mesh::eval`/`share_at` against the rig's truth, up to the
   canvas's edge, with the largest step of a share between neighbouring points: two 1280×720
   through 1920×1080 RMS 0.05 px, max 0.73, sums within 0.002; three with user corners RMS ≤ 0.13,

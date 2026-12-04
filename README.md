@@ -872,6 +872,46 @@ stays on the computer until you send it yourself.
   pixel and the blends add up to one within 2%), never with a real camera or
   projector. `NEWQ_ALIGN_SIMULATE=1` offers a *Simulated camera* to try the
   steps without one.
+- **Match the projectors' brightness and colour with the same camera:** with
+  *Brightness and colour: Match them too* (on to start with) each display,
+  after its stripes, also shows red, green, blue, a mid grey and white again
+  (the first display's comes last of all), and the camera is opened in
+  colour. NewQ measures the camera's own response from the stripes it already
+  took (a stripe and its inverse add up to white and black, in light), so no
+  grey card or settings are needed, but **lock the camera's exposure, gain
+  and white balance**: an exposure that changes (white reading differently
+  at the end, or the stripes reading differently from white) is refused in
+  words, and so is a white at the top of the camera's range (lower its
+  exposure). The result's *Brightness and colour* part has *Match* (100%:
+  every part of the wall as bright as its dimmest part can be; 0%:
+  brightness left alone; in between, part way) and *Colour*: *Brightness
+  only*, *White (a gain per channel)* (each projector's white made the
+  average of their whites) or *White and primaries (a 3 × 3)* (their red,
+  green and blue matched too, as saturated as every projector can make
+  them; not offered for a projector whose white is more than its red, green
+  and blue added, such as one with a white segment). It says how even the
+  wall's white is now and after (the darkest part as a share of the
+  brightest), what the brightest white keeps, how far apart the whites are
+  (ΔE), each projector's brightness and gamma, and *Show the wall as it will
+  be* shows the camera's picture as the match will make it. Nothing is ever
+  made brighter: matching costs brightness. *Apply* writes, in the same Undo
+  step, a *brightness and colour match* into each display's *Edge blend* (a
+  gain map like the blend map, channel gains and maybe a 3 × 3, all worked
+  in light; *Remove* takes it off), drawn with the blend at 8 and 16 bits,
+  SDR or HDR. A display without one draws exactly as before. A NewQ older
+  than this one (0.38.0 and before) draws a display with one unmatched and
+  keeps nothing of it if it saves the show; the Network page names a
+  computer of a show network that runs one. Limits: the camera's own lens
+  falloff can't be told from the wall's, so a camera darker at its corners
+  leaves the wall's corners brighter by as much (stop the lens down or zoom
+  in a little); the colours are matched as the camera sees them, which is
+  close to but not the eye (a camera isn't a colorimeter); the gains use the
+  edge blend's gamma, and the window says each projector's measured gamma so
+  it can be set. Tried only in simulation (projectors of different
+  brightness, falloff and white point, a colour camera with a gamma and
+  noise: there the wall's darkest white came within 10% of its brightest
+  from under 60%, and the whites within ΔE 2 of each other from over 5), never
+  with a real camera or projector.
 - **Send a display out as video (virtual camera, OBS, streaming):** a display's
   *Send out* section sends its picture (the one cues are sent to, without any
   corner pin or blend) to a video call, OBS or a stream, as an FFmpeg output
