@@ -8,7 +8,7 @@ use super::tests::{gpu, halves, layer, read, reads_deep, target_of};
 use super::*;
 use crate::gpu::{Geometry, LayerTexture, corner_pin};
 use crate::media::ffmpeg::Ffmpeg;
-use crate::media::video::{ImageDepth, RgbaImage, load_image};
+use crate::media::video::{ImageDepth, RgbaImage, load_image, load_linear};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -132,6 +132,7 @@ pub(crate) fn texture_of(gpu: &Gpu, img: &RgbaImage) -> LayerTexture {
     let tex = match img.depth {
         ImageDepth::Eight => LayerTexture::new_rgba(gpu, img.width, img.height),
         ImageDepth::Sixteen => LayerTexture::new_rgba_deep(gpu, img.width, img.height),
+        ImageDepth::Float => LayerTexture::new_rgba_float(gpu, img.width, img.height),
     };
     tex.upload_rgba(&gpu.queue, &img.data);
     assert!(tex.is_filled());
@@ -291,4 +292,202 @@ fn a_still_is_decoded_at_16_bits_only_for_a_16_bit_display_and_a_deep_file() {
     assert_eq!(depth(&deep_png, true), ImageDepth::Sixteen);
     assert_eq!(depth(&deep_png, false), ImageDepth::Eight);
     assert_eq!(depth(&plain_png, true), ImageDepth::Eight);
+}
+
+/// An EXR of grey light `EXR_LIGHT` across, made by FFmpeg here (its
+/// `gbrpf32le` written raw by the test): None (the test skips) where this
+/// FFmpeg has no EXR encoder, unless `NEWQ_REQUIRE_MEDIA` is set.
+pub(crate) fn exr(ff: &Ffmpeg, dir: &Path, name: &str, light: &[f32], h: u32) -> Option<PathBuf> {
+    let w = light.len() as u32;
+    let mut raw = Vec::new();
+    for _plane in 0..3 {
+        for _ in 0..h {
+            for v in light {
+                raw.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+    }
+    let raw_path = dir.join(format!("{name}.raw"));
+    std::fs::write(&raw_path, raw).unwrap();
+    let path = dir.join(name);
+    let out = ff
+        .command()
+        .args(["-y", "-hide_banner", "-loglevel", "error"])
+        .args(["-f", "rawvideo", "-pix_fmt", "gbrpf32le", "-s"])
+        .arg(format!("{w}x{h}"))
+        .arg("-i")
+        .arg(&raw_path)
+        .args(["-frames:v", "1", "-c:v", "exr"])
+        .arg(&path)
+        .output()
+        .expect("ffmpeg runs");
+    if !out.status.success() {
+        assert!(
+            std::env::var_os("NEWQ_REQUIRE_MEDIA").is_none(),
+            "ffmpeg could not make the EXR: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return None;
+    }
+    Some(path)
+}
+
+/// Grey light across the test EXR: black, a dark grey, mid grey, SDR
+/// white, and 2, 4 and 16 times it.
+pub(crate) const EXR_LIGHT: [f32; 8] = [0.0, 0.01, 0.18, 0.5, 1.0, 2.0, 4.0, 16.0];
+
+/// `tex` drawn alone by a window at 16 bits onto a surface of `format`
+/// encoding `encode`: the surface's bytes and the 16-bit picture's values.
+fn drawn_on(
+    gpu: &Gpu,
+    tex: &LayerTexture,
+    format: wgpu::TextureFormat,
+    encode: Encode,
+) -> (Vec<u8>, Vec<f32>) {
+    let size = (tex.width, tex.height);
+    let identity = corner_pin(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+    let groups = vec![DrawGroup {
+        layers: vec![layer(tex, 1.0)],
+        geometry: Geometry {
+            canvas: size,
+            warp: identity,
+            pin: identity,
+            mesh: None,
+            slice: Geometry::WHOLE,
+        },
+    }];
+    let mut kit = WindowKit::new(gpu, format);
+    kit.set_encode(encode);
+    let t = target_of(gpu, format, size);
+    let cmds = kit.draw(
+        gpu,
+        Slot::Window(0),
+        &t.create_view(&Default::default()),
+        &groups,
+        &EdgeBlend::default(),
+        Precision::Sixteen,
+    );
+    let out = read(gpu, &t, cmds);
+    let deep = halves(&read(
+        gpu,
+        &kit.deep_texture().expect("a 16-bit picture"),
+        Vec::new(),
+    ));
+    (out, deep)
+}
+
+/// An EXR's light past SDR white (linear 1.0): for a 16-bit display it is
+/// decoded as half floats, sRGB-encoded and kept past 1 (`media::linear`),
+/// through the compositor, and sent above SDR white in PQ and HLG (each
+/// light its own level, as the CPU reference `encoded` says, rising with
+/// the light); on an SDR surface, and decoded for an 8-bit display, it is
+/// clipped at white, never wrapped.
+#[test]
+fn an_exr_still_goes_above_sdr_white_in_hdr_and_is_clipped_in_sdr() {
+    let Some(ff) = ffmpeg() else { return };
+    let dir = folder("exr");
+    let Some(path) = exr(&ff, &dir, "light.exr", &EXR_LIGHT, 2) else {
+        return;
+    };
+    let info = ff.probe(&path).expect("probe");
+    let vi = info.video.as_ref().expect("a picture");
+    assert!(info.is_still && vi.codec == "exr", "{vi:?}");
+    assert!(
+        crate::media::linear::is_linear(&vi.codec, &vi.pix_fmt),
+        "{}",
+        vi.pix_fmt
+    );
+    assert!(vi.bits > 8, "a float counts as deep");
+    let (w, h) = (EXR_LIGHT.len() as u32, 2);
+    let deep = loaded(load_linear(&ff, &path, vi, (w, h), true));
+    assert_eq!(
+        (deep.depth, deep.width, deep.height),
+        (ImageDepth::Float, w, h)
+    );
+    let got = halves(&deep.data);
+    for (x, v) in EXR_LIGHT.iter().enumerate() {
+        let want = crate::media::linear::srgb_encode(*v);
+        assert!(
+            (got[4 * x] - want).abs() <= want * 1e-3 + 1e-4,
+            "pixel {x}: {} for {want}",
+            got[4 * x]
+        );
+        assert_eq!(got[4 * x + 3], 1.0);
+    }
+    assert!(got[4 * 6] > 1.7, "4.0 stays past white");
+    let eight = loaded(load_linear(&ff, &path, vi, (w, h), false));
+    assert_eq!(eight.depth, ImageDepth::Eight);
+    let red: Vec<u8> = eight
+        .data
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .take(w as usize)
+        .map(|p| p[0])
+        .collect();
+    assert_eq!(
+        red,
+        [0, 25, 118, 188, 255, 255, 255, 255],
+        "clipped at white"
+    );
+
+    let Some(gpu) = gpu() else { return };
+    if !reads_deep(&gpu) {
+        return;
+    }
+    let tex = texture_of(&gpu, &deep);
+    assert!(tex.is_float());
+    // SDR at 16 bits, an 8-bit surface: white and past it all 255.
+    let (out, picture) = drawn_on(&gpu, &tex, wgpu::TextureFormat::Rgba8Unorm, Encode::Sdr);
+    for x in 0..w as usize {
+        let want = crate::media::linear::srgb_encode(EXR_LIGHT[x]);
+        assert!(
+            (picture[4 * x] - want).abs() <= want * 2e-3 + 2e-3,
+            "the compositor keeps pixel {x}: {} for {want}",
+            picture[4 * x]
+        );
+    }
+    let sdr: Vec<u8> = (0..w as usize).map(|x| out[4 * x]).collect();
+    assert_eq!(&sdr[4..], &[255; 4], "past white is white on SDR: {sdr:?}");
+    assert!(sdr[3] > 180 && sdr[3] < 195, "{sdr:?}");
+    // HDR: each level the reference's, white at SDR white's, past it above.
+    for encode in [Encode::Pq { white: 203.0 }, Encode::Hlg { white: 203.0 }] {
+        let (out, picture) = drawn_on(&gpu, &tex, TEN_BIT, encode);
+        let ten = |x: usize| {
+            u32::from_le_bytes([out[4 * x], out[4 * x + 1], out[4 * x + 2], out[4 * x + 3]]) & 0x3ff
+        };
+        let mut last = 0;
+        for x in 0..w as usize {
+            let want = encoded(
+                [picture[4 * x], picture[4 * x + 1], picture[4 * x + 2]],
+                encode,
+            )[0] * 1023.0;
+            let got = f64::from(ten(x));
+            assert!(
+                (got - want).abs() <= 1.0,
+                "{encode:?} pixel {x}: {got} for {want:.2}"
+            );
+            if x > 0 {
+                assert!(ten(x) > last, "{encode:?}: rising at {x}");
+            }
+            last = ten(x);
+        }
+        let white = encoded([1.0; 3], encode)[0] * 1023.0;
+        assert!(
+            (f64::from(ten(4)) - white).abs() <= 1.0,
+            "{encode:?}: SDR white"
+        );
+        assert!(
+            f64::from(ten(6)) > white + 50.0,
+            "{encode:?}: 4x white is well above it"
+        );
+    }
+    // PQ's levels are absolute: 4 x 203 nits is 812 nits.
+    let (out, _) = drawn_on(&gpu, &tex, TEN_BIT, Encode::Pq { white: 203.0 });
+    let code = u32::from_le_bytes([out[24], out[25], out[26], out[27]]) & 0x3ff;
+    let want = pq_encode(4.0 * 203.0) * 1023.0;
+    assert!(
+        (f64::from(code) - want).abs() <= 1.5,
+        "{code} for {want:.1}"
+    );
 }

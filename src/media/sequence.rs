@@ -20,7 +20,9 @@ use std::path::{Path, PathBuf};
 
 /// The still formats a sequence can be made of (FFmpeg decodes each in every
 /// build NewQ ships: the Mac's is built with all its decoders and zlib).
-pub const EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "tif", "tiff", "dpx", "tga", "bmp"];
+pub const EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "tif", "tiff", "dpx", "exr", "tga", "bmp",
+];
 
 /// The most frames a sequence is taken to have (more than an hour at 25
 /// frames a second): a larger count in a file is cut to this before anything

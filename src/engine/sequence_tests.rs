@@ -684,3 +684,76 @@ fn a_16_bit_sequence_is_decoded_at_16_bits_for_a_16_bit_display() {
         "an 8-bit sequence: 8 bits"
     );
 }
+
+/// An EXR sequence (light past SDR white, made by FFmpeg here): for a
+/// 16-bit display its frames are RGBA half floats (`VideoPlayer::float`,
+/// for `Rgba16Float`), sRGB-encoded past 1 (`media::linear`), each frame
+/// its own light; for an 8-bit display 8-bit RGBA clipped at white.
+#[test]
+fn an_exr_sequence_keeps_light_past_white_for_a_16_bit_display() {
+    use crate::media::linear::{half_to_f32, srgb_encode};
+    let Some(ff) = ffmpeg() else { return };
+    let dir = folder("exr_seq");
+    let light = [0.5f32, 2.0, 4.0];
+    for (i, v) in light.iter().enumerate() {
+        let name = format!("shot_{:04}.exr", 1 + i);
+        if crate::deep::still_tests::exr(&ff, &dir, &name, &[*v; 8], 4).is_none() {
+            return;
+        }
+    }
+    let file = dir.join("shot_%04d.exr");
+    let decoded = |deep: bool, at: f64| -> (bool, bool, usize, Vec<u8>) {
+        let mut show = Show::default();
+        let id = sequence_cue(
+            &mut show,
+            &file,
+            ImageSequence {
+                start: 1,
+                count: 3,
+                fps: 25.0,
+            },
+        );
+        let (mut e, out) = engine_on(ff.clone(), &show, (8, 4));
+        if deep {
+            e.deep_outputs.insert(out);
+        }
+        e.tick_shared(&show, 5.0);
+        e.playhead = Some(id);
+        e.go(&show);
+        let t0 = Instant::now();
+        loop {
+            e.tick_shared(&show, 5.0 + at);
+            if let Some(LayerSource::Video(p)) = e.layers(out).first().map(|l| &l.source)
+                && let Some(f) = p.current()
+                && (f.pts - (at - 0.02)).abs() < 1e-6
+            {
+                return (p.float, p.rgba, f.data.len(), f.data[..8].to_vec());
+            }
+            assert!(
+                t0.elapsed() < Duration::from_secs(30),
+                "no picture: {}",
+                why(&e)
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    for (i, v) in light.iter().enumerate() {
+        let (float, rgba, len, px) = decoded(true, (i as f64 + 0.5) / 25.0);
+        assert!(float && rgba, "half floats for a 16-bit display");
+        assert_eq!(len, 8 * 4 * 8);
+        let red = half_to_f32(u16::from_le_bytes([px[0], px[1]]));
+        let alpha = half_to_f32(u16::from_le_bytes([px[6], px[7]]));
+        let want = srgb_encode(*v);
+        assert!(
+            (red - want).abs() <= want * 1e-3,
+            "frame {i}: {red} for {want}"
+        );
+        assert_eq!(alpha, 1.0);
+    }
+    let (float, rgba, len, px) = decoded(false, 0.06);
+    assert!(
+        !float && rgba && len == 8 * 4 * 4,
+        "8-bit RGBA for an 8-bit display"
+    );
+    assert_eq!(&px[..4], &[255, 255, 255, 255], "2.0 clipped at white");
+}

@@ -4910,7 +4910,12 @@ fn picture_layers(
                 let fits = |t: &LayerTexture| {
                     let right_kind = match frame.hap {
                         Some(f) => t.is_bc(f),
-                        None => !t.is_bc_any() && p.rgba == t.is_rgba() && p.deep == t.is_wide(),
+                        None => {
+                            !t.is_bc_any()
+                                && p.rgba == t.is_rgba()
+                                && p.deep == t.is_wide()
+                                && p.float == t.is_float()
+                        }
                     };
                     (t.width, t.height) == (p.width, p.height) && right_kind
                 };
@@ -5325,6 +5330,9 @@ static WIDE_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 
 /// A texture for a player's frames: RGBA or YUV, of 8 or 16-bit samples.
 fn video_texture(gpu: &Gpu, p: &crate::media::video::VideoPlayer) -> LayerTexture {
+    if p.float {
+        return LayerTexture::new_rgba_float(gpu, p.width, p.height);
+    }
     match (p.rgba, p.deep) {
         (true, false) => LayerTexture::new_rgba(gpu, p.width, p.height),
         (true, true) => LayerTexture::new_rgba_deep(gpu, p.width, p.height),
@@ -5338,6 +5346,7 @@ fn image_texture(gpu: &Gpu, img: &crate::media::video::RgbaImage) -> LayerTextur
     match img.depth {
         ImageDepth::Eight => LayerTexture::new_rgba(gpu, img.width, img.height),
         ImageDepth::Sixteen => LayerTexture::new_rgba_deep(gpu, img.width, img.height),
+        ImageDepth::Float => LayerTexture::new_rgba_float(gpu, img.width, img.height),
     }
 }
 
@@ -5348,7 +5357,8 @@ fn image_fits(t: &LayerTexture, depth: ImageDepth) -> bool {
         && !t.is_target()
         && match depth {
             ImageDepth::Eight => !t.is_wide(),
-            ImageDepth::Sixteen => t.is_wide(),
+            ImageDepth::Sixteen => t.is_wide() && !t.is_float(),
+            ImageDepth::Float => t.is_float(),
         }
 }
 

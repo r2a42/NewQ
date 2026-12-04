@@ -653,15 +653,17 @@ pub fn hlg_inverse_ootf(display: [f64; 3]) -> [f64; 3] {
 }
 
 /// (The CPU reference of the present pass.) A composite's value `rgb` (sRGB
-/// encoded, 0..1) as the surface's signal for `encode`, before the dither:
-/// PQ of the light at SDR white = `white` nits; HLG display-referred (the
-/// light a 1000-nit HLG monitor is to show, through the inverse OOTF, then
-/// the OETF), so the monitor's own OOTF gives back the same nits as PQ.
+/// encoded; past 1 is light above SDR white, an EXR's: `media::linear`) as
+/// the surface's signal for `encode`, before the dither: SDR clipped at
+/// white; PQ of the light at SDR white = `white` nits, clipped at PQ's top
+/// (10000 nits); HLG display-referred (the light a 1000-nit HLG monitor is
+/// to show, clipped at that peak, through the inverse OOTF, then the OETF),
+/// so the monitor's own OOTF gives back the same nits as PQ.
 #[cfg(test)]
 pub fn encoded(rgb: [f32; 3], encode: Encode) -> [f64; 3] {
     let v = rgb.map(|c| {
         if c.is_finite() {
-            f64::from(c).clamp(0.0, 1.0)
+            f64::from(c).max(0.0)
         } else {
             0.0
         }
@@ -670,10 +672,10 @@ pub fn encoded(rgb: [f32; 3], encode: Encode) -> [f64; 3] {
     let wide =
         BT709_TO_2020.map(|row| (row[0] * lin[0] + row[1] * lin[1] + row[2] * lin[2]).max(0.0));
     match encode {
-        Encode::Sdr => v,
-        Encode::Pq { white } => wide.map(|c| pq_encode(c * f64::from(white))),
+        Encode::Sdr => v.map(|c| c.min(1.0)),
+        Encode::Pq { white } => wide.map(|c| pq_encode((c * f64::from(white)).min(PQ_PEAK))),
         Encode::Hlg { white } => {
-            let display = wide.map(|c| c * f64::from(white) / HLG_PEAK);
+            let display = wide.map(|c| (c * f64::from(white) / HLG_PEAK).min(1.0));
             hlg_inverse_ootf(display).map(hlg_oetf)
         }
     }
@@ -823,7 +825,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     var v = clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     let mode = u.levels.z;
     if (mode > 0.5) {
-        let light = max(to_2020(srgb_linear(v)), vec3<f32>(0.0)) * u.levels.w;
+        // Past 1 is light above SDR white (an EXR's): kept, up to the top of
+        // the signal (PQ's 10000 nits, the HLG monitor's 1000), never past.
+        let e = max(c.rgb, vec3<f32>(0.0));
+        let light = min(max(to_2020(srgb_linear(e)), vec3<f32>(0.0)) * u.levels.w, vec3<f32>(1.0));
         if (mode < 1.5) {
             v = pq(light);
         } else {
@@ -1131,4 +1136,4 @@ mod hdr_tests;
 
 #[cfg(test)]
 #[path = "deep_still_tests.rs"]
-mod still_tests;
+pub(crate) mod still_tests;

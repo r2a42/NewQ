@@ -259,7 +259,8 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   as BT.709). PNG/TIFF with alpha come as RGBA like ProRes 4444. A jump to the middle of a frame
   lands on the next frame, as for any video (`-ss`). A frame that goes missing while it plays
   ends the picture there (`image2` stops at a gap; `count` is the unbroken run for that reason).
-  No EXR (FFmpeg reads it, but linear HDR values would look wrong in an 8-bit composite).
+  EXR sequences (`exr` in `EXTENSIONS`, 0.38) are read as scene-linear floats: below, "Deep
+  stills, deep sequences and EXR".
   Tests: `media/sequence/tests.rs` (detection, padding, gaps, extensions, a single file, numbers
   in the folder, `%`, safe values, the listing), `show/sequence_tests.rs` (round trip, unwritten
   at None, older files, a newer field, an unreadable value), `engine/sequence_tests.rs` (real
@@ -319,9 +320,8 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   `Show::decodes_deep`), `PrepSig::deep` (a video cue whose display or `also_on` is in it and whose
   probe, when in, says more than 8 bits: `Engine::may_be_wide`, so a change of precision leaves an
   8-bit film's preload alone; `a_16_bit_display_remakes_only_the_preloads_of_films_of_more_than_8_bits`). Found: FFmpeg's scaler dithers when it drops a 10-bit film to 8, so an 8-bit
-  display's plain film doesn't band; what bands is the compositor's maths on it. Test:
-  `engine/sequence_tests.rs::a_16_bit_sequence_is_decoded_at_10_bits_for_a_16_bit_display` (16-bit
-  PNGs; for an 8-bit display, and an 8-bit sequence, 8 bits).
+  display's plain film doesn't band; what bands is the compositor's maths on it. An image
+  sequence for a 16-bit display is RGBA of 16 bits since 0.38 (below), not 10-bit 4:2:0.
   Streams (*Send out*, `render.rs::capture_loop`) stay 8-bit whatever the display's precision:
   they composite the layers into their own Rgba8 picture (16-bit layers sampled down; a mapped
   display's stream has its own 8-bit target, `MapUse::Stream`).
@@ -381,6 +381,62 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   floats hold 12-bit steps only there) keeps > 900 levels within a 12-bit code (and a half float's step) of FFmpeg's BT.601; on an
   8-bit display at most 256, within a level; transparency over black at both), `ffmpeg.rs`'s pure
   tests (matrix, words). Never tried: a file from Notch, Notch's own player's colours.
+## Deep stills, deep sequences and EXR (0.38, gaps plan "later")
+
+  **Deep stills.** An image cue's `PrepSig::deep` is set as a video cue's (a 16-bit display shows
+  it, `Engine::may_be_wide`), and `Engine::prepare_from` asks `video::load_image(.., deep)` for
+  `rgba64le` when its file has more than 8 bits (`VideoInfo::bits`): `RgbaImage::depth`
+  (`ImageDepth::Eight` default, `Sixteen`, `Float`; `sample_bytes`). `app.rs::image_texture` makes
+  `new_rgba` / `new_rgba_deep` / `new_rgba_float`, `image_fits` matches the kind (a still changing
+  depth gets a new texture), and on a card without 16-bit textures a deep still is left out, said
+  once (`WIDE_REFUSED`), as a 10-bit film. 8-bit files and 8-bit displays: the command line of
+  0.37, byte for byte (`deep_still_tests::as_before`). 16-bit PNG/TIFF and 10/12-bit DPX
+  (`gbrp10le` widened by FFmpeg as `code << 6 | code >> 4`), `dpx` added to the image extensions.
+  **Deep sequences.** `spawn_decoding` decodes a deep sequence as `rgba64le` (RGBA, the alpha path
+  with `in_color_matrix`, `out_range=pc`): stills are RGB, so 4:2:0 would throw away chroma and
+  the RGB → YUV → RGB round trip; 8 bytes a pixel.
+  **EXR** (`media/linear.rs`, pure; `exr` in the image and sequence extensions). FFmpeg's EXR
+  decoder gives linear floats (`gbrpf32le`/`gbrapf32le` in 6.1; possibly half formats in 9), but
+  swscale clips floats at 1 on any conversion or scale (checked: `scale=`, and even
+  `gbrpf32le` → `gbrapf32le`; zscale keeps them but isn't in every build). So an EXR is read in
+  its decoder's own format (`VideoInfo::pix_fmt`, new, from FFprobe; empty from a card), at its
+  own size, with no `-vf` scale and no `-pix_fmt` (`video::linear_args`, and the sequence path's
+  `linear` branch: `setpts` only), and `linear::convert` makes it RGBA: `layout` reads planar or
+  packed, f32 or f16, grey, grey + alpha, RGB(A) (little-endian; others refuse in words); a whole
+  `step` down towards the wanted size averages k × k pixels of premultiplied linear light
+  (`stepped`: the remainder under k at the right and bottom left out); alpha (premultiplied in EXR)
+  is divided out; NaN is 0, ±∞ ±65504; then each channel goes through a 65,536-entry table by its
+  half float: **the rule**: linear 1.0 is SDR white; the composite holds sRGB-encoded values, so
+  light goes through the sRGB curve (IEC 61966-2-1) continued past 1 (`srgb_encode`: 4.0 → 1.79),
+  negative light black. For a 16-bit display (`deep`): half floats (`ImageDepth::Float`,
+  `VideoPlayer::float`, `LayerTexture::new_rgba_float`, `Rgba16Float`) kept past 1; the compositor
+  keeps them (mode 3), an HDR display sends them above SDR white (PQ: light × SDR white nits,
+  clipped at 10000; HLG: clipped at the 1000-nit reference monitor's peak), an SDR 16-bit display
+  clips them at white in its present pass. For an 8-bit display, a card without 16-bit textures
+  (`deep_outputs` empty) or any 8-bit picture sampling a float layer (an 8-bit window, a stream, an
+  8-bit stage feed): **clipped at white** (the 8-bit table: `round(clamp(e, 0, 1) × 255)`).
+  Clip rather than a soft shoulder: the one rule that comes out the same on every SDR path (the
+  8-bit decode, Rgba8 targets, the SDR present clamp that was already there); a shoulder would
+  have to be written identically in each. No display peak is known (wgpu gives no metadata), so
+  HDR is clipped at the signal's top and the monitor's own tone mapping does the rest. The EXR's
+  own chromaticities are not read: taken as BT.709/sRGB primaries (the common ACEScg or
+  P3-linear renders would look off). Cost: an EXR sequence is read at full size in floats
+  (16 bytes a pixel at f32: 133 MB a 4K frame through the pipe) and converted on the reader
+  thread, one thread; fine at HD, heavy at 4K (not measured here).
+  Tests: `media/linear_tests.rs` (half floats both ways, every finite half round trip, ties to
+  even; the curve, rising past 1, undone by `srgb_linear`; layouts; the rule at 16 and 8 bits with
+  NaN/∞/negatives; premultiplied alpha; whole steps averaging light, half input equal to float
+  input, short data black), `deep_still_tests.rs` (real FFmpeg, pictures made in the test: a
+  16-bit PNG whose 256 levels differ below 8 bits, exact at 16 and through the 16-bit compositor,
+  ≤ 17 levels at 8 and byte for byte as 0.37; a 10-bit DPX; the engine choosing the depth; an
+  EXR of 0…16× white decoded both ways, the compositor keeping > 1, an 8-bit SDR surface 255 from
+  white up, PQ and HLG on an `Rgb10a2Unorm` target each level the CPU reference within a code,
+  rising, 4× white at PQ's 812 nits), `engine/sequence_tests.rs`
+  (`a_16_bit_sequence_is_decoded_at_16_bits_for_a_16_bit_display`: three frames whose green
+  differ by 64 of 65535 stay apart, 8-bit display and 8-bit files as before;
+  `an_exr_sequence_keeps_light_past_white_for_a_16_bit_display`), `app::tests::pictures::
+  a_16_bit_still_gets_a_16_bit_texture_and_none_on_a_card_without`. Only lavapipe and FFmpeg 6.1
+  here: no real EXR from a renderer, no HDR monitor, FFmpeg 9 (the pinned build) not tried.
 
 ## Camera alignment's camera reader
 

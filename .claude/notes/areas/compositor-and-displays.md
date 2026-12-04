@@ -306,9 +306,15 @@ restart and `adapters::look_every`.
   beside BC where offered (`Gpu::reads_deep`; no global flag: `deep_outputs` is empty without it).
   `LayerTexture::wide` (16-bit uploads): `new_yuv_deep` (R16Unorm planes of yuv420p10le; `yuv_rows_10`: Y' = (code - 64)/876, C =
   (code - 512)/896 from a sample of code/65535), `new_rgba_deep` (Rgba16Unorm, rgba64le: ProRes 4444, and NotchLC whose 12 bits it keeps),
-  `new_target_deep` (Rgba16Float, drawn into: `is_deep_target`, by `target_format`, not `wide`);
+  `new_rgba_float` (Rgba16Float, uploaded half floats: an EXR's light, `is_float`; `wide`, so two
+  bytes a sample; 0.38), `new_target_deep` (Rgba16Float, drawn into: `is_deep_target`, by
+  `target_format`, not `wide`). Every Rgba16Float texture draws in the compositor's **mode 3**
+  (sampled as mode 0; the colour matrix's and sharpen's clamps go to 65504, `top`, instead of 1,
+  so light past SDR white is kept; values ≤ 1 come out the same); a deep target holds ≤ 1 unless
+  an EXR was drawn into it;
   `upload_yuv`/`upload_rgba` take two bytes a sample for a wide texture. `app.rs::video_texture`
-  picks by `VideoPlayer::{rgba,deep}`; `picture_layers`' `fits` compares `is_wide`, and a deep
+  picks by `VideoPlayer::{rgba,deep,float}`; `picture_layers`' `fits` compares `is_wide` and
+  `is_float` (stills: `image_texture`/`image_fits` by `ImageDepth`), and a deep
   player on a card without 16-bit textures (a device rebuilt on another adapter) is left out and
   said once (`WIDE_REFUSED`; a cue started again decodes at 8;
   `app::tests::a_10_bit_film_on_a_card_without_16_bit_textures_is_left_out`, with
@@ -415,7 +421,12 @@ restart and `adapters::look_every`.
   2.4-calibrated SDR monitor shows them; mid-tones and up differ little. Then the dither as at
   10 bits (dead zone 0) on `Rgb10a2Unorm`, none on `Rgba16Float`. Mode 0 (SDR) takes the old
   shader path unchanged. No scRGB (`ExtendedSrgbLinear`), no HDR metadata (wgpu sets none),
-  nothing brighter than SDR white is made. Where a Mac shows PQ's SDR white (EDR maps the
+  nothing brighter than SDR white is made except from an EXR (0.38): in PQ/HLG the present pass
+  takes `max(v, 0)` instead of `clamp(v, 0, 1)` (the same for every value ≤ 1, so 0.37's output
+  is unchanged), decodes the sRGB curve past 1, and clips the light at the signal's top
+  (`min(light, 1)`: PQ's 10000 nits, the HLG monitor's 1000) before PQ, or before the inverse
+  OOTF for HLG; SDR still clamps at 1 (the clip rule, `media-and-streams.md` "EXR"). `encoded`
+  (the CPU reference) does the same. Where a Mac shows PQ's SDR white (EDR maps the
   screen's own white) is unverified. **UI**: `ui.rs::range_row` below *Picture precision*
   ("Displays ▸ {name} ▸ Dynamic range ▸ {label}"), `add_enabled` only at 16 bits with
   `HDR_NEEDS_16_BITS` as hover and note, *SDR white* a `DragValue` (via `within`) and a "203"

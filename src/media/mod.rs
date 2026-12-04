@@ -3,6 +3,7 @@ pub mod camera;
 pub mod convert;
 pub mod ffmpeg;
 pub mod hap;
+pub mod linear;
 pub mod live_sound;
 pub mod ltc_in;
 #[cfg(test)]
