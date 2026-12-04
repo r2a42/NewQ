@@ -1128,3 +1128,7 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "deep_hdr_tests.rs"]
 mod hdr_tests;
+
+#[cfg(test)]
+#[path = "deep_still_tests.rs"]
+mod still_tests;

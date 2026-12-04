@@ -703,7 +703,7 @@ mod tests {
         };
         let info = ff.probe(&path).unwrap();
         assert!(info.is_still);
-        let rx = video::load_image(&ff, &path, (64, 36));
+        let rx = video::load_image(&ff, &path, (64, 36), false);
         let img = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
         assert_eq!(img.data.len(), 64 * 36 * 4);
         assert!(img.data[0] > 200 && img.data[1] < 30 && img.data[3] == 255);

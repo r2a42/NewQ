@@ -1147,7 +1147,8 @@ struct PrepSig {
     /// A camera's device and mode, which a file cue doesn't have.
     camera: Option<CameraSig>,
     /// A 16-bit display shows it (`Engine::deep_outputs`): a film of more
-    /// than 8 bits is decoded at 10.
+    /// than 8 bits is decoded at 10 (an image sequence at 16), a still of
+    /// more than 8 bits at 16.
     deep: bool,
 }
 
@@ -2703,7 +2704,7 @@ impl Engine {
                 self.picture_size(m)
             },
             camera: None,
-            deep: matches!(cue.kind, CueKind::Video(_))
+            deep: matches!(cue.kind, CueKind::Video(_) | CueKind::Image(_))
                 && self.shown_deep(m)
                 && self.may_be_wide(m),
         })
@@ -3118,7 +3119,9 @@ impl Engine {
             CueKind::Image(_) => {
                 let vi = info.video.as_ref().ok_or("file is not an image")?;
                 let size = video::decode_size((vi.width, vi.height), sig.size, m.fit == Fit::Cover);
-                PreparedKind::Image(video::load_image(ff, &file, size))
+                // A still of more than 8 bits seen on a 16-bit display: 16.
+                let deep = sig.deep && vi.bits > 8;
+                PreparedKind::Image(video::load_image(ff, &file, size, deep))
             }
             CueKind::Audio(_) => {
                 if !info.has_audio {

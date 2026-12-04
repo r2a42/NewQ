@@ -6289,7 +6289,9 @@ pub fn guess_cue_type(path: &Path) -> Option<CueType> {
     match ext.as_str() {
         "mp4" | "mov" | "mkv" | "avi" | "webm" | "m4v" | "mpg" | "mpeg" | "mxf" | "wmv" | "flv"
         | "ts" | "m2ts" | "gif" => Some(CueType::Video),
-        "png" | "jpg" | "jpeg" | "bmp" | "tif" | "tiff" | "webp" | "tga" => Some(CueType::Image),
+        "png" | "jpg" | "jpeg" | "bmp" | "tif" | "tiff" | "webp" | "tga" | "dpx" => {
+            Some(CueType::Image)
+        }
         "wav" | "mp3" | "aif" | "aiff" | "flac" | "ogg" | "m4a" | "aac" | "opus" | "wma" => {
             Some(CueType::Audio)
         }

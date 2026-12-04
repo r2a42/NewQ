@@ -318,7 +318,9 @@ impl VideoPlayer {
         };
         // A picture with transparency is decoded to RGBA, with the matrix and
         // range its file says, since the compositor's yuv path has no alpha.
-        let alpha = info.has_alpha;
+        // So is a deep image sequence: its stills are RGB of up to 16 bits,
+        // kept whole (`Rgba16Unorm`) rather than made 10-bit 4:2:0.
+        let alpha = info.has_alpha || (deep && info.sequence.is_some());
         let matrix_name = match info.matrix {
             ColorMatrix::Bt601 => "bt601",
             ColorMatrix::Bt709 => "bt709",
@@ -996,34 +998,75 @@ fn harmless(line: &str) -> bool {
 pub struct RgbaImage {
     pub width: u32,
     pub height: u32,
+    /// RGBA, one byte a channel; at `ImageDepth::Sixteen` two (little-endian).
     pub data: Vec<u8>,
+    pub depth: ImageDepth,
 }
 
-/// Decode a still image to RGBA on a background thread.
+/// How many bits a channel of an `RgbaImage` holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImageDepth {
+    /// `rgba`: what every picture drawn here (text, shapes, cards) is.
+    #[default]
+    Eight,
+    /// `rgba64le`, for `Rgba16Unorm`: a still of more than 8 bits for a
+    /// 16-bit display (`load_image(.., deep)`).
+    Sixteen,
+}
+
+impl ImageDepth {
+    /// Bytes a channel.
+    pub fn sample_bytes(self) -> usize {
+        match self {
+            ImageDepth::Eight => 1,
+            ImageDepth::Sixteen => 2,
+        }
+    }
+}
+
+/// FFmpeg's arguments for a still decoded at `size` in `pix_fmt`.
+fn image_args(path: &Path, size: (u32, u32), pix_fmt: &str) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = vec!["-i".into(), path.into()];
+    args.extend(
+        [
+            "-frames:v",
+            "1",
+            "-vf",
+            &format!("scale={}:{}:flags=bicubic", size.0, size.1),
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            pix_fmt,
+            "pipe:1",
+        ]
+        .map(std::ffi::OsString::from),
+    );
+    args
+}
+
+/// Decode a still image to RGBA on a background thread: 8 bits a channel,
+/// or with `deep` (a 16-bit display shows it, and its file has more than 8
+/// bits: `Engine::signature`) 16 (`rgba64le`, `ImageDepth::Sixteen`).
 pub fn load_image(
     ff: &Ffmpeg,
     path: &Path,
     size: (u32, u32),
+    deep: bool,
 ) -> Receiver<Result<RgbaImage, String>> {
     let (tx, rx) = bounded(1);
+    let (pix_fmt, depth) = if deep {
+        ("rgba64le", ImageDepth::Sixteen)
+    } else {
+        ("rgba", ImageDepth::Eight)
+    };
     let mut cmd = ff.command();
-    cmd.arg("-i").arg(path).args([
-        "-frames:v",
-        "1",
-        "-vf",
-        &format!("scale={}:{}:flags=bicubic", size.0, size.1),
-        "-f",
-        "rawvideo",
-        "-pix_fmt",
-        "rgba",
-        "pipe:1",
-    ]);
+    cmd.args(image_args(path, size, pix_fmt));
     let _ = std::thread::Builder::new()
         .name("image-loader".into())
         .spawn(move || {
             let result = (|| {
                 let out = cmd.output().map_err(|e| format!("starting ffmpeg: {e}"))?;
-                let expected = (size.0 * size.1 * 4) as usize;
+                let expected = (size.0 * size.1 * 4) as usize * depth.sample_bytes();
                 if out.stdout.len() < expected {
                     return Err(format!(
                         "image decode failed: {}",
@@ -1036,6 +1079,7 @@ pub fn load_image(
                     width: size.0,
                     height: size.1,
                     data,
+                    depth,
                 })
             })();
             let _ = tx.send(result);

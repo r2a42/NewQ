@@ -182,6 +182,7 @@ pub fn render(cue: &TextCue, size: (u32, u32)) -> RgbaImage {
         width: w,
         height: h,
         data: vec![0; (w * h * 4) as usize],
+        depth: Default::default(),
     };
     let fonts = fonts();
     if fonts.is_empty() || cue.text.trim().is_empty() {

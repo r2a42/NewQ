@@ -115,6 +115,7 @@ pub fn render(cue: &ShapeCue, size: (u32, u32)) -> RgbaImage {
         width: w,
         height: h,
         data: vec![0; (w * h * 4) as usize],
+        depth: Default::default(),
     };
     let outline = Outline::of(cue, h as f32);
     let (ex, ey) = outline.extent();

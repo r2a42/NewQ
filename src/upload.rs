@@ -472,6 +472,7 @@ mod tests {
             width: 4,
             height: 4,
             data: vec![255; 64],
+            depth: Default::default(),
         });
         let still = Arc::new(LayerTexture::new_rgba(&gpu, 4, 4));
         up.image(&still, &img);

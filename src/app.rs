@@ -8,6 +8,7 @@ use crate::dock::Pane;
 use crate::engine::{Engine, LayerSource};
 use crate::gpu::{self, Geometry, Gpu, Homography, LayerTexture};
 use crate::media::audio;
+use crate::media::video::ImageDepth;
 use crate::mesh::Mesh;
 use crate::pattern;
 use crate::recovery;
@@ -4933,16 +4934,29 @@ fn picture_layers(
             }
             LayerSource::Image(img, version) => {
                 let version = *version;
+                // A still decoded at 16 bits on a card without 16-bit
+                // textures (a device rebuilt on another adapter): as a film's.
+                if img.depth != ImageDepth::Eight && !gpu.reads_deep() {
+                    if !WIDE_REFUSED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        log::warn!(
+                            "a picture decoded at 16 bits can't be shown: this graphics card reads no 16-bit textures; start its cue again to show it at 8"
+                        );
+                    }
+                    continue;
+                }
+                let fits = |t: &LayerTexture| {
+                    (t.width, t.height) == (img.width, img.height) && image_fits(t, img.depth)
+                };
                 match textures.get_mut(&l.instance) {
                     // A clock or timer is drawn again as the time changes.
-                    Some(entry) if (entry.0.width, entry.0.height) == (img.width, img.height) => {
+                    Some(entry) if fits(&entry.0) => {
                         if entry.1 != version {
                             upload::image(up, gpu, &entry.0, img);
                             entry.1 = version;
                         }
                     }
                     _ => {
-                        let tex = Arc::new(LayerTexture::new_rgba(gpu, img.width, img.height));
+                        let tex = Arc::new(image_texture(gpu, img));
                         upload::first(up, gpu, &tex, upload::Kind::Rgba, &img.data);
                         textures.insert(l.instance, (tex, version));
                     }
@@ -5317,6 +5331,25 @@ fn video_texture(gpu: &Gpu, p: &crate::media::video::VideoPlayer) -> LayerTextur
         (false, false) => LayerTexture::new_yuv(gpu, p.width, p.height, p.matrix),
         (false, true) => LayerTexture::new_yuv_deep(gpu, p.width, p.height, p.matrix),
     }
+}
+
+/// A texture for a still's picture, of its depth.
+fn image_texture(gpu: &Gpu, img: &crate::media::video::RgbaImage) -> LayerTexture {
+    match img.depth {
+        ImageDepth::Eight => LayerTexture::new_rgba(gpu, img.width, img.height),
+        ImageDepth::Sixteen => LayerTexture::new_rgba_deep(gpu, img.width, img.height),
+    }
+}
+
+/// Whether a texture takes a still of `depth` (its size aside).
+fn image_fits(t: &LayerTexture, depth: ImageDepth) -> bool {
+    !t.is_bc_any()
+        && t.is_rgba()
+        && !t.is_target()
+        && match depth {
+            ImageDepth::Eight => !t.is_wide(),
+            ImageDepth::Sixteen => t.is_wide(),
+        }
 }
 
 /// The precision a monitor's window draws at (`deep.rs`): its display's own,
@@ -6712,6 +6745,7 @@ mod tests {
                 width: w,
                 height: h,
                 data: vec![v; (w * h * 4) as usize],
+                depth: Default::default(),
             }
         }
 
@@ -6844,6 +6878,75 @@ mod tests {
             );
             assert!(!textures.contains_key(&1), "no texture for the 10-bit film");
             assert!(shows(&out, &textures, 2), "the 8-bit film is shown");
+        }
+
+        /// A still decoded at 16 bits gets a 16-bit texture, an 8-bit one an
+        /// 8-bit texture as always; the same instance changing depth gets a
+        /// texture of the new kind. On a card without 16-bit textures the
+        /// 16-bit still is left out (said once), the 8-bit one shown.
+        #[test]
+        fn a_16_bit_still_gets_a_16_bit_texture_and_none_on_a_card_without() {
+            let deep_still = |v: u16| {
+                Arc::new(RgbaImage {
+                    width: 8,
+                    height: 8,
+                    data: v.to_le_bytes().repeat(8 * 8 * 4),
+                    depth: ImageDepth::Sixteen,
+                })
+            };
+            if let Some(gpu) = gpu()
+                && gpu.reads_deep()
+            {
+                let up = upload::Uploader::start(gpu.clone()).expect("thread");
+                let mut textures = Textures::new();
+                let (wide, plain) = (deep_still(0x8123), image(8, 8, 10));
+                let (out, _) = pass(
+                    &mut textures,
+                    &gpu,
+                    &up,
+                    vec![
+                        layer(1, LayerSource::Image(&wide, 1)),
+                        layer(2, LayerSource::Image(&plain, 1)),
+                    ],
+                );
+                assert!(
+                    out.len() == 2
+                        && Arc::ptr_eq(&out[0].texture, &textures[&1].0)
+                        && Arc::ptr_eq(&out[1].texture, &textures[&2].0),
+                    "both stills are shown"
+                );
+                assert!(textures[&1].0.is_wide() && textures[&1].0.is_rgba());
+                assert!(!textures[&2].0.is_wide());
+                // Instance 2 now 16-bit at the same size: a new texture.
+                let (out, _) = pass(
+                    &mut textures,
+                    &gpu,
+                    &up,
+                    vec![layer(2, LayerSource::Image(&wide, 2))],
+                );
+                assert!(shows(&out, &textures, 2) && textures[&2].0.is_wide());
+            }
+            let Some(gpu) = Gpu::headless_without_deep() else {
+                assert!(std::env::var_os("NEWQ_REQUIRE_GPU").is_none(), "no GPU");
+                return;
+            };
+            let up = upload::Uploader::start(gpu.clone()).expect("thread");
+            let mut textures = Textures::new();
+            let (wide, plain) = (deep_still(0x8123), image(8, 8, 10));
+            let (out, _) = pass(
+                &mut textures,
+                &gpu,
+                &up,
+                vec![
+                    layer(1, LayerSource::Image(&wide, 1)),
+                    layer(2, LayerSource::Image(&plain, 1)),
+                ],
+            );
+            assert!(
+                !textures.contains_key(&1),
+                "no texture for the 16-bit still"
+            );
+            assert!(shows(&out, &textures, 2), "the 8-bit still is shown");
         }
 
         /// B1: with the uploads thread held up (as a Mac's driver held it 100
