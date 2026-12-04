@@ -183,22 +183,22 @@ stays on the computer until you send it yourself.
   background and then plays that. Set `NEWQ_NO_HAP=1` to turn the fast path off.
 - **NotchLC video.** The codec Notch and disguise render to (QuickTime `.mov`)
   plays like any other video: on an 8-bit display at 8 bits, on a 16-bit
-  display (*Picture precision*) with its 12-bit luma kept, and with its
-  transparency. The cue's file row says the codec (*NotchLC · 12-bit*), as the
-  Media manager's row does for every film. FFmpeg decodes it on the processor,
+  display (*Picture precision*) with its 12-bit luma kept (all 12 bits up to
+  half white; above that the 16-bit picture's half floats hold 11), and with
+  its transparency. The cue's file row says the codec (*NotchLC · 12-bit*), as
+  the Media manager's row does for every film (it reads a file it hasn't yet). FFmpeg decodes it on the processor,
   not the graphics card as Notch does, and every NotchLC film is handed over
   as RGBA (its frames always carry an alpha plane, so NewQ can't tell an
   opaque one), so it costs about what ProRes 4444 does: twice that again at
   16 bits. NotchLC is already a playback codec, so *Convert to Hap* says to
   use it only if the computer can't keep up (Hap drops to 8 bits). Colours are
-  FFmpeg's own picture of the file (BT.601). Tried only with NotchLC files
+  converted as BT.601, as FFmpeg itself takes NotchLC. Tried only with NotchLC files
   NewQ's tests write (FFmpeg can't write NotchLC), never a file from Notch.
   *Known limit:* the FFmpeg NewQ ships (9.0.2) reads NotchLC's partly
   transparent pixels (soft edges, fades in the alpha) in a way FFmpeg has
   since corrected, so in a real file they may come out plainly wrong until
   NewQ moves to an FFmpeg with the correction; fully clear and fully opaque
-  areas, and the colours, are unaffected (the colours by at most a fraction
-  of an 8-bit level).
+  areas are unaffected, and the colours differ by a level or two at most.
 - **Image sequences.** Numbered pictures (a render's frames: `shot_0001.png`
   to `shot_2400.png`, in PNG, TIFF, JPEG, DPX, TGA or BMP) play as a video,
   at the frame rate you choose (25 to start with: 24, 25, 30, 50 and 60 are a

@@ -103,6 +103,26 @@ impl Picture {
         self.luma[(y * self.width + x) as usize]
     }
 
+    /// The 12-bit luma FFmpeg gives back at (x, y), whatever its block:
+    /// `luma_at` where the 4 × 4 block spans 3 codes or fewer, else the
+    /// nearest of the 16 levels its block was written with (`luma_block`).
+    pub fn luma_read(&self, x: u32, y: u32) -> u16 {
+        let (bx, by) = (x / 4 * 4, y / 4 * 4);
+        let block: Vec<u16> = (0..16)
+            .map(|i| self.luma_at(bx + i % 4, by + i / 4))
+            .collect();
+        let lo = *block.iter().min().unwrap();
+        let hi = *block.iter().max().unwrap();
+        let v = self.luma_at(x, y);
+        if hi - lo <= 3 {
+            return v;
+        }
+        (0..16u32)
+            .map(|k| lo + (u32::from(hi - lo) * k).div_ceil(15) as u16)
+            .min_by_key(|l| l.abs_diff(v))
+            .unwrap()
+    }
+
     /// The 12-bit U and V FFmpeg gives back at (x, y).
     pub fn chroma_at(&self, x: u32, y: u32) -> (u16, u16) {
         let (u, v) = self.chroma[((y / 16) * (self.width / 16) + x / 16) as usize];

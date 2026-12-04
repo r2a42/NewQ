@@ -36,13 +36,28 @@ pub(crate) fn ffmpeg_with_notchlc() -> Option<Ffmpeg> {
     has.then_some(ff)
 }
 
-/// A folder of the test's own.
-pub(crate) fn folder(name: &str) -> PathBuf {
+/// A folder of the test's own, removed when it goes.
+pub(crate) struct Folder(PathBuf);
+
+impl std::ops::Deref for Folder {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(crate) fn folder(name: &str) -> Folder {
     let n = format!("{:?}", std::thread::current().id()).replace(['(', ')'], "");
     let d = std::env::temp_dir().join(format!("newq_notchlc_{name}_{}_{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    d
+    Folder(d)
 }
 
 /// 64 × `height`: luma a ramp of one code a pixel from 1000 (each row of 4 × 4
@@ -73,10 +88,16 @@ fn test_picture(alpha: bool, height: u32) -> Picture {
 
 /// The first frame of `file` as FFmpeg decodes it, in `pix_fmt`.
 fn decoded(ff: &Ffmpeg, file: &Path, pix_fmt: &str) -> Vec<u8> {
+    decoded_through(ff, file, "null", pix_fmt)
+}
+
+/// The first frame of `file` through the filter `vf`, in `pix_fmt`.
+pub(crate) fn decoded_through(ff: &Ffmpeg, file: &Path, vf: &str, pix_fmt: &str) -> Vec<u8> {
     let out = ff
         .command()
         .args(["-hide_banner", "-loglevel", "error", "-i"])
         .arg(file)
+        .args(["-vf", vf])
         .args([
             "-frames:v",
             "1",
@@ -110,27 +131,43 @@ fn samples16(bytes: &[u8]) -> Vec<u16> {
 /// stored, opaque and with alpha: luma (12 bits) and chroma exactly, alpha
 /// 0 and 4095 exactly and a value between within the two readings FFmpeg
 /// has had (`alpha_range`: 15 codes apart at most), and an opaque frame's
-/// alpha all 4095.
+/// alpha all 4095. Luma whose 4 × 4 block spans more than 3 codes is
+/// written with 4 bits a sample: FFmpeg gives the level written
+/// (`luma_read`).
 #[test]
 fn ffmpeg_reads_the_test_writers_notchlc_as_written() {
     let Some(ff) = ffmpeg_with_notchlc() else {
         return;
     };
     let dir = folder("read");
+    // Besides the test picture (2 bits a luma sample, exact), one whose
+    // 4 × 4 blocks span far more than 3 codes (4 bits a sample).
+    let wide = Picture::new(
+        (64, 32),
+        |x, y| ((x * 37 + y * 101) % 4096) as u16,
+        |_, _| (0x88, 0x88),
+        None,
+    );
+    let pictures = [
+        ("plain", test_picture(false, 32)),
+        ("alpha", test_picture(true, 32)),
+        ("wide", wide),
+    ];
     for packing in [Packing::Lz4, Packing::Stored] {
-        for alpha in [false, true] {
-            let p = test_picture(alpha, 32);
-            let file = dir.join(format!("{packing:?}_{alpha}.mov"));
-            film(&file, &p, packing, 25, 3);
+        for (what, p) in &pictures {
+            let file = dir.join(format!("{packing:?}_{what}.mov"));
+            film(&file, p, packing, 25, 3);
             let s = samples16(&decoded(&ff, &file, "yuva444p12le"));
             let (w, h) = (p.width, p.height);
             let n = (w * h) as usize;
-            assert_eq!(s.len(), 4 * n, "{packing:?} {alpha}");
+            assert_eq!(s.len(), 4 * n, "{packing:?} {what}");
             for y in 0..h {
                 for x in 0..w {
                     let i = (y * w + x) as usize;
-                    let at = format!("{packing:?}, alpha {alpha}, at ({x}, {y})");
-                    assert_eq!(s[i], p.luma_at(x, y), "luma {at}");
+                    let at = format!("{packing:?}, {what}, at ({x}, {y})");
+                    assert_eq!(s[i], p.luma_read(x, y), "luma {at}");
+                    // (Within a 30th of its block's span of what was asked.)
+                    assert!(p.luma_read(x, y).abs_diff(p.luma_at(x, y)) <= 4095 / 30 + 1);
                     assert_eq!((s[n + i], s[2 * n + i]), p.chroma_at(x, y), "chroma {at}");
                     let (lo, hi) = p.alpha_range(x, y);
                     assert!(
@@ -167,7 +204,7 @@ fn newq_probes_a_notchlc_film_and_names_it() {
         let d = info.duration.expect("a length");
         assert!((d - 0.4).abs() < 0.01, "{d}");
         assert!(!info.has_audio && !info.is_still);
-        assert_eq!(coding_words(v), "NotchLC · 12-bit");
+        assert_eq!(coding_words(v, true), "NotchLC · 12-bit");
     }
 }
 
@@ -185,12 +222,37 @@ pub(crate) fn first_frame(p: &mut VideoPlayer) {
     p.update(0.0);
 }
 
-/// NewQ's decode of a NotchLC film is FFmpeg's own picture of it: as RGBA
-/// (every NotchLC film is, for its alpha plane), with the matrix NewQ says,
-/// at 8 bits (`rgba`) within a level, and for a 16-bit display at 16
-/// (`rgba64le`, keeping the 12 bits) within 16 of 65535 (a 12-bit code).
+/// FFmpeg's conversion of a NotchLC frame as BT.601 full range, the
+/// reference NewQ's decode is held to (said, not FFmpeg's default for a
+/// `gbr`-tagged frame, which is a fallback that could move: it agrees on
+/// 6.1 and 9.0.2).
+pub(crate) const BT601: &str = "scale=in_color_matrix=bt601:out_range=pc";
+
+/// The picture of a written pixel by the sums: full-range BT.601 of its
+/// 12-bit Y, U and V, as numbers of 1 (R, G, B).
+fn bt601(p: &Picture, x: u32, y: u32) -> [f64; 3] {
+    let l = f64::from(p.luma_at(x, y)) / 4095.0;
+    let (u, v) = p.chroma_at(x, y);
+    let (pb, pr) = (
+        (f64::from(u) - 2048.0) / 4095.0,
+        (f64::from(v) - 2048.0) / 4095.0,
+    );
+    [
+        l + 1.402 * pr,
+        l - 0.344_136 * pb - 0.714_136 * pr,
+        l + 1.772 * pb,
+    ]
+    .map(|c| c.clamp(0.0, 1.0))
+}
+
+/// NewQ's decode of a NotchLC film: RGBA (every NotchLC film is, for its
+/// alpha plane), BT.601 whatever its size, at 8 bits (`rgba`) and for a
+/// 16-bit display at 16 (`rgba64le`, keeping the 12 bits). Held to the sums
+/// of BT.601 (within 2 levels: FFmpeg's full-range conversion is that
+/// near; BT.709 would be 13 off here) and to FFmpeg's BT.601 conversion
+/// (within a level at 8 bits, 16 of 65535 at 16).
 #[test]
-fn newqs_picture_of_a_notchlc_film_is_ffmpegs_own() {
+fn newqs_picture_of_a_notchlc_film_is_bt601() {
     let Some(ff) = ffmpeg_with_notchlc() else {
         return;
     };
@@ -221,16 +283,40 @@ fn newqs_picture_of_a_notchlc_film_is_ffmpegs_own() {
         assert!(player.rgba, "NotchLC is decoded as RGBA");
         assert_eq!(player.deep, deep, "16 bits only for a 16-bit display");
         let ours = player.current().expect("a frame").data.clone();
-        let theirs = decoded(&ff, &file, if deep { "rgba64le" } else { "rgba" });
+        let theirs = decoded_through(&ff, &file, BT601, if deep { "rgba64le" } else { "rgba" });
         assert_eq!(ours.len(), theirs.len());
         assert_eq!(
             ours.len(),
             (size.0 * size.1 * if deep { 8 } else { 4 }) as usize
         );
+        // By the sums.
+        let (w, h) = size;
+        let level = |i: usize| -> f64 {
+            if deep {
+                f64::from(u16::from_le_bytes([ours[2 * i], ours[2 * i + 1]])) / 65535.0
+            } else {
+                f64::from(ours[i]) / 255.0
+            }
+        };
+        let mut worst = 0.0f64;
+        for y in (0..h).step_by(7) {
+            for x in 0..w {
+                let want = bt601(&p, x, y);
+                for (ch, want) in want.iter().enumerate() {
+                    let got = level(((y * w + x) * 4) as usize + ch);
+                    worst = worst.max((got - want).abs());
+                }
+            }
+        }
+        assert!(
+            worst <= 2.0 / 255.0,
+            "deep {deep}: {:.2} levels off BT.601's sums",
+            worst * 255.0
+        );
         if deep {
             let (a, b) = (samples16(&ours), samples16(&theirs));
             let worst = a.iter().zip(&b).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
-            assert!(worst <= 16, "16-bit: {worst} of 65535 off FFmpeg's own");
+            assert!(worst <= 16, "16-bit: {worst} of 65535 off FFmpeg's BT.601");
             // The 12 bits are there: neighbouring luma codes (one a pixel)
             // come out as different values.
             let distinct: std::collections::BTreeSet<u16> =
@@ -247,7 +333,7 @@ fn newqs_picture_of_a_notchlc_film_is_ffmpegs_own() {
                 .map(|(x, y)| x.abs_diff(*y))
                 .max()
                 .unwrap();
-            assert!(worst <= 1, "8-bit: {worst} levels off FFmpeg's own");
+            assert!(worst <= 1, "8-bit: {worst} levels off FFmpeg's BT.601");
         }
     }
 }

@@ -1465,7 +1465,14 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
     } else {
         dock_area(ui, show, engine, st, &mut actions);
     }
-    media_window(ui.ctx(), show, &engine.probe, st, &mut actions);
+    media_window(
+        ui.ctx(),
+        show,
+        &mut engine.probe,
+        engine.ff.as_ref(),
+        st,
+        &mut actions,
+    );
     align_ui::window(ui.ctx(), show, engine, st, &mut actions);
     about_window(ui.ctx(), st);
     keys::window(ui.ctx(), st);
@@ -3855,18 +3862,75 @@ fn about_window(ctx: &egui::Context, st: &mut UiState) {
     st.show_about = open;
 }
 
-/// The window for lining sound up with picture: how long to hold each back.
 /// What *Convert to Hap* adds for a NotchLC film: it is made for playback
 /// already, and Hap drops its 12 bits.
 pub(crate) fn notchlc_to_hap() -> String {
     format!(
         "This film is NotchLC, already made for playback, with 12-bit luma that a 16-bit \
-         display keeps. Here the processor decodes it (FFmpeg has no graphics-card decoder for \
+         display keeps (all of it up to half white). Here the processor decodes it (FFmpeg has no graphics-card decoder for \
          NotchLC), so convert it only if this computer can't keep up (late frames in {} or {}): \
          Hap plays with less work, at 8 bits.",
         settings::STATISTICS_ITEM.path(),
         settings::TEST_MODE_ITEM.path(),
     )
+}
+
+/// Whether a video file's row offers *Convert to Hap* (it has a picture
+/// and isn't Hap), and the note the menu adds: Some(None) offers it with
+/// none, Some(Some(note)) with one (NotchLC: `notchlc_to_hap`).
+fn hap_offer(info: &crate::media::ffmpeg::MediaInfo) -> Option<Option<String>> {
+    let v = info.video.as_ref()?;
+    match v.codec.as_str() {
+        "hap" => None,
+        "notchlc" => Some(Some(notchlc_to_hap())),
+        _ => Some(None),
+    }
+}
+
+/// The line under a cue's file: "1920×1080 · 25.00 fps · NotchLC · 12-bit
+/// · 0:10.0 · no audio". A still or an image sequence has no coding words
+/// (`coding_words`; `read_here` as it says).
+fn file_info_words(i: &crate::media::ffmpeg::MediaInfo, sequence: bool, read_here: bool) -> String {
+    let mut parts = Vec::new();
+    if let Some(v) = &i.video {
+        parts.push(format!("{}×{}", v.width, v.height));
+        if !i.is_still {
+            parts.push(format!("{:.2} fps", v.fps));
+            let coding = crate::media::ffmpeg::coding_words(v, read_here);
+            if !coding.is_empty() && !sequence {
+                parts.push(coding);
+            }
+        }
+    }
+    if let Some(d) = i.duration {
+        parts.push(fmt_time(d));
+    }
+    parts.push(if i.has_audio {
+        "audio".into()
+    } else {
+        "no audio".into()
+    });
+    parts.join(" · ")
+}
+
+/// The words of a Media manager row's coding: a film's (not a still's, a
+/// sequence's or a missing file's) `coding_words`, once read. Asking reads
+/// the file (once; the cue list doesn't ask for every cue's file).
+fn media_row_coding(
+    probes: &mut crate::media::ProbeCache,
+    ff: Option<&crate::media::ffmpeg::Ffmpeg>,
+    m: &MediaCue,
+    missing: bool,
+) -> Option<String> {
+    if missing || m.sequence.is_some() || m.file.as_os_str().is_empty() {
+        return None;
+    }
+    let video = match probes.get(ff, &m.file) {
+        ProbeState::Ready(info) if !info.is_still => info.video.clone()?,
+        _ => return None,
+    };
+    let words = crate::media::ffmpeg::coding_words(&video, probes.read_here(&m.file));
+    (!words.is_empty()).then_some(words)
 }
 
 /// What the Media manager says of an image sequence under its path: "2400
@@ -3892,7 +3956,8 @@ fn sequence_row_words(
 fn media_window(
     ctx: &egui::Context,
     show: &Show,
-    probes: &crate::media::ProbeCache,
+    probes: &mut crate::media::ProbeCache,
+    ff: Option<&crate::media::ffmpeg::Ffmpeg>,
     st: &mut UiState,
     actions: &mut Vec<Action>,
 ) {
@@ -4114,12 +4179,7 @@ fn media_window(
                                 );
                                 // A film's coding, once read (`coding_words`:
                                 // "NotchLC · 12-bit").
-                                let coding = probes
-                                    .known(&m.file)
-                                    .filter(|i| !i.is_still && m.sequence.is_none())
-                                    .and_then(|i| i.video.as_ref())
-                                    .map(crate::media::ffmpeg::coding_words)
-                                    .filter(|w| !gone && !w.is_empty());
+                                let coding = media_row_coding(probes, ff, m, gone);
                                 if let Some(words) = coding {
                                     ui.add(
                                         egui::Label::new(RichText::new(words).small().weak())
@@ -10460,18 +10520,19 @@ fn media_inspector(
                     actions.push(Action::AskFile(DialogFor::BrowseFile(cue_id, ty)));
                 }
                 // A video that isn't Hap can be made into a Hap copy, which plays with
-                // far less work for the computer.
-                let not_hap = ty == CueType::Video
+                // far less work for the computer (`hap_offer`).
+                let offer = if ty == CueType::Video
                     && !m.file.as_os_str().is_empty()
                     && m.sequence.is_none()
-                    && matches!(engine.probe_state(&m.file),
-                        ProbeState::Ready(i) if i.video.as_ref().is_some_and(|v| v.codec != "hap"));
-                // NotchLC is made for playback already: the copy is for a
-                // computer whose processor can't keep up with it.
-                let notchlc = not_hap
-                    && matches!(engine.probe_state(&m.file),
-                        ProbeState::Ready(i) if i.video.as_ref().is_some_and(|v| v.codec == "notchlc"));
-                if not_hap {
+                {
+                    match engine.probe_state(&m.file) {
+                        ProbeState::Ready(i) => hap_offer(i),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some(note) = offer {
                     ui.menu_button("Convert to Hap", |ui| {
                         for k in HapKind::ALL {
                             if ui.button(k.label()).clicked() {
@@ -10487,8 +10548,8 @@ fn media_inspector(
                             .weak()
                             .small(),
                         );
-                        if notchlc {
-                            ui.label(RichText::new(notchlc_to_hap()).weak().small());
+                        if let Some(note) = &note {
+                            ui.label(RichText::new(note).weak().small());
                         }
                     });
                 }
@@ -10502,26 +10563,8 @@ fn media_inspector(
                     ProbeState::Pending => RichText::new("Reading file…").weak(),
                     ProbeState::Failed(e) => RichText::new(format!("⚠ {e}")).color(STOP_RED),
                     ProbeState::Ready(i) => {
-                        let mut parts = Vec::new();
-                        if let Some(v) = &i.video {
-                            parts.push(format!("{}×{}", v.width, v.height));
-                            if !i.is_still {
-                                parts.push(format!("{:.2} fps", v.fps));
-                                let coding = crate::media::ffmpeg::coding_words(v);
-                                if !coding.is_empty() && m.sequence.is_none() {
-                                    parts.push(coding);
-                                }
-                            }
-                        }
-                        if let Some(d) = i.duration {
-                            parts.push(fmt_time(d));
-                        }
-                        parts.push(if i.has_audio {
-                            "audio".into()
-                        } else {
-                            "no audio".into()
-                        });
-                        RichText::new(parts.join(" · ")).weak()
+                        let here = engine.probe.read_here(&m.file);
+                        RichText::new(file_info_words(&i, m.sequence.is_some(), here)).weak()
                     }
                 }
             };
@@ -17099,6 +17142,17 @@ mod tests {
         ctx: &egui::Context,
         at: Option<Pos2>,
     ) -> (String, Vec<Action>) {
+        media_frame_with(show, st, ctx, at, &mut crate::media::ProbeCache::default())
+    }
+
+    /// `media_frame` with what is known of the files (`ProbeCache::put`).
+    fn media_frame_with(
+        show: &Show,
+        st: &mut UiState,
+        ctx: &egui::Context,
+        at: Option<Pos2>,
+        probes: &mut crate::media::ProbeCache,
+    ) -> (String, Vec<Action>) {
         let mut input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 760.0))),
             ..Default::default()
@@ -17116,13 +17170,7 @@ mod tests {
         }
         let mut actions = Vec::new();
         let mut o = ctx.run_ui(input, |ui| {
-            media_window(
-                ui.ctx(),
-                show,
-                &crate::media::ProbeCache::default(),
-                st,
-                &mut actions,
-            )
+            media_window(ui.ctx(), show, probes, None, st, &mut actions)
         });
         o.textures_delta.clear();
         let words = o
@@ -17135,6 +17183,107 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         (words, actions)
+    }
+
+    /// What FFprobe would say of a picture: `codec`, `bits`, a still or not.
+    fn picture_info(codec: &str, bits: u8, still: bool) -> crate::media::ffmpeg::MediaInfo {
+        crate::media::ffmpeg::MediaInfo {
+            duration: (!still).then_some(10.0),
+            video: Some(crate::media::ffmpeg::VideoInfo {
+                width: 1920,
+                height: 1080,
+                fps: 25.0,
+                matrix: crate::media::ffmpeg::ColorMatrix::Bt709,
+                has_alpha: codec == "notchlc",
+                bits,
+                codec: codec.into(),
+                coded: (1920, 1080),
+                interlaced: false,
+                sequence: None,
+            }),
+            has_audio: false,
+            audio_channels: 0,
+            is_still: still,
+        }
+    }
+
+    /// The Media manager's row names a film's codec once it is read
+    /// ("NotchLC · 12-bit"), and not a still's, an image sequence's or a
+    /// missing file's.
+    #[test]
+    fn the_media_manager_names_a_films_codec_and_nothing_elses() {
+        let d = std::env::temp_dir().join(format!("newq_media_coding_{}", std::process::id()));
+        let mut show = Show::default();
+        let film = d.join("render.mov");
+        let still = d.join("logo.png");
+        let frames = d.join("shot_0001.tif");
+        let gone = d.join("gone.mov");
+        video_cue(&mut show, film.clone());
+        let c = show.make_cue(CueType::Image, Some(still.clone()), show.cues.len());
+        show.cues.push(c);
+        let seq = video_cue(&mut show, frames.clone());
+        show.cue_mut(seq)
+            .unwrap()
+            .kind
+            .media_mut()
+            .unwrap()
+            .sequence = Some(crate::show::ImageSequence {
+            start: 1,
+            count: 3,
+            fps: 25.0,
+        });
+        video_cue(&mut show, gone.clone());
+        let mut probes = crate::media::ProbeCache::default();
+        probes.put(&film, picture_info("notchlc", 12, false));
+        probes.put(&still, picture_info("png", 8, true));
+        probes.put(&frames, picture_info("tiff", 16, false));
+        probes.put(&gone, picture_info("prores", 10, false));
+        let mut st = UiState::default();
+        st.show_media = true;
+        st.missing.insert(gone.clone());
+        let ctx = egui::Context::default();
+        let mut words = String::new();
+        for _ in 0..3 {
+            words = media_frame_with(&show, &mut st, &ctx, None, &mut probes).0;
+        }
+        assert!(words.contains("render.mov"), "{words}");
+        assert!(words.contains("NotchLC · 12-bit"), "{words}");
+        for not in ["PNG", "TIFF", "ProRes"] {
+            assert!(!words.contains(not), "{not} in {words}");
+        }
+    }
+
+    /// A cue's file line says the coding of a film read here, without its
+    /// depth when only the primary's account of it is known, and none for a
+    /// still or an image sequence.
+    #[test]
+    fn a_cues_file_line_says_its_films_coding() {
+        let film = picture_info("notchlc", 12, false);
+        assert_eq!(
+            file_info_words(&film, false, true),
+            "1920×1080 · 25.00 fps · NotchLC · 12-bit · 0:10.0 · no audio"
+        );
+        assert!(file_info_words(&film, false, false).contains("· NotchLC · 0:10"));
+        assert!(!file_info_words(&film, true, true).contains("NotchLC"));
+        let still = picture_info("png", 8, true);
+        assert_eq!(file_info_words(&still, false, true), "1920×1080 · no audio");
+    }
+
+    /// *Convert to Hap* is offered for a film that isn't Hap, with the
+    /// NotchLC note for NotchLC, and not for Hap or a file with no picture.
+    #[test]
+    fn convert_to_hap_says_notchlc_is_a_playback_codec() {
+        assert_eq!(hap_offer(&picture_info("h264", 8, false)), Some(None));
+        assert_eq!(hap_offer(&picture_info("hap", 8, false)), None);
+        let note = hap_offer(&picture_info("notchlc", 12, false))
+            .flatten()
+            .expect("a note for NotchLC");
+        assert!(note.contains("already made for playback"), "{note}");
+        assert!(note.contains(&settings::STATISTICS_ITEM.path()), "{note}");
+        let mut sound = picture_info("h264", 8, false);
+        sound.video = None;
+        sound.has_audio = true;
+        assert_eq!(hap_offer(&sound), None);
     }
 
     fn where_words(
@@ -17151,7 +17300,8 @@ mod tests {
             media_window(
                 ui.ctx(),
                 show,
-                &crate::media::ProbeCache::default(),
+                &mut crate::media::ProbeCache::default(),
+                None,
                 st,
                 &mut Vec::new(),
             )

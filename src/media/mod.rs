@@ -178,15 +178,6 @@ impl ProbeCache {
         }
     }
 
-    /// What a probe already read of `path`, starting none (the Media
-    /// manager's rows: the cue list asks for every cue's file anyway).
-    pub fn known(&self, path: &Path) -> Option<&MediaInfo> {
-        match self.entries.get(path) {
-            Some(ProbeState::Ready(info)) => Some(info),
-            _ => None,
-        }
-    }
-
     /// Returns the cached state, starting a background probe if needed.
     pub fn get(&mut self, ff: Option<&Ffmpeg>, path: &Path) -> &ProbeState {
         self.lookup(ff, path, false)

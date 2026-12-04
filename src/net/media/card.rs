@@ -138,3 +138,41 @@ pub fn info_from(facts: Option<&Facts>) -> MediaInfo {
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file not here yet is what the primary said of it, which has no
+    /// depth: its words (`coding_words`, not read here) say none rather
+    /// than the 8 bits `info_from` stands in with.
+    #[test]
+    fn a_file_on_its_way_is_named_without_a_depth() {
+        let facts = Facts {
+            duration_ms: Some(10_000),
+            video: true,
+            width: 1920,
+            height: 1080,
+            fps_milli: 25_000,
+            codec: "prores".into(),
+            alpha: true,
+            ..Default::default()
+        };
+        let info = info_from(Some(&facts));
+        let v = info.video.as_ref().unwrap();
+        assert_eq!(v.bits, 8);
+        assert_eq!(
+            crate::media::ffmpeg::coding_words(v, false),
+            "ProRes · transparency"
+        );
+        let notch = Facts {
+            codec: "notchlc".into(),
+            ..facts
+        };
+        let info = info_from(Some(&notch));
+        assert_eq!(
+            crate::media::ffmpeg::coding_words(info.video.as_ref().unwrap(), false),
+            "NotchLC"
+        );
+    }
+}

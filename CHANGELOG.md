@@ -7,8 +7,8 @@ release page, and a release is refused if it has none.
 ## Unreleased
 
 - **NotchLC films play.** The codec Notch and disguise render to plays like any video cue, with
-  its transparency, and on a 16-bit display with its 12-bit luma kept, so dark gradients from
-  Notch don't band. The cue's page and the Media manager now say each film's codec in words
+  its transparency, and on a 16-bit display with its 12-bit luma kept (all 12 bits up to half white, 11 above),
+  so dark gradients from Notch don't band. The cue's page and the Media manager now say each film's codec in words
   (*NotchLC · 12-bit*, *ProRes · 10-bit · transparency*, *H.264*). *Convert to Hap* says that
   NotchLC is already made for playback and to convert only if the computer can't keep up: NewQ
   decodes NotchLC on the processor. Tried only with NotchLC files NewQ's own tests write, never a
