@@ -13,7 +13,7 @@
 
 use super::{Action, UiState, settings, stage_edit};
 use crate::align::Frame;
-use crate::align::light::{CELL, Colour, LightSolved, linear};
+use crate::align::light::{CELL, Colour, LightSolved};
 use crate::align::session::{Outcome, Request, SIMULATED_CAMERA, Status, simulate};
 use crate::align::solve::{COVER_CELL, CanvasChoice, Quad};
 use crate::engine::Engine;
@@ -302,8 +302,8 @@ fn setup(ui: &mut Ui, show: &Show, engine: &mut Engine, st: &mut UiState) {
                 .checkbox(&mut a.settings.light, "Match them too")
                 .on_hover_text(
                     "After its stripes each projector shows red, green, blue, a grey and white \
-                     again, and the camera (in colour) reads how bright each part of the wall \
-                     is and each projector's colour. Lock the camera's exposure, gain and white \
+                     again, and the camera (in colour) reads how bright each part of the \
+                     projection surface is and each projector's colour. Lock the camera's exposure, gain and white \
                      balance first: an automatic one is refused.",
                 );
             stage_edit::note(ui, &format!("{TITLE} ▸ Match brightness and colour"), &r);
@@ -428,12 +428,14 @@ fn setup(ui: &mut Ui, show: &Show, engine: &mut Engine, st: &mut UiState) {
     }
 }
 
-/// A grey frame as a texture of at most `most` pixels across.
+/// A grey frame as a texture of at most `most` pixels across, each pixel
+/// kept first changed by `level` (x, y, its level), then tinted by `tint`.
 fn texture_of(
     ctx: &egui::Context,
     name: &str,
     frame: &Frame,
     most: u32,
+    level: Option<&dyn Fn(u32, u32, u8) -> u8>,
     tint: Option<&dyn Fn(u32, u32) -> Option<Color32>>,
 ) -> egui::TextureHandle {
     let step = frame.width.div_ceil(most.max(16)).max(1);
@@ -443,6 +445,7 @@ fn texture_of(
         for x in 0..w {
             let (cx, cy) = (x * step, y * step);
             let v = frame.at(cx.min(frame.width - 1), cy.min(frame.height - 1));
+            let v = level.map_or(v, |l| l(cx, cy, v));
             let grey = Color32::from_gray(v);
             pixels.push(match tint.and_then(|t| t(cx, cy)) {
                 Some(c) => Color32::from_rgb(
@@ -473,7 +476,7 @@ fn live_picture(ui: &mut Ui, st: &UiState) {
         Some((k, t)) if k == n || !budget.draw => t,
         _ => {
             let most = (640.0 * budget.scale.clamp(0.1, 1.0)) as u32;
-            let t = texture_of(ui.ctx(), "align live", &frame, most, None);
+            let t = texture_of(ui.ctx(), "align live", &frame, most, None, None);
             ui.data_mut(|d| d.insert_temp(key, (n, t.clone())));
             t
         }
@@ -501,19 +504,32 @@ fn result(ui: &mut Ui, o: &Arc<Outcome>, st: &mut UiState, actions: &mut Vec<Act
     };
     let after = st.align.show_after && lit.is_some();
     let choice = st.align.light;
-    let stamp = (
-        Arc::as_ptr(o) as usize,
-        after,
-        choice.match_pct.to_bits(),
-        choice.colour as u8,
-    );
+    // (The choice only matters to the picture as it would be after: moving
+    // the slider doesn't make the plain still again.)
+    let stamp = if after {
+        (
+            Arc::as_ptr(o) as usize,
+            true,
+            choice.match_pct.to_bits(),
+            choice.colour as u8,
+        )
+    } else {
+        (Arc::as_ptr(o) as usize, false, 0, 0)
+    };
     let kept: Option<((usize, bool, u32, u8), egui::TextureHandle)> = ui.data(|d| d.get_temp(key));
     let tex = match kept {
         Some((k, t)) if k == stamp => t,
         _ => {
-            let still = match lit.filter(|_| after) {
-                Some(l) => as_after(&o.still, l, &choice),
-                None => o.still.clone(),
+            // As it would be after: one multiplier a cell, one multiply a
+            // pixel kept (`after_level`).
+            let gains = lit.filter(|_| after).map(|l| after_gains(l, &choice));
+            let (lc, lr) = lit.map_or((1, 1), |l| (l.cols, l.rows));
+            let level = move |x: u32, y: u32, v: u8| match &gains {
+                Some(g) => {
+                    let k = (y as usize / CELL).min(lr - 1) * lc + (x as usize / CELL).min(lc - 1);
+                    after_level(v, g[k])
+                }
+                None => v,
             };
             let (cols, rows) = solved.cover_size;
             let cover = solved.cover.clone();
@@ -525,7 +541,14 @@ fn result(ui: &mut Ui, o: &Arc<Outcome>, st: &mut UiState, actions: &mut Vec<Act
                 // (Not over the wall as it will be: its overlap is what to see.)
                 (!after && cover[cy * cols + cx] >= 2).then_some(Color32::from_rgb(255, 140, 0))
             };
-            let t = texture_of(ui.ctx(), "align still", &still, 960, Some(&tint));
+            let t = texture_of(
+                ui.ctx(),
+                "align still",
+                &o.still,
+                960,
+                Some(&level),
+                Some(&tint),
+            );
             ui.data_mut(|d| d.insert_temp(key, (stamp, t.clone())));
             t
         }
@@ -658,24 +681,21 @@ fn result(ui: &mut Ui, o: &Arc<Outcome>, st: &mut UiState, actions: &mut Vec<Act
     });
 }
 
-/// The camera's still as the wall will be with `choice`: each cell's light
-/// scaled as the match scales the wall's white there (predicted), through
-/// the camera's measured response.
-fn as_after(still: &Frame, l: &LightSolved, choice: &crate::align::light::Choice) -> Frame {
+/// For the camera's still as the projection surface would be with
+/// `choice`: per cell, what a code is multiplied by. A cell's light scaled
+/// by `f` through the camera's response `(v/255)^g` is the code times
+/// `f^(1/g)`, so one power a cell, none a pixel.
+fn after_gains(l: &LightSolved, choice: &crate::align::light::Choice) -> Vec<f32> {
     let g = l.response.gamma;
-    let luma = still
-        .luma
-        .iter()
-        .enumerate()
-        .map(|(i, v)| {
-            let (x, y) = (i % still.width as usize, i / still.width as usize);
-            let k = (y / CELL).min(l.rows.saturating_sub(1)) * l.cols
-                + (x / CELL).min(l.cols.saturating_sub(1));
-            let f = l.factor(k, choice) as f64;
-            (255.0 * (linear(*v as f32, g) * f).min(1.0).powf(1.0 / g)).round() as u8
-        })
-        .collect();
-    Frame::new(still.width, still.height, luma)
+    (0..l.cols * l.rows)
+        .map(|k| (l.factor(k, choice) as f64).max(0.0).powf(1.0 / g) as f32)
+        .collect()
+}
+
+/// A code `v` as it would be after, by its cell's multiplier (white stays
+/// at the top).
+fn after_level(v: u8, gain: f32) -> u8 {
+    (v as f32 * gain).round().clamp(0.0, 255.0) as u8
 }
 
 /// The result's brightness and colour part: why it can't be used, or
@@ -779,4 +799,30 @@ fn light_section(ui: &mut Ui, light: Option<&Result<LightSolved, String>>, st: &
     }
     let r = ui.checkbox(&mut a.show_after, "Show it as it would be after");
     stage_edit::note(ui, &format!("{TITLE} ▸ Show it as it would be after"), &r);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::align::light::linear;
+
+    /// The after view's one multiply a pixel is the light scaled through the
+    /// camera's response, `255 (lin(v) f)^(1/g)` capped at white, within a
+    /// code, for every code, gamma and factor.
+    #[test]
+    fn the_after_views_multiply_is_the_light_scaled_within_a_code() {
+        for g in [1.8f64, 2.2, 2.6] {
+            for f in [0.0f64, 0.31, 0.5, 0.77, 1.0, 1.4] {
+                let gain = f.powf(1.0 / g) as f32;
+                for v in 0..=255u8 {
+                    let want = (255.0 * (linear(v as f32, g) * f).min(1.0).powf(1.0 / g)).round();
+                    let got = after_level(v, gain) as f64;
+                    assert!(
+                        (got - want).abs() <= 1.0,
+                        "g {g} f {f} v {v}: {got} not {want}"
+                    );
+                }
+            }
+        }
+    }
 }

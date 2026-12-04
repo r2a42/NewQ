@@ -890,7 +890,7 @@ stays on the computer until you send it yourself.
   green and blue matched too, as saturated as every projector can make
   them; not offered for a projector whose white is more than its red, green
   and blue added, such as one with a white segment). It says how even the
-  wall's white is now and after (the darkest part as a share of the
+  projection surface's white is now and after (the darkest part as a share of the
   brightest), what the brightest white keeps, how far apart the whites are
   (ΔE), each projector's brightness and gamma, and *Show it as it would be
   after* shows the camera's picture as the match would make it. The figures
@@ -911,7 +911,9 @@ stays on the computer until you send it yourself.
   evenness from 95% to 90%); the colours are matched as the camera sees them, which is
   close to but not the eye (a camera isn't a colorimeter); the gains use the
   edge blend's gamma, and the window says each projector's measured gamma so
-  it can be set. Tried only in simulation (projectors of different
+  it can be set. With *Match them too* ticked the camera is read in colour
+  (three times the data of grey): untick it if a slow computer struggles
+  with the camera. Tried only in simulation (projectors of different
   brightness, falloff and white point, a colour camera with a gamma and
   noise: there the projection surface's darkest white came within 10% of its brightest
   from under 60%, and the whites within ΔE 2 of each other from over 5), never
