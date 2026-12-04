@@ -211,8 +211,15 @@ in its "after the real tests" blocks. The cross-target clippy note ends the `src
   its auto-continues, a "start all together" group's children and a timeline list's clips by pre-wait and
   length, over loops (`loop_count` 0) carried from earlier GOs; Cut/Crossfade/Dip replace what they cover (own
   layer, or the display without `own_layers`); Stop/Fade-and-stop take away; a non-looping clip is taken to
-  have ended by the next GO; video layers per display and sound channels), `margin` (sum of 1/ceiling per
-  layer: Problem over 1 or over `NEAR` 0.8, else Note; a kind not measured is said), `show_kinds`.
+  have ended by the next GO; lengths by `played_for` (in to out point, `rate.value`, passes); `ends_of`
+  applies a Cut/Crossfade/Dip within the GO too; a display's worst time by `weight_of`; video layers per
+  display (`ShowLayer::of`: weight = pixels / its size class's) and sound channels), `margin` (sum of
+  weight/ceiling per layer: Problem over 1 or over `NEAR` 0.8 against an exact ceiling; against a lower
+  bound (`FamilyResult::ceiling` exact only when the last good and first bad are next to each other) a
+  Note in measured numbers (`lower_bound_words`); a kind not measured is said, and a heavier moment
+  holding one is named beside the one compared), `show_kinds`. `FamilyResult::unplayable`: FailedFirst
+  by an engine problem before ready (no sound device): not measured. `Stepper::fits`: a step begins only
+  with ready_limit + settle + hold left; `StepStats::cut_short` (time up) while not ready is unjudged.
   Decode measures: `media::video::Keeping` returned by `VideoPlayer::update` (frames shown, passed over,
   looks, behind = nothing newer and more than a frame late, worst lag; nothing for a live source), added up
   per engine (`Engine::keeping`, `restart_worst_lag`, `playing_of`). `testmode/ceiling_run.rs`: `refusal`
@@ -221,14 +228,19 @@ in its "after the real tests" blocks. The cross-target clippy note ends the `src
   FFprobe (`MOST_PROBED`) for `moments`, makes `ceiling_<size>_<codec>.<ext>` in the media cache by
   `recipes` (H.264 by `decode::encoders`, Hap 4 s, H.265/ProRes/DNxHR/MPEG-4/MPEG-2/MJPEG/VP9 when the show
   uses them, at most `MOST_OWN_KINDS`), reuses the decoding comparison's 4K clip, a "ceiling-clock" thread
-  cancels the making at `PREP_LIMIT_SECS`; an 8-channel tone), `CeilRun` (`plan::build_ceiling`: per kind
+  cancels the making at `PREP_LIMIT_SECS` (no clock thread: the part fails, FFmpeg never runs unbounded);
+  kept clips are used even when the time is spent; `sweep_parts` removes `ceiling_*.part.*` older than
+  `STALE_PART` (an hour); both threads have `crash::OnPanic`; an 8-channel tone), `CeilRun` (each step
+  change clears the engine's problems, memory flag, gap and load; `set_cues` re-fires a wanted cue the
+  engine no longer plays; `plan::build_ceiling`: per kind
   `most` looping cues, video full size on its own layer, FadeIn, upper layers 50%; sound at -36 dB;
   `begin_test`; each look fires/stops cues to the step, snapshots `render::shown_totals`, `Engine::keeping`,
   `crumbs::stall_count`, `audio::stream_errors` when measuring begins, tracks the longest gap and the
   device's load; `finish` restores, writes report.txt, ceiling.csv, events.log, stats.csv, system.txt,
   `Done::ceiling` lines, zip by `part_bundle`). Hardware decoding left as the setting is, and said.
   `TestMode::start_ceiling`, `Phase::CeilPrep`/`Ceiling`, `View::CeilPreparing`/`Ceiling`; `gui.rs` the
-  *Ceiling* tick (greyed with `refusal`), `ceiling_running`, the result's lines. Tests: `ceiling_tests.rs`
+  *Ceiling* tick (greyed with `refusal`; `choice::usable` leaves a greyed tick out of the plan and the
+  window says so, as does `NEWQ_TEST_PARTS`'s start), `ceiling_running`, the result. Tests: `ceiling_tests.rs`
   (stepper by a test clock, judge, words, csv, estimate, margin), `ceiling_run.rs` (refusal, a Hap clip made
   and kept, `two_tiny_steps_play_with_real_ffmpeg_and_everything_comes_back`: two one-layer steps through an
   engine, either verdict accepted), `video.rs` `a_look_says_whether_decoding_keeps_up`.
