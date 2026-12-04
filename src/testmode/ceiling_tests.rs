@@ -350,6 +350,19 @@ fn a_steps_numbers_are_judged_with_the_reasons_in_words() {
         true,
     );
     assert_eq!(unready.why(), "the sounds weren't all playing after 20 s");
+    // Not ready because the engine said why: that is the reason, alone.
+    let broken = judge(
+        &StepStats {
+            ready: false,
+            problems: vec!["Cue 9 (Sound 1): no audio output device".into()],
+            ..StepStats::default()
+        },
+        true,
+    );
+    assert_eq!(
+        broken.why(),
+        "the engine said: Cue 9 (Sound 1): no audio output device"
+    );
 }
 
 #[test]

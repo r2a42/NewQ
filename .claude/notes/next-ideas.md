@@ -10,9 +10,10 @@ Still open:
   a 3-finger swipe up (Mission Control) not moving the output; the stalls gone from `newq.log`
   (`event loop stalled … the show engine`) in the heavy Medium test. If the stalls remain, `starting cue … took`
   names the cue.
-- **4K media for the heavy test.** Not added: free 4K sources are big. The decoding comparison already makes a 4K
-  clip from the 1080p film; a heavy test could do the same with no download.
-- **Find the ceiling.** A mode that steps the load up until frames are late and says where.
+- **4K media for the heavy test.** Done for the ceiling part (0.39): it makes its 4K H.264 and Hap clips from the
+  test film with no download (`testmode/ceiling_run.rs`). The cue list's heavy lap still has none.
+- **Find the ceiling.** Done (0.39): Test Mode's *Ceiling* part (`testmode/ceiling.rs`, `ceiling_run.rs`). Tried
+  only under Xvfb with lavapipe; real computers' ceilings not yet seen.
 - **Windows: 5.4 s freeze when Start is pressed** (system report and FFmpeg probes on the main thread).
 - **Log noise:** "Referenced QT chapter track not found" for the 5.1 trailer, a warning every lap.
 

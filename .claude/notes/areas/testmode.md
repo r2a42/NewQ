@@ -1,6 +1,6 @@
 # Test Mode
 
-Covers `src/testmode/`, `src/net/measure.rs`, `src/net/measure_local.rs`, `src/stats.rs`, `src/soak.rs`.
+Covers `src/testmode/` (with `ceiling.rs`, `ceiling_run.rs`), `src/net/measure.rs`, `src/net/measure_local.rs`, `src/stats.rs`, `src/soak.rs`.
 
 Moved word for word from the Layout section of `CLAUDE.md` (commit 2589061). Read this before
 working in these files, and keep it true when the code changes. A heading that says "Part of"
@@ -193,6 +193,45 @@ in its "after the real tests" blocks. The cross-target clippy note ends the `src
   across a show network: the display part. Cross-target clippy for Windows and Mac runs from Linux with
   `scripts/cross_clippy.sh` (a stand-in C compiler for `ring`, since nothing is linked); CI still builds and
   tests them.
+
+- The ceiling part (0.39; tried only under Xvfb with lavapipe, judged by simulation): `choice::Part::Ceiling`,
+  `Parts::ceiling` (serde default, left out while false), last in `plan_with`, its own time at every length
+  (`ceiling::TIME_LIMIT_SECS`, 10 minutes, the clips' making included, taken off Medium/Long's shared time);
+  `NEWQ_TEST_PARTS` word `ceiling`. `testmode/ceiling.rs` is pure: `Load` (Video { codec, `Size` Hd/Uhd } or
+  Audio { per }; `most`: `MOST_HD` 16, `MOST_UHD` 8, `MOST_SOUNDS` 32), `families` (order: 1080p, 4K; H.264, Hap,
+  the show's own; sound last; at most `MOST_FAMILIES`), `Stepper` (test-owned clock as `f64`: `look(now, ready)`
+  GettingReady/Settling/Measuring/Judge/Over by `Timing` (`READY_LIMIT` 20, `SETTLE` 3, `HOLD` 6, `most`
+  override for the smoke test), `judged` doubles (1, 2, 4…) until a fail then halves between the last good and
+  the first bad; each kind gets the time left / kinds left; `FamilyEnd` Found/NeverFailed/FailedFirst/
+  OutOfTime/Stopped/NotReached), `judge` (`StepStats` -> `StepVerdict` with reasons in words: seen late
+  pictures > `LATE_PERMILLE`, dropped > `DROP_PERMILLE`, decoding behind > `BEHIND_PERMILLE` or > `LAG_LIMIT_MS`,
+  stall or gap > `GAP_LIMIT_MS`, sound dropouts, mixing load > `AUDIO_LOAD_LIMIT`; under `MIN_JUDGED` measured
+  is no judgement), `clearly_failing` (ends a step early after `EARLY_AFTER`), `family_sentence`, `headline`,
+  `findings`, `csv` (`ceiling.csv`, `CSV_HEADER`), and the estimate: `moments(show, probe)` (per list: a GO with
+  its auto-continues, a "start all together" group's children and a timeline list's clips by pre-wait and
+  length, over loops (`loop_count` 0) carried from earlier GOs; Cut/Crossfade/Dip replace what they cover (own
+  layer, or the display without `own_layers`); Stop/Fade-and-stop take away; a non-looping clip is taken to
+  have ended by the next GO; video layers per display and sound channels), `margin` (sum of 1/ceiling per
+  layer: Problem over 1 or over `NEAR` 0.8, else Note; a kind not measured is said), `show_kinds`.
+  Decode measures: `media::video::Keeping` returned by `VideoPlayer::update` (frames shown, passed over,
+  looks, behind = nothing newer and more than a frame late, worst lag; nothing for a live source), added up
+  per engine (`Engine::keeping`, `restart_worst_lag`, `playing_of`). `testmode/ceiling_run.rs`: `refusal`
+  (Show mode unless between parts, then `decode_refusal`'s words: a computer alone), `CeilPrep` (the
+  `bbb_60` film via `assets::start`, then a "ceiling-clips" thread: reads the user's show's files with
+  FFprobe (`MOST_PROBED`) for `moments`, makes `ceiling_<size>_<codec>.<ext>` in the media cache by
+  `recipes` (H.264 by `decode::encoders`, Hap 4 s, H.265/ProRes/DNxHR/MPEG-4/MPEG-2/MJPEG/VP9 when the show
+  uses them, at most `MOST_OWN_KINDS`), reuses the decoding comparison's 4K clip, a "ceiling-clock" thread
+  cancels the making at `PREP_LIMIT_SECS`; an 8-channel tone), `CeilRun` (`plan::build_ceiling`: per kind
+  `most` looping cues, video full size on its own layer, FadeIn, upper layers 50%; sound at -36 dB;
+  `begin_test`; each look fires/stops cues to the step, snapshots `render::shown_totals`, `Engine::keeping`,
+  `crumbs::stall_count`, `audio::stream_errors` when measuring begins, tracks the longest gap and the
+  device's load; `finish` restores, writes report.txt, ceiling.csv, events.log, stats.csv, system.txt,
+  `Done::ceiling` lines, zip by `part_bundle`). Hardware decoding left as the setting is, and said.
+  `TestMode::start_ceiling`, `Phase::CeilPrep`/`Ceiling`, `View::CeilPreparing`/`Ceiling`; `gui.rs` the
+  *Ceiling* tick (greyed with `refusal`), `ceiling_running`, the result's lines. Tests: `ceiling_tests.rs`
+  (stepper by a test clock, judge, words, csv, estimate, margin), `ceiling_run.rs` (refusal, a Hap clip made
+  and kept, `two_tiny_steps_play_with_real_ffmpeg_and_everything_comes_back`: two one-layer steps through an
+  engine, either verdict accepted), `video.rs` `a_look_says_whether_decoding_keeps_up`.
 
 - `src/stats.rs`: the `NEWQ_STATS` CSV log and `--stats-report`. `src/soak.rs`: builds the
   self-running soak show: `newq --soak` makes the media with our FFmpeg, runs the app on it
