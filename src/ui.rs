@@ -17202,6 +17202,7 @@ mod tests {
                 coded: (1920, 1080),
                 interlaced: false,
                 sequence: None,
+                pix_fmt: String::new(),
             }),
             has_audio: false,
             audio_channels: 0,
