@@ -604,14 +604,12 @@ fn body(
                     .weak()
                     .small(),
                 );
-            } else if let Some(lines) = &d.ceiling {
+            } else if d.ceiling.is_some() {
+                // (Each kind's sentence is in the findings below.)
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(word).size(22.0).strong().color(colour));
                     ui.label(format!("Ceiling, {}", clock(d.elapsed)));
                 });
-                for l in lines {
-                    ui.label(RichText::new(format!("• {l}")).small());
-                }
             } else if let Some(n) = &d.network {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(word).size(22.0).strong().color(colour));

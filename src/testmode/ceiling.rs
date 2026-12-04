@@ -317,7 +317,7 @@ pub fn judge(s: &StepStats, audio: bool) -> StepVerdict {
         reasons.push("NewQ's memory went over Test Mode's limit".into());
     }
     if let Some(p) = s.problems.first() {
-        reasons.push(format!("the engine said: {p}"));
+        reasons.push(format!("the engine said: {}", p.trim_end_matches('.')));
     }
     if s.pictures >= 30
         && s.seen_late >= LATE_LEAST
@@ -424,11 +424,24 @@ impl FamilyResult {
         }
     }
 
+    /// Not even one could be started (a clip the engine refused, no sound
+    /// device): nothing was learnt about how much this computer plays.
+    pub fn unplayable(&self) -> bool {
+        self.end == FamilyEnd::FailedFirst
+            && self
+                .bad
+                .as_ref()
+                .is_some_and(|(_, v)| !v.stats.ready && !v.stats.problems.is_empty())
+    }
+
     /// The most this computer is known to keep up with (0: not even one),
     /// and whether that is the ceiling (false: it is at least that); None
     /// when nothing was learnt.
     pub fn ceiling(&self) -> Option<(u32, bool)> {
         let kept = self.good.as_ref().map_or(0, |g| g.0);
+        if self.unplayable() {
+            return None;
+        }
         match self.end {
             FamilyEnd::NotReached => None,
             FamilyEnd::NeverFailed => Some((kept, false)),
@@ -738,6 +751,13 @@ pub fn family_sentence(r: &FamilyResult) -> String {
                 l.name()
             )
         }
+        (FamilyEnd::FailedFirst, _, Some((_, v))) if r.unplayable() => {
+            format!(
+                "{}: not measured, it couldn't be played ({})",
+                l.name(),
+                v.why()
+            )
+        }
         (FamilyEnd::FailedFirst, _, Some((n, v))) => {
             format!("couldn't keep up with even {}: {}", l.words(*n), v.why())
         }
@@ -789,9 +809,13 @@ pub fn headline(results: &[FamilyResult]) -> String {
     let gave = results
         .iter()
         .rev()
+        .filter(|r| !r.unplayable())
         .find_map(|r| r.bad.as_ref().map(|(n, v)| (r, *n, v)));
     let first = if kept.is_empty() {
-        match results.iter().find(|r| r.end == FamilyEnd::FailedFirst) {
+        match results
+            .iter()
+            .find(|r| r.end == FamilyEnd::FailedFirst && !r.unplayable())
+        {
             Some(r) => format!(
                 "This computer couldn't keep up with even {}",
                 r.load.words(1)
@@ -900,6 +924,25 @@ pub struct Clip {
 pub struct ShowLayer {
     pub codec: String,
     pub size: Size,
+    /// Its pixels against its size class's (`Size::dims`): a 640x360 clip
+    /// weighs a ninth of a 1080p layer, and at least `LEAST_WEIGHT`.
+    pub weight: f64,
+}
+
+/// The least a layer weighs in the estimate, however small its picture.
+pub const LEAST_WEIGHT: f64 = 0.05;
+
+impl ShowLayer {
+    pub fn of(codec: &str, width: u32, height: u32) -> ShowLayer {
+        let size = Size::of(width, height);
+        let (w, h) = size.dims();
+        ShowLayer {
+            codec: codec.to_string(),
+            size,
+            weight: (f64::from(width) * f64::from(height) / (f64::from(w) * f64::from(h)))
+                .max(LEAST_WEIGHT),
+        }
+    }
 }
 
 /// Some cues of the show playing at once, as the estimate has them.
@@ -1164,10 +1207,7 @@ fn peak(
             .iter()
             .chain(things.iter().copied())
             .filter(|a| a.displays.contains(&d))
-            .map(|a| ShowLayer {
-                codec: a.clip.codec.clone(),
-                size: Size::of(a.clip.width, a.clip.height),
-            })
+            .map(|a| ShowLayer::of(&a.clip.codec, a.clip.width, a.clip.height))
             .collect()
     };
     let channels = |things: &[&OnAir]| -> u32 {
@@ -1229,7 +1269,7 @@ fn share(m: &Moment, results: &[FamilyResult]) -> (Option<(f64, bool)>, Vec<Stri
         {
             Some((0, _)) => sum = f64::INFINITY,
             Some((n, exact)) => {
-                sum += 1.0 / f64::from(n);
+                sum += l.weight / f64::from(n);
                 bound |= !exact;
             }
             None => {
@@ -1286,8 +1326,10 @@ pub fn margin(moments: &[Moment], results: &[FamilyResult]) -> Vec<Finding> {
         let what = |m: &Moment| {
             if m.layers.is_empty() {
                 format!(
-                    "Your show's heaviest moment for sound (estimated from its cues): {} plays {} sound channels at once",
-                    m.at, m.channels
+                    "Your show's heaviest moment for sound (estimated from its cues): {} plays {} sound channel{} at once",
+                    m.at,
+                    m.channels,
+                    plural(m.channels)
                 )
             } else {
                 format!(
@@ -1300,16 +1342,24 @@ pub fn margin(moments: &[Moment], results: &[FamilyResult]) -> Vec<Finding> {
         };
         match judged {
             Some((m, (s, bound))) => {
+                let expect = if m.layers.is_empty() {
+                    "the sound to drop out"
+                } else {
+                    "late or dropped frames"
+                };
                 let how = if s > 1.0 {
                     (
                         Severity::Problem,
                         if s.is_finite() {
                             format!(
-                                "about {:.0}% of what this computer kept up with: over its ceiling, so expect late or dropped frames there",
-                                s * 100.0
+                                "about {:.0}% of what this computer kept up with: over its ceiling, so expect {} there",
+                                s * 100.0,
+                                expect
                             )
                         } else {
-                            "more than this computer kept up with: over its ceiling, so expect late or dropped frames there".to_string()
+                            format!(
+                                "more than this computer kept up with: over its ceiling, so expect {expect} there"
+                            )
                         },
                     )
                 } else if s > NEAR {

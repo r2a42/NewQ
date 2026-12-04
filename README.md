@@ -2889,15 +2889,16 @@ on a display*, with a sentence for each kind under it.
 It then compares your show's heaviest moment with that: the most video layers your cues put on
 one display at once (a GO with its auto-continues, a group that starts its children together,
 a timeline's clips by their times, on top of loops still playing that nothing replaced or
-stopped), their sizes and codecs, and the most sound channels at once. It is an estimate from
+stopped), their sizes and codecs (a picture smaller than 1080p counts for its pixels: a 640x360 clip is a
+ninth of a 1080p layer), and the most sound channels at once. It is an estimate from
 the cues: a clip that doesn't loop is taken to have ended by the next GO. Near the ceiling
 (over 80% of it) or over it is a problem in the result; a codec it couldn't make a clip of is
 said, not compared.
 
 At most 10 minutes, making the clips included; the time is shared between the kinds, and a kind
 the time ran out on says what it learnt (*kept up with 4 layers at least*). The clips are made
-from the test film on this computer the first time (nothing else is downloaded; 4K Hap is about
-a gigabyte) and kept for next time. Hardware decoding is on or off as *Settings ▸ This computer
+from the test film on this computer the first time (nothing else is downloaded; the 4K Hap clip is
+about half a gigabyte) and kept for next time. Hardware decoding is on or off as *Settings ▸ This computer
 ▸ Decoding* has it, and the report says which. Each layer plays the same clip filling the
 display; a 4K clip on a smaller display is decoded at 4K and scaled down, as a show's would be.
 With no monitor ticked the steps judge decoding, dropped frames and stalls, not late frames on
