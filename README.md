@@ -200,7 +200,7 @@ stays on the computer until you send it yourself.
   NewQ moves to an FFmpeg with the correction; fully clear and fully opaque
   areas are unaffected, and the colours differ by a level or two at most.
 - **Image sequences.** Numbered pictures (a render's frames: `shot_0001.png`
-  to `shot_2400.png`, in PNG, TIFF, JPEG, DPX, TGA or BMP) play as a video,
+  to `shot_2400.png`, in PNG, TIFF, JPEG, DPX, OpenEXR, TGA or BMP) play as a video,
   at the frame rate you choose (25 to start with: 24, 25, 30, 50 and 60 are a
   click away on the cue's page, or type any from 1 to 240). Add one with
   *Cue ▸ Add ▸ Image sequence…* (pick any one of its pictures) or *Image
@@ -212,6 +212,9 @@ stays on the computer until you send it yourself.
   (at most 100,000 pictures).
   It plays like any video cue: in and out points, loops, speed (keyframed
   too), timelines, fades and jumps. PNG and TIFF with transparency keep it.
+  For a 16-bit display, 16-bit PNG/TIFF and 10/12/16-bit DPX pictures keep
+  all their bits, and OpenEXR's light past white is kept (*Picture
+  precision*, below).
   The cue's page shows its pictures (`shot_####.png`), how many, the rate,
   and the gaps if any. In the Media manager a sequence is one row with its
   number of frames and their size; it is found again by its first picture's
@@ -728,16 +731,26 @@ stays on the computer until you send it yourself.
   monitor or projector you know takes 10 bits over its cable, as the
   computer offers 10 bits whatever the cable carries and its own step down
   to 8 may band. Films of more than 8 bits (ProRes 422/4444, HEVC Main 10,
-  DNxHR HQX/444, NotchLC, 16-bit PNG or TIFF sequences) sent to a 16-bit display (or
-  to a picture 16-bit projectors share) are decoded at 10 bits rather than
-  8 (with transparency, as NotchLC always is, at 16: NotchLC keeps its 12). *Cost:* such a film takes twice the memory and twice the upload of an
+  DNxHR HQX/444, NotchLC) sent to a 16-bit display (or to a picture 16-bit
+  projectors share) are decoded at 10 bits rather than 8 (NotchLC, which always has transparency, at 16, keeping its 12); still pictures and
+  image sequences of more than 8 bits (16-bit PNG or TIFF, 10, 12 or 16-bit
+  DPX) at their full 16 bits. **OpenEXR** (`.exr`, stills and sequences) is
+  read as the light it holds, 1.0 being SDR white: on a 16-bit display in HDR
+  the brighter parts go above SDR white (as bright as the signal goes, then
+  clipped: the monitor's own limits do the rest); on an SDR display, an
+  8-bit display, a stream or a preview everything from white up is shown as
+  white (clipped), never wrapped round. An EXR's colours are taken as
+  BT.709/sRGB primaries (an ACEScg or P3 render looks off), its transparency
+  is kept, and it is read at full size and made smaller by NewQ itself, so a
+  4K EXR sequence is heavy work for the computer. *Cost:* such a film takes twice the memory and twice the upload of an
   8-bit one (a 4K frame is about 25 MB instead of 12, with transparency 66
   MB instead of 33), and the display's picture takes 8 bytes a pixel of
   graphics memory instead of 4 (16 MB more at 1080p, 66 MB at 4K) plus one
   more pass a frame. Not at 16 bits: previews in the main window, streams
-  (*Send out*), Hap, cameras, NDI and stills; a canvas's films (the 3D
-  stage's screens show canvases through 8-bit pictures, so a 3D view a
-  display shows is drawn at 16 bits from 8-bit screens); a computer whose
+  (*Send out*), Hap, cameras, NDI, and 8-bit pictures. A canvas on a screen
+  of the 3D stage is decoded and drawn onto its screen at 16 bits while a
+  16-bit display shows the stage (else at 8, as before); the projectors'
+  light in a 3D view stays 8-bit; a computer whose
   window only offers an sRGB format isn't dithered. At 8-bit every pixel is
   drawn exactly as before, with one exception: an 8-bit display showing the
   same film as a 16-bit one shows the film's 10-bit frames rounded to 8
@@ -754,8 +767,8 @@ stays on the computer until you send it yourself.
   unless you change it, ITU-R BT.2408's level for SDR pictures in HDR; for
   HLG, where a 1000-nit HLG monitor shows that level: 203 nits is 75% of the
   signal, and a grey shows the same nits as in PQ) and its colours unchanged
-  (BT.709 inside BT.2020). Nothing is made brighter than that white: it is
-  the same picture, sent so an HDR display shows it as it should rather than
+  (BT.709 inside BT.2020). Nothing is made brighter than that white, except
+  an OpenEXR's light past it (above): it is the same picture, sent so an HDR display shows it as it should rather than
   washed out or too dark. HDR is sent only where the monitor is in HDR:
   NewQ asks the computer every few seconds while HDR is chosen. Windows
   offers PQ to every window (and would turn it back to SDR for an SDR

@@ -15,6 +15,18 @@ release page, and a release is refused if it has none.
   file from Notch. Known limit: the FFmpeg NewQ ships reads NotchLC's partly transparent pixels
   (soft edges) in a way FFmpeg has since corrected, so those may look wrong in a real file;
   fully clear and fully opaque areas are right.
+- **16-bit stills and image sequences.** On a 16-bit display, a 16-bit PNG or TIFF and a 10, 12
+  or 16-bit DPX (a still or a numbered sequence) now keep all their bits instead of being cut to
+  8, so a render's smooth gradients reach the display without bands. 8-bit pictures, and every
+  picture on an 8-bit display, look exactly as before.
+- **OpenEXR stills and sequences.** `.exr` pictures can be added like any other picture or
+  sequence. Their light is shown with 1.0 as SDR white: on a 16-bit display in HDR the brighter
+  parts go above SDR white; anywhere else (SDR, 8-bit, streams, previews) everything from white
+  up is shown as white. Colours are taken as BT.709/sRGB; a 4K EXR sequence is heavy work.
+- **16-bit 3D stage screens.** A canvas shown on a screen of the 3D stage keeps 16 bits on its
+  way to a 16-bit display that shows the stage (it was cut to 8). Nothing changes for 8-bit shows.
+- Tried only in simulation, on a software graphics card: no HDR monitor or projector, no real
+  10-bit monitor and no EXR from a real renderer have been used with these yet.
 
 ## 0.37.0
 
