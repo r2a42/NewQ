@@ -62,6 +62,9 @@ pub struct Decoded {
     /// The share of the camera's picture that went brighter from black to
     /// white (seen at all).
     pub seen: f32,
+    /// What was read of its flat fields, for the brightness and colour
+    /// match (`light::read`; None when they weren't captured).
+    pub light: Option<super::light::Readings>,
 }
 
 /// One projector's frames, by pattern (a pattern that wasn't captured, such
@@ -174,5 +177,6 @@ pub fn decode(captures: &Captures, projector: (u32, u32), s: &Settings) -> Decod
         samples,
         lit,
         seen: brighter as f32 / n.max(1) as f32,
+        light: None,
     }
 }

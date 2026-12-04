@@ -185,6 +185,9 @@ pub struct Solved {
     pub picture: (u32, u32),
     /// The result in words, a line each.
     pub words: Vec<String>,
+    /// The brightness and colour match, when its flat fields were captured
+    /// for every projector (Err: in words, why it can't be trusted).
+    pub light: Option<Result<super::light::LightSolved, String>>,
 }
 
 /// The size of a cell of the coverage grid, in camera pixels.
@@ -493,6 +496,9 @@ pub fn solve(inputs: &[ProjectorIn], s: &SolveSettings) -> Result<Solved, String
     );
     let mut projectors = Vec::new();
     let mut words = Vec::new();
+    // Each display's blend map grid and its points' camera points (for the
+    // brightness and colour match's gain maps).
+    let mut grids: Vec<super::light::LightOut> = Vec::new();
     for (k, (index, f)) in fitted.iter().enumerate() {
         let name = inputs[*index].name.clone();
         let (pw, ph) = (f.pixels.0 as f64, f.pixels.1 as f64);
@@ -567,6 +573,7 @@ pub fn solve(inputs: &[ProjectorIn], s: &SolveSettings) -> Result<Solved, String
             map_rows -= 1;
         }
         let mut values: Vec<Option<f64>> = Vec::with_capacity(map_cols * map_rows);
+        let mut points: Vec<Option<[f64; 2]>> = Vec::with_capacity(map_cols * map_rows);
         let part_box = [x0, y0, x1 - x0, y1 - y0];
         for j in 0..map_rows {
             for i in 0..map_cols {
@@ -591,11 +598,12 @@ pub fn solve(inputs: &[ProjectorIn], s: &SolveSettings) -> Result<Solved, String
                 // at the nearest place of the canvas, so the shares inside
                 // aren't pulled by edges outside it (another projector's
                 // picture ending just past the canvas).
-                values.push(c.map(|c| {
+                let at = c.map(|c| {
                     let q = from_camera.apply(c);
-                    let inside = [q[0].clamp(0.0005, 0.9995), q[1].clamp(0.0005, 0.9995)];
-                    shares(&all, to_camera.apply(inside))[k]
-                }));
+                    to_camera.apply([q[0].clamp(0.0005, 0.9995), q[1].clamp(0.0005, 0.9995)])
+                });
+                values.push(at.map(|c| shares(&all, c)[k]));
+                points.push(at);
             }
         }
         // A point with no reading (past its horizon) takes its neighbours'.
@@ -645,6 +653,14 @@ pub fn solve(inputs: &[ProjectorIn], s: &SolveSettings) -> Result<Solved, String
                 ""
             }
         ));
+        grids.push(super::light::LightOut {
+            fitted: k,
+            index: *index,
+            name: name.clone(),
+            cols: map_cols,
+            rows: map_rows,
+            points,
+        });
         projectors.push(ProjectorOut {
             index: *index,
             name,
@@ -658,6 +674,22 @@ pub fn solve(inputs: &[ProjectorIn], s: &SolveSettings) -> Result<Solved, String
         words.extend(unseen.iter().map(|(_, w)| w.clone()));
         return Err(words.join(" "));
     }
+    // The brightness and colour match, when every fitted projector's flat
+    // fields were read.
+    let readings: Option<Vec<super::light::LightIn>> = fitted
+        .iter()
+        .map(|(i, _)| {
+            inputs[*i]
+                .decoded
+                .light
+                .as_ref()
+                .map(|r| super::light::LightIn {
+                    name: inputs[*i].name.clone(),
+                    readings: r,
+                })
+        })
+        .collect();
+    let light = readings.map(|r| super::light::solve_light(&r, &all, &grids, &to_camera));
     Ok(Solved {
         canvas,
         projectors,
@@ -666,6 +698,7 @@ pub fn solve(inputs: &[ProjectorIn], s: &SolveSettings) -> Result<Solved, String
         cover_size: (cols, rows),
         picture,
         words,
+        light,
     })
 }
 

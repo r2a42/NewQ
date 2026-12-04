@@ -15,6 +15,9 @@
 //! - `camera`: the frames from a camera, through FFmpeg;
 //! - `session`: what the Displays page's window and the app share, and what
 //!   Apply writes;
+//! - `light`: the brightness and colour match: the camera's response, each
+//!   projector's colour and the wall's brightness from flat fields, and what
+//!   each display's light is multiplied by (`blend::LightMatch`);
 //! - `sim`: a simulated rig (the tests', and the simulated camera offered
 //!   with `NEWQ_ALIGN_SIMULATE=1`).
 //!
@@ -25,22 +28,34 @@ pub mod camera;
 pub mod capture;
 pub mod decode;
 pub mod fit;
+pub mod light;
 pub mod patterns;
 pub mod session;
 pub mod sim;
 pub mod solve;
 
 #[cfg(test)]
+mod light_tests;
+#[cfg(test)]
 pub(crate) mod tests;
 
 use std::sync::Arc;
 
-/// A camera frame, in grey (luma, 0-255), row by row.
+/// A camera frame, in grey (luma, 0-255), row by row, and its colour
+/// (red, green, blue, 0-255, row by row) when the camera was opened for it
+/// (the brightness and colour match).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Frame {
     pub width: u32,
     pub height: u32,
     pub luma: Arc<Vec<u8>>,
+    pub rgb: Option<Arc<Vec<u8>>>,
+}
+
+/// A pixel's luma from its red, green and blue codes (BT.601's weights, in
+/// 256ths, rounded).
+pub fn luma_of(r: u8, g: u8, b: u8) -> u8 {
+    ((77 * r as u32 + 150 * g as u32 + 29 * b as u32 + 128) >> 8) as u8
 }
 
 impl Frame {
@@ -50,6 +65,32 @@ impl Frame {
             width,
             height,
             luma: Arc::new(luma),
+            rgb: None,
+        }
+    }
+
+    /// A colour frame (its luma worked out from it).
+    pub fn from_rgb(width: u32, height: u32, rgb: Vec<u8>) -> Frame {
+        debug_assert_eq!(rgb.len(), (width * height * 3) as usize);
+        let luma = rgb
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|p| luma_of(p[0], p[1], p[2]))
+            .collect();
+        Frame {
+            width,
+            height,
+            luma: Arc::new(luma),
+            rgb: Some(Arc::new(rgb)),
+        }
+    }
+
+    /// The same frame in grey only (its colour let go).
+    pub fn grey(&self) -> Frame {
+        Frame {
+            rgb: None,
+            ..self.clone()
         }
     }
 
