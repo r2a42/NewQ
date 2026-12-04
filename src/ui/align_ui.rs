@@ -720,6 +720,9 @@ fn light_section(ui: &mut Ui, light: Option<&Result<LightSolved, String>>, st: &
         }
         Ok(l) => l,
     };
+    if let Some(w) = &l.warning {
+        settings::warning(ui, w);
+    }
     for w in &l.words {
         ui.label(RichText::new(w).weak().small());
     }

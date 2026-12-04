@@ -402,6 +402,20 @@ fn an_exposure_that_moves_is_refused_in_words() {
     assert!(s.light.expect("read").is_ok());
 }
 
+/// A projector whose corners are far dimmer than the rest of the surface:
+/// matching everything down to them is said in words, naming it.
+#[test]
+fn a_dimmest_part_far_below_the_rest_is_said() {
+    let mut rig = coloured(two((640, 360), (480, 270), 0.02));
+    rig.photometry[1].falloff = 0.9;
+    let (_, l) = solved(&rig);
+    let w = l.warning.clone().expect("said");
+    assert!(w.contains("Display 2") && w.contains("dimmest"), "{w}");
+    // The usual rig isn't.
+    let (_, l) = solved(&coloured(two((640, 360), (480, 270), 0.02)));
+    assert!(l.warning.is_none(), "{:?}", l.warning);
+}
+
 /// A grey camera matches brightness only, and says so.
 #[test]
 fn a_grey_camera_matches_brightness_only() {
