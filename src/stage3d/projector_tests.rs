@@ -1004,14 +1004,14 @@ fn the_alignment_camera_and_a_camera_placement_are_kept_unwritten_at_default() {
         ..Stage3d::default()
     };
     let key = stage.shape_key();
-    stage.camera = Some(cam.clone());
+    stage.camera = Some(KeptCamera::Known(cam.clone()));
     assert_eq!(
         stage.shape_key(),
         key,
         "the camera changes no part of the scene"
     );
     let back: Stage3d = serde_json::from_str(&serde_json::to_string(&stage).unwrap()).unwrap();
-    assert_eq!(back.camera.as_ref(), Some(&cam));
+    assert_eq!(back.camera, Some(KeptCamera::Known(cam)));
     let s = Solved {
         from_camera: 1234,
         ..Solved::default()
@@ -1023,7 +1023,7 @@ fn the_alignment_camera_and_a_camera_placement_are_kept_unwritten_at_default() {
         r#"{"camera":{"pixels":[1280,720],"distortion":[0.1,0.0]},"surfaces":[]}"#,
     )
     .unwrap();
-    let c = later.camera.as_ref().unwrap();
+    let c = later.camera.as_ref().unwrap().known().unwrap();
     assert_eq!(c.pixels, (1280, 720));
     assert!(
         serde_json::to_string(&later)
@@ -1033,12 +1033,20 @@ fn the_alignment_camera_and_a_camera_placement_are_kept_unwritten_at_default() {
     let s: Solved = serde_json::from_str(r#"{"from_camera":7,"how":"rays"}"#).unwrap();
     assert_eq!(s.from_camera, 7);
     assert!(serde_json::to_string(&s).unwrap().contains("rays"));
-    // A camera this NewQ can't read is left out, not the show refused; a
-    // part of one it can't read is its default.
-    let odd: Stage3d = serde_json::from_str(r#"{"camera":"a later kind","surfaces":[]}"#).unwrap();
-    assert_eq!(odd.camera, None);
-    let odd: Stage3d =
-        serde_json::from_str(r#"{"camera":{"placement":7,"pixels":[640,360]}}"#).unwrap();
-    assert_eq!(odd.camera.as_ref().unwrap().placement, None);
-    assert_eq!(odd.camera.as_ref().unwrap().pixels, (640, 360));
+    // A camera this NewQ can't read (a later kind, or a part of it in a
+    // shape it doesn't know, one point among good ones) doesn't stop the show
+    // loading: it is kept whole as it was written, written back, not used.
+    for written in [
+        r#""a later kind""#,
+        r#"{"placement":7,"pixels":[640,360]}"#,
+        r#"{"points":[{"at":[0,0,0],"pixel":[1,2]},{"at":"far"}],"pixels":[640,360]}"#,
+    ] {
+        let json = format!(r#"{{"camera":{written},"surfaces":[]}}"#);
+        let odd: Stage3d = serde_json::from_str(&json).unwrap();
+        let raw: serde_json::Value = serde_json::from_str(written).unwrap();
+        assert_eq!(odd.camera, Some(KeptCamera::Kept(raw.clone())), "{written}");
+        assert!(odd.camera.as_ref().unwrap().known().is_none());
+        let back = serde_json::to_value(&odd).unwrap();
+        assert_eq!(back["camera"], raw, "written back as it was");
+    }
 }

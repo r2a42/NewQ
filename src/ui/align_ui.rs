@@ -89,6 +89,9 @@ pub(super) fn closed(st: &mut UiState) {
         Status::Capturing(_) | Status::Solving => st.align.request = Some(Request::Cancel),
         Status::Solved(_) => {
             log::info!("align: the window was closed with a result not applied; it is let go");
+            if st.align.place.placing {
+                st.align.request = Some(Request::Cancel);
+            }
             st.align.status = Status::Idle;
             st.align.corners = None;
         }
@@ -518,6 +521,9 @@ fn result(ui: &mut Ui, show: &Show, o: &Arc<Outcome>, st: &mut UiState, actions:
         let r = ui.button("Cancel").on_hover_text("Leave the show as it is");
         stage_edit::note(ui, &format!("{TITLE} ▸ Cancel"), &r);
         if r.clicked() {
+            if st.align.place.placing {
+                st.align.request = Some(Request::Cancel);
+            }
             st.align.status = Status::Idle;
             st.align.corners = None;
         }
@@ -688,6 +694,9 @@ fn result(ui: &mut Ui, show: &Show, o: &Arc<Outcome>, st: &mut UiState, actions:
         let r = ui.button("Cancel").on_hover_text("Leave the show as it is");
         stage_edit::note(ui, &format!("{TITLE} ▸ Cancel"), &r);
         if r.clicked() {
+            if st.align.place.placing {
+                st.align.request = Some(Request::Cancel);
+            }
             st.align.status = Status::Idle;
             st.align.corners = None;
         }

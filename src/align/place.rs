@@ -44,7 +44,9 @@ use crate::render3d::Scene;
 use crate::show::Show;
 use crate::stage3d::projector::{AlignCamera, Before, Lens, LinePoint, Projector, ProjectorId};
 use crate::stage3d::{Stage3d, SurfaceId};
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The camera's field of view across when nothing better is known
 /// (degrees): an ordinary webcam's or a zoom lens's wide end.
@@ -72,32 +74,46 @@ pub fn fov_of(throw: f64) -> f64 {
 
 // ---------------------------------------------------------------- screens
 
-/// One triangle in the room.
+/// One triangle in the room, and which part it is of.
 #[derive(Clone, Copy, Debug)]
 struct Tri {
     a: V3,
     e1: V3,
     e2: V3,
+    /// Index into `Screens::parts`.
+    part: u32,
 }
 
-/// One part of the scene: its screen, box and triangles.
+/// A node of the triangles' box hierarchy: its box, and either its two
+/// children (`kids`) or its triangles (`tris`, a range of `Screens::order`).
 #[derive(Clone, Debug)]
-struct Group {
-    surface: SurfaceId,
-    part: usize,
+struct Node {
     lo: V3,
     hi: V3,
-    tris: std::ops::Range<usize>,
+    kids: Option<(u32, u32)>,
+    tris: (u32, u32),
 }
 
+/// Triangles a leaf of the hierarchy holds at most.
+const LEAF: usize = 8;
+
 /// The stage's screens as the scene places them, their triangles turned into
-/// the room once (in f64), for casting many rays: `render3d::pick`'s sum
-/// (Möller–Trumbore, both faces), without turning the mesh again each ray.
-/// The venue isn't in it: light the camera sees is on a screen.
+/// the room once (in f64) and put in a hierarchy of boxes, for casting many
+/// rays: `render3d::pick`'s sum (Möller–Trumbore, both faces), without
+/// turning the mesh again each ray or trying every triangle (a model screen
+/// can have hundreds of thousands). The venue isn't in it: light the camera
+/// sees is on a screen.
 #[derive(Clone, Debug, Default)]
 pub struct Screens {
     tris: Vec<Tri>,
-    groups: Vec<Group>,
+    /// Each part's screen and scene part.
+    parts: Vec<(SurfaceId, usize)>,
+    nodes: Vec<Node>,
+    /// The leaves' triangles, in the hierarchy's order.
+    order: Vec<u32>,
+    /// How many triangles rays have been tested against (shared by clones):
+    /// the work, counted for the tests.
+    tested: Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// Where a ray met a screen.
@@ -111,6 +127,14 @@ pub struct ScreenHit {
     pub surface: SurfaceId,
     /// The scene part (a facet, a piece).
     pub part: usize,
+}
+
+fn tri_box(t: &Tri) -> (V3, V3) {
+    let b = linalg::add(t.a, t.e1);
+    let c = linalg::add(t.a, t.e2);
+    let lo = [0, 1, 2].map(|k| t.a[k].min(b[k]).min(c[k]));
+    let hi = [0, 1, 2].map(|k| t.a[k].max(b[k]).max(c[k]));
+    (lo, hi)
 }
 
 impl Screens {
@@ -140,9 +164,8 @@ impl Screens {
                     })
                 })
                 .collect();
-            let first = out.tris.len();
-            let mut lo = [f64::INFINITY; 3];
-            let mut hi = [f64::NEG_INFINITY; 3];
+            let index = out.parts.len() as u32;
+            let mut any = false;
             for t in part.mesh.indices.as_chunks::<3>().0 {
                 let (Some(a), Some(b), Some(c)) = (
                     world.get(t[0] as usize),
@@ -154,80 +177,139 @@ impl Screens {
                 if ![a, b, c].iter().all(|p| p.iter().all(|v| v.is_finite())) {
                     continue;
                 }
-                for p in [a, b, c] {
-                    for k in 0..3 {
-                        lo[k] = lo[k].min(p[k]);
-                        hi[k] = hi[k].max(p[k]);
-                    }
-                }
+                any = true;
                 out.tris.push(Tri {
                     a: *a,
                     e1: linalg::sub(*b, *a),
                     e2: linalg::sub(*c, *a),
+                    part: index,
                 });
             }
-            if out.tris.len() > first {
-                out.groups.push(Group {
-                    surface,
-                    part: i,
-                    lo,
-                    hi,
-                    tris: first..out.tris.len(),
-                });
+            if any {
+                out.parts.push((surface, i));
             }
         }
+        out.build();
         out
+    }
+
+    /// The hierarchy: each node split at the middle of its triangles along
+    /// its box's longest side, down to `LEAF` triangles.
+    fn build(&mut self) {
+        self.order = (0..self.tris.len() as u32).collect();
+        self.nodes.clear();
+        if self.tris.is_empty() {
+            return;
+        }
+        let boxes: Vec<(V3, V3)> = self.tris.iter().map(tri_box).collect();
+        let mut pending = vec![(0usize, self.order.len(), None::<(usize, bool)>)];
+        while let Some((from, to, parent)) = pending.pop() {
+            let mut lo = [f64::INFINITY; 3];
+            let mut hi = [f64::NEG_INFINITY; 3];
+            for &t in &self.order[from..to] {
+                let (a, b) = boxes[t as usize];
+                for k in 0..3 {
+                    lo[k] = lo[k].min(a[k]);
+                    hi[k] = hi[k].max(b[k]);
+                }
+            }
+            let me = self.nodes.len();
+            self.nodes.push(Node {
+                lo,
+                hi,
+                kids: None,
+                tris: (from as u32, to as u32),
+            });
+            if let Some((p, second)) = parent {
+                let kids = self.nodes[p].kids.get_or_insert((0, 0));
+                if second {
+                    kids.1 = me as u32;
+                } else {
+                    kids.0 = me as u32;
+                }
+            }
+            if to - from <= LEAF {
+                continue;
+            }
+            let axis = (0..3)
+                .max_by(|&a, &b| (hi[a] - lo[a]).total_cmp(&(hi[b] - lo[b])))
+                .unwrap_or(0);
+            let mid = (from + to) / 2;
+            let centre = |t: &u32| {
+                let (a, b) = boxes[*t as usize];
+                a[axis] + b[axis]
+            };
+            self.order[from..to]
+                .select_nth_unstable_by(mid - from, |x, y| centre(x).total_cmp(&centre(y)));
+            self.nodes[me].kids = Some((0, 0));
+            pending.push((mid, to, Some((me, true))));
+            pending.push((from, mid, Some((me, false))));
+        }
     }
 
     pub fn is_empty(&self) -> bool {
         self.tris.is_empty()
     }
 
-    /// Every corner of the screens' boxes (for a first guess of the camera).
+    /// How many triangles rays have been tested against so far.
+    #[cfg(test)]
+    pub fn tested(&self) -> u64 {
+        self.tested.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The box round every screen (for a first guess of the camera).
     fn bounds(&self) -> Option<(V3, V3)> {
-        let mut it = self.groups.iter();
-        let g = it.next()?;
-        let (mut lo, mut hi) = (g.lo, g.hi);
-        for g in it {
-            for k in 0..3 {
-                lo[k] = lo[k].min(g.lo[k]);
-                hi[k] = hi[k].max(g.hi[k]);
-            }
-        }
-        Some((lo, hi))
+        self.nodes.first().map(|n| (n.lo, n.hi))
     }
 
     /// The nearest screen the ray from `origin` along `dir` (one long) meets.
     pub fn hit(&self, origin: V3, dir: V3) -> Option<ScreenHit> {
-        let mut best: Option<(f64, usize, usize)> = None;
-        for (gi, g) in self.groups.iter().enumerate() {
+        let mut best: Option<(f64, u32)> = None;
+        let mut tested = 0u64;
+        let mut pending: Vec<u32> = Vec::with_capacity(64);
+        if !self.nodes.is_empty() {
+            pending.push(0);
+        }
+        while let Some(n) = pending.pop() {
+            let node = &self.nodes[n as usize];
             let within = best.map_or(f64::INFINITY, |b| b.0);
-            if !meets_box(origin, dir, g.lo, g.hi, within) {
+            if !meets_box(origin, dir, node.lo, node.hi, within) {
                 continue;
             }
-            for ti in g.tris.clone() {
-                if let Some(d) = meets_triangle(origin, dir, &self.tris[ti])
-                    && best.is_none_or(|b| d < b.0)
-                {
-                    best = Some((d, gi, ti));
+            match node.kids {
+                Some((a, b)) => {
+                    pending.push(b);
+                    pending.push(a);
+                }
+                None => {
+                    for &t in &self.order[node.tris.0 as usize..node.tris.1 as usize] {
+                        tested += 1;
+                        if let Some(d) = meets_triangle(origin, dir, &self.tris[t as usize])
+                            && best.is_none_or(|b| d < b.0)
+                        {
+                            best = Some((d, t));
+                        }
+                    }
                 }
             }
         }
-        let (d, gi, ti) = best?;
-        let t = &self.tris[ti];
+        self.tested
+            .fetch_add(tested, std::sync::atomic::Ordering::Relaxed);
+        let (d, ti) = best?;
+        let t = &self.tris[ti as usize];
         let n = linalg::unit(linalg::cross(t.e1, t.e2))?;
         let n = if linalg::dot(n, dir) <= 0.0 {
             n
         } else {
             linalg::scale(n, -1.0)
         };
-        let g = &self.groups[gi];
+        let (surface, part) = self.parts[t.part as usize];
         Some(ScreenHit {
             point: linalg::add(origin, linalg::scale(dir, d)),
             distance: d,
             normal: n,
-            surface: g.surface,
-            part: g.part,
+            surface,
+            part,
         })
     }
 }
@@ -388,13 +470,97 @@ pub fn stage_corners(
     stage: &Stage3d,
     corners: &dyn Fn(&crate::stage3d::SurfaceShape) -> Vec<[f32; 3]>,
 ) -> Vec<LinePoint> {
-    let mut out = Vec::new();
+    let mut out: Vec<LinePoint> = Vec::new();
+    let mut rooms: Vec<[f64; 3]> = Vec::new();
     for s in stage.surfaces.iter().filter(|s| s.visible) {
         for c in corners(&s.shape) {
-            out.push(LinePoint::on_screen(s.id, c, [0.0; 2]));
+            let p = LinePoint::on_screen(s.id, c, [0.0; 2]);
+            // A corner two screens share (an edge where they meet) is one
+            // spot in the room: offered once, or the camera's solve would
+            // refuse the two as the same spot.
+            let Some(room) = calib::to_room(stage, &p) else {
+                continue;
+            };
+            if rooms
+                .iter()
+                .any(|r| linalg::norm(linalg::sub(*r, room)) < SAME_CORNER)
+            {
+                continue;
+            }
+            rooms.push(room);
+            out.push(p);
         }
     }
     out
+}
+
+/// Two corners closer than this (metres) are one spot.
+const SAME_CORNER: f64 = 1e-3;
+/// Two dots closer than this in the camera's picture (pixels) can't both be
+/// matched there.
+const SAME_DOT: f64 = 1.0;
+
+/// *These dots are right*: `points` with every corner of `corners` the
+/// camera (as guessed) sees in its picture matched where it is drawn; a
+/// corner whose dot is within `SAME_DOT` of one already matched is left out
+/// (two corners on one line of sight: the solve would refuse the pair).
+pub fn dots_as_drawn(
+    stage: &Stage3d,
+    camera: &CameraFix,
+    corners: &[LinePoint],
+    points: &[LinePoint],
+) -> Vec<LinePoint> {
+    let mut out = points.to_vec();
+    let (w, h) = (camera.pixels.0 as f64, camera.pixels.1 as f64);
+    for c in corners {
+        let Some(room) = calib::to_room(stage, c) else {
+            continue;
+        };
+        let Some(p) = camera.project(room) else {
+            continue;
+        };
+        if !(p[0] >= 0.0 && p[1] >= 0.0 && p[0] <= w && p[1] <= h) {
+            continue;
+        }
+        let pixel = [p[0] as f32, p[1] as f32];
+        let same = |o: &LinePoint| o.surface == c.surface && o.at == c.at;
+        if let Some(o) = out.iter_mut().find(|o| same(o)) {
+            o.pixel = pixel;
+            continue;
+        }
+        let near = out.iter().any(|o| {
+            ((o.pixel[0] - pixel[0]) as f64).hypot((o.pixel[1] - pixel[1]) as f64) < SAME_DOT
+        });
+        if !near {
+            out.push(LinePoint { pixel, ..c.clone() });
+        }
+    }
+    out
+}
+
+/// What placing depends on in the show: each visible screen's id, place and
+/// shape, and which of `projectors` are still there. Placed projectors are
+/// applied only while it is the same (a name or another projector changed
+/// is no reason to place again).
+pub fn placing_key(show: &Show, projectors: &[ProjectorId]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |b: &[u8]| {
+        for x in b {
+            h ^= u64::from(*x);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    for s in show.stage3d.surfaces.iter().filter(|s| s.visible) {
+        eat(&s.id.0.to_le_bytes());
+        if let Ok(b) = serde_json::to_vec(&(&s.placement, &s.shape)) {
+            eat(&b);
+        }
+    }
+    for id in projectors {
+        eat(&id.0.to_le_bytes());
+        eat(&[show.projector(*id).is_some() as u8]);
+    }
+    h
 }
 
 /// The camera solved from its points: where it is and its lens.
@@ -598,6 +764,10 @@ pub struct Found {
     pub edges: usize,
     /// How many there were before thinning to `Settings::most`.
     pub all: usize,
+    /// How many rays were cast (five a node cast).
+    pub rays: usize,
+    /// Stopped part way (`correspondences`' `stop`).
+    pub stopped: bool,
 }
 
 /// Least squares of `v ≈ a + b·dx + c·dy` over `rows` (dx, dy, v, weight):
@@ -631,7 +801,17 @@ fn affine(rows: &[(f64, f64, [f64; 2], f64)]) -> Option<([f64; 2], f64)> {
 
 /// From projector `d`'s readings, seen by `camera`, room points on `screens`
 /// paired with the projector pixels that light them (the module's step 2).
-pub fn correspondences(d: &Decoded, camera: &CameraFix, screens: &Screens, s: &Settings) -> Found {
+/// The readings first (cheap, no rays): every grid node's fitted projector
+/// pixel, twins left out, thinned to `Settings::most` and a half again (for
+/// the ones the rays drop); only those are cast. Stops, with what it has,
+/// when `stop` is set (checked every node).
+pub fn correspondences(
+    d: &Decoded,
+    camera: &CameraFix,
+    screens: &Screens,
+    s: &Settings,
+    stop: &AtomicBool,
+) -> Found {
     let mut out = Found::default();
     let (cw, ch) = d.camera;
     if cw == 0 || ch == 0 || d.samples.is_empty() {
@@ -643,29 +823,37 @@ pub fn correspondences(d: &Decoded, camera: &CameraFix, screens: &Screens, s: &S
         camera.pixels.0 as f64 / cw as f64,
         camera.pixels.1 as f64 / ch as f64,
     ];
-    let mut grid: Vec<Option<([f32; 2], f32)>> = vec![None; (cw * ch) as usize];
+    // The readings by camera pixel: only those there are (a projector lights
+    // a part of the camera's picture).
+    let mut read: HashMap<u32, ([f32; 2], f32)> = HashMap::with_capacity(d.samples.len());
     for sm in &d.samples {
         let (x, y) = (sm.cam[0].floor() as i64, sm.cam[1].floor() as i64);
         if x >= 0 && y >= 0 && (x as u32) < cw && (y as u32) < ch {
-            grid[(y as u32 * cw + x as u32) as usize] = Some((sm.proj, sm.spread));
+            read.insert(y as u32 * cw + x as u32, (sm.proj, sm.spread));
         }
     }
     let (pw, ph) = (d.projector.0 as f64, d.projector.1 as f64);
     let step = s.step.max(1);
     let half = s.half.max(1) as i64;
     let need = (s.fill * ((2 * half + 1) * (2 * half + 1)) as f64).ceil() as usize;
+    // Each node's reading: its camera pixel and the projector pixel.
+    let mut nodes: Vec<([f64; 2], [f64; 2])> = Vec::new();
     let mut rows = Vec::new();
     let mut y = half as u32;
     while (y as i64) + half < ch as i64 {
+        if stop.load(Ordering::Relaxed) {
+            out.stopped = true;
+            return out;
+        }
         let mut x = half as u32;
         while (x as i64) + half < cw as i64 {
             rows.clear();
             let mut spread2 = 0.0;
             for dy in -half..=half {
                 for dx in -half..=half {
-                    let i = ((y as i64 + dy) as u32 * cw + (x as i64 + dx) as u32) as usize;
-                    if let Some((p, sp)) = grid[i] {
-                        let sp = sp as f64;
+                    let i = (y as i64 + dy) as u32 * cw + (x as i64 + dx) as u32;
+                    if let Some((p, sp)) = read.get(&i) {
+                        let sp = *sp as f64;
                         spread2 += sp * sp;
                         rows.push((
                             dx as f64,
@@ -695,54 +883,81 @@ pub fn correspondences(d: &Decoded, camera: &CameraFix, screens: &Screens, s: &S
             if !(proj[0] >= 0.0 && proj[1] >= 0.0 && proj[0] <= pw && proj[1] <= ph) {
                 continue;
             }
-            let c = [
-                (here.0 as f64 + 0.5) * to_cam[0],
-                (here.1 as f64 + 0.5) * to_cam[1],
-            ];
-            match meet(camera, screens, c, half as f64 * to_cam[0], s) {
-                Meet::Point(h) => out.points.push((RoomPoint::new(h.point, proj), h.surface)),
-                Meet::Nothing => out.missed += 1,
-                Meet::Grazing => out.grazing += 1,
-                Meet::Edge => out.edges += 1,
-            }
+            nodes.push((
+                [
+                    (here.0 as f64 + 0.5) * to_cam[0],
+                    (here.1 as f64 + 0.5) * to_cam[1],
+                ],
+                proj,
+            ));
         }
         y += step;
     }
-    out.all = out.points.len();
-    // Two points at one projector pixel or one spot on the screen (a camera
-    // much finer than the projector) tell the solver nothing more and are
-    // refused by it as the same: the first is kept.
-    // (Found through a grid of projector pixels: neighbours only.)
-    let mut cells: std::collections::HashMap<(i64, i64), Vec<usize>> = Default::default();
-    let mut kept: Vec<(RoomPoint, SurfaceId)> = Vec::with_capacity(out.points.len());
-    for p in std::mem::take(&mut out.points) {
-        let cell = (p.0.pixel[0].floor() as i64, p.0.pixel[1].floor() as i64);
+    drop(read);
+    // Two nodes at one projector pixel (a camera much finer than the
+    // projector) tell the solver nothing more and are refused by it as the
+    // same: the first is kept. (Found through a grid of projector pixels.)
+    let mut cells: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    let mut kept: Vec<([f64; 2], [f64; 2])> = Vec::with_capacity(nodes.len());
+    for n in nodes {
+        let cell = (n.1[0].floor() as i64, n.1[1].floor() as i64);
         let twin = (-1..=1).any(|dx| {
             (-1..=1).any(|dy| {
                 cells.get(&(cell.0 + dx, cell.1 + dy)).is_some_and(|ks| {
-                    ks.iter().any(|&k| {
-                        let k = &kept[k].0;
-                        (k.pixel[0] - p.0.pixel[0]).hypot(k.pixel[1] - p.0.pixel[1]) < 0.75
-                            || linalg::norm(linalg::sub(k.world, p.0.world)) < 2e-3
-                    })
+                    ks.iter()
+                        .any(|&k| (kept[k].1[0] - n.1[0]).hypot(kept[k].1[1] - n.1[1]) < 0.75)
                 })
             })
         });
         if !twin {
             cells.entry(cell).or_default().push(kept.len());
-            kept.push(p);
+            kept.push(n);
         }
     }
-    out.points = kept;
-    if out.points.len() > s.most.max(1) {
-        // Every k-th, in the grid's order: spread over the whole picture.
-        let k = out.points.len() as f64 / s.most.max(1) as f64;
-        let n = out.points.len();
-        out.points = (0..s.most.max(1))
-            .map(|i| out.points[((i as f64 * k) as usize).min(n - 1)].clone())
-            .collect();
+    // Every k-th, in the grid's order (spread over the whole picture), a
+    // half again of the budget: the rays drop some.
+    let most = s.most.max(1);
+    let cast = thin(kept, most + most / 2);
+    for (c, proj) in cast {
+        if stop.load(Ordering::Relaxed) {
+            out.stopped = true;
+            return out;
+        }
+        out.rays += 5;
+        match meet(camera, screens, c, half as f64 * to_cam[0], s) {
+            Meet::Point(h) => out.points.push((RoomPoint::new(h.point, proj), h.surface)),
+            Meet::Nothing => out.missed += 1,
+            Meet::Grazing => out.grazing += 1,
+            Meet::Edge => out.edges += 1,
+        }
     }
+    // A spot on the screen met twice (two nodes on one spot) goes too.
+    let mut spots: Vec<(RoomPoint, SurfaceId)> = Vec::with_capacity(out.points.len());
+    for p in std::mem::take(&mut out.points) {
+        if !spots
+            .iter()
+            .rev()
+            .take(32)
+            .any(|k| linalg::norm(linalg::sub(k.0.world, p.0.world)) < 2e-3)
+        {
+            spots.push(p);
+        }
+    }
+    out.all = spots.len();
+    out.points = thin(spots, most);
     out
+}
+
+/// At most `most` of `v`, every k-th in its order.
+fn thin<T: Clone>(v: Vec<T>, most: usize) -> Vec<T> {
+    if v.len() <= most {
+        return v;
+    }
+    let k = v.len() as f64 / most as f64;
+    let n = v.len();
+    (0..most)
+        .map(|i| v[((i as f64 * k) as usize).min(n - 1)].clone())
+        .collect()
 }
 
 enum Meet {
@@ -879,7 +1094,14 @@ pub struct Placed {
 }
 
 /// Place one projector (the module's step 3).
-pub fn place(t: &Target, camera: &CameraFix, screens: &Screens, s: &Settings) -> Placed {
+/// None when `stop` was set part way.
+pub fn place(
+    t: &Target,
+    camera: &CameraFix,
+    screens: &Screens,
+    s: &Settings,
+    stop: &AtomicBool,
+) -> Option<Placed> {
     let p = &t.projector;
     let d = &t.decoded;
     let fail = |why: String| Placed {
@@ -888,27 +1110,30 @@ pub fn place(t: &Target, camera: &CameraFix, screens: &Screens, s: &Settings) ->
         result: Err(why),
     };
     if d.samples.is_empty() {
-        return fail(if d.seen < 0.001 {
+        return Some(fail(if d.seen < 0.001 {
             "the camera didn't see its light at all.".into()
         } else {
             "the camera saw its light but couldn't read its stripes.".into()
-        });
+        }));
     }
-    let found = correspondences(d, camera, screens, s);
+    let found = correspondences(d, camera, screens, s, stop);
+    if found.stopped {
+        return None;
+    }
     if found.points.is_empty() {
-        return fail(if found.read > 0 && found.missed * 2 >= found.read {
+        return Some(fail(if found.rays > 0 && found.missed * 10 >= found.rays {
             "its light the camera saw isn't on any screen of the 3D stage (is the camera's \
              place right, and are the screens where they stand in the room?)."
                 .into()
         } else {
             "the camera didn't see its light on any screen of the 3D stage.".into()
-        });
+        }));
     }
     if found.points.len() < MIN_POINTS {
-        return fail(format!(
+        return Some(fail(format!(
             "the camera found only {} points of its light on the screens: too few to place it.",
             found.points.len()
-        ));
+        )));
     }
     let pixels = d.projector;
     let points: Vec<RoomPoint> = found.points.iter().map(|(r, _)| r.clone()).collect();
@@ -928,18 +1153,21 @@ pub fn place(t: &Target, camera: &CameraFix, screens: &Screens, s: &Settings) ->
     };
     let robust = match solve_robust(problem) {
         Ok(r) => r,
-        Err(r) => return fail(projector_refusal_words(&r)),
+        Err(r) => return Some(fail(projector_refusal_words(&r))),
     };
     if robust.used < MIN_POINTS {
-        return fail(format!(
+        return Some(fail(format!(
             "only {} of the points the camera found agree with each other: too few to place it.",
             robust.used
-        ));
+        )));
+    }
+    if stop.load(Ordering::Relaxed) {
+        return None;
     }
     let sol = robust.solution;
     let moved_m = linalg::norm(linalg::sub(sol.pose.position, before.position));
     let turned_deg = linalg::angle_between(&before.turn(), &sol.pose.turn()).to_degrees();
-    Placed {
+    Some(Placed {
         id: p.id,
         name: p.name.clone(),
         result: Ok(PlacedOk {
@@ -952,19 +1180,21 @@ pub fn place(t: &Target, camera: &CameraFix, screens: &Screens, s: &Settings) ->
             turned_deg,
             lens_before,
         }),
-    }
+    })
 }
 
 /// Place every target (each on its own; the order kept).
+/// None when `stop` was set part way (Cancel, a new Place).
 pub fn place_all(
     targets: &[Target],
     camera: &CameraFix,
     screens: &Screens,
     s: &Settings,
-) -> Vec<Placed> {
+    stop: &AtomicBool,
+) -> Option<Vec<Placed>> {
     targets
         .iter()
-        .map(|t| place(t, camera, screens, s))
+        .map(|t| place(t, camera, screens, s, stop))
         .collect()
 }
 
@@ -1098,7 +1328,7 @@ pub fn apply(show: &mut Show, camera: &AlignCamera, placed: &[Placed]) -> Result
     if done.is_empty() {
         return Err("No projector was placed, so nothing was applied.".into());
     }
-    show.stage3d.camera = Some(camera.clone());
+    show.stage3d.camera = Some(crate::stage3d::projector::KeptCamera::Known(camera.clone()));
     let mut w = format!(
         "Placed {} on the 3D stage from what the camera saw. Undo puts {} back.",
         done.join(", "),

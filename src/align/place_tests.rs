@@ -16,6 +16,7 @@ use crate::show::Show;
 use crate::stage3d::projector::{AlignCamera, Lens, LinePoint, Projector, ProjectorId};
 use crate::stage3d::{Facet, LoadedModels, Placement, SurfaceId, SurfaceShape, geometry};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 const CAMERA: (u32, u32) = (1280, 720);
 const PIXELS: (u32, u32) = (1280, 800);
@@ -214,7 +215,14 @@ fn run(
             decoded: d,
         })
         .collect();
-    let placed = place_all(&targets, &seen_as, &screens, &Settings::default());
+    let placed = place_all(
+        &targets,
+        &seen_as,
+        &screens,
+        &Settings::default(),
+        &AtomicBool::new(false),
+    )
+    .expect("not stopped");
     (placed, screens)
 }
 
@@ -685,7 +693,13 @@ fn a_camera_finer_than_the_projector_still_places_it() {
     });
     rig.prepare();
     let decoded = capture_and_decode(&rig).remove(0);
-    let found = correspondences(&decoded, &camera, &screens, &Settings::default());
+    let found = correspondences(
+        &decoded,
+        &camera,
+        &screens,
+        &Settings::default(),
+        &AtomicBool::new(false),
+    );
     for (i, a) in found.points.iter().enumerate() {
         for b in &found.points[i + 1..] {
             let d = (a.0.pixel[0] - b.0.pixel[0]).hypot(a.0.pixel[1] - b.0.pixel[1]);
@@ -708,9 +722,216 @@ fn a_camera_finer_than_the_projector_still_places_it() {
         &camera,
         &screens,
         &Settings::default(),
-    );
+        &AtomicBool::new(false),
+    )
+    .expect("not stopped");
     eprintln!("{}", placed.words());
     let ok = placed.result.expect("placed");
     let d = linalg::norm(linalg::sub(ok.solution.pose.position, lamp.pose.position));
     assert!(d < 0.05, "{d}");
+}
+
+/// A flat screen of `n` × `n` quads (2n² triangles), as a model screen is
+/// read: a scene part of its own.
+fn dense_screen(n: usize) -> crate::render3d::Scene {
+    use crate::render3d::scene::{Mesh, Paint, Part};
+    let mut mesh = Mesh::default();
+    for j in 0..=n {
+        for i in 0..=n {
+            mesh.positions.push([
+                -4.0 + 8.0 * i as f32 / n as f32,
+                0.5 + 3.0 * j as f32 / n as f32,
+                0.0,
+            ]);
+        }
+    }
+    let row = n as u32 + 1;
+    for j in 0..n as u32 {
+        for i in 0..n as u32 {
+            let a = j * row + i;
+            mesh.indices
+                .extend_from_slice(&[a, a + 1, a + row + 1, a, a + row + 1, a + row]);
+        }
+    }
+    crate::render3d::Scene {
+        throws: Vec::new(),
+        parts: vec![Part {
+            surface: Some(SurfaceId(1)),
+            mesh: Arc::new(mesh),
+            mesh_key: 1,
+            transform: crate::render3d::maths::IDENTITY,
+            paint: Paint::Colour([1.0; 4]),
+            lit: false,
+            catch: Default::default(),
+        }],
+    }
+}
+
+/// A model-sized screen (51 200 triangles): a ray tries a few dozen of them,
+/// not all (the boxes' hierarchy), and still meets the right spot.
+#[test]
+fn a_model_sized_screen_is_met_by_trying_few_triangles() {
+    let screens = Screens::of(&dense_screen(160));
+    let camera = camera_at([0.4, 2.6, 9.5], [0.0, 2.0, 0.0], 55.0);
+    let mut rays = 0u64;
+    for j in 0..20 {
+        for i in 0..32 {
+            let c = [40.0 * i as f64 + 20.0, 36.0 * j as f64 + 18.0];
+            let (o, d) = camera.ray(c).unwrap();
+            rays += 1;
+            if let Some(h) = screens.hit(o, d) {
+                // On the plane z = 0, where the ray crosses it.
+                let t = -o[2] / d[2];
+                let want = linalg::add(o, linalg::scale(d, t));
+                assert!(linalg::norm(linalg::sub(h.point, want)) < 1e-9);
+            }
+        }
+    }
+    let per_ray = screens.tested() / rays;
+    assert!(per_ray < 200, "{per_ray} triangles tried a ray");
+}
+
+/// Rays are cast only for the points the solver will get (the budget and a
+/// half), not for every node read; and a stop set stops it before any ray.
+#[test]
+fn rays_are_cast_for_the_budget_only_and_a_stop_stops_it() {
+    let (show, _) = flat_stage();
+    let truths = flat_truths();
+    let screens = screens_of(&show);
+    let camera = camera_at([0.4, 2.6, 9.5], [0.0, 2.0, 0.0], 55.0);
+    let mut rig = Rig::in_world(World {
+        screens: screens.clone(),
+        camera,
+        projectors: vec![truths[0].lamp()],
+    });
+    rig.prepare();
+    let decoded = capture_and_decode(&rig).remove(0);
+    let s = Settings::default();
+    let before = screens.tested();
+    let found = correspondences(&decoded, &camera, &screens, &s, &AtomicBool::new(false));
+    assert!(found.read > 4 * s.most, "{} nodes read", found.read);
+    assert!(
+        found.rays <= 5 * (s.most + s.most / 2),
+        "{} rays",
+        found.rays
+    );
+    assert_eq!(found.points.len(), s.most);
+    assert!(screens.tested() > before);
+    // Stopped: nothing cast, nothing placed.
+    let before = screens.tested();
+    let stop = AtomicBool::new(true);
+    let found = correspondences(&decoded, &camera, &screens, &s, &stop);
+    assert!(found.stopped && found.rays == 0 && found.points.is_empty());
+    let p = entered(1, &truths[0], [0.1; 3], [1.0; 3], lens(1.8, [0.0, 0.05]));
+    let targets = [Target {
+        projector: p,
+        decoded,
+    }];
+    assert!(place_all(&targets, &camera, &screens, &s, &stop).is_none());
+    assert_eq!(screens.tested(), before, "no ray was cast");
+}
+
+/// Two screens meeting at an edge share two corners: offered once each, so
+/// *These dots are right* gives a set the camera's solve takes (two dots at
+/// one spot would be refused as the same spot).
+#[test]
+fn two_screens_sharing_an_edge_give_dots_the_camera_solves_from() {
+    let (show, _) = stage(&[
+        (
+            SurfaceShape::Flat {
+                width: 4.0,
+                height: 3.0,
+            },
+            Placement {
+                position: [-1.879_385, 2.0, 0.684_04],
+                yaw: 20.0,
+                ..Placement::default()
+            },
+        ),
+        (
+            SurfaceShape::Flat {
+                width: 4.0,
+                height: 3.0,
+            },
+            Placement {
+                position: [1.879_385, 2.0, 0.684_04],
+                yaw: -20.0,
+                ..Placement::default()
+            },
+        ),
+    ]);
+    // Where the two meet: each one's inner edge at the same spot.
+    let corners = stage_corners(&show.stage3d, &|s| {
+        crate::ui::stage_lineup::corners(s, LoadedModels::none())
+    });
+    let rooms: Vec<_> = corners
+        .iter()
+        .map(|c| crate::calib::to_room(&show.stage3d, c).unwrap())
+        .collect();
+    let all = 8;
+    assert!(corners.len() < all, "{} corners", corners.len());
+    for (i, a) in rooms.iter().enumerate() {
+        for b in &rooms[i + 1..] {
+            assert!(linalg::norm(linalg::sub(*a, *b)) > 1e-3);
+        }
+    }
+    let screens = screens_of(&show);
+    let guess = first_guess(&show.stage3d, &screens, CAMERA).unwrap();
+    let points = dots_as_drawn(&show.stage3d, &guess, &corners, &[]);
+    assert_eq!(points.len(), corners.len());
+    // Again: the same, not twice.
+    assert_eq!(
+        dots_as_drawn(&show.stage3d, &guess, &corners, &points).len(),
+        points.len()
+    );
+    let cam = AlignCamera {
+        points,
+        pixels: CAMERA,
+        ..Default::default()
+    };
+    let solved = solve_camera(&show.stage3d, &cam, CAMERA, &guess).expect("solved");
+    assert!(solved.solution.rms_px < 0.01);
+}
+
+/// What placing depends on: the screens' place and shape and the placed
+/// projectors being there; not a name, nor another projector.
+#[test]
+fn the_placing_key_follows_the_screens_and_the_projectors_placed_only() {
+    let (mut show, ids) = flat_stage();
+    let truths = flat_truths();
+    let a = entered(1, &truths[0], [0.0; 3], [0.0; 3], lens(1.8, [0.0; 2]));
+    let b = entered(2, &truths[1], [0.0; 3], [0.0; 3], lens(1.8, [0.0; 2]));
+    show.stage3d.projectors = vec![a.clone(), b];
+    let key = placing_key(&show, &[a.id]);
+    show.stage3d.surface_mut(ids[0]).unwrap().name = "Renamed".into();
+    show.stage3d.projectors[0].name = "Renamed too".into();
+    show.stage3d.projectors[1].placement.position[0] += 1.0;
+    assert_eq!(placing_key(&show, &[a.id]), key);
+    show.stage3d.surface_mut(ids[0]).unwrap().placement.position[2] += 0.1;
+    let moved = placing_key(&show, &[a.id]);
+    assert_ne!(moved, key);
+    show.stage3d.projectors.remove(0);
+    assert_ne!(placing_key(&show, &[a.id]), moved);
+}
+
+/// No sentence in the new files has a run of spaces in it (a string carried
+/// onto the next line without its backslash).
+#[test]
+fn no_words_have_runs_of_spaces() {
+    for file in [
+        "src/align/place.rs",
+        "src/align/sim3d.rs",
+        "src/ui/align_place.rs",
+        "src/app/align.rs",
+    ] {
+        let text = std::fs::read_to_string(file).unwrap().replace("\r\n", "\n");
+        for (n, line) in text.lines().enumerate() {
+            // The parts of the line between quotes.
+            for (k, part) in line.split('"').enumerate() {
+                if k % 2 == 1 && part.contains("   ") {
+                    panic!("{file}:{}: {line}", n + 1);
+                }
+            }
+        }
+    }
 }

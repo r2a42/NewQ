@@ -232,12 +232,7 @@ fn placing_on_the_3d_stage_solves_the_camera_once_and_apply_is_one_undo_step() {
         let before = serde_json::to_string(&show).unwrap();
         st.history.reset(before.clone());
         let entered = show.projector(id).unwrap().clone();
-        st.align.place.placed = Some(Arc::new(PlacedRun {
-            placed: vec![placed_at(id, [0.2, 2.1, 6.3])],
-            camera: st.align.place.camera.clone(),
-            shape_key: show.stage3d.shape_key(),
-            epoch: st.show_epoch(),
-        }));
+        st.align.place.placed = Some(run_now(&show, &st, id));
         w.settle(&mut show, &mut st);
         assert_eq!(serde_json::to_string(&show).unwrap(), before, "nothing yet");
         w.press(&mut show, &mut st, &at(APPLY));
@@ -249,6 +244,7 @@ fn placing_on_the_3d_stage_solves_the_camera_once_and_apply_is_one_undo_step() {
         assert_eq!(lu.before.as_ref().unwrap().placement, entered.placement);
         assert!(!lu.is_current(), "not the hand points' answer");
         let cam = show.stage3d.camera.clone().expect("the camera kept");
+        let cam = cam.known().expect("known").clone();
         assert_eq!(cam.points.len(), 4);
         assert!(
             st.align
@@ -266,17 +262,68 @@ fn placing_on_the_3d_stage_solves_the_camera_once_and_apply_is_one_undo_step() {
         assert_eq!(show.stage3d.camera, None);
         assert!(!st.history.can_undo(), "and it was one step");
 
-        // Placed, then the stage changed: refused.
-        st.align.place.placed = Some(Arc::new(PlacedRun {
-            placed: vec![placed_at(id, [0.2, 2.1, 6.3])],
-            camera: st.align.place.camera.clone(),
-            shape_key: show.stage3d.shape_key(),
-            epoch: st.show_epoch(),
-        }));
+        w.settle(&mut show, &mut st);
+        assert!(matches!(st.align.place.solved, Some((_, Ok(_)))));
+
+        // Placed, then a dot moved (the camera solved again): the answer
+        // for the camera before is neither shown nor applied.
+        st.align.place.placed = Some(run_now(&show, &st, id));
+        w.settle(&mut show, &mut st);
+        assert!(w.find(&at(APPLY)).is_some(), "shown while current");
+        st.align.place.camera.points[0].pixel[0] += 3.0;
+        w.settle(&mut show, &mut st);
+        assert!(w.find(&at(APPLY)).is_none(), "not shown for another camera");
+        let now = serde_json::to_string(&show).unwrap();
+        apply(&mut show, &mut st);
+        assert_eq!(serde_json::to_string(&show).unwrap(), now, "nor applied");
+
+        // Placed, then a screen moved: refused, and said.
+        st.align.place.placed = Some(run_now(&show, &st, id));
         show.stage3d.surfaces[0].placement.position[0] = 0.5;
         w.settle(&mut show, &mut st);
         let now = serde_json::to_string(&show).unwrap();
         apply(&mut show, &mut st);
         assert_eq!(serde_json::to_string(&show).unwrap(), now, "refused");
+        assert!(
+            st.align
+                .place
+                .note
+                .as_ref()
+                .is_some_and(|n| n.contains("place them again"))
+        );
+        // A screen renamed is no reason.
+        show.stage3d.surfaces[0].placement.position[0] = 0.0;
+        w.settle(&mut show, &mut st);
+        st.align.place.placed = Some(run_now(&show, &st, id));
+        show.stage3d.surfaces[0].name = "Renamed".into();
+        w.settle(&mut show, &mut st);
+        assert!(w.find(&at(APPLY)).is_some(), "still current");
+
+        // Another show opened: neither placed nor applied, and the draft
+        // starts again.
+        st.show_epoch += 1;
+        w.settle(&mut show, &mut st);
+        assert!(w.find(&at(APPLY)).is_none() && w.find(&at(DOTS_RIGHT)).is_none());
+        let now = serde_json::to_string(&show).unwrap();
+        apply(&mut show, &mut st);
+        assert_eq!(
+            serde_json::to_string(&show).unwrap(),
+            now,
+            "not to another show"
+        );
+        st.align.epoch = st.show_epoch;
+        w.settle(&mut show, &mut st);
+        assert!(st.align.place.placed.is_none(), "started again");
     }
+}
+
+/// The app's answer for the camera as solved now and the stage as it is.
+fn run_now(show: &Show, st: &UiState, id: ProjectorId) -> Arc<PlacedRun> {
+    Arc::new(PlacedRun {
+        placed: vec![placed_at(id, [0.2, 2.1, 6.3])],
+        camera: st.align.place.camera.clone(),
+        camera_key: st.align.place.solved.as_ref().expect("solved").0,
+        stage_key: crate::align::place::placing_key(show, &[id]),
+        epoch: st.show_epoch(),
+    })
 }
