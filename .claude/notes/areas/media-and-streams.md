@@ -353,9 +353,15 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   a 16 × 16, its own minimal QuickTime writer (`nclc` sample entry). **FFmpeg's reading changed
   after 9.0.2** (FFmpeg master): chroma and alpha widen `c << 4 | c >> 4` (was `| c & 15`), and
   between-valued alpha reads a record per 4 × 4 with a 3-bit choice a pixel (was one record a
-  16 × 16). The writer is read alike by both (nibble-equal chroma bytes, one alpha value a 16 × 16,
-  the record repeated); `alpha_range` allows the 15 codes between readings. A pin bump past 9.0.2
-  changes real files' soft alpha and chroma by up to 15 twelve-bit codes: expected, not a fault.
+  16 × 16). The writer is read alike by both (nibble-equal chroma bytes, one alpha value a 16 × 16 with
+  both end points equal, the record repeated); `alpha_range` allows the 15 codes between readings
+  of that degenerate record. **For real files the shipped reading is wrong, not a few codes off**:
+  9.0.2 computes between-valued alpha as `(a0 + (a1 - a0) * choice) << 4` (no division by 7: a
+  choice past 1 extrapolates) from one record a 16 × 16 with one choice a 4 × 4; the later reading
+  interpolates a choice a pixel. Soft alpha edges of a real Notch file may be plainly wrong with
+  the pinned FFmpeg; 0/255 areas are right; chroma differs by at most 15 codes. Fix: a deliberate
+  pin bump once a released FFmpeg has the newer `notchlc.c` (`packaging.md`). The tests pass under
+  either reading (run on 6.1 and, with `NEWQ_FFMPEG_DIR`, the pinned 9.0.2; never on the newer one).
   Tests: `media/notchlc_tests.rs` (FFmpeg reads the writer's frames as written, LZ4 and stored,
   opaque and alpha; NewQ's probe and words; NewQ's 8- and 16-bit decode equals FFmpeg's default
   picture, within a level and within 16 of 65535), `engine/notchlc_tests.rs` (lavapipe: a video cue

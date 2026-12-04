@@ -29,15 +29,19 @@
 //! 4 × 4. So chroma bytes here have both nibbles alike (0x44, 0x88: the same
 //! 12 bits both ways), a 16 × 16 block has one between value, and its
 //! record is written once for each 4 × 4 (the older reading takes the
-//! first). Alpha between 0 and 255 differs by up to 15 twelve-bit codes
-//! between the two readings (`alpha_range`).
+//! first), both its end points the value. Alpha between 0 and 255 written
+//! so differs by up to 15 twelve-bit codes between the two readings
+//! (`alpha_range`). A real file's between-valued alpha (two end points and
+//! a choice between them) is read quite differently by the two (the older
+//! has no division by 7 and extrapolates): see "NotchLC" in
+//! `.claude/notes/areas/media-and-streams.md`.
 
 use std::path::Path;
 
 /// How a frame's payload is packed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Packing {
-    /// LZ4 (format 1), as Notch writes it; here a single run of literals.
+    /// LZ4 (format 1); here a single run of literals.
     Lz4,
     /// Stored as it is (format 2).
     Stored,
