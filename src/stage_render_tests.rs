@@ -851,7 +851,9 @@ fn a_16_bit_feed_carries_its_low_bits_to_a_16_bit_view() {
     let picture = Arc::new(LayerTexture::new_rgba_deep(&gpu, pw, ph));
     picture.upload_rgba(&gpu.queue, &px);
     let size = (512, 288);
-    let levels = |deep_feed: bool| -> usize {
+    // One drawer throughout: its feed is made again at each change of format.
+    let mut drawer = StageDrawer::new(&gpu);
+    let mut levels = |deep_feed: bool| -> usize {
         let target = Arc::new(LayerTexture::new_target_deep(&gpu, size.0, size.1));
         let job = StageJob {
             feeds: vec![FeedJob {
@@ -872,7 +874,6 @@ fn a_16_bit_feed_carries_its_low_bits_to_a_16_bit_view() {
             serial: 1,
             ..StageJob::default()
         };
-        let mut drawer = StageDrawer::new(&gpu);
         let stats = drawer.draw(&gpu, &job, &mut || {});
         assert_eq!(stats[0].1.missing_pictures, 0, "{:?}", stats[0].1);
         let view = crate::deep::still_tests::composited_16(&gpu, &target);
@@ -885,7 +886,9 @@ fn a_16_bit_feed_carries_its_low_bits_to_a_16_bit_view() {
         seen.dedup();
         seen.len()
     };
-    let (deep, eight) = (levels(true), levels(false));
+    let (deep, eight, again) = (levels(true), levels(false), levels(true));
+    eprintln!("levels across the view: 16-bit feed {deep}, 8-bit {eight}, 16-bit again {again}");
+    assert_eq!(again, deep, "back at 16 bits, the same picture");
     assert!(eight <= 20, "an 8-bit feed merges them: {eight} levels");
     assert!(
         deep >= 4 * eight,

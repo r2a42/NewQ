@@ -410,10 +410,12 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   half float: **the rule**: linear 1.0 is SDR white; the composite holds sRGB-encoded values, so
   light goes through the sRGB curve (IEC 61966-2-1) continued past 1 (`srgb_encode`: 4.0 → 1.79),
   negative light black. For a 16-bit display (`deep`): half floats (`ImageDepth::Float`,
-  `VideoPlayer::float`, `LayerTexture::new_rgba_float`, `Rgba16Float`) kept past 1; the compositor
-  keeps them (mode 3), an HDR display sends them above SDR white (PQ: light × SDR white nits,
-  clipped at 10000; HLG: clipped at the 1000-nit reference monitor's peak), an SDR 16-bit display
-  clips them at white in its present pass. For an 8-bit display, a card without 16-bit textures
+  `VideoPlayer::float`, `LayerTexture::new_rgba_float`, `Rgba16Float`) kept past 1; a 16-bit window
+  presenting PQ/HLG keeps them through the compositor (mode 3 with `past_white`) and sends them
+  above SDR white (PQ: light × SDR white nits, clipped at 10000; HLG: clipped at the 1000-nit
+  reference monitor's peak); every other draw (an SDR 16-bit window, a mapped/MPCDI picture, a
+  stage feed, a preview) clips them at white in the layer pass, before opacity and the edge blend
+  (`compositor-and-displays.md`), so a fade of an EXR on SDR is the fade of its 8-bit decode. For an 8-bit display, a card without 16-bit textures
   (`deep_outputs` empty) or any 8-bit picture sampling a float layer (an 8-bit window, a stream, an
   8-bit stage feed): **clipped at white** (the 8-bit table: `round(clamp(e, 0, 1) × 255)`).
   Clip rather than a soft shoulder: the one rule that comes out the same on every SDR path (the
@@ -423,7 +425,11 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   own chromaticities are not read: taken as BT.709/sRGB primaries (the common ACEScg or
   P3-linear renders would look off). Cost: an EXR sequence is read at full size in floats
   (16 bytes a pixel at f32: 133 MB a 4K frame through the pipe) and converted on the reader
-  thread, one thread; fine at HD, heavy at 4K (not measured here).
+  thread in bands of rows on up to 8 scoped threads (`convert`). Measured here
+  (`linear_tests::time_a_1080p_frame`, ignored, by hand; 4 shared cores): a 1080p f32 frame
+  104 ms on one thread, 26 ms on four, so HD at 25 a second just fits and 4K (about 100 ms)
+  does not: a 4K EXR sequence plays late, frames held. Not measured with FFmpeg's own decode
+  beside it.
   Tests: `media/linear_tests.rs` (half floats both ways, every finite half round trip, ties to
   even; the curve, rising past 1, undone by `srgb_linear`; layouts; the rule at 16 and 8 bits with
   NaN/∞/negatives; premultiplied alpha; whole steps averaging light, half input equal to float
@@ -432,7 +438,8 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   ≤ 17 levels at 8 and byte for byte as 0.37; a 10-bit DPX; the engine choosing the depth; an
   EXR of 0…16× white decoded both ways, the compositor keeping > 1, an 8-bit SDR surface 255 from
   white up, PQ and HLG on an `Rgb10a2Unorm` target each level the CPU reference within a code,
-  rising, 4× white at PQ's 812 nits), `engine/sequence_tests.rs`
+  rising, 4× white at PQ's 812 nits; `an_exr_faded_is_clipped_before_the_fade_on_sdr_and_kept_on_hdr`,
+  run failing first), `engine/sequence_tests.rs`
   (`a_16_bit_sequence_is_decoded_at_16_bits_for_a_16_bit_display`: three frames whose green
   differ by 64 of 65535 stay apart, 8-bit display and 8-bit files as before;
   `an_exr_sequence_keeps_light_past_white_for_a_16_bit_display`), `app::tests::pictures::

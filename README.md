@@ -737,12 +737,15 @@ stays on the computer until you send it yourself.
   DPX) at their full 16 bits. **OpenEXR** (`.exr`, stills and sequences) is
   read as the light it holds, 1.0 being SDR white: on a 16-bit display in HDR
   the brighter parts go above SDR white (as bright as the signal goes, then
-  clipped: the monitor's own limits do the rest); on an SDR display, an
+  clipped: the monitor's own limits do the rest), when drawn straight onto
+  that display (through a mapped projector's or MPCDI picture or the 3D
+  stage they stop at white); on an SDR display, an
   8-bit display, a stream or a preview everything from white up is shown as
   white (clipped), never wrapped round. An EXR's colours are taken as
   BT.709/sRGB primaries (an ACEScg or P3 render looks off), its transparency
-  is kept, and it is read at full size and made smaller by NewQ itself, so a
-  4K EXR sequence is heavy work for the computer. *Cost:* such a film takes twice the memory and twice the upload of an
+  is kept, and it is read at full size and made smaller by NewQ itself: an HD EXR
+  sequence just keeps up at 25 frames a second on a 4-core computer, a 4K
+  one does not (use 16-bit PNG, TIFF or DPX for those). *Cost:* such a film takes twice the memory and twice the upload of an
   8-bit one (a 4K frame is about 25 MB instead of 12, with transparency 66
   MB instead of 33), and the display's picture takes 8 bytes a pixel of
   graphics memory instead of 4 (16 MB more at 1080p, 66 MB at 4K) plus one

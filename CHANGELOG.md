@@ -22,7 +22,8 @@ release page, and a release is refused if it has none.
 - **OpenEXR stills and sequences.** `.exr` pictures can be added like any other picture or
   sequence. Their light is shown with 1.0 as SDR white: on a 16-bit display in HDR the brighter
   parts go above SDR white; anywhere else (SDR, 8-bit, streams, previews) everything from white
-  up is shown as white. Colours are taken as BT.709/sRGB; a 4K EXR sequence is heavy work.
+  up is shown as white. Colours are taken as BT.709/sRGB; an HD EXR sequence just keeps up on a 4-core computer, a 4K
+  one does not.
 - **16-bit 3D stage screens.** A canvas shown on a screen of the 3D stage keeps 16 bits on its
   way to a 16-bit display that shows the stage (it was cut to 8). Nothing changes for 8-bit shows.
 - Tried only in simulation, on a software graphics card: no HDR monitor or projector, no real
