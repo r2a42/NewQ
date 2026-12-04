@@ -1173,7 +1173,10 @@ impl App {
         }
         // `NEWQ_TEST_PARTS` (say `cue,network`) ticks more than the network.
         let named = std::env::var("NEWQ_TEST_PARTS").unwrap_or_default();
-        let parts = crate::testmode::choice::parse_parts(&named);
+        let parts = crate::testmode::choice::usable(
+            crate::testmode::choice::parse_parts(&named),
+            crate::testmode::ceiling_run::refusal(&self.ui).is_none(),
+        );
         let stage = crate::testmode::choice::parse_stage(&named);
         if (parts.cue_list || parts.timeline || stage) && self.ui.test_refusal().is_some() {
             return;

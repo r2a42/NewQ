@@ -258,6 +258,9 @@ pub struct StepStats {
     pub problems: Vec<String>,
     /// NewQ's memory went over Test Mode's limit.
     pub memory_over: bool,
+    /// The time ran out before the step was done: not being ready yet is
+    /// then no failure, only no judgement.
+    pub cut_short: bool,
 }
 
 /// What a step came to.
@@ -305,8 +308,9 @@ fn pct(part: u64, whole: u64) -> String {
 /// A step's numbers, judged: passed, or failed with the reasons.
 pub fn judge(s: &StepStats, audio: bool) -> StepVerdict {
     let mut reasons = Vec::new();
-    // (Not ready because the engine said why: that is the reason.)
-    if !s.ready && s.problems.is_empty() {
+    // (Not ready because the engine said why: that is the reason. Not ready
+    // when the time ran out: nothing is known.)
+    if !s.ready && s.problems.is_empty() && !s.cut_short {
         reasons.push(format!(
             "the {} weren't all playing after {:.0} s",
             if audio { "sounds" } else { "layers" },
@@ -435,8 +439,9 @@ impl FamilyResult {
     }
 
     /// The most this computer is known to keep up with (0: not even one),
-    /// and whether that is the ceiling (false: it is at least that); None
-    /// when nothing was learnt.
+    /// and whether that is the ceiling (false: it is at least that, as when
+    /// it never failed, or the time ran out with steps between the last
+    /// good and the first bad untried); None when nothing was learnt.
     pub fn ceiling(&self) -> Option<(u32, bool)> {
         let kept = self.good.as_ref().map_or(0, |g| g.0);
         if self.unplayable() {
@@ -446,7 +451,7 @@ impl FamilyResult {
             FamilyEnd::NotReached => None,
             FamilyEnd::NeverFailed => Some((kept, false)),
             _ if self.bad.is_none() && self.good.is_none() => None,
-            _ => Some((kept, self.bad.is_some())),
+            _ => Some((kept, self.bad.as_ref().is_some_and(|b| b.0 <= kept + 1))),
         }
     }
 }
@@ -616,6 +621,19 @@ impl Stepper {
         }
     }
 
+    /// Whether the time is up at `now` (a step judged then was cut short).
+    pub fn out_of_time(&self, now: f64) -> bool {
+        now >= self.deadline
+    }
+
+    /// Whether a whole step still fits before the deadline from `now`: its
+    /// longest wait to be ready, its settling and its measuring. A step is
+    /// only begun when it does, so the time never runs out while one is
+    /// getting ready.
+    fn fits(&self, now: f64) -> bool {
+        now + self.timing.ready_limit + self.timing.settle + self.timing.hold <= self.deadline
+    }
+
     /// The step under way has been judged at `now`: note it, and choose the
     /// next (in this kind of load, or the next kind).
     pub fn judged(&mut self, now: f64, verdict: StepVerdict) {
@@ -669,7 +687,7 @@ impl Stepper {
                 self.results[c.family].end = e;
                 self.next_family(now);
             }
-            None if now + self.timing.step_secs() > self.family_deadline.min(self.deadline) => {
+            None if !self.fits(now) || now + self.timing.step_secs() > self.family_deadline => {
                 self.results[c.family].end = FamilyEnd::OutOfTime;
                 self.next_family(now);
             }
@@ -706,7 +724,7 @@ impl Stepper {
             self.current = None;
             return;
         }
-        if now + self.timing.step_secs() > self.deadline {
+        if !self.fits(now) {
             // No time for even a step: this and the rest are not tried.
             self.at = self.results.len();
             self.current = None;
@@ -995,6 +1013,9 @@ struct OnAir {
     clip: Clip,
     /// Plays until stopped (a loop with no count).
     lasts: bool,
+    /// How long it plays, by its in and out points, its speed and its
+    /// passes (None: to the end of what it is in).
+    length: Option<f64>,
 }
 
 /// The moments of `show` where the most plays at once: for each display, and
@@ -1051,13 +1072,20 @@ pub fn moments(show: &crate::show::Show, clip: impl Fn(&Path) -> Option<Clip>) -
                     | crate::show::Transition::DipToBlack
                     | crate::show::Transition::DipToWhite
             );
+        let lasts = m.loop_media && m.loop_count == 0;
+        let length = if lasts {
+            None
+        } else {
+            played_for(m, info.duration)
+        };
         Some((
             OnAir {
                 cue: c.id,
                 displays,
                 layer: m.layer,
-                lasts: m.loop_media && m.loop_count == 0,
+                lasts,
                 clip: info,
+                length,
             },
             c.pre_wait.max(0.0),
             replaces,
@@ -1138,7 +1166,7 @@ pub fn moments(show: &crate::show::Show, clip: impl Fn(&Path) -> Option<Clip>) -
                     });
                 }
             }
-            out.extend(peak(&at, &carry, &set, &display_name));
+            out.extend(peak(&at, &carry, &set, &display_name, show.own_layers));
             // Loops go on into the next moment; the rest are taken to have ended.
             for (a, _, _) in set {
                 if a.lasts {
@@ -1153,6 +1181,34 @@ pub fn moments(show: &crate::show::Show, clip: impl Fn(&Path) -> Option<Clip>) -
 /// What one GO starts: the cue that began it, what plays (with its offset
 /// and whether it replaces what it covers), and what it stops.
 type GoSet = (String, Vec<(OnAir, f64, bool)>, Vec<Stops>);
+
+/// How long a file cue plays: its in to out point (the file's end when it
+/// has none) at its speed (keyframed: its first value), times its passes.
+/// None when that isn't known.
+fn played_for(m: &crate::show::MediaCue, file: Option<f64>) -> Option<f64> {
+    let rate = f64::from(m.rate.value);
+    let rate = if rate.is_finite() && rate > 0.01 {
+        rate
+    } else {
+        1.0
+    };
+    let out = match (m.end, file) {
+        (Some(e), Some(d)) => e.min(d),
+        (Some(e), None) => e,
+        (None, Some(d)) => d,
+        (None, None) => return None,
+    };
+    let slice = out - m.start.max(0.0);
+    if !slice.is_finite() || slice <= 0.0 {
+        return None;
+    }
+    let passes = if m.loop_media {
+        f64::from(m.loop_count.max(1))
+    } else {
+        1.0
+    };
+    Some(slice / rate * passes)
+}
 
 /// What a stop or fade cue takes away from what plays.
 enum Stops {
@@ -1180,17 +1236,16 @@ fn peak(
     carry: &[OnAir],
     set: &[(OnAir, f64, bool)],
     name: &impl Fn(crate::show::OutputId) -> String,
+    own_layers: bool,
 ) -> Vec<Moment> {
-    let end = |a: &OnAir, off: f64| match (a.lasts, a.clip.duration) {
-        (false, Some(d)) if d.is_finite() && d > 0.0 => off + d,
-        _ => f64::INFINITY,
-    };
+    let ends = ends_of(set, own_layers);
     // The times worth looking at: each start.
     let starts: Vec<f64> = set.iter().map(|(_, o, _)| *o).collect();
     let at_time = |t: f64| -> Vec<&OnAir> {
         set.iter()
-            .filter(|(a, o, _)| *o <= t && t < end(a, *o))
-            .map(|(a, _, _)| a)
+            .zip(&ends)
+            .filter(|((_, o, _), end)| *o <= t && t < **end)
+            .map(|((a, _, _), _)| a)
             .collect()
     };
     let mut displays: Vec<crate::show::OutputId> = Vec::new();
@@ -1219,10 +1274,11 @@ fn peak(
     };
     let times: Vec<f64> = if starts.is_empty() { vec![0.0] } else { starts };
     for d in displays {
+        // The display's heaviest time: by the layers' weights, not their count.
         let best = times
             .iter()
             .map(|t| layers_on(&at_time(*t), d))
-            .max_by_key(Vec::len)
+            .max_by(|a, b| weight_of(a).total_cmp(&weight_of(b)))
             .unwrap_or_default();
         if !best.is_empty() {
             out.push(Moment {
@@ -1247,6 +1303,37 @@ fn peak(
         });
     }
     out
+}
+
+/// When each of a GO's things stops playing: at its own length's end, or
+/// when one after it (or at the same time, later in the list) cuts,
+/// crossfades or dips in over it on a display it is on (its own layer, or the
+/// whole display without `own_layers`), as the engine replaces what it
+/// covers. A crossfade's overlap is left out.
+fn ends_of(set: &[(OnAir, f64, bool)], own_layers: bool) -> Vec<f64> {
+    let mut ends: Vec<f64> = set
+        .iter()
+        .map(|(a, o, _)| a.length.map_or(f64::INFINITY, |l| o + l))
+        .collect();
+    for (i, (a, o, replaces)) in set.iter().enumerate() {
+        if !replaces {
+            continue;
+        }
+        for (j, (b, ob, _)) in set.iter().enumerate() {
+            let earlier = *ob < *o || (*ob == *o && j < i);
+            let covered = b.displays.iter().any(|d| a.displays.contains(d))
+                && (!own_layers || b.layer == a.layer);
+            if j != i && earlier && covered {
+                ends[j] = ends[j].min(*o);
+            }
+        }
+    }
+    ends
+}
+
+/// What a display's layers weigh together (`ShowLayer::weight`).
+fn weight_of(layers: &[ShowLayer]) -> f64 {
+    layers.iter().map(|l| l.weight).sum()
 }
 
 /// How much of what this computer kept up with a moment takes: the sum over
@@ -1306,100 +1393,173 @@ fn share(m: &Moment, results: &[FamilyResult]) -> (Option<(f64, bool)>, Vec<Stri
 }
 
 /// The margin warning: the show's heaviest moment (on any display, and of
-/// sound) against what this computer kept up with. A Problem when it is
-/// over, a Note when it is near (`NEAR`), when it has room, or when its kind
-/// wasn't measured.
+/// sound) against what this computer kept up with. A Problem when it is over
+/// the ceiling or near it (`NEAR`); a Note when it has room, when what it is
+/// compared with is only a lower bound (a kind that never failed, or the time
+/// ran out between steps: then "over" is not proven), or when a kind in it
+/// wasn't measured. A heavier moment than the one compared that holds a kind
+/// not measured is named too.
 pub fn margin(moments: &[Moment], results: &[FamilyResult]) -> Vec<Finding> {
     let mut out = Vec::new();
     let (pictures, sound): (Vec<&Moment>, Vec<&Moment>) =
         moments.iter().partition(|m| !m.layers.is_empty());
+    let heft = |m: &Moment| {
+        if m.layers.is_empty() {
+            f64::from(m.channels)
+        } else {
+            weight_of(&m.layers)
+        }
+    };
+    let what = |m: &Moment| {
+        if m.layers.is_empty() {
+            format!(
+                "Your show's heaviest moment for sound (estimated from its cues): {} plays {} sound channel{} at once",
+                m.at,
+                m.channels,
+                plural(m.channels)
+            )
+        } else {
+            format!(
+                "Your show's heaviest moment (estimated from its cues): {} puts {} on {} at once",
+                m.at,
+                m.layer_words(),
+                m.display
+            )
+        }
+    };
+    let unmeasured = |m: &Moment, missing: &[String]| Finding {
+        severity: Severity::Note,
+        text: format!(
+            "{}. It isn't compared: {} wasn't measured here.",
+            what(m),
+            join_and(missing)
+        ),
+    };
     for group in [pictures, sound] {
-        // The heaviest: the most of the ceiling taken; among those not
-        // comparable, the most layers (or channels).
+        // The one compared: the most of the ceiling taken.
         let judged = group
             .iter()
             .filter_map(|m| share(m, results).0.map(|s| (*m, s)))
             .max_by(|a, b| a.1.0.total_cmp(&b.1.0));
-        let Some(&m) = group.iter().max_by_key(|m| (m.layers.len(), m.channels)) else {
+        // The heaviest of all, compared or not.
+        let Some(&heaviest) = group.iter().max_by(|a, b| heft(a).total_cmp(&heft(b))) else {
             continue;
         };
-        let what = |m: &Moment| {
-            if m.layers.is_empty() {
-                format!(
-                    "Your show's heaviest moment for sound (estimated from its cues): {} plays {} sound channel{} at once",
-                    m.at,
-                    m.channels,
-                    plural(m.channels)
-                )
-            } else {
-                format!(
-                    "Your show's heaviest moment (estimated from its cues): {} puts {} on {} at once",
-                    m.at,
-                    m.layer_words(),
-                    m.display
-                )
-            }
+        let Some((m, (s, bound))) = judged else {
+            let (_, missing) = share(heaviest, results);
+            out.push(unmeasured(heaviest, &missing));
+            continue;
         };
-        match judged {
-            Some((m, (s, bound))) => {
-                let expect = if m.layers.is_empty() {
-                    "the sound to drop out"
-                } else {
-                    "late or dropped frames"
-                };
-                let how = if s > 1.0 {
-                    (
-                        Severity::Problem,
-                        if s.is_finite() {
-                            format!(
-                                "about {:.0}% of what this computer kept up with: over its ceiling, so expect {} there",
-                                s * 100.0,
-                                expect
-                            )
-                        } else {
-                            format!(
-                                "more than this computer kept up with: over its ceiling, so expect {expect} there"
-                            )
-                        },
-                    )
-                } else if s > NEAR {
-                    (
-                        Severity::Problem,
-                        format!(
-                            "{}{:.0}% of what this computer kept up with: near its ceiling, with little to spare",
-                            if bound { "at most " } else { "about " },
-                            s * 100.0
-                        ),
+        let expect = if m.layers.is_empty() {
+            "the sound to drop out"
+        } else {
+            "late or dropped frames"
+        };
+        let (severity, how) = if s > 1.0 && bound {
+            (
+                Severity::Note,
+                format!(
+                    "{}; so it isn't proven over this computer's ceiling, only over what was measured",
+                    lower_bound_words(m, results)
+                ),
+            )
+        } else if s > 1.0 {
+            (
+                Severity::Problem,
+                if s.is_finite() {
+                    format!(
+                        "That is about {:.0}% of what this computer kept up with: over its ceiling, so expect {expect} there",
+                        s * 100.0
                     )
                 } else {
-                    (
-                        Severity::Note,
-                        format!(
-                            "{}{:.0}% of what this computer kept up with: room to spare",
-                            if bound { "at most " } else { "about " },
-                            s * 100.0
-                        ),
+                    format!(
+                        "That is more than this computer kept up with: over its ceiling, so expect {expect} there"
                     )
-                };
-                out.push(Finding {
-                    severity: how.0,
-                    text: format!("{}. That is {}.", what(m), how.1),
-                });
-            }
-            None => {
-                let (_, missing) = share(m, results);
-                out.push(Finding {
-                    severity: Severity::Note,
-                    text: format!(
-                        "{}. It isn't compared: {} wasn't measured here.",
-                        what(m),
-                        join_and(&missing)
-                    ),
-                });
+                },
+            )
+        } else if s > NEAR && !bound {
+            (
+                Severity::Problem,
+                format!(
+                    "That is about {:.0}% of what this computer kept up with: near its ceiling, with little to spare",
+                    s * 100.0
+                ),
+            )
+        } else {
+            (
+                Severity::Note,
+                format!(
+                    "That is {}{:.0}% of what this computer kept up with: room to spare",
+                    if bound { "at most " } else { "about " },
+                    s * 100.0
+                ),
+            )
+        };
+        out.push(Finding {
+            severity,
+            text: format!("{}. {how}.", what(m)),
+        });
+        if !std::ptr::eq(heaviest, m) && heft(heaviest) > heft(m) {
+            let (cmp, missing) = share(heaviest, results);
+            if cmp.is_none() {
+                out.push(unmeasured(heaviest, &missing));
             }
         }
     }
     out
+}
+
+/// "This computer was measured keeping up with at least 6 layers of 1080p
+/// H.264, and the moment needs 8": each kind in a moment against the least
+/// it is known to keep up with.
+fn lower_bound_words(m: &Moment, results: &[FamilyResult]) -> String {
+    let mut parts = Vec::new();
+    if m.layers.is_empty() {
+        if let Some((r, (n, _))) = results
+            .iter()
+            .find(|r| r.load.is_audio())
+            .and_then(|r| Some((r, r.ceiling()?)))
+        {
+            let per = match r.load {
+                Load::Audio { per } => per,
+                Load::Video { .. } => 1,
+            };
+            parts.push(format!(
+                "{} sound channels (the moment needs {})",
+                n * per,
+                m.channels
+            ));
+        }
+    } else {
+        let mut kinds: Vec<(Load, f64)> = Vec::new();
+        for l in &m.layers {
+            let load = Load::Video {
+                codec: l.codec.clone(),
+                size: l.size,
+            };
+            match kinds.iter_mut().find(|(k, _)| *k == load) {
+                Some((_, w)) => *w += l.weight,
+                None => kinds.push((load, l.weight)),
+            }
+        }
+        for (load, w) in kinds {
+            if let Some((n, _)) = results
+                .iter()
+                .find(|r| r.load == load)
+                .and_then(FamilyResult::ceiling)
+            {
+                parts.push(format!(
+                    "{} (the moment needs about {:.0})",
+                    load.words(n),
+                    w.ceil()
+                ));
+            }
+        }
+    }
+    format!(
+        "This computer was measured keeping up with at least {}; more than that wasn't measured",
+        join_and(&parts)
+    )
 }
 
 /// The kinds of video the show plays (codec and size), the most used first,

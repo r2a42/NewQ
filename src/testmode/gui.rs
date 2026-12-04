@@ -778,7 +778,9 @@ fn idle(
     ui.add_space(4.0);
 
     // 1. How long.
-    let plan = choice::plan_with(test.level, test.parts, test.stage3d, net_ok);
+    // A Ceiling tick that can't run here is left out (and said, below).
+    let parts = choice::usable(test.parts, facts.ceiling_refusal.is_none());
+    let plan = choice::plan_with(test.level, parts, test.stage3d, net_ok);
     egui::Grid::new("test-choices")
         .num_columns(2)
         .spacing([10.0, 6.0])
@@ -787,7 +789,7 @@ fn idle(
             let r = egui::ComboBox::from_id_salt("test-length")
                 .selected_text(choice::level_item_with(
                     test.level,
-                    test.parts,
+                    parts,
                     test.stage3d,
                     net_ok,
                 ))
@@ -796,7 +798,7 @@ fn idle(
                     for level in Level::ALL {
                         let r = ui.selectable_label(
                             test.level == level,
-                            choice::level_item_with(level, test.parts, test.stage3d, net_ok),
+                            choice::level_item_with(level, parts, test.stage3d, net_ok),
                         );
                         #[cfg(test)]
                         note_choice(ui, format!("level:{}", level.label()), &r);
@@ -873,6 +875,18 @@ fn idle(
             ))
             .weak()
             .small(),
+        );
+    }
+    if let Some(why) = facts
+        .ceiling_refusal
+        .as_ref()
+        .filter(|_| test.parts.ceiling)
+    {
+        net_label(
+            ui,
+            RichText::new(format!("Ceiling: left out of this test. {why}"))
+                .weak()
+                .small(),
         );
     }
     if test.stage3d && test.stage_unscreened {
@@ -2035,6 +2049,78 @@ mod tests {
         let text = std::fs::read_to_string(dir.join("prefs.json")).unwrap();
         assert!(!text.contains("test_pick"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Ceiling tick kept from before, greyed now (Show mode), doesn't stop
+    /// the rest: Start starts the cue list without it.
+    #[test]
+    fn a_greyed_ceiling_tick_leaves_the_other_parts_free_to_start() {
+        let Some(ff) = crate::media::ffmpeg::Ffmpeg::locate() else {
+            assert!(std::env::var("NEWQ_REQUIRE_MEDIA").is_err(), "no ffmpeg");
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut engine = Engine::for_tests();
+        engine.ff = Some(ff);
+        let mut st = UiState::default();
+        st.test.open = true;
+        st.test.download = false;
+        st.prefs.test_pick.parts = crate::testmode::choice::Parts {
+            cue_list: true,
+            timeline: false,
+            network: false,
+            ceiling: true,
+        };
+        st.test.choose_pick(st.prefs.test_pick);
+        st.show_mode = true;
+        assert!(super::super::ceiling_run::refusal(&st).is_some());
+        let mut t = 1.0;
+        let mut frame = |events: Vec<egui::Event>, st: &mut UiState| {
+            ctx.data_mut(|d| d.remove::<Vec<(String, egui::Rect)>>(egui::Id::new("test_choices")));
+            t += 0.5;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 760.0),
+                )),
+                time: Some(t),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| window(ui.ctx(), &engine, st));
+            out.textures_delta.clear();
+            ctx.data(|d| d.get_temp::<Vec<(String, egui::Rect)>>(egui::Id::new("test_choices")))
+                .unwrap_or_default()
+        };
+        frame(vec![], &mut st);
+        let at = frame(vec![], &mut st)
+            .into_iter()
+            .find(|c| c.0 == "Start")
+            .expect("Start")
+            .1
+            .center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(vec![egui::Event::PointerMoved(at)], &mut st);
+        frame(vec![button(true)], &mut st);
+        frame(vec![button(false)], &mut st);
+        let started = matches!(st.test.view(), View::Preparing(p) if p.flavour == Flavour::Cues);
+        assert!(
+            started,
+            "the cue list part did not start: {:?}",
+            st.test.notice
+        );
+        assert_eq!(
+            st.test.sequence(),
+            None,
+            "one part: the ceiling was left out"
+        );
+        assert!(st.test.parts.ceiling, "the tick itself is kept");
+        st.test.stop();
     }
 
     /// The 3D stage tick: ticked by itself on opening for a show that wants

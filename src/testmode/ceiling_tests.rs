@@ -191,15 +191,57 @@ fn the_time_limit_holds_and_is_shared_between_the_kinds() {
     assert!(ended <= 30.5);
     assert_eq!(s.results.last().unwrap().end, FamilyEnd::NotReached);
     assert!(family_sentence(s.results.last().unwrap()).contains("not tried"));
-    // A step cut by the deadline is no judgement.
-    let mut s = Stepper::new(vec![h264(Size::Hd)], 0.0, STEP_SECS + 0.5);
-    let mut now = 0.0;
-    while s.look(now, true) != Look::Judge {
-        now += 0.25;
-    }
-    s.judged(now, judge(&clean(0.5), false));
-    // (Judged at the deadline it still measured enough here.)
-    assert!(s.over());
+    // A step is begun only when the whole of it fits: its wait to be
+    // ready, its settling and its measuring.
+    let whole = READY_LIMIT + SETTLE + HOLD;
+    let s = Stepper::new(vec![h264(Size::Hd)], 0.0, whole - 0.5);
+    assert!(s.over(), "no step fits: none begun");
+    assert_eq!(s.results[0].end, FamilyEnd::NotReached);
+    let s = Stepper::new(vec![h264(Size::Hd)], 0.0, whole);
+    assert_eq!(s.step(), Some((0, 1)));
+}
+
+#[test]
+fn the_time_running_out_while_getting_ready_is_no_failure() {
+    // A step never ready (a slow computer), its layers still starting when
+    // the deadline comes: not judged, so the kind ran out of time.
+    let timing = Timing {
+        ready_limit: 1000.0,
+        ..Timing::default()
+    };
+    let mut s = Stepper::timed(vec![h264(Size::Hd)], 0.0, 1200.0, timing);
+    // (A step begun with the whole of it fitting can't be cut; push the
+    // clock past the deadline as a stalled computer would.)
+    assert_eq!(s.look(10.0, false), Look::GettingReady);
+    assert_eq!(s.look(1200.0, false), Look::Judge);
+    assert!(s.out_of_time(1200.0));
+    let v = judge(
+        &StepStats {
+            ready: false,
+            ready_secs: 1200.0,
+            cut_short: true,
+            ..StepStats::default()
+        },
+        false,
+    );
+    assert!(!v.judged && !v.passed && v.reasons.is_empty(), "{v:?}");
+    s.judged(1200.0, v);
+    assert_eq!(s.results[0].end, FamilyEnd::OutOfTime);
+    assert!(
+        s.results[0].bad.is_none(),
+        "not recorded as a step that failed"
+    );
+    assert_eq!(s.results[0].ceiling(), None);
+    // Not ready by its own limit, with time left: that is a failure.
+    let v = judge(
+        &StepStats {
+            ready: false,
+            ready_secs: 20.0,
+            ..StepStats::default()
+        },
+        false,
+    );
+    assert!(v.judged && !v.passed);
 }
 
 #[test]
@@ -563,6 +605,32 @@ fn the_kinds_are_put_in_order_and_kept_to_the_most() {
     assert_eq!(codec_words("weird"), "WEIRD");
 }
 
+#[test]
+fn a_ceiling_with_untried_steps_between_is_only_a_lower_bound() {
+    // The time ran out with 5, 6 and 7 untried: at least 4, not exactly.
+    let r = result(
+        h264(Size::Hd),
+        Some(4),
+        Some((8, late(HOLD))),
+        FamilyEnd::OutOfTime,
+    );
+    assert_eq!(r.ceiling(), Some((4, false)));
+    let r = result(
+        h264(Size::Hd),
+        Some(4),
+        Some((5, late(HOLD))),
+        FamilyEnd::Found,
+    );
+    assert_eq!(r.ceiling(), Some((4, true)));
+    let r = result(
+        h264(Size::Hd),
+        Some(4),
+        Some((5, late(HOLD))),
+        FamilyEnd::OutOfTime,
+    );
+    assert_eq!(r.ceiling(), Some((4, true)), "next to each other: exact");
+}
+
 // ----- The estimate -----
 
 /// A show's cue on file `name`, as the made-up probe reads it.
@@ -596,6 +664,7 @@ fn probe(p: &Path) -> Option<Clip> {
     }
     let (w, h) = match parts.get(1).copied()? {
         "4k" => (3840, 2160),
+        "small" => (640, 360),
         _ => (1920, 1080),
     };
     Some(Clip {
@@ -682,6 +751,145 @@ fn the_shows_heaviest_moment_is_estimated_from_its_cues() {
 }
 
 #[test]
+fn a_film_split_on_a_timeline_and_cuts_in_one_go_dont_stack() {
+    // One 60 s film cut into three pieces on a timeline, butted together:
+    // each plays its own in to out point, so one at a time.
+    let mut show = Show::default();
+    let list = show.add_list("Programme");
+    if let Some(l) = show.lists.iter_mut().find(|l| l.id == list) {
+        l.timeline = Some(Default::default());
+    }
+    for (at, from, to) in [(0.0, 0.0, 20.0), (20.0, 20.0, 40.0), (40.0, 40.0, 60.0)] {
+        add(&mut show, CueType::Video, "h264-1080p-60s", |c| {
+            c.list = list;
+            c.pre_wait = at;
+            let m = c.kind.media_mut().unwrap();
+            m.start = from;
+            m.end = Some(to);
+            m.transition = Transition::Cut;
+        });
+    }
+    let m = moments(&show, probe);
+    assert_eq!(m.iter().map(|m| m.layers.len()).max(), Some(1), "{m:?}");
+    // At double speed a 20 s piece is over in 10: two pieces 15 s apart
+    // don't meet.
+    let mut show = Show::default();
+    for at in [0.0, 15.0] {
+        add(&mut show, CueType::Video, "h264-1080p-60s", |c| {
+            c.pre_wait = at;
+            c.continue_mode = ContinueMode::AutoContinue;
+            let m = c.kind.media_mut().unwrap();
+            m.end = Some(20.0);
+            m.rate.value = 2.0;
+        });
+    }
+    let m = moments(&show, probe);
+    assert_eq!(m.iter().map(|m| m.layers.len()).max(), Some(1), "{m:?}");
+    // A chain of auto-continued cuts on one display: each replaces the one
+    // before as it comes in, in the same GO.
+    let mut show = Show::default();
+    for _ in 0..3 {
+        add(&mut show, CueType::Video, "h264-1080p", |c| {
+            c.continue_mode = ContinueMode::AutoContinue;
+            on_layer(c, 0, Transition::Cut);
+        });
+    }
+    let m = moments(&show, probe);
+    assert_eq!(m.iter().map(|m| m.layers.len()).max(), Some(1), "{m:?}");
+    // Fading in on top in the same GO still stacks.
+    let mut show = Show::default();
+    for layer in 0..3 {
+        add(&mut show, CueType::Video, "h264-1080p", |c| {
+            c.continue_mode = ContinueMode::AutoContinue;
+            on_layer(c, layer, Transition::FadeIn);
+        });
+    }
+    let m = moments(&show, probe);
+    assert_eq!(m.iter().map(|m| m.layers.len()).max(), Some(3));
+    // A loop of two passes over 10 s of a film lasts 20 s.
+    let mut show = Show::default();
+    let list = show.add_list("Programme");
+    if let Some(l) = show.lists.iter_mut().find(|l| l.id == list) {
+        l.timeline = Some(Default::default());
+    }
+    // (On tracks of their own: on one track the later would cross over the earlier.)
+    for (track, at) in [0.0, 15.0].into_iter().enumerate() {
+        add(&mut show, CueType::Video, "h264-1080p-60s", |c| {
+            c.list = list;
+            c.pre_wait = at;
+            on_layer(c, track as i32, Transition::FadeIn);
+            let m = c.kind.media_mut().unwrap();
+            m.end = Some(10.0);
+            m.loop_media = true;
+            m.loop_count = 2;
+        });
+    }
+    let m = moments(&show, probe);
+    assert_eq!(m.iter().map(|m| m.layers.len()).max(), Some(2));
+}
+
+#[test]
+fn a_display_s_heaviest_time_is_its_weightiest_not_its_most_layers() {
+    // At 0 s three small pictures; at 30 s one 4K film and nothing else.
+    let mut show = Show::default();
+    let group = add(&mut show, CueType::Group, "", |_| {});
+    for (i, at) in [0.0, 0.0, 0.0].into_iter().enumerate() {
+        add(&mut show, CueType::Video, "h264-small-20s", |c| {
+            c.parent = Some(group);
+            c.pre_wait = at;
+            on_layer(c, i as i32, Transition::FadeIn);
+        });
+    }
+    add(&mut show, CueType::Video, "hap-4k-20s", |c| {
+        c.parent = Some(group);
+        c.pre_wait = 30.0;
+    });
+    let m = moments(&show, probe);
+    let pictures = m.iter().find(|m| !m.layers.is_empty()).unwrap();
+    assert_eq!(pictures.layer_words(), "1 layer of 4K Hap", "{m:?}");
+}
+
+#[test]
+fn a_show_with_no_video_or_no_sound_has_nothing_to_compare_and_says_nothing_wrong() {
+    let results = vec![
+        result(
+            h264(Size::Hd),
+            Some(6),
+            Some((7, late(HOLD))),
+            FamilyEnd::Found,
+        ),
+        result(
+            Load::Audio { per: 8 },
+            Some(4),
+            Some((8, late(HOLD))),
+            FamilyEnd::Found,
+        ),
+    ];
+    // No cues at all, or only a wait and a stop.
+    let mut show = Show::default();
+    assert!(moments(&show, probe).is_empty());
+    assert!(margin(&moments(&show, probe), &results).is_empty());
+    let at = show.cues.len();
+    let wait = show.make_cue(CueType::Wait, None, at);
+    show.cues.push(wait);
+    let at = show.cues.len();
+    let stop = show.make_cue(CueType::Stop, None, at);
+    show.cues.push(stop);
+    assert!(margin(&moments(&show, probe), &results).is_empty());
+    // Sound only: only the sound is compared.
+    add(&mut show, CueType::Audio, "sound-8ch", |_| {});
+    let f = margin(&moments(&show, probe), &results);
+    assert_eq!(f.len(), 1);
+    assert!(
+        f[0].text.contains("plays 8 sound channels at once"),
+        "{}",
+        f[0].text
+    );
+    // And nothing measured at all (no sound device, no clip made).
+    assert!(margin(&[], &[]).is_empty());
+}
+
+#[test]
 fn a_group_and_a_timeline_count_what_overlaps_in_time() {
     let mut show = Show::default();
     let group = add(&mut show, CueType::Group, "", |c| {
@@ -713,11 +921,21 @@ fn a_group_and_a_timeline_count_what_overlaps_in_time() {
     if let Some(l) = show.lists.iter_mut().find(|l| l.id == list) {
         l.timeline = Some(Default::default());
     }
-    for at in [0.0, 2.0, 4.0] {
+    for (track, at) in [0.0, 2.0, 4.0].into_iter().enumerate() {
         add(&mut show, CueType::Video, "hap-1080p-5s", |c| {
             c.list = list;
             c.pre_wait = at;
+            on_layer(c, track as i32, Transition::FadeIn);
         });
+    }
+    // On one track, each crossing over the one before: one at a time.
+    for c in show.cues.iter_mut().filter(|c| c.list == list) {
+        on_layer(c, 0, Transition::Crossfade);
+    }
+    let m = moments(&show, probe);
+    assert_eq!(m.iter().map(|m| m.layers.len()).max(), Some(1));
+    for (track, c) in show.cues.iter_mut().filter(|c| c.list == list).enumerate() {
+        on_layer(c, track as i32, Transition::FadeIn);
     }
     let m = moments(&show, probe);
     assert_eq!(m.iter().map(|m| m.layers.len()).max(), Some(3));
@@ -790,6 +1008,50 @@ fn the_margin_says_when_the_show_is_near_or_over_the_ceiling() {
         f[0].text.contains("about 33%") && f[0].text.contains("room to spare"),
         "{}",
         f[0].text
+    );
+    // Over a lower bound is not proven: a Note, in measured numbers.
+    let bound = vec![result(
+        hap(Size::Uhd),
+        Some(3),
+        Some((8, late(HOLD))),
+        FamilyEnd::OutOfTime,
+    )];
+    let f = margin(&[moment(vec![("hap", Size::Uhd); 4])], &bound);
+    assert_eq!(f[0].severity, Severity::Note, "{}", f[0].text);
+    assert!(
+        f[0].text.contains(
+            "measured keeping up with at least 3 layers of 4K Hap (the moment needs about 4)"
+        ) && f[0].text.contains("isn't proven"),
+        "{}",
+        f[0].text
+    );
+    let never = vec![result(
+        hap(Size::Uhd),
+        Some(8),
+        None,
+        FamilyEnd::NeverFailed,
+    )];
+    let f = margin(&[moment(vec![("hap", Size::Uhd); 7])], &never);
+    assert_eq!(
+        f[0].severity,
+        Severity::Note,
+        "near a lower bound isn't near: {}",
+        f[0].text
+    );
+    assert!(f[0].text.contains("at most 88%"), "{}", f[0].text);
+    // A heavier moment with a kind not measured is named, beside the one compared.
+    let both = vec![
+        moment(vec![("h264", Size::Hd)]),
+        moment(vec![("prores", Size::Uhd), ("prores", Size::Uhd)]),
+    ];
+    let f = margin(&both, &results);
+    assert_eq!(f.len(), 2, "{f:?}");
+    assert!(f[0].text.contains("about 17%"), "{}", f[0].text);
+    assert!(
+        f[1].text.contains("2 layers of 4K ProRes")
+            && f[1].text.contains("4K ProRes wasn't measured"),
+        "{}",
+        f[1].text
     );
     // A kind not measured is said, not compared.
     let m = vec![moment(vec![("prores", Size::Hd)])];
