@@ -1253,12 +1253,147 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// The fade with a brightness and colour match (`blend::LightMatch`): the
+/// edges' fade times (the grid's share, the blend map's times the match's
+/// gain, bilinear in light, × the channel's gain) as a signal for the
+/// projector's gamma, per channel. One draw, multiplied in as the fade is
+/// (`blend::mask_rgb` is its reference). Its own module, so the edges' and
+/// the map's fades are exactly as they were; drawn only while the display's
+/// blend has a match.
+const LIGHT_SHADER: &str = r#"
+struct Blend {
+    // Left, right, top and bottom, as fractions of the display; then gamma.
+    edges: vec4<f32>,
+    gamma: vec4<f32>,
+    // The grid's columns and rows.
+    size: vec4<f32>,
+    // The channel gains (red, green, blue), in light.
+    channels: vec4<f32>,
+    shares: array<vec4<f32>, 960>,
+};
+@group(0) @binding(0) var<uniform> b: Blend;
+
+struct VOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> VOut {
+    var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+    var o: VOut;
+    o.pos = vec4<f32>(p[i], 0.0, 1.0);
+    o.uv = vec2<f32>((p[i].x + 1.0) * 0.5, (1.0 - p[i].y) * 0.5);
+    return o;
+}
+
+fn edge(pos: f32, width: f32) -> f32 {
+    if (width <= 0.0) {
+        return 1.0;
+    }
+    let t = clamp(pos / width, 0.0, 1.0);
+    return pow(t * t * (3.0 - 2.0 * t), 1.0 / max(b.gamma.x, 1.0));
+}
+
+fn share(k: u32) -> f32 {
+    return b.shares[k / 4u][k % 4u];
+}
+
+@fragment
+fn fs(in: VOut) -> @location(0) vec4<f32> {
+    let m = edge(in.uv.x, b.edges.x) * edge(1.0 - in.uv.x, b.edges.y)
+        * edge(in.uv.y, b.edges.z) * edge(1.0 - in.uv.y, b.edges.w);
+    let cols = u32(b.size.x);
+    let rows = u32(b.size.y);
+    let fx = clamp(in.uv.x, 0.0, 1.0) * f32(cols - 1u);
+    let fy = clamp(in.uv.y, 0.0, 1.0) * f32(rows - 1u);
+    let i = min(u32(floor(fx)), cols - 2u);
+    let j = min(u32(floor(fy)), rows - 2u);
+    let tx = fx - f32(i);
+    let ty = fy - f32(j);
+    let top = mix(share(j * cols + i), share(j * cols + i + 1u), tx);
+    let bottom = mix(share((j + 1u) * cols + i), share((j + 1u) * cols + i + 1u), tx);
+    let s = max(mix(top, bottom, ty), 0.0);
+    let k = m * pow(s * max(b.channels.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / max(b.gamma.x, 1.0)));
+    return vec4<f32>(k, 1.0);
+}
+"#;
+
+/// The colour pass (a brightness and colour match's 3 × 3, `blend.rs`
+/// `drawn_rgb`): reads the composited, faded picture and writes it to the
+/// target through the matrix in light, `(M s^gamma)^(1/gamma)` (below 0 is
+/// 0; nothing is clipped at white, for a picture past it), then the
+/// black-level lift as the lift pass does when the blend lifts. Its own
+/// module and uniform, drawn only while the match has a matrix.
+const COLOUR_SHADER: &str = r#"
+struct Colour {
+    edges: vec4<f32>,
+    // (gamma, the lift's light l, -, -).
+    gamma: vec4<f32>,
+    // The matrix's rows (out red, green, blue).
+    r: vec4<f32>,
+    g: vec4<f32>,
+    b: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> c: Colour;
+@group(0) @binding(1) var picture: texture_2d<f32>;
+
+struct VOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> VOut {
+    var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+    var o: VOut;
+    o.pos = vec4<f32>(p[i], 0.0, 1.0);
+    o.uv = vec2<f32>((p[i].x + 1.0) * 0.5, (1.0 - p[i].y) * 0.5);
+    return o;
+}
+
+fn inside(pos: f32, width: f32) -> bool {
+    return width > 0.0 && pos < width;
+}
+
+@fragment
+fn fs(in: VOut) -> @location(0) vec4<f32> {
+    let s = textureLoad(picture, vec2<i32>(floor(in.pos.xy)), 0);
+    let g = max(c.gamma.x, 1.0);
+    let lin = pow(max(s.rgb, vec3<f32>(0.0)), vec3<f32>(g));
+    let out = vec3<f32>(dot(c.r.xyz, lin), dot(c.g.xyz, lin), dot(c.b.xyz, lin));
+    var v = pow(max(out, vec3<f32>(0.0)), vec3<f32>(1.0 / g));
+    let l = c.gamma.y;
+    if (l > 0.0 && !(inside(in.uv.x, c.edges.x) || inside(1.0 - in.uv.x, c.edges.y)
+        || inside(in.uv.y, c.edges.z) || inside(1.0 - in.uv.y, c.edges.w))) {
+        v = pow(vec3<f32>(l) + (1.0 - l) * pow(v, vec3<f32>(g)), vec3<f32>(1.0 / g));
+    }
+    return vec4<f32>(v, s.a);
+}
+"#;
+
 /// The texture a lifted window's picture is composited into before the
 /// lift pass reads it, at the target's size.
 struct LiftScratch {
     size: (u32, u32),
     view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
+    /// The colour pass's bind group for it, made at its first matrix.
+    colour: std::sync::OnceLock<wgpu::BindGroup>,
+}
+
+/// A brightness and colour match's fade (`LIGHT_SHADER`): made at the first
+/// match drawn.
+pub struct LightKit {
+    pipeline: wgpu::RenderPipeline,
+    buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+}
+
+/// The colour pass (`COLOUR_SHADER`): made at the first matrix drawn.
+pub struct ColourKit {
+    pipeline: wgpu::RenderPipeline,
+    buffer: wgpu::Buffer,
 }
 
 /// The fade at the edges of a window's picture: a pass drawn last that
@@ -1282,10 +1417,59 @@ pub struct BlendPass {
     /// and records exactly the commands of before.
     map: std::sync::OnceLock<MapKit>,
     mapping: std::sync::atomic::AtomicBool,
+    /// The fade with a brightness and colour match (drawn only while
+    /// `lighting`), and its colour pass (only while `colouring`, after the
+    /// composite as the lift is): each made at its first use, so a show
+    /// without one compiles nothing new and records the commands of before.
+    light: std::sync::OnceLock<LightKit>,
+    lighting: std::sync::atomic::AtomicBool,
+    colour: std::sync::OnceLock<ColourKit>,
+    colouring: std::sync::atomic::AtomicBool,
     /// What the map's kit is made with.
     device: wgpu::Device,
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
+}
+
+/// A full-screen pass's pipeline: `source`'s `vs` and `fs`, into `format`,
+/// blended by `blend`.
+fn full_screen_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    label: &str,
+    source: &str,
+    format: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 /// The blend map's pipeline, uniform and bind group (`BlendPass::map`).
@@ -1444,6 +1628,10 @@ impl BlendPass {
             bind_group,
             map: std::sync::OnceLock::new(),
             mapping: std::sync::atomic::AtomicBool::new(false),
+            light: std::sync::OnceLock::new(),
+            lighting: std::sync::atomic::AtomicBool::new(false),
+            colour: std::sync::OnceLock::new(),
+            colouring: std::sync::atomic::AtomicBool::new(false),
             device: device.clone(),
             layout,
             pipeline_layout,
@@ -1511,6 +1699,74 @@ impl BlendPass {
         self.map.get().is_some()
     }
 
+    /// The light match's fade, made the first time a match is drawn.
+    fn light_kit(&self) -> &LightKit {
+        self.light.get_or_init(|| {
+            let device = &self.device;
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("light match"),
+                size: (64 + MAP_VECS * 16) as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("light match"),
+                layout: &self.layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                }],
+            });
+            let pipeline = full_screen_pipeline(
+                device,
+                &self.pipeline_layout,
+                "light match",
+                LIGHT_SHADER,
+                self.format,
+                Some(MULTIPLY),
+            );
+            LightKit {
+                pipeline,
+                buffer,
+                bind_group,
+            }
+        })
+    }
+
+    /// The colour pass's kit, made the first time a matrix is drawn.
+    fn colour_kit(&self) -> &ColourKit {
+        self.colour.get_or_init(|| {
+            let device = &self.device;
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("colour match"),
+                bind_group_layouts: &[Some(&self.lift_layout)],
+                immediate_size: 0,
+            });
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("colour match"),
+                size: 80,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let pipeline = full_screen_pipeline(
+                device,
+                &layout,
+                "colour match",
+                COLOUR_SHADER,
+                self.format,
+                None,
+            );
+            ColourKit { pipeline, buffer }
+        })
+    }
+
+    /// Whether its light match's kits have been made (tests): the fade's,
+    /// the colour pass's.
+    #[cfg(test)]
+    pub fn made_light_kits(&self) -> (bool, bool) {
+        (self.light.get().is_some(), self.colour.get().is_some())
+    }
+
     /// Set the fade to draw (and its black-level lift, if it has one: see
     /// `EdgeBlend::lifts`).
     pub fn set(&self, queue: &wgpu::Queue, blend: &EdgeBlend) {
@@ -1523,10 +1779,43 @@ impl BlendPass {
             0.0
         };
         let data = [b.left, b.right, b.top, b.bottom, b.gamma, l, 0.0, 0.0];
-        // With a blend map, its own uniform (the edges' as above, then the
-        // map); without one, exactly the bytes and commands of before.
-        match &b.map {
-            Some(map) => {
+        // A brightness and colour match that changes something: its fade
+        // (and its matrix's pass); without one, as before.
+        let light = b.light.as_deref().filter(|_| b.has_light());
+        let matrix = light.and_then(|m| m.matrix());
+        if let Some(m) = matrix {
+            let row = |k: usize| [m[k * 3], m[k * 3 + 1], m[k * 3 + 2], 0.0];
+            let mut all = data.to_vec();
+            for k in 0..3 {
+                all.extend_from_slice(&row(k));
+            }
+            queue.write_buffer(&self.colour_kit().buffer, 0, bytemuck::cast_slice(&all));
+        }
+        self.colouring
+            .store(matrix.is_some(), std::sync::atomic::Ordering::Relaxed);
+        self.lighting
+            .store(light.is_some(), std::sync::atomic::Ordering::Relaxed);
+        match (light, &b.map) {
+            (Some(light), _) => {
+                let (cols, rows, values) =
+                    crate::blend::fade_grid(&b).unwrap_or((2, 2, vec![1.0; 4]));
+                let ch = light.channels();
+                let mut all = Vec::with_capacity(16 + cols * rows);
+                all.extend_from_slice(&data);
+                all.extend_from_slice(&[cols as f32, rows as f32, 0.0, 0.0]);
+                all.extend_from_slice(&[ch[0], ch[1], ch[2], 1.0]);
+                all.extend(values);
+                all.resize(all.len().div_ceil(4) * 4, 0.0);
+                queue.write_buffer(&self.light_kit().buffer, 0, bytemuck::cast_slice(&all));
+                // The lift pass reads the edges and its light from the plain
+                // fade's uniform.
+                if lifts {
+                    queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&data));
+                }
+            }
+            // With a blend map, its own uniform (the edges' as above, then the
+            // map); without one, exactly the bytes and commands of before.
+            (None, Some(map)) => {
                 let mut all = Vec::with_capacity(12 + map.cols() * map.rows());
                 all.extend_from_slice(&data);
                 all.extend_from_slice(&[map.cols() as f32, map.rows() as f32, 0.0, 0.0]);
@@ -1535,10 +1824,12 @@ impl BlendPass {
                 all.resize(all.len().div_ceil(4) * 4, 0.0);
                 queue.write_buffer(&self.map_kit().buffer, 0, bytemuck::cast_slice(&all));
             }
-            None => queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&data)),
+            (None, None) => queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&data)),
         }
-        self.mapping
-            .store(b.map.is_some(), std::sync::atomic::Ordering::Relaxed);
+        self.mapping.store(
+            b.map.is_some() && light.is_none(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         self.lifting
             .store(lifts, std::sync::atomic::Ordering::Relaxed);
     }
@@ -1547,10 +1838,55 @@ impl BlendPass {
         self.lifting.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Whether the colour pass follows the composite (a match's matrix).
+    fn colouring(&self) -> bool {
+        self.colouring.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Record the pass that reads the composited picture (`scratch`) and
+    /// draws it on the target: the colour pass with a matrix (which lifts
+    /// too, when the blend does), else the lift.
+    fn record_after(&self, pass: &mut wgpu::RenderPass<'_>, scratch: &LiftScratch) {
+        match self.colour.get().filter(|_| self.colouring()) {
+            Some(kit) => {
+                let group = scratch.colour.get_or_init(|| {
+                    self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("colour match"),
+                        layout: &self.lift_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: kit.buffer.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(&scratch.view),
+                            },
+                        ],
+                    })
+                });
+                pass.set_pipeline(&kit.pipeline);
+                pass.set_bind_group(0, group, &[]);
+            }
+            None => {
+                pass.set_pipeline(&self.lift);
+                pass.set_bind_group(0, &scratch.bind_group, &[]);
+            }
+        }
+        pass.draw(0..3, 0..1);
+    }
+
     /// Record the fade into `pass` (with a lift, the lift pass follows: see
     /// `composite`).
     fn record(&self, pass: &mut wgpu::RenderPass<'_>) {
         if let Some(kit) = self
+            .light
+            .get()
+            .filter(|_| self.lighting.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            pass.set_pipeline(&kit.pipeline);
+            pass.set_bind_group(0, &kit.bind_group, &[]);
+        } else if let Some(kit) = self
             .map
             .get()
             .filter(|_| self.mapping.load(std::sync::atomic::Ordering::Relaxed))
@@ -1604,6 +1940,7 @@ impl BlendPass {
             size,
             view,
             bind_group,
+            colour: std::sync::OnceLock::new(),
         });
         *kept = Some(s.clone());
         s
@@ -2420,7 +2757,8 @@ impl Gpu {
         // blend's own texture, which the lift pass reads (it adds light, so
         // must see the picture) and draws to `target` lifted. Without one,
         // exactly the commands of 0.29.
-        let lift = blend.filter(|b| b.lifting()).map(|b| {
+        // (A match's matrix reads the picture too: the colour pass.)
+        let lift = blend.filter(|b| b.lifting() || b.colouring()).map(|b| {
             let size = target.texture().size();
             (b, b.scratch(&self.device, (size.width, size.height)))
         });
@@ -2472,9 +2810,7 @@ impl Gpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&b.lift);
-            pass.set_bind_group(0, &scratch.bind_group, &[]);
-            pass.draw(0..3, 0..1);
+            b.record_after(&mut pass, scratch);
         }
         encoder.finish()
     }
@@ -3440,6 +3776,194 @@ mod tests {
         }
     }
 
+    /// A brightness and colour match on a card (lavapipe): a picture of
+    /// many colours through a gain map, channel gains and the edges' fade
+    /// (one draw), with a blend map on the same grid, and through a 3 × 3
+    /// (the colour pass) with and without a black-level lift, each pixel
+    /// within 2 steps of `blend::drawn_rgb` (through the colour pass, of it
+    /// with the faded picture at 8 bits, as the pass reads it). None, or one that changes nothing,
+    /// makes nothing and draws byte for byte what the blend drew before.
+    #[test]
+    fn a_light_match_draws_as_the_reference_says() {
+        use crate::blend::{BlendMap, LightMatch};
+        let Some(gpu) = test_gpu() else {
+            eprintln!("no GPU adapter here; skipping the light match test");
+            return;
+        };
+        // (64: a row of the read-back is 256 bytes, as copies need.)
+        const SIZE: u32 = 64;
+        let signal = |x: u32, y: u32| -> [u8; 3] {
+            [
+                (x * 255 / (SIZE - 1)) as u8,
+                (y * 255 / (SIZE - 1)) as u8,
+                (((x + y) * 7) % 256) as u8,
+            ]
+        };
+        let mut pixels = Vec::new();
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                pixels.extend_from_slice(&signal(x, y));
+                pixels.push(255);
+            }
+        }
+        let (cols, rows) = (5usize, 4usize);
+        let gains: Vec<f32> = (0..cols * rows)
+            .map(|k| 0.55 + 0.45 * ((k * 37 % 11) as f32 / 10.0))
+            .collect();
+        let shares: Vec<f32> = (0..cols * rows)
+            .map(|k| ((k % cols) as f32 / (cols - 1) as f32 + 0.2).min(1.0))
+            .collect();
+        let gain_map = BlendMap::new(cols, rows, &gains).unwrap();
+        let light = |matrix| {
+            Some(Arc::new(LightMatch::new(
+                Some(gain_map.clone()),
+                [1.0, 0.82, 0.64],
+                matrix,
+            )))
+        };
+        let matrix = [0.86, 0.1, 0.0, 0.04, 0.9, 0.02, -0.03, 0.05, 0.92];
+        let cases = [
+            (
+                "gains and channels",
+                EdgeBlend {
+                    gamma: 2.2,
+                    light: light(None),
+                    ..EdgeBlend::default()
+                },
+                2.0,
+            ),
+            (
+                "with a blend map and a faded edge",
+                EdgeBlend {
+                    top: 0.15,
+                    gamma: 2.4,
+                    map: Some(Arc::new(BlendMap::new(cols, rows, &shares).unwrap())),
+                    light: light(None),
+                    ..EdgeBlend::default()
+                },
+                2.0,
+            ),
+            (
+                "with a matrix",
+                EdgeBlend {
+                    gamma: 2.2,
+                    light: light(Some(matrix)),
+                    ..EdgeBlend::default()
+                },
+                2.0,
+            ),
+            (
+                "with a matrix and a black-level lift",
+                EdgeBlend {
+                    left: 0.2,
+                    gamma: 2.2,
+                    black: 0.02,
+                    light: light(Some(matrix)),
+                    ..EdgeBlend::default()
+                },
+                2.0,
+            ),
+        ];
+        for (what, blend, most) in cases {
+            let colour = blend.light.as_ref().is_some_and(|l| l.matrix().is_some());
+            let out = render_faded(
+                &gpu,
+                &pixels,
+                SIZE,
+                identity_geometry(SIZE),
+                Some(blend.clone()),
+            );
+            let mut worst = 0.0f32;
+            for y in 0..SIZE {
+                for x in 0..SIZE {
+                    let s = signal(x, y).map(|v| v as f32 / 255.0);
+                    let (u, v) = (
+                        (x as f32 + 0.5) / SIZE as f32,
+                        (y as f32 + 0.5) / SIZE as f32,
+                    );
+                    let want = crate::blend::drawn_rgb(&blend, u, v, s);
+                    let k = ((y * SIZE + x) * 4) as usize;
+                    for c in 0..3 {
+                        let got = f32::from(out[k + c]) / 255.0;
+                        let steps = (got - want[c]).abs() * 255.0;
+                        // Through the colour pass (which reads the faded
+                        // picture at 8 bits) a result near black can be
+                        // steps off in signal for almost no light: there
+                        // the light counts, within 0.002 of white's.
+                        let light = |s: f32| s.powf(blend.gamma);
+                        let near = colour && (light(got) - light(want[c])).abs() <= 0.002;
+                        if !near {
+                            worst = worst.max(steps);
+                        }
+                    }
+                    assert_eq!(out[k + 3], 255, "{what}");
+                }
+            }
+            assert!(
+                worst <= most,
+                "{what}: a pixel is {worst} steps from the reference"
+            );
+        }
+        // None, or one that changes nothing: nothing of the match's is
+        // made, and the bytes are the plain blend's.
+        let plain = EdgeBlend {
+            left: 0.2,
+            gamma: 2.2,
+            black: 0.02,
+            ..EdgeBlend::default()
+        };
+        let before = render_faded(
+            &gpu,
+            &pixels,
+            SIZE,
+            identity_geometry(SIZE),
+            Some(plain.clone()),
+        );
+        let same = EdgeBlend {
+            light: Some(Arc::new(LightMatch::new(
+                Some(BlendMap::new(2, 2, &[1.0; 4]).unwrap()),
+                [1.0; 3],
+                Some(crate::blend::IDENTITY3),
+            ))),
+            ..plain.clone()
+        };
+        let after = render_faded(
+            &gpu,
+            &pixels,
+            SIZE,
+            identity_geometry(SIZE),
+            Some(same.clone()),
+        );
+        assert!(
+            before == after,
+            "a match that changes nothing changed the picture"
+        );
+        let fade = BlendPass::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        fade.set(&gpu.queue, &plain);
+        fade.set(&gpu.queue, &same);
+        assert_eq!(fade.made_light_kits(), (false, false));
+        let lit = EdgeBlend {
+            light: light(None),
+            ..plain.clone()
+        };
+        fade.set(&gpu.queue, &lit);
+        assert_eq!(fade.made_light_kits(), (true, false));
+        assert!(fade.lighting.load(std::sync::atomic::Ordering::Relaxed) && !fade.colouring());
+        fade.set(
+            &gpu.queue,
+            &EdgeBlend {
+                light: light(Some(matrix)),
+                ..plain.clone()
+            },
+        );
+        assert_eq!(fade.made_light_kits(), (true, true));
+        assert!(fade.colouring());
+        // Back without: the plain fade and lift again.
+        fade.set(&gpu.queue, &plain);
+        assert!(!fade.lighting.load(std::sync::atomic::Ordering::Relaxed) && !fade.colouring());
+        assert!(fade.lifting());
+    }
+
     /// A shader goes through naga's HLSL and MSL writers, as wgpu does on
     /// Windows and the Mac: a first check that those systems take it.
     fn written_for_direct3d_and_metal(source: &str, what: &str) {
@@ -3473,6 +3997,8 @@ mod tests {
         written_for_direct3d_and_metal(BLEND_SHADER, "the fade");
         written_for_direct3d_and_metal(MAP_BLEND_SHADER, "the fade with a blend map");
         written_for_direct3d_and_metal(LIFT_SHADER, "the black-level lift");
+        written_for_direct3d_and_metal(LIGHT_SHADER, "the fade with a light match");
+        written_for_direct3d_and_metal(COLOUR_SHADER, "the colour match's pass");
         written_for_direct3d_and_metal(SHADER, "the compositor");
     }
 
