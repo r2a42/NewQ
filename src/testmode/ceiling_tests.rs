@@ -750,9 +750,9 @@ fn the_margin_says_when_the_show_is_near_or_over_the_ceiling() {
         display: "Display 1".into(),
         layers: layers
             .into_iter()
-            .map(|(c, s)| ShowLayer {
-                codec: c.into(),
-                size: s,
+            .map(|(c, s)| {
+                let (w, h) = s.dims();
+                ShowLayer::of(c, w, h)
             })
             .collect(),
         channels: 0,
@@ -823,6 +823,51 @@ fn the_margin_says_when_the_show_is_near_or_over_the_ceiling() {
     let f = margin(&[moment(vec![("hap", Size::Uhd)])], &none);
     assert!(
         f[0].text.contains("more than this computer kept up with"),
+        "{}",
+        f[0].text
+    );
+    // A small picture weighs less than a full 1080p layer.
+    let small = Moment {
+        layers: vec![ShowLayer::of("h264", 640, 360); 6],
+        ..moment(Vec::new())
+    };
+    let f = margin(&[small], &results);
+    assert!(f[0].text.contains("about 11%"), "{}", f[0].text);
+    assert_eq!(ShowLayer::of("h264", 16, 16).weight, LEAST_WEIGHT);
+    // A kind that couldn't be played at all (no sound device) was not measured.
+    let silent = vec![FamilyResult {
+        bad: Some((
+            1,
+            judge(
+                &StepStats {
+                    ready: false,
+                    problems: vec!["Cue 9: The requested audio device is not available.".into()],
+                    ..StepStats::default()
+                },
+                true,
+            ),
+        )),
+        ..result(Load::Audio { per: 8 }, None, None, FamilyEnd::FailedFirst)
+    }];
+    assert!(silent[0].unplayable());
+    assert_eq!(silent[0].ceiling(), None);
+    assert_eq!(
+        family_sentence(&silent[0]),
+        "sound: not measured, it couldn't be played (the engine said: Cue 9: The requested audio device is not available)"
+    );
+    assert_eq!(
+        headline(&silent),
+        "Nothing was measured long enough to say."
+    );
+    let sound = Moment {
+        channels: 2,
+        ..moment(Vec::new())
+    };
+    let f = margin(&[sound], &silent);
+    assert!(
+        f[0].text.contains(
+            "plays 2 sound channels at once. It isn't compared: sound wasn't measured here."
+        ),
         "{}",
         f[0].text
     );
