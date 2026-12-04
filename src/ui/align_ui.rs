@@ -102,7 +102,9 @@ fn candidates(show: &Show, st: &UiState) -> Vec<(OutputId, String, bool)> {
     show.outputs
         .iter()
         .filter(|o| !o.is_sub_display() && o.is_on(st.net.me.id) && o.enabled)
-        .filter(|o| show.mapped_projector(o.id).is_none() && !show.is_shared(o.id))
+        // (A mapped projector's display is captured for its place on the
+        // 3D stage, `align_place`; the 2D warp isn't written to it.)
+        .filter(|o| !show.is_shared(o.id))
         // (An MPCDI file's warp and blend would hide what Apply writes.)
         .filter(|o| show.mpcdi_of(o.id).is_none())
         .map(|o| {
@@ -110,7 +112,16 @@ fn candidates(show: &Show, st: &UiState) -> Vec<(OutputId, String, bool)> {
                 st.display_states.get(&o.id),
                 Some(crate::show::DisplayState::Connected(_))
             );
-            (o.id, o.name.clone(), here)
+            let name = match show
+                .stage3d
+                .projectors
+                .iter()
+                .find(|p| p.display == Some(o.id))
+            {
+                Some(p) => format!("{} ({} on the 3D stage)", o.name, p.name),
+                None => o.name.clone(),
+            };
+            (o.id, name, here)
         })
         .collect()
 }
@@ -192,7 +203,7 @@ fn body(
         Status::Solved(o) => {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, true])
-                .show(ui, |ui| result(ui, &o, st, actions));
+                .show(ui, |ui| result(ui, show, &o, st, actions));
         }
     }
 }
@@ -430,7 +441,7 @@ fn setup(ui: &mut Ui, show: &Show, engine: &mut Engine, st: &mut UiState) {
 
 /// A grey frame as a texture of at most `most` pixels across, each pixel
 /// kept first changed by `level` (x, y, its level), then tinted by `tint`.
-fn texture_of(
+pub(super) fn texture_of(
     ctx: &egui::Context,
     name: &str,
     frame: &Frame,
@@ -494,8 +505,24 @@ fn live_picture(ui: &mut Ui, st: &UiState) {
 }
 
 /// The result: the still with the outlines, overlaps and canvas; Apply.
-fn result(ui: &mut Ui, o: &Arc<Outcome>, st: &mut UiState, actions: &mut Vec<Action>) {
+fn result(ui: &mut Ui, show: &Show, o: &Arc<Outcome>, st: &mut UiState, actions: &mut Vec<Action>) {
     let solved = &o.solved;
+    if solved.projectors.is_empty() {
+        // Nothing in 2D (only mapped projectors, or the 2D solve couldn't):
+        // its words, then the 3D stage's part.
+        for w in &solved.words {
+            ui.label(w);
+        }
+        super::align_place::section(ui, show, st, o, actions);
+        ui.add_space(6.0);
+        let r = ui.button("Cancel").on_hover_text("Leave the show as it is");
+        stage_edit::note(ui, &format!("{TITLE} ▸ Cancel"), &r);
+        if r.clicked() {
+            st.align.status = Status::Idle;
+            st.align.corners = None;
+        }
+        return;
+    }
     let (cw, ch) = (o.still.width as f32, o.still.height as f32);
     let key = egui::Id::new("align_still_texture");
     let lit = match &solved.light {
@@ -679,6 +706,7 @@ fn result(ui: &mut Ui, o: &Arc<Outcome>, st: &mut UiState, actions: &mut Vec<Act
             st.align.request = Some(Request::Resolve(CanvasChoice::Largest));
         }
     });
+    super::align_place::section(ui, show, st, o, actions);
 }
 
 /// For the camera's still as the projection surface would be with

@@ -5,8 +5,11 @@
 use super::Frame;
 use super::capture::Progress;
 use super::decode::Decoded;
+use super::place::{CameraSolved, Placed, Screens};
 use super::solve::{CanvasChoice, Quad, Solved};
+use crate::calib::Refusal;
 use crate::show::{OutputId, PartOf, Show};
+use crate::stage3d::projector::AlignCamera;
 use std::sync::Arc;
 
 /// The camera choice that stands for the simulated rig (`sim.rs`), offered
@@ -83,6 +86,47 @@ pub struct Outcome {
     /// What was read of each (shared: setting the canvas again reuses it
     /// without copying it).
     pub decoded: Vec<Arc<Decoded>>,
+    /// Every display captured, its name and what was read of it, for
+    /// placing the projectors on the 3D stage (`place`): those of mapped
+    /// projectors are here and not in `displays` (their picture is the
+    /// stage's: a 2D warp isn't theirs).
+    pub stage: Vec<(OutputId, String, Arc<Decoded>)>,
+}
+
+/// The 3D part of the window (`align::place`): the camera's points as the
+/// operator matches them (a draft: Apply keeps them in the show), the
+/// camera solved from them, and the projectors placed.
+#[derive(Default)]
+pub struct PlaceUi {
+    /// The camera's points being matched, and the picture's size.
+    pub camera: AlignCamera,
+    /// The field of view across entered (degrees; 0 until set).
+    pub fov: f64,
+    /// The outcome the draft was set up for (its address: a new result
+    /// sets it up again).
+    pub for_outcome: usize,
+    /// The stage's screens, for the `Stage3d::shape_key` they were made at.
+    pub screens: Option<(u64, Arc<Screens>)>,
+    /// The camera solved from the points, for the key they were solved at
+    /// (`place_ui::camera_key`).
+    pub solved: Option<(u64, Result<CameraSolved, Refusal>)>,
+    /// How many times it was solved (tests: only when the points change).
+    pub solves: usize,
+    /// Placing on a thread.
+    pub placing: bool,
+    pub placed: Option<Arc<PlacedRun>>,
+}
+
+/// The projectors placed, and what Apply writes with them.
+#[derive(Clone, Debug)]
+pub struct PlacedRun {
+    pub placed: Vec<Placed>,
+    /// The camera as it was found (kept in the show by Apply).
+    pub camera: AlignCamera,
+    /// The stage's `shape_key` and the show (`UiState::show_epoch`) they
+    /// were placed in: Apply refuses if either changed.
+    pub shape_key: u64,
+    pub epoch: u64,
 }
 
 /// Where the window is.
@@ -105,6 +149,9 @@ pub enum Request {
     Cancel,
     /// Solve again with the canvas chosen otherwise.
     Resolve(CanvasChoice),
+    /// Place the projectors on the 3D stage from the camera solved in
+    /// `PlaceUi` (on a thread).
+    Place,
 }
 
 /// The window's state (in `UiState`).
@@ -133,6 +180,8 @@ pub struct AlignUi {
     /// will be after.
     pub light: super::light::Choice,
     pub show_after: bool,
+    /// Placing the projectors on the 3D stage.
+    pub place: PlaceUi,
 }
 
 /// The picture the aligned displays share: the one they already all show a

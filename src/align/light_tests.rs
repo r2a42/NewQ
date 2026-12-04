@@ -618,6 +618,7 @@ fn apply_writes_each_displays_match_as_chosen() {
         still: Frame::flat(640, 360, 0),
         displays: vec![(left, "Left".into()), (right, "Right".into())],
         decoded: decoded.into_iter().map(Arc::new).collect(),
+        stage: Vec::new(),
     };
     let (_, words) = apply(&mut show, &outcome, &Choice::default()).expect("applied");
     assert!(
@@ -651,6 +652,7 @@ fn apply_writes_each_displays_match_as_chosen() {
         still: outcome.still.clone(),
         displays: outcome.displays.clone(),
         decoded: outcome.decoded.clone(),
+        stage: Vec::new(),
     };
     refused.solved.light = Some(Err("The camera's exposure changed.".into()));
     let (_, words) = apply(&mut show, &refused, &Choice::default()).expect("applied");

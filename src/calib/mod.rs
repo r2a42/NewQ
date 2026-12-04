@@ -326,7 +326,7 @@ impl Pose {
     }
 
     /// The lens's frame to the room (row-major), as `Placement::matrix`.
-    fn turn(&self) -> M3 {
+    pub(crate) fn turn(&self) -> M3 {
         linalg::from_euler(self.yaw, self.pitch, self.roll)
     }
 
@@ -434,7 +434,7 @@ pub(crate) enum LensPart {
 }
 
 impl LensPart {
-    fn words(self) -> &'static str {
+    pub(crate) fn words(self) -> &'static str {
         match self {
             LensPart::Throw => "throw",
             LensPart::Shift => "lens shift",
@@ -1040,6 +1040,7 @@ impl Solution {
             points_key: self.points_key,
             // Set by the caller, who has the stage (`projector::places_key`).
             places_key: 0,
+            from_camera: 0,
             extra: serde_json::Map::new(),
         }
     }
@@ -1063,6 +1064,18 @@ impl Solution {
                 px(self.max_px)
             ));
         }
+        s.push(self.lens_words());
+        for n in &self.notes {
+            if let Some(w) = n.words() {
+                s.push(w);
+            }
+        }
+        s.join(" ")
+    }
+
+    /// What was worked out of the lens, in a sentence ("Using the lens you
+    /// entered…", "Worked out the throw…").
+    pub(crate) fn lens_words(&self) -> String {
         let l = &self.lens;
         let shift = || {
             let side = |v: f64, plus: &str, minus: &str| {
@@ -1078,7 +1091,7 @@ impl Solution {
                 side(l.shift[1], "up", "down")
             )
         };
-        s.push(match self.rung {
+        match self.rung {
             Rung::Pose | Rung::Unknown(_) => {
                 format!("Using the lens you entered (throw {:.2}).", l.throw)
             }
@@ -1095,18 +1108,13 @@ impl Solution {
                 shift(),
                 l.aspect
             ),
-        });
-        for n in &self.notes {
-            if let Some(w) = n.words() {
-                s.push(w);
-            }
         }
-        s.join(" ")
     }
 }
 
 impl Note {
-    fn words(&self) -> Option<String> {
+    /// The note in a sentence for the operator (None for a later NewQ's).
+    pub(crate) fn words(&self) -> Option<String> {
         Some(match self {
             Note::Flat => "These points are all on one flat surface, so the lens can't be worked \
                            out from them."
@@ -1216,6 +1224,42 @@ pub(crate) fn project(
         world.map(|v| v as f64),
     )?;
     Some(p.map(|v| v as f32))
+}
+
+/// The ray through picture point `px` (pixels, the module's words) of a lens
+/// at `pose` with `lens`, the picture `pixels` big: where it starts (the
+/// lens) and its direction, one long. `project`'s inverse, in f64 (the
+/// solver's own sum: a camera solved as a projector casts its rays with it).
+/// None for a picture with no size or a pose that isn't a number.
+pub(crate) fn ray(
+    pose: &Pose,
+    lens: &LensFit,
+    pixels: (u32, u32),
+    px: [f64; 2],
+) -> Option<(V3, V3)> {
+    if pixels.0 == 0 || pixels.1 == 0 || !pose.sane() {
+        return None;
+    }
+    let lens = lens.sane();
+    let b = model::bearing(&lens, (pixels.0 as f64, pixels.1 as f64), px);
+    let d = linalg::unit(linalg::mul_v(&pose.turn(), b))?;
+    Some((pose.position, d))
+}
+
+/// Where room point `x` is in the picture (pixels) of a lens at `pose` with
+/// `lens`, the picture `pixels` big; None behind it. The solver's sum in f64.
+pub(crate) fn project_pose(
+    pose: &Pose,
+    lens: &LensFit,
+    pixels: (u32, u32),
+    x: V3,
+) -> Option<[f64; 2]> {
+    let s = State {
+        r: pose.turn(),
+        c: pose.position,
+        lens: lens.sane(),
+    };
+    model::project(&s, (pixels.0.max(1) as f64, pixels.1.max(1) as f64), x)
 }
 
 /// A rigid fit: the turn and the move that best take each `from[i]` onto

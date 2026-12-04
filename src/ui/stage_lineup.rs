@@ -1516,6 +1516,18 @@ pub(super) fn row_buttons(ui: &mut Ui, show: &mut Show, st: &mut UiState, id: Pr
     if let Some(lu) = &p.line_up {
         let n = lu.points.iter().filter(|p| p.on).count();
         let words = match &lu.solved {
+            Some(s) if s.from_camera > 0 => format!(
+                "Placed by the camera alignment from {} points, to within about {:.1} pixels \
+                 (worst {:.1}).{}",
+                s.from_camera,
+                s.rms_px,
+                s.max_px,
+                if n > 0 {
+                    format!(" {n} line-up points kept, not used.")
+                } else {
+                    String::new()
+                }
+            ),
             Some(_) if lu.is_current() && lu.places_moved(&show.stage3d) => format!(
                 "Lined up from {n} points, but a screen (or the venue) they are on has been moved \
                  in the model since: open Line up… to check them."

@@ -683,6 +683,52 @@ pub struct Solved {
     /// was kept) is never read as out of date.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub places_key: u64,
+    /// Placed by the camera alignment (`align::place`): how many points the
+    /// camera found for it (0, by hand from `LineUp::points`, unwritten).
+    /// The camera's points aren't kept, so such an answer is never
+    /// `LineUp::is_current` for the hand points.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub from_camera: u32,
+    #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+/// The alignment camera, as the 3D stage keeps it (`Stage3d::camera`): the
+/// stage points the operator matched in its picture and where it was found
+/// to be, so the next capture with the camera where it was starts there.
+/// Every field defaulted and left out at it; a later NewQ's fields kept.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AlignCamera {
+    /// Points of the stage (as a line-up keeps them: on a screen, in its own
+    /// frame) and where each is in the camera's picture (pixels).
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "super::lenient"
+    )]
+    pub points: Vec<LinePoint>,
+    /// The camera picture's size the points are in.
+    #[serde(default, skip_serializing_if = "no_pixels")]
+    pub pixels: (u32, u32),
+    /// Where the camera was found to be (None until it has been).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::lenient_option"
+    )]
+    pub placement: Option<Placement>,
+    /// Its lens as found, in a projector's terms (throw = distance per width
+    /// of the picture; shift).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::lenient_option"
+    )]
+    pub lens: Option<Lens>,
     #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }

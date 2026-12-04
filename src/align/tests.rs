@@ -529,6 +529,7 @@ pub(crate) fn outcome_for(
         still: Frame::flat(camera.0, camera.1, 0),
         displays: vec![(left, "Left".into()), (right, "Right".into())],
         decoded: decoded.into_iter().map(std::sync::Arc::new).collect(),
+        stage: Vec::new(),
     }
 }
 
