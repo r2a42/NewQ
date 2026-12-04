@@ -1465,7 +1465,7 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
     } else {
         dock_area(ui, show, engine, st, &mut actions);
     }
-    media_window(ui.ctx(), show, st, &mut actions);
+    media_window(ui.ctx(), show, &engine.probe, st, &mut actions);
     align_ui::window(ui.ctx(), show, engine, st, &mut actions);
     about_window(ui.ctx(), st);
     keys::window(ui.ctx(), st);
@@ -3856,6 +3856,19 @@ fn about_window(ctx: &egui::Context, st: &mut UiState) {
 }
 
 /// The window for lining sound up with picture: how long to hold each back.
+/// What *Convert to Hap* adds for a NotchLC film: it is made for playback
+/// already, and Hap drops its 12 bits.
+pub(crate) fn notchlc_to_hap() -> String {
+    format!(
+        "This film is NotchLC, already made for playback, with 12-bit luma that a 16-bit \
+         display keeps. Here the processor decodes it (FFmpeg has no graphics-card decoder for \
+         NotchLC), so convert it only if this computer can't keep up (late frames in {} or {}): \
+         Hap plays with less work, at 8 bits.",
+        settings::STATISTICS_ITEM.path(),
+        settings::TEST_MODE_ITEM.path(),
+    )
+}
+
 /// What the Media manager says of an image sequence under its path: "2400
 /// frames · 1.2 GB", or how many of them are missing.
 fn sequence_row_words(
@@ -3876,7 +3889,13 @@ fn sequence_row_words(
     }
 }
 
-fn media_window(ctx: &egui::Context, show: &Show, st: &mut UiState, actions: &mut Vec<Action>) {
+fn media_window(
+    ctx: &egui::Context,
+    show: &Show,
+    probes: &crate::media::ProbeCache,
+    st: &mut UiState,
+    actions: &mut Vec<Action>,
+) {
     if !st.show_media {
         return;
     }
@@ -4093,6 +4112,20 @@ fn media_window(ctx: &egui::Context, show: &Show, st: &mut UiState, actions: &mu
                                     )
                                     .truncate(),
                                 );
+                                // A film's coding, once read (`coding_words`:
+                                // "NotchLC · 12-bit").
+                                let coding = probes
+                                    .known(&m.file)
+                                    .filter(|i| !i.is_still && m.sequence.is_none())
+                                    .and_then(|i| i.video.as_ref())
+                                    .map(crate::media::ffmpeg::coding_words)
+                                    .filter(|w| !gone && !w.is_empty());
+                                if let Some(words) = coding {
+                                    ui.add(
+                                        egui::Label::new(RichText::new(words).small().weak())
+                                            .truncate(),
+                                    );
+                                }
                                 // An image sequence is one row: its frames
                                 // and their size, not a row for each.
                                 if let Some(seq) = &m.sequence {
@@ -8085,8 +8118,8 @@ fn precision_row(ui: &mut Ui, d: &mut OutputConfig) {
                         "Composite this display at 16 bits a channel, so dark gradients don't \
                          band through fades, the edge blend and the black-level lift, and send \
                          it to the monitor at 8 bits with a fine fixed dither. Films of more \
-                         than 8 bits (ProRes, HEVC Main 10, DNxHR HQX, 16-bit image sequences) \
-                         are decoded at 10: twice the memory and upload of 8-bit video, and the \
+                         than 8 bits (ProRes, HEVC Main 10, DNxHR HQX, NotchLC, 16-bit image \
+                         sequences) are decoded at 10 (with transparency, at 16): twice the memory and upload of 8-bit video, and the \
                          display's picture takes twice the graphics memory."
                     }
                     crate::show::Precision::SixteenTo10 => {
@@ -10433,6 +10466,11 @@ fn media_inspector(
                     && m.sequence.is_none()
                     && matches!(engine.probe_state(&m.file),
                         ProbeState::Ready(i) if i.video.as_ref().is_some_and(|v| v.codec != "hap"));
+                // NotchLC is made for playback already: the copy is for a
+                // computer whose processor can't keep up with it.
+                let notchlc = not_hap
+                    && matches!(engine.probe_state(&m.file),
+                        ProbeState::Ready(i) if i.video.as_ref().is_some_and(|v| v.codec == "notchlc"));
                 if not_hap {
                     ui.menu_button("Convert to Hap", |ui| {
                         for k in HapKind::ALL {
@@ -10449,6 +10487,9 @@ fn media_inspector(
                             .weak()
                             .small(),
                         );
+                        if notchlc {
+                            ui.label(RichText::new(notchlc_to_hap()).weak().small());
+                        }
                     });
                 }
             });
@@ -10466,6 +10507,10 @@ fn media_inspector(
                             parts.push(format!("{}×{}", v.width, v.height));
                             if !i.is_still {
                                 parts.push(format!("{:.2} fps", v.fps));
+                                let coding = crate::media::ffmpeg::coding_words(v);
+                                if !coding.is_empty() && m.sequence.is_none() {
+                                    parts.push(coding);
+                                }
                             }
                         }
                         if let Some(d) = i.duration {
@@ -17070,7 +17115,15 @@ mod tests {
             }
         }
         let mut actions = Vec::new();
-        let mut o = ctx.run_ui(input, |ui| media_window(ui.ctx(), show, st, &mut actions));
+        let mut o = ctx.run_ui(input, |ui| {
+            media_window(
+                ui.ctx(),
+                show,
+                &crate::media::ProbeCache::default(),
+                st,
+                &mut actions,
+            )
+        });
         o.textures_delta.clear();
         let words = o
             .shapes
@@ -17095,7 +17148,13 @@ mod tests {
             ..Default::default()
         };
         let mut o = ctx.run_ui(input, |ui| {
-            media_window(ui.ctx(), show, st, &mut Vec::new())
+            media_window(
+                ui.ctx(),
+                show,
+                &crate::media::ProbeCache::default(),
+                st,
+                &mut Vec::new(),
+            )
         });
         o.textures_delta.clear();
         o.shapes.iter().find_map(|s| match &s.shape {

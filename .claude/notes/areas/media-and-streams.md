@@ -326,6 +326,44 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   they composite the layers into their own Rgba8 picture (16-bit layers sampled down; a mapped
   display's stream has its own 8-bit target, `MapUse::Stream`).
 
+## NotchLC (gaps plan, "later": NotchLC)
+
+  FFmpeg decodes it (`notchlc`, on the processor; no encoder anywhere but Notch's). In every
+  FFmpeg NewQ meets: 6.1 here, the pinned BtbN 9.0.2 LGPL build (Windows/Linux: run here, lists
+  the decoder and reads the test files alike), and the Mac build from 9.0.2's source
+  (`build_ffmpeg_macos.sh` disables only encoders and muxers, so the decoder is in: read from its
+  flags, not run). What FFmpeg says of it (`decode_init`): `yuva444p12le` always (an opaque film
+  too), full range, colourspace `gbr`, BT.709 primaries, sRGB transfer. So in NewQ:
+  `VideoInfo::bits` 12, `has_alpha` always (the RGBA path: `rgba`, `rgba64le` for a 16-bit display
+  keeping the 12 bits; 8 bytes a pixel through the pipe even for an opaque film: accepted, NewQ
+  can't tell), `ffmpeg::matrix_of` BT.601 whatever the size (FFmpeg's scaler takes a `gbr`-tagged
+  YUV frame as BT.601: NewQ's `in_color_matrix=bt601` gives FFmpeg's default picture byte for
+  byte, 6.1 and 9.0.2; whether that is Notch's own colour is unverified). Words:
+  `ffmpeg::codec_words` (pure table, unknown names as FFmpeg says them) and `coding_words`
+  ("NotchLC · 12-bit": no "transparency" for NotchLC, FFmpeg can't say), on the cue's file row
+  (`ui.rs`, the info line) and the Media manager's row (`ProbeCache::known`: what was read, no new
+  probe). *Convert to Hap* stays offered and adds `ui::notchlc_to_hap()` (a playback codec
+  already; convert only if the processor can't keep up; Hap is 8-bit). Decode speed here, a
+  synthetic 1080p file (2 bits a sample, flat chroma, LZ4 literals only: a best case): about
+  100 frames a second on one core, about 50 frames a second of a core's time with the RGBA
+  conversion; a real 4K60 NotchLC film may want several cores.
+  **Test media**: `media/notchlc_test_encoder.rs` (`#[cfg(test)]`), written from the format as
+  FFmpeg's decoder reads it (its module note has the layout), LZ4 (one literal run) or stored,
+  exact luma when a 4 × 4 spans 3 codes or fewer, one chroma pair a 16 × 16, alpha 0/255/one value
+  a 16 × 16, its own minimal QuickTime writer (`nclc` sample entry). **FFmpeg's reading changed
+  after 9.0.2** (FFmpeg master): chroma and alpha widen `c << 4 | c >> 4` (was `| c & 15`), and
+  between-valued alpha reads a record per 4 × 4 with a 3-bit choice a pixel (was one record a
+  16 × 16). The writer is read alike by both (nibble-equal chroma bytes, one alpha value a 16 × 16,
+  the record repeated); `alpha_range` allows the 15 codes between readings. A pin bump past 9.0.2
+  changes real files' soft alpha and chroma by up to 15 twelve-bit codes: expected, not a fault.
+  Tests: `media/notchlc_tests.rs` (FFmpeg reads the writer's frames as written, LZ4 and stored,
+  opaque and alpha; NewQ's probe and words; NewQ's 8- and 16-bit decode equals FFmpeg's default
+  picture, within a level and within 16 of 65535), `engine/notchlc_tests.rs` (lavapipe: a video cue
+  played by `Engine::for_tests` on a 16-bit display, a 1024-code ramp below half white (half
+  floats hold 12-bit steps only there) keeps > 900 levels within a 12-bit code of FFmpeg's; on an
+  8-bit display at most 256, within a level; transparency over black at both), `ffmpeg.rs`'s pure
+  tests (matrix, words). Never tried: a file from Notch, Notch's own player's colours.
+
 ## Camera alignment's camera reader
 
   `src/align/camera.rs` (`CameraFeed`): opens a device as a camera cue would (`camera::input_args`,

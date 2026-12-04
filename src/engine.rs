@@ -10,6 +10,8 @@ mod screens;
 pub use screens::length as screen_cue_length;
 mod live;
 #[cfg(test)]
+mod notchlc_tests;
+#[cfg(test)]
 mod pictures_tests;
 #[cfg(test)]
 mod sequence_tests;

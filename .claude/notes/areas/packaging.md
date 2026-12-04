@@ -92,6 +92,10 @@ Cargo.lock or build.rs. `CHECK_CARGO_ARGS` passes extra cargo arguments. `script
   its SHA-256 while packaging. Nothing moves it but a deliberate change: to get a
   newer FFmpeg, run `scripts/update_ffmpeg_pins.sh <BtbN autobuild tag>`, commit,
   merge, run the **Mirror FFmpeg** workflow (owner only), then a release dry run.
+  NotchLC (Dec 2026): the pinned 9.0.2 builds have the `notchlc` decoder (Linux build run; Mac from
+  its flags). FFmpeg after 9.0.2 reads NotchLC's chroma and soft alpha differently (up to 15
+  twelve-bit codes): a bump past it changes real files' edges a little; NewQ's tests are written to
+  pass with both readings (`media-and-streams.md`, "NotchLC").
 - **MediaMTX is mirrored the same way** (`scripts/mediamtx_pins.txt`): MediaMTX's own release builds,
   copied into a release of this repo (`mediamtx-<version>`) by the **Mirror MediaMTX** workflow
   (`scripts/mirror_mediamtx.sh`, owner only), which checks each file against the pins and the pins

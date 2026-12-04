@@ -5,6 +5,10 @@ pub mod ffmpeg;
 pub mod hap;
 pub mod live_sound;
 pub mod ltc_in;
+#[cfg(test)]
+pub mod notchlc_test_encoder;
+#[cfg(test)]
+pub(crate) mod notchlc_tests;
 pub mod playback;
 pub mod sequence;
 pub mod video;
@@ -171,6 +175,15 @@ impl ProbeCache {
                 Err(e) => ProbeState::Failed(e),
             };
             self.entries.insert(path, state);
+        }
+    }
+
+    /// What a probe already read of `path`, starting none (the Media
+    /// manager's rows: the cue list asks for every cue's file anyway).
+    pub fn known(&self, path: &Path) -> Option<&MediaInfo> {
+        match self.entries.get(path) {
+            Some(ProbeState::Ready(info)) => Some(info),
+            _ => None,
         }
     }
 

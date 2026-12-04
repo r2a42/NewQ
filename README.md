@@ -136,7 +136,7 @@ stays on the computer until you send it yourself.
   second ahead, so a devamp in the last second of a pass can ride the next pass.
   For something before the loop, put it in a cue of its own that auto-follows.
 - **Video with transparency.** A clip with an alpha channel (ProRes 4444, HAP
-  Alpha, QuickTime Animation, a PNG sequence in a movie) is found by NewQ and
+  Alpha, NotchLC, QuickTime Animation, a PNG sequence in a movie) is found by NewQ and
   shows through to whatever is under it, on its own or over other cues. It
   costs more to play than an ordinary clip (the picture is sent to the
   graphics card as four bytes a pixel, not one and a half), so a 4K alpha clip
@@ -181,6 +181,21 @@ stays on the computer until you send it yourself.
   ordinary video cue's file row has **Convert to Hap**, which makes a copy beside
   the original (`name_hap.mov`, sizes made a whole number of blocks) in the
   background and then plays that. Set `NEWQ_NO_HAP=1` to turn the fast path off.
+- **NotchLC video.** The codec Notch and disguise render to (QuickTime `.mov`)
+  plays like any other video: on an 8-bit display at 8 bits, on a 16-bit
+  display (*Picture precision*) with its 12-bit luma kept, and with its
+  transparency. The cue's file row says the codec (*NotchLC · 12-bit*), as the
+  Media manager's row does for every film. FFmpeg decodes it on the processor,
+  not the graphics card as Notch does, and every NotchLC film is handed over
+  as RGBA (its frames always carry an alpha plane, so NewQ can't tell an
+  opaque one), so it costs about what ProRes 4444 does: twice that again at
+  16 bits. NotchLC is already a playback codec, so *Convert to Hap* says to
+  use it only if the computer can't keep up (Hap drops to 8 bits). Colours are
+  FFmpeg's own picture of the file (BT.601). Tried only with NotchLC files
+  NewQ's tests write (FFmpeg can't write NotchLC), never a file from Notch;
+  FFmpeg's reading of NotchLC's soft alpha edges and chroma changed after the
+  FFmpeg NewQ ships (9.0.2), so a real file's half-transparent edges may
+  differ slightly from Notch's.
 - **Image sequences.** Numbered pictures (a render's frames: `shot_0001.png`
   to `shot_2400.png`, in PNG, TIFF, JPEG, DPX, TGA or BMP) play as a video,
   at the frame rate you choose (25 to start with: 24, 25, 30, 50 and 60 are a
@@ -710,9 +725,9 @@ stays on the computer until you send it yourself.
   monitor or projector you know takes 10 bits over its cable, as the
   computer offers 10 bits whatever the cable carries and its own step down
   to 8 may band. Films of more than 8 bits (ProRes 422/4444, HEVC Main 10,
-  DNxHR HQX/444, 16-bit PNG or TIFF sequences) sent to a 16-bit display (or
+  DNxHR HQX/444, NotchLC, 16-bit PNG or TIFF sequences) sent to a 16-bit display (or
   to a picture 16-bit projectors share) are decoded at 10 bits rather than
-  8. *Cost:* such a film takes twice the memory and twice the upload of an
+  8 (with transparency, as NotchLC always is, at 16: NotchLC keeps its 12). *Cost:* such a film takes twice the memory and twice the upload of an
   8-bit one (a 4K frame is about 25 MB instead of 12, with transparency 66
   MB instead of 33), and the display's picture takes 8 bytes a pixel of
   graphics memory instead of 4 (16 MB more at 1080p, 66 MB at 4K) plus one
@@ -3338,7 +3353,7 @@ space like a hardware video mixer.
 
 ## Known limitations / roadmap
 
-- Video with an alpha channel plays (ProRes 4444, Hap Alpha, QuickTime
+- Video with an alpha channel plays (ProRes 4444, Hap Alpha, NotchLC, QuickTime
   Animation: see *Video with transparency* above), but a WebM's VP8/VP9 alpha
   doesn't: FFmpeg's own VP9 decoder leaves it out, so such a clip plays opaque.
 - A timeline that follows timecode slower than real time (a tape running
