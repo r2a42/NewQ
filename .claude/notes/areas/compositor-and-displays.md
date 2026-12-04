@@ -638,59 +638,84 @@ restart and `adapters::look_every`.
   `DEFAULT_FOV` 60°, looking at the middle of their box). `CameraFix` casts rays with
   `calib::ray` and projects with `calib::project_pose` (f64; `model::bearing`'s inverse).
   `CameraSolved::words`/`camera_refusal_words` are the camera's own words (Note::Flat says to
-  enter the field of view). **Screens**: `Screens::of(scene)` turns the screen parts (surface
-  Some, not lit: no venue, no bodies) into room triangles once, f64, per-part boxes;
-  `hit` is `render3d::pick`'s Möller–Trumbore both faces (pinned against `pick` by
-  `the_screens_ray_test_is_picks`). **Pairs** (`correspondences`): grid every `step` (6) camera
-  pixels; a node's projector pixel is a weighted affine fit (1/(spread²+1/12)) of the decoded
-  samples in a (2·`half`+1)² window (`fill` 60% present), kept when its RMS ≤ 2·spread + 0.5
-  (else an edge, a fold); the node's ray must meet a screen (`missed`), not under cos
-  `grazing` 0.26 (75°), and its four neighbours `half` px off must meet the same screen turned
-  within `crease` (6°) with the node at their middle (5% + 0.1 mm) (`edges`); a point within
-  0.75 projector px or 2 mm of one kept is a twin (a camera finer than the projector; found
-  through a grid of projector pixels) and goes, else `calib`'s `SamePixel` would refuse; at most
-  `most` (400) kept, every k-th in grid order. **Solve** (`place`): `Problem::new(projector, decoded
-  .projector, points)` (lens as entered, start where it stands), `solve_robust`: `calib::solve`
-  then up to `TRIM_ROUNDS` (4) refits with `trim` (off beyond 3 × the median error, never within
-  1.5 px) from the last pose; under `MIN_POINTS` (12) found or kept, or a refusal, is `Err` in
-  words (`projector_refusal_words`). `Placed::words`: points used, RMS/worst, `before_px` (the
-  same points where it stood), lens sentence (`Solution::lens_words`), notes in camera terms,
-  how far it moves and turns. `targets(show, outcome.stage)`: projectors whose `display` was
-  captured. `apply`: placement, `lens_onto`, `LineUp::before` if none, `solved` with
-  `from_camera` = points used (points_key 0: never `is_current` for hand points; the hand points
-  are kept, not replaced), `Stage3d::camera` = the camera; Err with none placed.
+  enter the field of view). `stage_corners`: every visible screen's mesh corners, a room spot
+  two screens share (within `SAME_CORNER` 1 mm) once. `dots_as_drawn` (*These dots are right*):
+  every corner in the picture as the camera guess draws it, one whose dot is within `SAME_DOT`
+  1 px of one matched left out. **Screens**: `Screens::of(scene)` turns the screen parts
+  (surface Some, not lit: no venue, no bodies) into room triangles once, f64, in a box
+  hierarchy (`build`: split at the median along the longest side, `LEAF` 8); `hit` walks it,
+  `render3d::pick`'s Möller–Trumbore both faces (pinned against `pick` by
+  `the_screens_ray_test_is_picks`), counting the triangles tried (`tested`, for the tests: a
+  51 200-triangle screen costs under 200 a ray). **Pairs** (`correspondences`): the readings in
+  a map by camera pixel (only those there are); grid every `step` (6) camera pixels; a node's
+  projector pixel is a weighted affine fit (1/(spread²+1/12)) of the samples in a (2·`half`+1)²
+  window (`fill` 60% present), kept when its RMS ≤ 2·spread + 0.5 (else an edge, a fold); twins
+  (within 0.75 projector px of one kept: a camera finer than the projector; through a grid of
+  projector pixels) go, else `calib`'s `SamePixel` would refuse; thinned to `most` (400) and a
+  half again, every k-th in grid order, **before** any ray; then each node's ray must meet a
+  screen (`missed`), not under cos `grazing` 0.26 (75°), and its four neighbours `half` px off
+  must meet the same screen turned within `crease` (6°) with the node at their middle (5% +
+  0.1 mm) (`edges`); a spot within 2 mm of one just kept goes; at most `most` kept. `rays`
+  counts the rays cast. `stop` (an `AtomicBool`) is looked at every row and every node:
+  `stopped`, and `place`/`place_all` return None. **Solve** (`place`): `Problem::new(projector,
+  decoded.projector, points)` (lens as entered, start where it stands), `solve_robust`:
+  `calib::solve` then up to `TRIM_ROUNDS` (4) refits with `trim` (off beyond 3 × the median
+  error, never within 1.5 px) from the last pose; under `MIN_POINTS` (12) found or kept, or a
+  refusal, is `Err` in words (`projector_refusal_words`). `Placed::words`: points used,
+  RMS/worst, `before_px` (the same points where it stood), lens sentence
+  (`Solution::lens_words`), notes in camera terms, how far it moves and turns. `targets(show,
+  outcome.stage)`: projectors whose `display` was captured. `placing_key(show, ids)`: what
+  placing depends on (each visible screen's id, placement and shape; which of `ids` are still
+  there), never names or other projectors. `apply`: placement, `lens_onto`, `LineUp::before` if
+  none, `solved` with `from_camera` = points used (points_key 0: never `is_current` for hand
+  points; the hand points are kept, not replaced), `Stage3d::camera` = `KeptCamera::Known`; Err
+  with none placed. **Stored**: `Stage3d::camera: Option<KeptCamera>`: `Known(AlignCamera)`
+  (strict fields, `extra` for a later NewQ's) or `Kept(Value)`: one this NewQ can't read in
+  whole (a later kind, one bad point) kept as written and written back, never used.
   `sim3d.rs`: `World` (screens, a `CameraFix`, `Lamp`s): `seen`, `lights` (in the picture ±2 px
   and its own ray meets the spot first), `to_projector`/`to_camera`; `Rig::in_world` feeds
   `Rig`'s per-pixel lookups from it (`prepare_world`: each camera pixel's spot once; reach from
   the median neighbour step), so `render` and `decode` run unchanged. `World::from_show` for the
   app's simulated camera: the camera at `first_guess` (so *These dots are right* is right) and
-  each projector truly `TRULY_OFF` from the show's place. Session: `Outcome::stage` (every
-  captured display's decode; the 2D `displays`/`decoded` leave out mapped projectors' displays,
-  and with none left, or a 2D solve that fails while a captured display is on the stage, the
-  result is `Solved::none(words)`), `PlaceUi` (`AlignUi::place`: the camera draft, fov, `set_up` (cleared with the rest by
-  the app when a capture finishes, so *Use these corners* keeps the draft and a new capture
-  starts again),
-  `screens` by `shape_key`, `solved` by `camera_key`, `solves`, `placing`, `placed`:
-  `PlacedRun` with `shape_key` and `epoch`), `Request::Place`. App: `align_place` spawns
-  "align-place" (`OnPanic`) with the targets, solved camera and screens; the answer is put in
-  `PlaceUi::placed` by `align_pass`; Cancel drops it. The simulated rig is the 3D world when
-  every chosen display is a stage projector's (`FeedKey::stage` = `sim_stage_key`: surfaces and
-  displays), kept in `AlignState::sim_world` so a projector truly stays put after Apply.
+  each projector truly `TRULY_OFF` from the show's place.
+  Session: `Outcome::stage` (every captured display's decode; the 2D `displays`/`decoded` leave
+  out mapped projectors' displays, and with none left, or a 2D solve, first or again, that fails
+  while a captured display is on the stage, the result is `Solved::none(words)`). The 2D Apply
+  keeps the 3D part: with projectors on the stage the result becomes `Solved::none` with the
+  stage's decodes. `PlaceUi` (`AlignUi::place`): the camera draft, fov, `set_up` (cleared with
+  the rest by the app when a capture finishes, so *Use these corners* keeps the draft and a new
+  capture starts again), `epoch` (another show starts it again), `screens` by `placing_key(show,
+  [])` and the models' `key` (a model read later counts), `solved` by `camera_key` (points,
+  pixels, fov, screens' key), `solves`, `dragging` (the camera is solved when a dot is let go),
+  `placing`, `placed` (`PlacedRun` with `camera_key`, `stage_key` = `placing_key`, `epoch`),
+  `note` (why Place didn't start, or stopped unexpectedly). `current_run`: the run shown and
+  applied only for this show, the same `placing_key` (else said: place them again) and the
+  camera as solved now (else not shown). `Request::Place`. App: `align_place` stops one under
+  way and spawns "align-place" (`OnPanic`: Err, said) with the targets, solved camera, screens
+  and a stop flag (`Placing` sets it when dropped: Cancel, the window closed, another Place);
+  never returns without saying why (`note`); the answer is put in `PlaceUi::placed` by
+  `align_pass`. Cancel and closing the window while placing send `Request::Cancel`. The
+  simulated rig is the 3D world when every chosen display is a stage projector's
+  (`FeedKey::stage` = `sim_stage_key`: surfaces and displays), kept in `AlignState::sim_world` so
+  a projector truly stays put after Apply.
   UI (`ui/align_place.rs`, in the result under the 2D part, or alone): the still (no new
-  preview) with every stage corner (`stage_corners` via `stage_lineup::corners`), hollow where
-  the camera guess puts it, filled and numbered where matched; drag one to match it; *Field of
-  view across*, *These dots are right* (`take_all`: every corner in the picture as drawn), *Clear
-  the points*, the points (folded past 8), the camera's words, *Place the projectors*, each
+  preview) with every stage corner, hollow where the camera guess puts it, filled and numbered
+  where matched; one drag over the picture takes the dot nearest where it starts (dots on top of
+  each other all movable); *Field of view across*, *These dots are right*, *Clear the points*,
+  the points (folded past 8), the camera's words, *Place the projectors*, each
   `Placed::words`, *Apply to the 3D stage* (`Action::PlaceOnStage`, in `edits_the_show`: one
-  undo step; refused for another show or a `shape_key` that changed). `candidates` now offers a
-  mapped projector's display, named with its projector. `stage_lineup::row_buttons` says
-  "Placed by the camera alignment from N points" for `from_camera`. Tests:
-  `align/place_tests.rs` (flat: pose to 2 cm/0.1°, rung Pose with the flat note, a projector
-  aimed away named; walls at 80° and a curved screen with three projectors: Shift rung, 5 cm,
-  0.2°, throw 1%, under a pixel against the truth; the camera from six corners exact and from
-  corners 3 px off; trimmed refit with every seventh point misread; screens vs `pick`; a
-  48 × 30 projector seen by a 1280 camera: no twins, placed),
-  `ui/align_place_tests.rs` (whole window, both interfaces: dots taken, solved once, a new result
-  of the same capture keeps them, Place asks,
-  Apply one undo step, refused after the stage moved), `projector_tests::the_alignment_camera_…`
-  (compat, `shape_key`). Limits: pinhole camera, one camera, screens at home, venue light unused.
+  undo step; `current_run`). `candidates` offers a mapped projector's display, named with its
+  projector. `stage_lineup::row_buttons` says "Placed by the camera alignment from N points" for
+  `from_camera`. Tests: `align/place_tests.rs` (flat: pose to 2 cm/0.1°, rung Pose with the flat
+  note, a projector aimed away named; walls at 80° and a curved screen with three projectors:
+  Shift rung, 5 cm, 0.2°, throw 1%, under a pixel against the truth; the camera from six corners
+  exact and from corners 3 px off; trimmed refit with every seventh point misread; screens vs
+  `pick`; a 48 × 30 projector seen by a 1280 camera: no twins, placed; a model-sized screen tried
+  under 200 triangles a ray; rays only for the budget, a stop stops before any; two screens
+  sharing an edge: corners once, the dots solve; `placing_key`; no runs of spaces in the new
+  files' strings), `ui/align_place_tests.rs` (whole window, both interfaces: dots taken, solved
+  once, a new result of the same capture keeps them, Place asks, Apply one undo step; an answer
+  for a camera since changed neither shown nor applied; a screen moved refused and said, renamed
+  not; another show neither shows nor applies and starts again), `ui::tests::the_2d_apply_keeps_
+  the_3d_part…`, `projector_tests::the_alignment_camera_…` (compat, kept whole, `shape_key`).
+  Limits: pinhole camera, one camera, screens at home, venue light unused.

@@ -923,7 +923,7 @@ stays on the computer until you send it yourself.
   projector's display can be captured too, labelled with the projector), the
   result has *Place the projectors on the 3D stage*: NewQ works out where each
   of those projectors truly stands, which way it points and, where the light
-  lands on screens turned different ways (a curved screen, walls at an angle),
+  lands on screens turned different ways (a curved screen, two flat screens meeting at an angle),
   its throw and lens shift, with no points clicked for the projectors. First
   the camera's own place: the screens' corners are drawn on the camera's
   picture where the camera would see them from where NewQ thinks it is; drag
