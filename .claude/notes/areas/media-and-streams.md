@@ -315,7 +315,8 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   `VideoPlayer::spawn_decoding(.., deep)`: `video::decodes_deep(info, deep)` (asked for, and more
   than 8 bits; the card's 16-bit textures are checked by `app.rs` filling `deep_outputs`) asks FFmpeg for `yuv420p10le` (with transparency
   `rgba64le`) instead of `yuv420p`/`rgba`; `VideoPlayer::deep`, `start(.., deep, ..)` doubles
-  `frame_len`. Hap, cameras, NDI, stills and `spawn_at_rate` (bench, tests) stay 8-bit.
+  `frame_len`. Hap, cameras, NDI and `spawn_at_rate` (bench, tests) stay 8-bit; stills, sequences
+  and EXR: below.
   `engine.rs`: `Engine::deep_outputs` (set by `app.rs` beside `output_sizes`, from
   `Show::decodes_deep`), `PrepSig::deep` (a video cue whose display or `also_on` is in it and whose
   probe, when in, says more than 8 bits: `Engine::may_be_wide`, so a change of precision leaves an

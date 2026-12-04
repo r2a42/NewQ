@@ -61,7 +61,7 @@ fn the_pictures_a_stage_needs_include_whole_pictures_and_sub_displays() {
     // A display that isn't drawn here gives no picture (the screen is dark).
     pictures.remove(&wide);
     assert!(feed_groups(&show, left, &pictures).is_none());
-    let jobs = feed_jobs(&show, &scene, &pictures, 1.0);
+    let jobs = feed_jobs(&show, &scene, &pictures, 1.0, false);
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0].output, a);
     assert_eq!(jobs[0].size, (1024, 576));

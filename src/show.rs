@@ -4503,11 +4503,13 @@ impl Show {
 
     /// Whether what is sent to display `id` is composited by a 16-bit
     /// display's window, so a source of more than 8 bits is worth decoding
-    /// at 10 (`deep.rs`): the display itself (a sub display's display) when
-    /// it has a monitor, or a display that shows part of its picture. A
-    /// display with no monitor (a canvas, a preview) is not, whatever its
-    /// own setting: a canvas reaches the 3D stage's screens through 8-bit
-    /// feeds, and nothing composites a preview at 16.
+    /// deep (`deep.rs`): the display itself (a sub display's display) when
+    /// it has a monitor, or a display that shows part of its picture, or
+    /// (0.38) a display whose picture a screen of the 3D stage shows while a
+    /// 16-bit display with a monitor shows the stage (its feed is then drawn
+    /// at 16 bits, `stage_render::FeedJob::deep`). Otherwise a display with
+    /// no monitor (a canvas, a preview) is not, whatever its own setting:
+    /// nothing composites a preview at 16.
     pub fn decodes_deep(&self, id: OutputId) -> bool {
         let Some(o) = self.output(id) else {
             return false;
@@ -4520,6 +4522,14 @@ impl Show {
                     && d.part_of.as_ref().is_some_and(|p| p.display == top.id)
                     && deep(d)
             })
+            || (self.stage3d.surfaces.iter().any(|s| {
+                s.feed
+                    .output()
+                    .is_some_and(|f| self.whole_picture(f) == top.id)
+            }) && self
+                .outputs
+                .iter()
+                .any(|d| d.monitor.is_some() && deep(d) && self.shows_stage(d.id)))
     }
 
     /// The MPCDI file display `id` uses in place of its own corner pin, mesh
