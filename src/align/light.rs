@@ -712,6 +712,27 @@ fn extend(v: &mut [f32], cols: usize, rows: usize) {
     }
 }
 
+/// How far apart a projector's primaries must look to the camera for its
+/// colour to be matched (`separation`: 1 for red, green and blue the camera
+/// tells fully apart, 0 when it sees them alike).
+const SEPARATION_LEAST: f64 = 0.05;
+
+/// How far apart the camera sees the three primaries (`P`'s columns): the
+/// volume they span against the most they could at their lengths
+/// (|det P| / the product of the columns' lengths).
+fn separation(p: &M3) -> f64 {
+    let det = p[0][0] * (p[1][1] * p[2][2] - p[1][2] * p[2][1])
+        - p[0][1] * (p[1][0] * p[2][2] - p[1][2] * p[2][0])
+        + p[0][2] * (p[1][0] * p[2][1] - p[1][1] * p[2][0]);
+    let len = |j: usize| (p[0][j].powi(2) + p[1][j].powi(2) + p[2][j].powi(2)).sqrt();
+    let n = len(0) * len(1) * len(2);
+    if n > 0.0 && det.is_finite() {
+        det.abs() / n
+    } else {
+        0.0
+    }
+}
+
 /// The share of the median below which the projection surface's dimmest
 /// part is said: matching everything down to it costs most of the light.
 pub const FLOOR_LOW: f32 = 0.4;
@@ -947,7 +968,10 @@ pub fn solve_light(
         .collect();
     // Colour: each projector's primaries and white (sums over its cells in
     // the canvas, or all its cells when it has too few there).
-    let colour = inputs.iter().all(|p| p.readings.colour);
+    // (Whether the feed was opened in colour: whether the camera sees colour
+    // well enough is looked at once the primaries are read.)
+    let grey_feed = !inputs.iter().all(|p| p.readings.colour);
+    let mut colour = !grey_feed;
     let mut prims: Vec<M3> = Vec::new();
     let mut white_of: Vec<[f64; 3]> = Vec::new();
     for (p, white) in inputs.iter().zip(&whites) {
@@ -981,6 +1005,29 @@ pub fn solve_light(
                 p.name
             ));
         }
+    }
+    // A camera that barely tells red, green and blue apart reads every
+    // primary nearly the same: P⁻¹ is then mostly noise, and its gains
+    // arbitrary. Brightness only, said.
+    if colour
+        && let Some((k, s)) = prims
+            .iter()
+            .map(|p| separation(p))
+            .enumerate()
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+        && s < SEPARATION_LEAST
+    {
+        colour = false;
+        log::info!(
+            "align: {}'s primaries are {s:.3} apart as the camera sees them: brightness only",
+            inputs[k].name
+        );
+        words.push(
+            "The camera doesn't see colour well enough to match colour (its red, green and blue \
+             of the projectors look nearly alike): only brightness is matched. A camera with its \
+             colour saturation turned up, or another camera, would match colour too."
+                .into(),
+        );
     }
     let k_n = inputs.len();
     let target = white_of
@@ -1281,7 +1328,7 @@ pub fn solve_light(
             each.join(", ")
         ));
     }
-    if !colour {
+    if grey_feed {
         words.push(
             "The camera gave grey pictures, so only brightness is matched: open it in colour to \
              match colour too."

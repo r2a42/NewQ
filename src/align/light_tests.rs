@@ -416,6 +416,45 @@ fn a_dimmest_part_far_below_the_rest_is_said() {
     assert!(l.warning.is_none(), "{:?}", l.warning);
 }
 
+/// A colour camera that barely tells colours apart (its saturation turned
+/// right down: every primary nearly the same colour to it) matches
+/// brightness only and says so, instead of arbitrary channel gains.
+#[test]
+fn a_camera_that_hardly_sees_colour_matches_brightness_only() {
+    let mut rig = coloured(two((640, 360), (480, 270), 0.02));
+    for p in &mut rig.photometry {
+        // What the camera sees of each primary: a third of each channel,
+        // and a hint of its own (two projectors a little unlike).
+        let hint = 0.02 + 0.01 * p.brightness;
+        p.primaries = [
+            [0.33 + hint, 0.33, 0.33],
+            [0.33, 0.33 + hint, 0.33],
+            [0.33, 0.33, 0.33 + 0.5 * hint],
+        ];
+    }
+    let (_, l) = solved(&rig);
+    assert!(!l.colour && !l.has_matrix(), "{:?}", l.words);
+    assert!(
+        l.words
+            .iter()
+            .any(|w| w.contains("doesn't see colour well enough")),
+        "{:?}",
+        l.words
+    );
+    assert!(
+        !l.words.iter().any(|w| w.contains("can't reach")),
+        "{:?}",
+        l.words
+    );
+    for p in &l.projectors {
+        let m = l.light_match(p, &Choice::default()).expect("a gain map");
+        assert_eq!(m.channels(), [1.0; 3]);
+    }
+    // The usual camera sees colour.
+    let (_, l) = solved(&coloured(two((640, 360), (480, 270), 0.02)));
+    assert!(l.colour);
+}
+
 /// A grey camera matches brightness only, and says so.
 #[test]
 fn a_grey_camera_matches_brightness_only() {
