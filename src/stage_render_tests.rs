@@ -889,7 +889,9 @@ fn a_16_bit_feed_carries_its_low_bits_to_a_16_bit_view() {
     let (deep, eight, again) = (levels(true), levels(false), levels(true));
     eprintln!("levels across the view: 16-bit feed {deep}, 8-bit {eight}, 16-bit again {again}");
     assert_eq!(again, deep, "back at 16 bits, the same picture");
-    assert!(eight <= 20, "an 8-bit feed merges them: {eight} levels");
+    // 16 codes at 8 bits; a card that filters between texels (Windows' WARP
+    // and Metal gave 29) adds in-between values, but never anything near 256.
+    assert!(eight <= 64, "an 8-bit feed merges them: {eight} levels");
     assert!(
         deep >= 4 * eight,
         "a 16-bit feed keeps them: {deep} levels against {eight}"
