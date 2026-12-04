@@ -15,6 +15,7 @@ look (`git log -S <test name>`) before starting on one.
 
 | Date | System | Test | Cause | State |
 |---|---|---|---|---|
+| 5 Dec | Linux (cloud, agents' builds alongside) | `ui::leave::tests::save_in_the_question_never_writes_over_a_newer_newqs_file` | Cause unknown; failed once in an agent's local run, passed 3 of 3 alone | Open |
 | 3 Dec (#94) | macOS | `engine::net::sound_tests::a_sound_that_starts_late_on_one_computer_catches_up_and_the_pictures_never_differ` | The primary's card plays all along, and its loop woke 28 ms after `fire_at`, so its sound began 28 ms behind its card (allowed, up to `SOUND_SLACK`); the test wanted it within 20 ms | Fixed: the test measures when its loop really fired and allows that, up to `SOUND_SLACK` |
 | 3 Dec (#90) | Ubuntu | `crumbs::tests::a_busy_thread_has_processor_time_and_a_minute_has_sixty_seconds` | 60 ms of busy wall time was charged only 14.7 ms of processor time on the loaded runner (the test wanted 15): it waited for a time, not for the condition | Fixed: it works until the thread is charged 15 ms (limit 20 s) |
 | 28 Nov (#88) | macOS | `engine::net::sound_tests::what_follows_a_cue_seen_100_ms_past_its_end_starts_from_its_beginning` | The sound was 21 ms *behind* the card ("skipped -21 ms"): real FFmpeg handed its first sound over late on the slow runner. The engine allows a voice `SOUND_SLACK` (40 ms) behind before it catches up; the test asserted 20 ms both ways though it guards only against skipping ahead | Fixed: ahead < 20 ms as before, behind within `SOUND_SLACK` |

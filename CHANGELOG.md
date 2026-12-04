@@ -6,6 +6,8 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+## 0.40.0
+
 - Pressing *Start* in Test Mode no longer freezes the window for a few seconds on Windows: what
   FFmpeg and MediaMTX say about themselves, for the test's system report, is asked in the
   background.
