@@ -305,7 +305,8 @@ fn pct(part: u64, whole: u64) -> String {
 /// A step's numbers, judged: passed, or failed with the reasons.
 pub fn judge(s: &StepStats, audio: bool) -> StepVerdict {
     let mut reasons = Vec::new();
-    if !s.ready {
+    // (Not ready because the engine said why: that is the reason.)
+    if !s.ready && s.problems.is_empty() {
         reasons.push(format!(
             "the {} weren't all playing after {:.0} s",
             if audio { "sounds" } else { "layers" },
@@ -488,6 +489,35 @@ struct Current {
     ready_at: Option<f64>,
 }
 
+/// How long a step is held: `READY_LIMIT`, `SETTLE` and `HOLD`, and the
+/// most of each kind a step plays (None: `Load::most`). The real-time smoke
+/// test shortens them; the part itself uses the default.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Timing {
+    pub ready_limit: f64,
+    pub settle: f64,
+    pub hold: f64,
+    pub most: Option<u32>,
+}
+
+impl Default for Timing {
+    fn default() -> Timing {
+        Timing {
+            ready_limit: READY_LIMIT,
+            settle: SETTLE,
+            hold: HOLD,
+            most: None,
+        }
+    }
+}
+
+impl Timing {
+    /// What a step is reckoned to take (`STEP_SECS` by default).
+    pub fn step_secs(&self) -> f64 {
+        STEP_SECS - SETTLE - HOLD + self.settle + self.hold
+    }
+}
+
 /// Steps the load up kind by kind and back to the ceiling, by the caller's
 /// clock (seconds, any zero).
 #[derive(Clone, Debug)]
@@ -499,12 +529,19 @@ pub struct Stepper {
     current: Option<Current>,
     deadline: f64,
     family_deadline: f64,
+    timing: Timing,
 }
 
 impl Stepper {
     /// Step through `loads` in order, done by `deadline` (on the same clock as `now`).
     pub fn new(loads: Vec<Load>, now: f64, deadline: f64) -> Stepper {
+        Stepper::timed(loads, now, deadline, Timing::default())
+    }
+
+    /// `new`, with steps held as `timing` says.
+    pub fn timed(loads: Vec<Load>, now: f64, deadline: f64, timing: Timing) -> Stepper {
         let mut s = Stepper {
+            timing,
             results: loads.into_iter().map(FamilyResult::new).collect(),
             steps: Vec::new(),
             at: 0,
@@ -528,7 +565,9 @@ impl Stepper {
 
     /// When the step under way began to be measured, once it has.
     pub fn measuring_since(&self) -> Option<f64> {
-        self.current.and_then(|c| c.ready_at).map(|r| r + SETTLE)
+        self.current
+            .and_then(|c| c.ready_at)
+            .map(|r| r + self.timing.settle)
     }
 
     /// When the step under way began.
@@ -551,12 +590,12 @@ impl Stepper {
                 c.ready_at = Some(now);
                 now
             }
-            None if now - c.began >= READY_LIMIT => return Look::Judge,
+            None if now - c.began >= self.timing.ready_limit => return Look::Judge,
             None => return Look::GettingReady,
         };
-        if now < ready_at + SETTLE {
+        if now < ready_at + self.timing.settle {
             Look::Settling
-        } else if now < ready_at + SETTLE + HOLD {
+        } else if now < ready_at + self.timing.settle + self.timing.hold {
             Look::Measuring
         } else {
             Look::Judge
@@ -569,7 +608,7 @@ impl Stepper {
         let Some(c) = self.current.take() else {
             return;
         };
-        let most = self.results[c.family].load.most();
+        let most = self.most(c.family);
         let n = c.count;
         let passed = verdict.passed;
         let judged = verdict.judged;
@@ -616,7 +655,7 @@ impl Stepper {
                 self.results[c.family].end = e;
                 self.next_family(now);
             }
-            None if now + STEP_SECS > self.family_deadline.min(self.deadline) => {
+            None if now + self.timing.step_secs() > self.family_deadline.min(self.deadline) => {
                 self.results[c.family].end = FamilyEnd::OutOfTime;
                 self.next_family(now);
             }
@@ -633,6 +672,14 @@ impl Stepper {
         self.at = self.results.len();
     }
 
+    /// The most a step plays of the kind at `family`.
+    fn most(&self, family: usize) -> u32 {
+        self.timing
+            .most
+            .unwrap_or_else(|| self.results[family].load.most())
+            .max(1)
+    }
+
     fn next_family(&mut self, now: f64) {
         self.at += 1;
         self.begin_family(now);
@@ -645,7 +692,7 @@ impl Stepper {
             self.current = None;
             return;
         }
-        if now + STEP_SECS > self.deadline {
+        if now + self.timing.step_secs() > self.deadline {
             // No time for even a step: this and the rest are not tried.
             self.at = self.results.len();
             self.current = None;

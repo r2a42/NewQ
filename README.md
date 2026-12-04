@@ -2838,8 +2838,9 @@ your show back exactly as it was. Nothing to type. The window asks, top to botto
   overnight). Each item says how long it takes with what is ticked, and the line under the
   ticks says what will run (*Cue list, then timeline, then the network check: about 4
   minutes*). *What does this do?* opens a few words on each part.
-- **Test**: *Cue list*, *Timeline*, *3D stage*, *Network*, any of them. Ticked together they
-  run one after another (in that order) as one test. *3D stage* (below) is ticked by itself
+- **Test**: *Cue list*, *Timeline*, *3D stage*, *Network*, *Ceiling*, any of them. Ticked
+  together they run one after another (in that order) as one test. *Ceiling* (below) runs on a
+  computer alone: it is greyed in Show mode and with the show network on, and says why. *3D stage* (below) is ticked by itself
   when your show has a projector or a display that shows the stage, and not otherwise; it isn't
   remembered. *Network* can be ticked only on the computer
   that runs a show network, with another computer in step; otherwise it is greyed and the
@@ -2871,6 +2872,39 @@ as not run. The one zip has one `report.txt` and one `events.log` with a section
 file two parts both wrote has the part's name in front (`cue-list-stats.csv`,
 `timeline-stats.csv`). Across a show network each computer's own log is in it once, for the
 whole test: `computers/<name>/newq.log`.
+
+### Find the ceiling: how much can this computer play?
+
+Tick *Ceiling*. It steps the load up on this computer until it can't keep up, and says where:
+more and more layers of video (1080p, then 4K; H.264 and Hap, and the codecs your show itself
+uses where this computer's FFmpeg can make them: H.265, ProRes, DNxHR, MPEG-4, MPEG-2, Motion
+JPEG, VP9), then more sound channels (sounds of 8 channels each). Each step is held long enough
+to judge (every layer playing, 3 seconds let go by, 6 seconds measured). A step fails when
+frames are late on a display, frames are dropped, decoding falls behind, the main loop stalls
+or the sound drops out. The steps double (1, 2, 4, 8…) until one fails, then halve the way back
+to the last step that kept up. The result reads like *This computer kept up with 6 layers of
+1080p H.264 (7 dropped frames) and 3 layers of 4K Hap; at 4 layers of 4K Hap frames were late
+on a display*, with a sentence for each kind under it.
+
+It then compares your show's heaviest moment with that: the most video layers your cues put on
+one display at once (a GO with its auto-continues, a group that starts its children together,
+a timeline's clips by their times, on top of loops still playing that nothing replaced or
+stopped), their sizes and codecs, and the most sound channels at once. It is an estimate from
+the cues: a clip that doesn't loop is taken to have ended by the next GO. Near the ceiling
+(over 80% of it) or over it is a problem in the result; a codec it couldn't make a clip of is
+said, not compared.
+
+At most 10 minutes, making the clips included; the time is shared between the kinds, and a kind
+the time ran out on says what it learnt (*kept up with 4 layers at least*). The clips are made
+from the test film on this computer the first time (nothing else is downloaded; 4K Hap is about
+a gigabyte) and kept for next time. Hardware decoding is on or off as *Settings ▸ This computer
+▸ Decoding* has it, and the report says which. Each layer plays the same clip filling the
+display; a 4K clip on a smaller display is decoded at 4K and scaled down, as a show's would be.
+With no monitor ticked the steps judge decoding, dropped frames and stalls, not late frames on
+a monitor. *Stop the test* keeps what was found so far. The zip has `ceiling.csv` (a row per
+step: how many, what was measured and why it failed), `report.txt`, `events.log`,
+`stats.csv` and `system.txt`. Only tried on a software graphics card (lavapipe, under Xvfb);
+the steps and the judging were tested with made-up numbers.
 
 ### Check every feature (the debug test), and one file to send
 

@@ -9,7 +9,9 @@ is a piece of a longer entry that covered several areas.
 See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remote.md` has `src/text.rs`.
 
 - `src/media/`: `ffmpeg.rs` (find and probe), `video.rs`, `audio.rs` (devices,
-  routing, mixer), `playback.rs` (looping passes).
+  routing, mixer), `playback.rs` (looping passes). `VideoPlayer::update` returns a `Keeping`
+  (frames shown and passed over, looks that found decoding behind, the worst lag; pure `keeping`,
+  tested), which the engine adds up (`Engine::keeping`) for Test Mode's ceiling part (`testmode.md`).
 
 - Starting video and audio: FFmpeg is spawned by the reader thread (`video.rs::start`, `spawn_hap`,
   `audio.rs`), not the main loop: a process start took 3 to 4 s now and then on a Mac. A start that

@@ -83,6 +83,8 @@ pub struct CeilPrep {
     ff: Ffmpeg,
     /// What is being done, for the window.
     pub doing: Arc<parking_lot::Mutex<String>>,
+    /// How long the steps are held (the default, but in the smoke test).
+    timing: ceiling::Timing,
 }
 
 impl CeilPrep {
@@ -107,6 +109,28 @@ impl CeilPrep {
             doing: Arc::new(parking_lot::Mutex::new(
                 "Getting the test film ready".into(),
             )),
+            timing: ceiling::Timing::default(),
+        }
+    }
+
+    /// Ready with no film to fetch (the tests, which give `CeilRun::launch`
+    /// their clips), its steps held as `timing` says.
+    #[cfg(test)]
+    pub fn for_tests(ff: Ffmpeg, log_dir: &Path, timing: ceiling::Timing) -> CeilPrep {
+        CeilPrep {
+            fetch: None,
+            rx: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            since: Instant::now(),
+            displays: Vec::new(),
+            sound: SoundChoice {
+                device: None,
+                muted: true,
+            },
+            log_dir: log_dir.to_path_buf(),
+            ff,
+            doing: Default::default(),
+            timing,
         }
     }
 
@@ -620,8 +644,7 @@ impl CeilRun {
             .iter()
             .filter_map(|l| made.clips.iter().find(|(m, _)| m == l).cloned())
             .collect();
-        let (built, cues) =
-            super::plan::build_ceiling(&users, &clips, &prep.displays, &prep.sound);
+        let (built, cues) = super::plan::build_ceiling(&users, &clips, &prep.displays, &prep.sound);
         let mut notes = built.notes.clone();
         let hw_decode = st.prefs.hw_decode;
         let _ = std::fs::write(
@@ -649,7 +672,7 @@ impl CeilRun {
         // The stepping has what the making left of the time limit.
         let prep_secs = prep.since.elapsed().as_secs_f64();
         let budget = (ceiling::TIME_LIMIT_SECS - prep_secs).max(ceiling::STEP_SECS);
-        let stepper = Stepper::new(loads, 0.0, budget);
+        let stepper = Stepper::timed(loads, 0.0, budget, prep.timing);
         let events = std::fs::File::create(folder.join("events.log"))
             .ok()
             .map(std::io::BufWriter::new);
@@ -1034,5 +1057,166 @@ fn capital(s: &str) -> String {
     match c.next() {
         Some(f) => format!("{}{}", f.to_uppercase(), c.as_str()),
         None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testmode::session::{TestMode, View};
+
+    #[test]
+    fn it_is_refused_in_show_mode_and_says_so() {
+        let mut st = UiState::default();
+        assert_eq!(refusal(&st), None);
+        st.show_mode = true;
+        assert!(
+            refusal(&st).is_some_and(|w| w.starts_with("Not in Show mode")),
+            "{:?}",
+            refusal(&st)
+        );
+        // A codec NewQ can't make clips of is said, not guessed at.
+        assert!(recipes("weird", &|_| true).is_none());
+        let (ext, _, choices) = recipes("hap", &|n| n == "hap").unwrap();
+        assert_eq!((ext, choices.len()), ("mov", 1));
+        assert!(recipes("hap", &|_| false).unwrap().2.is_empty());
+    }
+
+    #[test]
+    fn a_hap_clip_is_made_here_once_and_kept() {
+        let Some((ff, clip)) = crate::media::test_media("testsrc_10s.mp4") else {
+            return;
+        };
+        if !ff.has_encoder("hap") {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("newq_ceiling_make_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let never = AtomicBool::new(false);
+        let has = |n: &str| ff.has_encoder(n);
+        let (path, how) = make_video(&ff, &clip, &dir, "hap", Size::Hd, &never, &has)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(how.starts_with("made here with hap"), "{how}");
+        let r = assets::check(&ff, &path, Kind::Video).unwrap();
+        assert_eq!((r.codec.as_str(), r.width, r.height), ("hap", 1920, 1080));
+        let (again, how) = make_video(&ff, &clip, &dir, "hap", Size::Hd, &never, &has).unwrap();
+        assert_eq!((again, how.as_str()), (path, "kept from an earlier run"));
+        // Cancelled (its time ran out): said, nothing left behind.
+        let stopped = AtomicBool::new(true);
+        let e = make_video(&ff, &clip, &dir, "hap", Size::Uhd, &stopped, &has).unwrap_err();
+        assert!(e.contains("ran out"), "{e}");
+        assert!(!dir.join("ceiling_4k_hap.mov").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The real-time smoke test: two tiny steps (a layer of video, then a
+    /// sound) with real FFmpeg through an engine, waited for by condition.
+    /// Either verdict of a step is right here (a starved machine may fail
+    /// one); what must hold is that both were judged, written, and that the
+    /// show came back.
+    #[test]
+    fn two_tiny_steps_play_with_real_ffmpeg_and_everything_comes_back() {
+        let _heavy = super::super::heavy();
+        let Some((ff, clip)) = crate::media::test_media("testsrc_10s.mp4") else {
+            return;
+        };
+        let Some((_, sound)) = crate::media::test_media("tone_5s.wav") else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("newq_ceiling_smoke_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut show = Show::default();
+        let c = show.make_cue(crate::show::CueType::Wait, None, 0);
+        show.cues.push(c);
+        let before = serde_json::to_string(&show).unwrap();
+        let mut engine = Engine::for_tests();
+        engine.ff = Some(ff.clone());
+        // A paced mixer with no device, as `--self-test` plays.
+        engine.audio = crate::media::audio::AudioOut::silent();
+        let mut st = UiState::default();
+        let timing = ceiling::Timing {
+            ready_limit: 30.0,
+            settle: 0.5,
+            hold: ceiling::MIN_JUDGED + 0.5,
+            most: Some(1),
+        };
+        let prep = CeilPrep::for_tests(ff, &dir, timing);
+        let made = Made {
+            clips: vec![
+                (Load::Audio { per: 2 }, sound),
+                (
+                    Load::Video {
+                        codec: "h264".into(),
+                        size: Size::Hd,
+                    },
+                    clip,
+                ),
+            ],
+            unmade: vec![(
+                Load::Video {
+                    codec: "hap".into(),
+                    size: Size::Uhd,
+                },
+                "this FFmpeg has no Hap encoder".into(),
+            )],
+            moments: Vec::new(),
+            notes: Vec::new(),
+        };
+        let mut test = TestMode::default();
+        test.launch_ceiling(prep, made, &mut show, &mut engine, &mut st)
+            .unwrap();
+        assert!(st.test_locked);
+        assert_eq!(
+            test.ceiling_run().and_then(|r| r.step_words()).as_deref(),
+            Some("1 layer of 1080p H.264"),
+            "video first, sound last"
+        );
+        let mut last = Instant::now();
+        let end = Instant::now() + Duration::from_secs(180);
+        while !matches!(test.view(), View::Done(_)) && Instant::now() < end {
+            let now = Instant::now();
+            engine.tick(&show, now.duration_since(last).as_secs_f64());
+            last = now;
+            test.update(&mut show, &mut engine, &mut st);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let View::Done(d) = test.view() else {
+            panic!("the ceiling part did not finish");
+        };
+        assert!(!st.test_locked);
+        assert_eq!(serde_json::to_string(&show).unwrap(), before);
+        assert_eq!(d.ended, End::Finished, "{}", d.report);
+        let lines = d.ceiling.as_ref().expect("the ceiling's lines");
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        let csv = std::fs::read_to_string(d.folder.join("ceiling.csv")).unwrap();
+        eprintln!("{csv}");
+        let rows: Vec<&str> = csv.lines().skip(1).collect();
+        assert_eq!(rows.len(), 2, "{csv}");
+        assert!(rows[0].starts_with("1080p-h264,1,") && rows[1].starts_with("audio-2ch,1,2,"));
+        for row in &rows {
+            assert!(
+                row.contains(",kept up,") || row.contains(",failed,"),
+                "a step neither kept up nor failed: {row}"
+            );
+        }
+        // A step that kept up showed frames; one that failed says why.
+        let video = rows[0];
+        if video.contains(",kept up,") {
+            let shown: u64 = video.split(',').nth(10).unwrap().parse().unwrap();
+            assert!(shown > 0, "{video}");
+        }
+        for f in ["report.txt", "events.log", "system.txt", "stats.csv"] {
+            assert!(d.folder.join(f).exists(), "{f} missing");
+        }
+        assert!(
+            d.report
+                .contains("4K Hap wasn't measured: this FFmpeg has no Hap encoder.")
+        );
+        assert!(
+            d.report.contains("Hardware decoding was off"),
+            "{}",
+            d.report
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

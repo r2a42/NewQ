@@ -6,6 +6,16 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+- **Test Mode finds this computer's ceiling.** Tick *Ceiling* in *Tools ▸ Test Mode* and it steps
+  the load up until this computer can't keep up, then steps back to find where: layers of 1080p
+  and 4K video (H.264 and Hap, and your show's own codecs where it can make them), then sound
+  channels. It says it in one sentence (*kept up with 6 layers of 1080p H.264 and 3 layers of 4K
+  Hap; at 4 layers of 4K Hap frames were late*) and warns when your show's heaviest moment,
+  estimated from its cues, is near or over that. At most 10 minutes; the 4K clips are made from
+  the test film on this computer, nothing more is downloaded. A computer alone, never in Show
+  mode. Tried only on a software graphics card: the stepping and judging were tested by
+  simulation, and real computers' ceilings have not been seen yet.
+
 ## 0.38.0
 
 - **NotchLC films play.** The codec Notch and disguise render to plays like any video cue, with

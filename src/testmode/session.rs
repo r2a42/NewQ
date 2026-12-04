@@ -915,6 +915,21 @@ impl TestMode {
         )));
     }
 
+    /// Start the ceiling part with its clips already made (the tests).
+    #[cfg(test)]
+    pub fn launch_ceiling(
+        &mut self,
+        prep: super::ceiling_run::CeilPrep,
+        made: super::ceiling_run::Made,
+        show: &mut Show,
+        engine: &mut Engine,
+        st: &mut UiState,
+    ) -> Result<(), String> {
+        let run = super::ceiling_run::CeilRun::launch(prep, made, show, engine, st)?;
+        self.phase = Phase::Ceiling(Box::new(run));
+        Ok(())
+    }
+
     /// The ceiling part under way, if it is.
     #[cfg(test)]
     pub fn ceiling_run(&self) -> Option<&super::ceiling_run::CeilRun> {
