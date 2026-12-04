@@ -6,6 +6,8 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+## 0.38.0
+
 - **NotchLC films play.** The codec Notch and disguise render to plays like any video cue, with
   its transparency, and on a 16-bit display with its 12-bit luma kept (all 12 bits up to half white, 11 above),
   so dark gradients from Notch don't band. The cue's page and the Media manager now say each film's codec in words
