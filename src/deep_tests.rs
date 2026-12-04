@@ -93,7 +93,7 @@ pub(crate) fn scene(gpu: &Gpu) -> Scene {
     }
 }
 
-fn layer(texture: &LayerTexture, opacity: f32) -> DrawLayer<'_> {
+pub(crate) fn layer(texture: &LayerTexture, opacity: f32) -> DrawLayer<'_> {
     DrawLayer {
         texture,
         opacity,
@@ -945,7 +945,7 @@ fn ten_bit_film(
 /// Whether the card reads 16-bit textures, which 10-bit video needs (the
 /// app decodes at 8 without; the test skips, or fails under
 /// `NEWQ_REQUIRE_GPU`, where lavapipe has them).
-fn reads_deep(gpu: &Gpu) -> bool {
+pub(crate) fn reads_deep(gpu: &Gpu) -> bool {
     let yes = gpu.reads_deep();
     if !yes {
         assert!(
@@ -959,7 +959,7 @@ fn reads_deep(gpu: &Gpu) -> bool {
 
 /// Wait for `p`'s first frame (a condition: the reader ending with none,
 /// or an error, fails at once).
-fn first_frame(p: &mut crate::media::video::VideoPlayer) {
+pub(crate) fn first_frame(p: &mut crate::media::video::VideoPlayer) {
     let done = p.reader_done();
     while !p.ready() {
         assert!(p.error().is_none(), "{:?}", p.error());

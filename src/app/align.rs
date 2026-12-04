@@ -657,6 +657,7 @@ impl App {
                             width: sw,
                             height: sh,
                             data,
+                            depth: Default::default(),
                         };
                         let tex = super::renew_rgba(gpu, self.uploader.as_ref(), None, img);
                         if let Some((_, old)) = self.align.textures.insert(*m, ((w, p), tex))

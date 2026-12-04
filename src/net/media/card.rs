@@ -20,6 +20,7 @@ pub fn draw(card: &Card, size: (u32, u32), black: bool) -> RgbaImage {
         width: w,
         height: h,
         data: bg.repeat((w * h) as usize),
+        depth: Default::default(),
     };
     if black {
         return img;

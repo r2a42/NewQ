@@ -99,6 +99,7 @@ fn blank(w: u32, h: u32) -> RgbaImage {
         width: w,
         height: h,
         data: vec![0; w as usize * h as usize * 4],
+        depth: Default::default(),
     }
 }
 

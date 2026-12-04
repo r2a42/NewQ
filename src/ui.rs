@@ -12712,7 +12712,9 @@ fn media_dialog(ty: CueType) -> rfd::FileDialog {
         ),
         CueType::Image => d.add_filter(
             "Image",
-            &["png", "jpg", "jpeg", "bmp", "tif", "tiff", "webp", "tga"],
+            &[
+                "png", "jpg", "jpeg", "bmp", "tif", "tiff", "webp", "tga", "dpx",
+            ],
         ),
         CueType::Audio => d.add_filter(
             "Audio",

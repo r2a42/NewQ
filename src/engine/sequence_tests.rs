@@ -599,12 +599,13 @@ fn a_sequence_whose_file_is_no_pattern_is_never_played() {
 }
 
 /// A 16-bit PNG sequence sent to a display a 16-bit display shows is
-/// decoded at 10 bits (`Engine::deep_outputs`, `deep.rs`): its frames are
-/// yuv420p10le, two bytes a sample, its luma a 10-bit code. The same
-/// sequence for an 8-bit display, and an 8-bit sequence for a 16-bit one,
-/// are decoded at 8 as always.
+/// decoded at 16 bits (`Engine::deep_outputs`, `deep.rs`): its frames are
+/// RGBA of 16 bits a channel (`rgba64le`, for `Rgba16Unorm`), the stills'
+/// own numbers, so frames that differ only below 8 bits (green 64 apart)
+/// stay apart. The same sequence for an 8-bit display, and an 8-bit
+/// sequence for a 16-bit one, are decoded at 8 as always (yuv420p).
 #[test]
-fn a_16_bit_sequence_is_decoded_at_10_bits_for_a_16_bit_display() {
+fn a_16_bit_sequence_is_decoded_at_16_bits_for_a_16_bit_display() {
     let Some(ff) = ffmpeg() else { return };
     let (w, h) = (64, 36);
     let deep_dir = folder("deep16");
@@ -619,7 +620,7 @@ fn a_16_bit_sequence_is_decoded_at_10_bits_for_a_16_bit_display() {
     }
     let deep_file = deep_dir.join("shot_%04d.png");
     let eight_file = make_frames(&folder("deep8"), 1, 3, false, w, h);
-    let decoded = |file: &Path, deep: bool| -> (bool, usize, u16) {
+    let decoded = |file: &Path, deep: bool, at: f64| -> (bool, bool, usize, [u16; 4]) {
         let mut show = Show::default();
         let id = sequence_cue(
             &mut show,
@@ -639,16 +640,19 @@ fn a_16_bit_sequence_is_decoded_at_10_bits_for_a_16_bit_display() {
         e.go(&show);
         let t0 = Instant::now();
         loop {
-            e.tick_shared(&show, 5.01);
+            e.tick_shared(&show, 5.0 + at);
             if let Some(LayerSource::Video(p)) = e.layers(out).first().map(|l| &l.source)
                 && let Some(f) = p.current()
+                && (f.pts - (at - 0.02)).abs() < 1e-6
             {
-                let y = if p.deep {
-                    u16::from_le_bytes([f.data[0], f.data[1]])
-                } else {
-                    u16::from(f.data[0])
+                let s = |i: usize| {
+                    if p.deep {
+                        u16::from_le_bytes([f.data[2 * i], f.data[2 * i + 1]])
+                    } else {
+                        u16::from(f.data[i])
+                    }
                 };
-                return (p.deep, f.data.len(), y);
+                return (p.deep, p.rgba, f.data.len(), [s(0), s(1), s(2), s(3)]);
             }
             assert!(
                 t0.elapsed() < Duration::from_secs(30),
@@ -659,17 +663,24 @@ fn a_16_bit_sequence_is_decoded_at_10_bits_for_a_16_bit_display() {
         }
     };
     let samples = (w * h + 2 * (w / 2) * (h / 2)) as usize;
-    let (deep, len, y) = decoded(&deep_file, true);
+    for i in 0..3u16 {
+        // The middle of frame i (25 a second).
+        let (deep, rgba, len, px) = decoded(&deep_file, true, (f64::from(i) + 0.5) / 25.0);
+        assert!(
+            deep && rgba,
+            "a 16-bit sequence for a 16-bit display is decoded as 16-bit RGBA"
+        );
+        assert_eq!(len, (w * h * 8) as usize);
+        assert_eq!(px, [0x6123, 0x6123 + 64 * i, 0x6123, 0xffff], "frame {i}");
+    }
+    let (deep, rgba, len, _) = decoded(&deep_file, false, 0.02);
     assert!(
-        deep,
-        "a 16-bit sequence for a 16-bit display is decoded deep"
+        !deep && !rgba && len == samples,
+        "for an 8-bit display: 8 bits"
     );
-    assert_eq!(len, samples * 2);
-    // 0x6123 of 0xffff grey is about 0.38: limited-range luma about 64 +
-    // 0.38 * 876, a 10-bit code (well past any 8-bit one).
-    assert!((380..=420).contains(&y), "luma code {y}");
-    let (deep, len, _) = decoded(&deep_file, false);
-    assert!(!deep && len == samples, "for an 8-bit display: 8 bits");
-    let (deep, len, _) = decoded(&eight_file, true);
-    assert!(!deep && len == samples, "an 8-bit sequence: 8 bits");
+    let (deep, rgba, len, _) = decoded(&eight_file, true, 0.02);
+    assert!(
+        !deep && !rgba && len == samples,
+        "an 8-bit sequence: 8 bits"
+    );
 }
