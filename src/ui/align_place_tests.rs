@@ -124,6 +124,17 @@ impl Win {
     }
 }
 
+/// A result that captured `display` only (a projector's on the stage).
+fn outcome(display: crate::show::OutputId) -> Outcome {
+    Outcome {
+        solved: Solved::none(vec!["Only a mapped projector was captured.".into()]),
+        still: Frame::flat(640, 360, 40),
+        displays: Vec::new(),
+        decoded: Vec::new(),
+        stage: vec![(display, "Display 1".into(), Arc::new(Decoded::default()))],
+    }
+}
+
 /// A show with a flat screen and a projector on its first display, and the
 /// window open on a result that captured that display.
 fn set_up(modern: bool) -> (Show, UiState, Win, ProjectorId) {
@@ -143,15 +154,8 @@ fn set_up(modern: bool) -> (Show, UiState, Win, ProjectorId) {
     st.prefs.new_layout = modern;
     st.layout.open(Pane::Settings);
     st.align.open = true;
-    let outcome = Outcome {
-        solved: Solved::none(vec!["Only a mapped projector was captured.".into()]),
-        still: Frame::flat(640, 360, 40),
-        displays: Vec::new(),
-        decoded: Vec::new(),
-        stage: vec![(display, "Display 1".into(), Arc::new(Decoded::default()))],
-    };
     st.align.epoch = st.show_epoch();
-    st.align.status = Status::Solved(Arc::new(outcome));
+    st.align.status = Status::Solved(Arc::new(outcome(display)));
     let w = Win {
         ctx: egui::Context::default(),
         e: crate::engine::Engine::for_tests(),
@@ -213,6 +217,12 @@ fn placing_on_the_3d_stage_solves_the_camera_once_and_apply_is_one_undo_step() {
         assert_eq!(solves, 1);
         w.settle(&mut show, &mut st);
         assert_eq!(st.align.place.solves, solves, "not again each frame");
+        // The canvas set again (a new result of the same capture): the
+        // points stay.
+        let display = show.outputs[0].id;
+        st.align.status = Status::Solved(Arc::new(outcome(display)));
+        w.settle(&mut show, &mut st);
+        assert_eq!(st.align.place.camera.points.len(), 4, "kept");
         // Place asks the app.
         w.press(&mut show, &mut st, &at(PLACE));
         assert_eq!(st.align.request, Some(Request::Place));

@@ -55,16 +55,17 @@ fn camera_key(st: &UiState, shape_key: u64) -> u64 {
     h
 }
 
-/// Set the draft up for outcome `o` (once per result): the points the stage
-/// keeps for this camera's picture, else none; the field of view kept.
+/// Set the draft up once per capture (`PlaceUi::set_up`, cleared by the
+/// app when a capture is solved; setting the canvas again keeps it): the
+/// points the stage keeps for this camera's picture, else none; the field
+/// of view kept.
 fn set_up(show: &Show, st: &mut UiState, o: &Arc<Outcome>) {
-    let id = Arc::as_ptr(o) as usize;
     let p = &mut st.align.place;
-    if p.for_outcome == id {
+    if p.set_up {
         return;
     }
     let pixels = (o.still.width, o.still.height);
-    p.for_outcome = id;
+    p.set_up = true;
     p.solved = None;
     p.placed = None;
     p.camera = match &show.stage3d.camera {
@@ -455,7 +456,7 @@ fn points_grid(ui: &mut Ui, show: &Show, st: &mut UiState) {
     let n = st.align.place.camera.points.len();
     // (A curved screen has many corners: the list folds away when long.)
     egui::CollapsingHeader::new(format!("The camera's points ({n})"))
-        .id_salt("align_place_points_list")
+        .id_salt(("align_place_points_list", n > 8))
         .default_open(n <= 8)
         .show(ui, |ui| {
             egui::Grid::new("align_place_points")
@@ -497,6 +498,11 @@ pub(crate) fn apply(show: &mut Show, st: &mut UiState) {
     }
     match place::apply(show, &run.camera, &run.placed) {
         Ok(words) => {
+            let words = format!(
+                "{words} So does \u{201c}{}\u{201d} under {}.",
+                super::stage_lineup::BACK,
+                settings::path(super::SettingsPage::Stage3d, Some("Projectors"))
+            );
             log::info!("align: {words}");
             st.align.applied = Some(words);
             st.align.place.placed = None;

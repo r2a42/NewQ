@@ -646,8 +646,10 @@ restart and `adapters::look_every`.
   samples in a (2·`half`+1)² window (`fill` 60% present), kept when its RMS ≤ 2·spread + 0.5
   (else an edge, a fold); the node's ray must meet a screen (`missed`), not under cos
   `grazing` 0.26 (75°), and its four neighbours `half` px off must meet the same screen turned
-  within `crease` (6°) with the node at their middle (5% + 0.1 mm) (`edges`); at most `most`
-  (400) kept, every k-th in grid order. **Solve** (`place`): `Problem::new(projector, decoded
+  within `crease` (6°) with the node at their middle (5% + 0.1 mm) (`edges`); a point within
+  0.75 projector px or 2 mm of one kept is a twin (a camera finer than the projector; found
+  through a grid of projector pixels) and goes, else `calib`'s `SamePixel` would refuse; at most
+  `most` (400) kept, every k-th in grid order. **Solve** (`place`): `Problem::new(projector, decoded
   .projector, points)` (lens as entered, start where it stands), `solve_robust`: `calib::solve`
   then up to `TRIM_ROUNDS` (4) refits with `trim` (off beyond 3 × the median error, never within
   1.5 px) from the last pose; under `MIN_POINTS` (12) found or kept, or a refusal, is `Err` in
@@ -665,7 +667,9 @@ restart and `adapters::look_every`.
   each projector truly `TRULY_OFF` from the show's place. Session: `Outcome::stage` (every
   captured display's decode; the 2D `displays`/`decoded` leave out mapped projectors' displays,
   and with none left, or a 2D solve that fails while a captured display is on the stage, the
-  result is `Solved::none(words)`), `PlaceUi` (`AlignUi::place`: the camera draft, fov,
+  result is `Solved::none(words)`), `PlaceUi` (`AlignUi::place`: the camera draft, fov, `set_up` (cleared with the rest by
+  the app when a capture finishes, so *Use these corners* keeps the draft and a new capture
+  starts again),
   `screens` by `shape_key`, `solved` by `camera_key`, `solves`, `placing`, `placed`:
   `PlacedRun` with `shape_key` and `epoch`), `Request::Place`. App: `align_place` spawns
   "align-place" (`OnPanic`) with the targets, solved camera and screens; the answer is put in
@@ -684,7 +688,9 @@ restart and `adapters::look_every`.
   `align/place_tests.rs` (flat: pose to 2 cm/0.1°, rung Pose with the flat note, a projector
   aimed away named; walls at 80° and a curved screen with three projectors: Shift rung, 5 cm,
   0.2°, throw 1%, under a pixel against the truth; the camera from six corners exact and from
-  corners 3 px off; trimmed refit with every seventh point misread; screens vs `pick`),
-  `ui/align_place_tests.rs` (whole window, both interfaces: dots taken, solved once, Place asks,
+  corners 3 px off; trimmed refit with every seventh point misread; screens vs `pick`; a
+  48 × 30 projector seen by a 1280 camera: no twins, placed),
+  `ui/align_place_tests.rs` (whole window, both interfaces: dots taken, solved once, a new result
+  of the same capture keeps them, Place asks,
   Apply one undo step, refused after the stage moved), `projector_tests::the_alignment_camera_…`
   (compat, `shape_key`). Limits: pinhole camera, one camera, screens at home, venue light unused.

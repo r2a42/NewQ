@@ -762,6 +762,10 @@ impl App {
             }
         }
         if let Some(run) = finished {
+            // A new capture: the 3D part starts again (its camera points
+            // from the show), and nothing placed from the last one stays.
+            self.align.placing = None;
+            self.ui.align.place = Default::default();
             let displays: Vec<(OutputId, String)> =
                 run.displays.iter().copied().zip(run.names).collect();
             self.align_solve(
