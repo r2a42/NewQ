@@ -552,6 +552,26 @@ impl Rig {
             .collect();
         let mut rig = Rig::new(camera, projectors);
         rig.bow = 0.02 * camera.1 as f64;
+        // Projectors unlike each other, for the brightness and colour match:
+        // one dimmer, each darker at its corners, their whites a little
+        // warmer or cooler. (The camera itself has no falloff here.)
+        rig.vignetting = 0.0;
+        rig.exposure = 0.7;
+        rig.photometry = (0..sizes.len())
+            .map(|i| {
+                let tint = [0.0, 0.08, -0.06][i % 3];
+                Photometry {
+                    brightness: [1.0, 0.78, 0.9][i % 3],
+                    falloff: 0.3,
+                    primaries: [
+                        [1.0 - tint, 0.04, 0.01],
+                        [0.03, 1.0, 0.05],
+                        [0.01, 0.04, 1.0 + tint],
+                    ],
+                    gamma: 2.2,
+                }
+            })
+            .collect();
         rig.prepare();
         rig
     }

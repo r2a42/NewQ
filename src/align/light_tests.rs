@@ -253,7 +253,7 @@ fn the_match_evens_the_wall_and_matches_the_whites() {
     // Nothing above 1.
     for p in &l.projectors {
         for r in p.ratio.iter().flatten() {
-            assert!(*r <= 1.0 && *r > 0.0, "{}: {r}", p.name);
+            assert!(*r <= 1.0 && *r > 0.0, "{}: {r}", p.index);
         }
         assert!(p.channels.iter().all(|c| *c <= 1.0 && *c > 0.0));
         assert!(p.channels.contains(&1.0), "{:?}", p.channels);
@@ -278,7 +278,7 @@ fn the_matrix_matches_the_primaries_too() {
         let m = p.matrix.expect("a matrix");
         for r in 0..3 {
             let sum: f32 = (0..3).map(|c| m[r * 3 + c].max(0.0)).sum();
-            assert!(sum <= 1.0 + 1e-5, "{}: row {r} adds to {sum}", p.name);
+            assert!(sum <= 1.0 + 1e-5, "{}: row {r} adds to {sum}", p.index);
         }
     }
     for (what, signal) in [
@@ -312,7 +312,7 @@ fn match_zero_leaves_brightness_alone() {
             match_pct: 0.0,
             colour: Colour::Off,
         };
-        assert!(l.light_match(p, &none).is_none(), "{}", p.name);
+        assert!(l.light_match(p, &none).is_none(), "{}", p.index);
         let colour_only = l
             .light_match(
                 p,
@@ -510,4 +510,64 @@ fn the_sequencer_captures_the_flat_fields() {
         [1.0; 3],
     ));
     assert!(after >= 0.9, "{after}");
+}
+
+/// Apply writes each display's match as chosen (one show edit, so one Undo
+/// step, as the geometry's), says how even it made the wall, writes none at
+/// Match 0% with brightness only, and none (removing an old one, made for
+/// an earlier warp) when the match was refused; the show round-trips.
+#[test]
+fn apply_writes_each_displays_match_as_chosen() {
+    use super::session::{Outcome, apply};
+    use crate::show::Show;
+    let rig = coloured(two((640, 360), (480, 270), 0.02));
+    let decoded = decode_all(&rig, &capture(&rig));
+    let solved = solve_all(&decoded, CanvasChoice::Largest).expect("solved");
+    let mut show = Show::default();
+    let left = show.outputs[0].id;
+    let right = show.add_display();
+    let outcome = Outcome {
+        solved,
+        still: Frame::flat(640, 360, 0),
+        displays: vec![(left, "Left".into()), (right, "Right".into())],
+        decoded: decoded.into_iter().map(Arc::new).collect(),
+    };
+    let (_, words) = apply(&mut show, &outcome, &Choice::default()).expect("applied");
+    assert!(
+        words.contains("Brightness matched to") && words.contains("whites"),
+        "{words}"
+    );
+    for id in [left, right] {
+        let b = &show.output(id).unwrap().blend;
+        let l = b.light.as_ref().expect("a match");
+        assert!(l.gains().is_some() && l.channels() != [1.0; 3] && l.matrix().is_none());
+        assert!(b.has_light() && b.has_map());
+    }
+    let text = serde_json::to_string(&show).unwrap();
+    let back: Show = serde_json::from_str(&text).unwrap();
+    assert_eq!(serde_json::to_string(&back).unwrap(), text);
+    assert_eq!(
+        back.output(left).unwrap().blend.light,
+        show.output(left).unwrap().blend.light
+    );
+    // Brightness only, at 0%: nothing to write.
+    let off = Choice {
+        match_pct: 0.0,
+        colour: Colour::Off,
+    };
+    apply(&mut show, &outcome, &off).expect("applied");
+    assert!(show.outputs.iter().all(|o| o.blend.light.is_none()));
+    // Refused: the warps and blends are written, no match (an old one goes).
+    apply(&mut show, &outcome, &Choice::default()).expect("applied");
+    let mut refused = Outcome {
+        solved: outcome.solved.clone(),
+        still: outcome.still.clone(),
+        displays: outcome.displays.clone(),
+        decoded: outcome.decoded.clone(),
+    };
+    refused.solved.light = Some(Err("The camera's exposure changed.".into()));
+    let (_, words) = apply(&mut show, &refused, &Choice::default()).expect("applied");
+    assert!(words.contains("weren't matched"), "{words}");
+    assert!(show.outputs.iter().all(|o| o.blend.light.is_none()));
+    assert!(show.output(left).unwrap().blend.has_map());
 }

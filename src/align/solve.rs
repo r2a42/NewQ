@@ -656,7 +656,6 @@ pub fn solve(inputs: &[ProjectorIn], s: &SolveSettings) -> Result<Solved, String
         grids.push(super::light::LightOut {
             fitted: k,
             index: *index,
-            name: name.clone(),
             cols: map_cols,
             rows: map_rows,
             points,

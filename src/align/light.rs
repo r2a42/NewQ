@@ -75,7 +75,6 @@ const PAIRS_MOST: usize = 40_000;
 /// side) at a time, and of its stripes for the camera's response.
 #[derive(Clone, Debug, Default)]
 pub struct Readings {
-    pub camera: (u32, u32),
     pub cols: usize,
     pub rows: usize,
     /// Each cell's mean codes (red, green, blue), per picture.
@@ -257,7 +256,6 @@ pub fn read(cap: &Captures, lit: &[bool]) -> Option<Readings> {
     };
     let [red, green, blue, grey, again] = flats.map(|f| cell_means(f, cols, rows));
     Some(Readings {
-        camera: (w, h),
         cols,
         rows,
         black: cell_means(black, cols, rows),
@@ -395,7 +393,6 @@ impl Choice {
 pub struct ProjectorLight {
     /// Its place in the solve's input.
     pub index: usize,
-    pub name: String,
     /// Its gain map's grid (its blend map's).
     pub cols: usize,
     pub rows: usize,
@@ -532,12 +529,11 @@ pub struct LightIn<'a> {
 }
 
 /// One display solved for (a projector that got a blend map): its place in
-/// the fitted projectors, its place in the input, its name, and its blend
+/// the fitted projectors, its place in the input, and its blend
 /// map's grid with each point's camera point (None: no reading).
 pub struct LightOut {
     pub fitted: usize,
     pub index: usize,
-    pub name: String,
     pub cols: usize,
     pub rows: usize,
     pub points: Vec<Option<[f64; 2]>>,
@@ -878,7 +874,7 @@ pub fn solve_light(
     let lums: Vec<Vec<f32>> = whites
         .iter()
         .map(|w| {
-            let mut v: Vec<f32> = w
+            let v: Vec<f32> = w
                 .iter()
                 .map(|c| c.map_or(f32::NAN, |c| luminance(c) as f32))
                 .collect();
@@ -1203,7 +1199,6 @@ pub fn solve_light(
             });
             ProjectorLight {
                 index: o.index,
-                name: o.name.clone(),
                 cols: o.cols,
                 rows: o.rows,
                 ratio,

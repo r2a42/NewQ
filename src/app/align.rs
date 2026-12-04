@@ -74,14 +74,23 @@ struct FeedKey {
     camera: String,
     size: (u32, u32),
     displays: Vec<(u32, u32)>,
+    /// In colour (for the brightness and colour match).
+    colour: bool,
 }
 
 impl FeedKey {
-    fn of(camera: &str, size: (u32, u32), simulated: bool, displays: Vec<(u32, u32)>) -> FeedKey {
+    fn of(
+        camera: &str,
+        size: (u32, u32),
+        simulated: bool,
+        displays: Vec<(u32, u32)>,
+        colour: bool,
+    ) -> FeedKey {
         FeedKey {
             camera: camera.to_string(),
             size,
             displays: if simulated { displays } else { Vec::new() },
+            colour,
         }
     }
 }
@@ -241,7 +250,7 @@ impl App {
         let s = self.ui.align.settings.clone();
         let simulated = s.camera == SIMULATED_CAMERA && simulate();
         let sizes: Vec<(u32, u32)> = s.displays.iter().map(|d| self.align_size(*d)).collect();
-        let key = FeedKey::of(&s.camera, s.size, simulated, sizes.clone());
+        let key = FeedKey::of(&s.camera, s.size, simulated, sizes.clone(), s.light);
         // Open for these: kept. Another camera, size or rig: opened again.
         if self.align.feed.is_some() && self.align.opened.as_ref() == Some(&key) {
             return true;
@@ -254,7 +263,9 @@ impl App {
             } else {
                 sizes
             };
-            self.align.feed = Some(Feed::Sim(SimFeed::start(Rig::demo((960, 540), &sizes))));
+            let mut rig = Rig::demo((960, 540), &sizes);
+            rig.colour = s.light;
+            self.align.feed = Some(Feed::Sim(SimFeed::start(rig)));
             self.align.opened = Some(key);
             return true;
         }
@@ -263,7 +274,7 @@ impl App {
                 Some("FFmpeg wasn't found, so no camera can be opened.".into());
             return false;
         };
-        match CameraFeed::open(&ff, &s.camera, s.size, s.fps) {
+        match CameraFeed::open(&ff, &s.camera, s.size, s.fps, s.light) {
             Ok(f) => {
                 self.ui.align.camera_error = None;
                 self.align.feed = Some(Feed::Camera(f));
@@ -349,7 +360,7 @@ impl App {
         );
         let n = s.displays.len();
         self.align.run = Some(Running {
-            capture: Capture::new(sizes.clone(), names.clone(), s.timing()),
+            capture: Capture::with_light(sizes.clone(), names.clone(), s.timing(), s.light),
             displays: s.displays.clone(),
             names,
             sizes,
@@ -536,7 +547,9 @@ impl App {
                         let _said = crate::crash::OnPanic(|| {
                             log::warn!("align: reading a display's frames stopped unexpectedly")
                         });
-                        let _ = tx.send(Arc::new(decode(&cap, size, &DecodeSettings::default())));
+                        let mut d = decode(&cap, size, &DecodeSettings::default());
+                        d.light = crate::align::light::read(&cap, &d.lit);
+                        let _ = tx.send(Arc::new(d));
                     });
                 if spawned.is_ok() {
                     run.decodes[d] = Some(rx);
@@ -783,30 +796,42 @@ mod tests {
 
     #[test]
     fn the_camera_is_opened_again_for_another_camera_size_or_rig() {
-        let a = FeedKey::of("Cam A", (1920, 1080), false, vec![(1280, 720)]);
+        let a = FeedKey::of("Cam A", (1920, 1080), false, vec![(1280, 720)], false);
         assert_eq!(
             a,
-            FeedKey::of("Cam A", (1920, 1080), false, vec![(800, 600)])
+            FeedKey::of("Cam A", (1920, 1080), false, vec![(800, 600)], false)
         );
         assert_ne!(
             a,
-            FeedKey::of("Cam B", (1920, 1080), false, vec![(1280, 720)])
+            FeedKey::of("Cam B", (1920, 1080), false, vec![(1280, 720)], false)
         );
         assert_ne!(
             a,
-            FeedKey::of("Cam A", (1280, 720), false, vec![(1280, 720)])
+            FeedKey::of("Cam A", (1280, 720), false, vec![(1280, 720)], false)
         );
-        let sim = FeedKey::of(SIMULATED_CAMERA, (1920, 1080), true, vec![(1280, 720)]);
+        let sim = FeedKey::of(
+            SIMULATED_CAMERA,
+            (1920, 1080),
+            true,
+            vec![(1280, 720)],
+            false,
+        );
         assert_ne!(
             sim,
             FeedKey::of(
                 SIMULATED_CAMERA,
                 (1920, 1080),
                 true,
-                vec![(1280, 720), (1280, 720)]
+                vec![(1280, 720), (1280, 720)],
+                false
             )
         );
         assert_ne!(sim, a);
+        // In colour (the brightness and colour match) or not.
+        assert_ne!(
+            a,
+            FeedKey::of("Cam A", (1920, 1080), false, vec![(1280, 720)], true)
+        );
     }
 
     /// On a card (lavapipe): each pattern sent as its strip, stretched over

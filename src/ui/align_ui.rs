@@ -4,11 +4,16 @@
 //! camera watches), then the result on the camera's still (each projector's
 //! outline, the overlaps, the canvas, its corners draggable), and Apply,
 //! which writes the meshes and blend maps into the show as one undo step.
+//! With *Match brightness and colour* the projectors also show flat fields,
+//! and the result has *Match* (how even), the colour choice, the figures
+//! (the darkest white as a share of the brightest, before and after; the
+//! whites' ΔE) and the camera's still as the wall will be (`align::light`).
 //! The run itself is the app's (`app/align.rs`); `align::session` is what
 //! the two share.
 
 use super::{Action, UiState, settings, stage_edit};
 use crate::align::Frame;
+use crate::align::light::{CELL, Colour, LightSolved, linear};
 use crate::align::session::{Outcome, Request, SIMULATED_CAMERA, Status, simulate};
 use crate::align::solve::{COVER_CELL, CanvasChoice, Quad};
 use crate::engine::Engine;
@@ -285,6 +290,21 @@ fn setup(ui: &mut Ui, show: &Show, engine: &mut Engine, st: &mut UiState) {
                 );
             });
             ui.end_row();
+            ui.label("Brightness and colour");
+            let r = ui
+                .checkbox(&mut a.settings.light, "Match them too")
+                .on_hover_text(
+                    "After its stripes each projector shows red, green, blue, a grey and white \
+                     again, and the camera (in colour) reads how bright each part of the wall \
+                     is and each projector's colour. Lock the camera's exposure, gain and white \
+                     balance first: an automatic one is refused.",
+                );
+            stage_edit::note(ui, &format!("{TITLE} ▸ Match brightness and colour"), &r);
+            if r.changed() && a.looking {
+                // The camera is opened again, in colour or not.
+                a.request = Some(Request::Look(true));
+            }
+            ui.end_row();
         });
     ui.add_space(6.0);
     ui.label(RichText::new("Displays to align").strong());
@@ -468,11 +488,26 @@ fn result(ui: &mut Ui, o: &Arc<Outcome>, st: &mut UiState, actions: &mut Vec<Act
     let solved = &o.solved;
     let (cw, ch) = (o.still.width as f32, o.still.height as f32);
     let key = egui::Id::new("align_still_texture");
-    let stamp = Arc::as_ptr(o) as usize;
-    let kept: Option<(usize, egui::TextureHandle)> = ui.data(|d| d.get_temp(key));
+    let lit = match &solved.light {
+        Some(Ok(l)) => Some(l),
+        _ => None,
+    };
+    let after = st.align.show_after && lit.is_some();
+    let choice = st.align.light;
+    let stamp = (
+        Arc::as_ptr(o) as usize,
+        after,
+        choice.match_pct.to_bits(),
+        choice.colour as u8,
+    );
+    let kept: Option<((usize, bool, u32, u8), egui::TextureHandle)> = ui.data(|d| d.get_temp(key));
     let tex = match kept {
         Some((k, t)) if k == stamp => t,
         _ => {
+            let still = match lit.filter(|_| after) {
+                Some(l) => as_after(&o.still, l, &choice),
+                None => o.still.clone(),
+            };
             let (cols, rows) = solved.cover_size;
             let cover = solved.cover.clone();
             let tint = move |x: u32, y: u32| {
@@ -482,7 +517,7 @@ fn result(ui: &mut Ui, o: &Arc<Outcome>, st: &mut UiState, actions: &mut Vec<Act
                 }
                 (cover[cy * cols + cx] >= 2).then_some(Color32::from_rgb(255, 140, 0))
             };
-            let t = texture_of(ui.ctx(), "align still", &o.still, 960, Some(&tint));
+            let t = texture_of(ui.ctx(), "align still", &still, 960, Some(&tint));
             ui.data_mut(|d| d.insert_temp(key, (stamp, t.clone())));
             t
         }
@@ -569,6 +604,7 @@ fn result(ui: &mut Ui, o: &Arc<Outcome>, st: &mut UiState, actions: &mut Vec<Act
     for (_, w) in &solved.unseen {
         settings::warning(ui, w);
     }
+    light_section(ui, solved.light.as_ref(), st);
     let other_show = st.align.epoch != st.show_epoch;
     if other_show {
         settings::warning(
@@ -612,4 +648,126 @@ fn result(ui: &mut Ui, o: &Arc<Outcome>, st: &mut UiState, actions: &mut Vec<Act
             st.align.request = Some(Request::Resolve(CanvasChoice::Largest));
         }
     });
+}
+
+/// The camera's still as the wall will be with `choice`: each cell's light
+/// scaled as the match scales the wall's white there (predicted), through
+/// the camera's measured response.
+fn as_after(still: &Frame, l: &LightSolved, choice: &crate::align::light::Choice) -> Frame {
+    let g = l.response.gamma;
+    let luma = still
+        .luma
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let (x, y) = (i % still.width as usize, i / still.width as usize);
+            let k = (y / CELL).min(l.rows.saturating_sub(1)) * l.cols
+                + (x / CELL).min(l.cols.saturating_sub(1));
+            let f = l.factor(k, choice) as f64;
+            (255.0 * (linear(*v as f32, g) * f).min(1.0).powf(1.0 / g)).round() as u8
+        })
+        .collect();
+    Frame::new(still.width, still.height, luma)
+}
+
+/// The result's brightness and colour part: why it can't be used, or
+/// *Match*, the colour choice, the figures and *Show the wall after*.
+fn light_section(ui: &mut Ui, light: Option<&Result<LightSolved, String>>, st: &mut UiState) {
+    let Some(light) = light else {
+        return;
+    };
+    ui.add_space(4.0);
+    ui.label(RichText::new("Brightness and colour").strong());
+    let l = match light {
+        Err(e) => {
+            settings::warning(ui, e);
+            ui.label(
+                RichText::new(
+                    "Apply still writes the warps and blends, with no brightness or colour match.",
+                )
+                .weak()
+                .small(),
+            );
+            return;
+        }
+        Ok(l) => l,
+    };
+    for w in &l.words {
+        ui.label(RichText::new(w).weak().small());
+    }
+    let a = &mut st.align;
+    egui::Grid::new("align_light")
+        .num_columns(2)
+        .spacing([10.0, 6.0])
+        .show(ui, |ui| {
+            ui.label("Match");
+            let mut pct = super::within(a.light.match_pct, 0.0, 100.0);
+            let r = ui
+                .add(
+                    egui::Slider::new(&mut pct, 0.0..=100.0)
+                        .suffix(" %")
+                        .fixed_decimals(0),
+                )
+                .on_hover_text(
+                    "How even the wall's brightness is made: 100% fully even (every part as \
+                     bright as the dimmest part can be), 0% left as it is. Evenness costs \
+                     brightness: nothing is ever made brighter.",
+                );
+            stage_edit::note(ui, &format!("{TITLE} ▸ Match"), &r);
+            if r.changed() {
+                a.light.match_pct = pct;
+            }
+            ui.end_row();
+            ui.label("Colour");
+            let r = egui::ComboBox::from_id_salt("align_light_colour")
+                .selected_text(if l.colour {
+                    a.light.colour.label()
+                } else {
+                    Colour::Off.label()
+                })
+                .show_ui(ui, |ui| {
+                    for c in Colour::ALL {
+                        let usable = match c {
+                            Colour::Off => true,
+                            Colour::Channels => l.colour,
+                            Colour::Matrix => l.has_matrix(),
+                        };
+                        let r = ui.add_enabled(
+                            usable,
+                            egui::Button::selectable(a.light.colour == c, c.label()),
+                        );
+                        stage_edit::note(ui, &format!("{TITLE} ▸ Colour ▸ {}", c.label()), &r);
+                        if r.clicked() {
+                            a.light.colour = c;
+                        }
+                    }
+                });
+            stage_edit::note(ui, &format!("{TITLE} ▸ Colour"), &r.response);
+            ui.end_row();
+        });
+    let choice = if l.colour {
+        a.light
+    } else {
+        crate::align::light::Choice {
+            colour: Colour::Off,
+            ..a.light
+        }
+    };
+    let e = l.evenness(&choice);
+    ui.label(format!(
+        "Across the wall the darkest white is {:.0}% of the brightest now, {:.0}% after; the \
+         brightest white after is {:.0}% of what it is now.",
+        e.before * 100.0,
+        e.after * 100.0,
+        e.kept * 100.0
+    ));
+    if l.colour {
+        let (now, after) = (l.delta_e.0, l.delta_e.1[choice.colour as usize]);
+        ui.label(format!(
+            "The projectors' whites differ by up to ΔE {now:.1} now, {after:.1} after (as the \
+             camera sees colour)."
+        ));
+    }
+    let r = ui.checkbox(&mut a.show_after, "Show the wall as it will be");
+    stage_edit::note(ui, &format!("{TITLE} ▸ Show the wall as it will be"), &r);
 }
