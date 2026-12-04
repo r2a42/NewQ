@@ -13,6 +13,7 @@
 pub mod analysis;
 pub mod assets;
 pub mod bundle;
+pub mod ceiling;
 pub mod choice;
 pub mod decode;
 pub mod feature;
