@@ -176,6 +176,7 @@ fn a_displays_picture_is_on_its_screen_the_right_way_round() {
         feeds: vec![FeedJob {
             output,
             groups: vec![group(&picture, PICTURE)],
+            deep: false,
             size: PICTURE,
         }],
         views: vec![ViewJob {
@@ -295,6 +296,7 @@ fn the_thread_draws_what_it_is_given_and_says_so() {
         feeds: vec![FeedJob {
             output,
             groups: vec![group(&picture, PICTURE)],
+            deep: false,
             size: PICTURE,
         }],
         views: vec![view(&a, 1)],
@@ -394,6 +396,7 @@ fn every_view_drawn_is_counted() {
     let fed = job(vec![FeedJob {
         output,
         groups: vec![group(&picture, PICTURE)],
+        deep: false,
         size: PICTURE,
     }]);
     let count = Counters::for_test();
@@ -816,5 +819,76 @@ fn a_blended_pairs_overlap_is_as_bright_as_either_alone() {
         (at(0.0) - 1.0).abs() < 0.04,
         "unblended overlap: {}",
         at(0.0)
+    );
+}
+
+/// A 16-bit picture on a screen, seen by a display that shows the stage at
+/// 16 bits: with the feed drawn at 16 bits (`FeedJob::deep`) the levels an
+/// 8-bit feed merges stay apart in the view; at 8 bits (every 8-bit show,
+/// and this job with `deep` off) they are merged as before.
+#[test]
+fn a_16_bit_feed_carries_its_low_bits_to_a_16_bit_view() {
+    let Some(gpu) = gpu() else { return };
+    if !crate::deep::tests::reads_deep(&gpu) {
+        return;
+    }
+    let (show, output, camera) = screen_show();
+    let scene = Arc::new(
+        show.stage3d
+            .scene(&show, None, crate::stage3d::LoadedModels::none()),
+    );
+    // A ramp across: 256 levels 16 apart from 0x2000 (16 codes at 8 bits).
+    let (pw, ph) = (256u32, 4u32);
+    let mut px = Vec::with_capacity((pw * ph * 8) as usize);
+    for _ in 0..ph {
+        for x in 0..pw {
+            let v = 0x2000u16 + 16 * x as u16;
+            for c in [v, v, v, 0xffff] {
+                px.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+    }
+    let picture = Arc::new(LayerTexture::new_rgba_deep(&gpu, pw, ph));
+    picture.upload_rgba(&gpu.queue, &px);
+    let size = (512, 288);
+    let levels = |deep_feed: bool| -> usize {
+        let target = Arc::new(LayerTexture::new_target_deep(&gpu, size.0, size.1));
+        let job = StageJob {
+            feeds: vec![FeedJob {
+                output,
+                groups: vec![group(&picture, (pw, ph))],
+                size: (pw, ph),
+                deep: deep_feed,
+            }],
+            views: vec![ViewJob {
+                key: 1,
+                display: true,
+                target: target.clone(),
+                scene: scene.clone(),
+                camera,
+                options: Options::default(),
+                lines: Default::default(),
+            }],
+            serial: 1,
+            ..StageJob::default()
+        };
+        let mut drawer = StageDrawer::new(&gpu);
+        let stats = drawer.draw(&gpu, &job, &mut || {});
+        assert_eq!(stats[0].1.missing_pictures, 0, "{:?}", stats[0].1);
+        let view = crate::deep::still_tests::composited_16(&gpu, &target);
+        // The middle row, across the screen (the middle 60% of the view).
+        let y = size.1 as usize / 2;
+        let mut seen: Vec<u32> = (size.0 as usize * 25 / 100..size.0 as usize * 75 / 100)
+            .map(|x| view[4 * (y * size.0 as usize + x)].to_bits())
+            .collect();
+        seen.sort_unstable();
+        seen.dedup();
+        seen.len()
+    };
+    let (deep, eight) = (levels(true), levels(false));
+    assert!(eight <= 20, "an 8-bit feed merges them: {eight} levels");
+    assert!(
+        deep >= 4 * eight,
+        "a 16-bit feed keeps them: {deep} levels against {eight}"
     );
 }

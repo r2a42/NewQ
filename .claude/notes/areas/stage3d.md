@@ -634,7 +634,19 @@ is a piece of a longer entry that covered several areas.
   **16-bit displays** (`deep.rs`, `compositor-and-displays.md`): a display that shows the stage
   and is seen on a 16-bit display (`Show::decodes_deep(source)`) gets an `Rgba16Float` target
   (`StageLive::output_layer_at`, `target(.., deep)`, remade when that changes), and
-  `stage_render` draws the view at the target's format. The feeds (displays' pictures on the
-  screens) and the throws (previews' light) stay `FORMAT` (8-bit): a 10-bit film on a canvas a
-  16-bit display shows through the stage is cut to 8 in its feed (not done: feeds per format).
-  Test: `stage_live_tests::a_16_bit_display_that_shows_the_stage_is_drawn_at_16_bits`.
+  `stage_render` draws the view at the target's format. **Feeds at 16 bits (0.38)**:
+  `FeedJob::deep`, set by `stage_live` for every feed of a job one of whose views is drawn into a
+  16-bit target (`is_deep_target`: a 16-bit display shows the stage); `StageDrawer` makes the feed
+  `deep::DEEP` (`Feed::format`, made again when it changes) and composites it with a second
+  compositor pipeline made at the first 16-bit feed (`deep_compositor`); 8-bit shows draw exactly
+  the 0.37 feeds. The picture behind the feed is decoded deep too: `Show::decodes_deep` is true
+  for a display (canvas or not, and its sub displays) whose whole picture a screen shows while a
+  16-bit display with a monitor shows the stage. Previews drawn in the same job sample the 16-bit
+  feeds (no cost to the governor beyond the bigger texture). The throws (previews' light) and
+  mapped projectors' bakes stay `FORMAT`. Tests:
+  `stage_live_tests::a_16_bit_display_that_shows_the_stage_is_drawn_at_16_bits`,
+  `stage_render_tests::a_16_bit_feed_carries_its_low_bits_to_a_16_bit_view` (a 256-level ramp
+  inside 16 8-bit codes on a screen: 14 levels across the view from an 8-bit feed, many times that
+  from a 16-bit one; run failing first),
+  `show/precision_tests::a_canvas_on_a_screen_is_decoded_deep_when_a_16_bit_display_shows_the_stage`.
+  Lavapipe only.

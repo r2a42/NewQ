@@ -1215,7 +1215,9 @@ impl StageLive {
                     let feeds = if views.is_empty() {
                         Vec::new()
                     } else {
-                        feed_jobs(show, &self.scene, pictures, scale)
+                        // At 16 bits while a 16-bit display shows the stage.
+                        let deep = views.iter().any(|v| v.target.is_deep_target());
+                        feed_jobs(show, &self.scene, pictures, scale, deep)
                     };
                     self.serial += 1;
                     // Displays first (`StageJob::merged` keeps them so).
@@ -1768,12 +1770,14 @@ fn plain(canvas: (u32, u32), warp: crate::gpu::Homography) -> Geometry {
     }
 }
 
-/// The pictures `scene` shows, drawn for views at `scale`.
+/// The pictures `scene` shows, drawn for views at `scale`, at 16 bits
+/// with `deep`.
 pub fn feed_jobs(
     show: &Show,
     scene: &Scene,
     pictures: &HashMap<OutputId, PictureLayers>,
     scale: f32,
+    deep: bool,
 ) -> Vec<FeedJob> {
     crate::stage3d::outputs_in(scene)
         .into_iter()
@@ -1783,6 +1787,7 @@ pub fn feed_jobs(
                 output: o,
                 groups,
                 size: feed_size(canvas, scale),
+                deep,
             })
         })
         .collect()

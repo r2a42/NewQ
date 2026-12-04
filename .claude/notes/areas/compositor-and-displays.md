@@ -273,8 +273,10 @@ restart and `adapters::look_every`.
   NewQ's kept in `Other(Kept)` and drawn at 8; `show/precision_tests.rs`, including a reader that
   knew only 8/16 keeping `SixteenTo10`). `Show::precision_of` (a sub display's is its display's);
   `Show::decodes_deep(id)` (pure): the display (or a sub display's display) has a monitor and is
-  16-bit, or a display with a monitor showing part of it is. A monitor-less display (a canvas, a
-  preview) is never, whatever its setting: canvases reach screens through 8-bit feeds. `app.rs`
+  16-bit, or a display with a monitor showing part of it is, or (0.38) a screen of the 3D stage
+  shows its picture while a 16-bit display with a monitor shows the stage (its feed is then 16-bit,
+  `stage3d.md`). Otherwise a monitor-less display (a canvas, a preview) is never, whatever its
+  setting. `app.rs`
   fills `Engine::deep_outputs` from it only when `Gpu::reads_deep`. Show-wide was considered and not taken: the setting
   belongs where the edge blend is (a projector's), and a show with one LED wall and blended
   projectors pays only for the projectors.
@@ -325,8 +327,8 @@ restart and `adapters::look_every`.
   changes); `app.rs::lens_maps` makes a `MapUse::Window` target deep for a 16-bit display (a
   stream's and a 3D view's light stay 8), `mpcdi_targets_at` the same. **3D stage**:
   `StageLive::output_layer_at(.., deep)` (deep when `decodes_deep(source)`), `stage_render` draws
-  the view at its target's format (`Renderer` keeps pipelines per format); its feeds and throws
-  stay 8-bit (`stage3d.md`). **Streams** composite their own Rgba8 picture from the layers (16-bit
+  the view at its target's format (`Renderer` keeps pipelines per format); its feeds are 16-bit
+  while a 16-bit display shows the stage (0.38), its throws stay 8-bit (`stage3d.md`). **Streams** composite their own Rgba8 picture from the layers (16-bit
   ones sampled down: `a_16_bit_displays_layers_stream_at_8_bits`). Previews stay 8-bit (the
   control window's format; the governor unchanged).
   Tests (lavapipe): `deep_tests.rs` (8-bit byte for byte; the edge blend's ramp at 16 within a

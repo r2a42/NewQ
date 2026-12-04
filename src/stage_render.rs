@@ -102,6 +102,10 @@ pub struct FeedJob {
     /// picture the audience sees).
     pub groups: Vec<OutputGroup>,
     pub size: (u32, u32),
+    /// Drawn at 16 bits (`deep::DEEP`): a 16-bit display shows the stage
+    /// (a view of this job is drawn into a 16-bit target), so the low bits
+    /// of a deep picture on a screen reach it. 8 bits (`FORMAT`) otherwise.
+    pub deep: bool,
 }
 
 /// One view of the stage.
@@ -342,6 +346,8 @@ impl StageThread {
 
 struct Feed {
     size: (u32, u32),
+    /// `FORMAT`, or `deep::DEEP` for a 16-bit feed (`FeedJob::deep`).
+    format: wgpu::TextureFormat,
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
     used: Instant,
@@ -407,6 +413,8 @@ impl Throws {
 pub struct StageDrawer {
     renderer: Renderer,
     compositor: wgpu::RenderPipeline,
+    /// The compositor for 16-bit feeds (`deep::DEEP`), made at the first.
+    deep_compositor: Option<wgpu::RenderPipeline>,
     /// The edge blend of a projector's picture.
     blend: crate::gpu::BlendPass,
     feeds: HashMap<OutputId, Feed>,
@@ -434,6 +442,7 @@ impl StageDrawer {
         StageDrawer {
             renderer: Renderer::new(gpu),
             compositor: gpu.compositor.pipeline(&gpu.device, FORMAT),
+            deep_compositor: None,
             blend: crate::gpu::BlendPass::new(&gpu.device, FORMAT),
             feeds: HashMap::new(),
             throws: None,
@@ -541,8 +550,10 @@ impl StageDrawer {
         let now = Instant::now();
         for f in &job.feeds {
             let size = (f.size.0.max(1), f.size.1.max(1));
+            // 16 bits while a 16-bit display shows the stage; else 8, as before.
+            let format = if f.deep { crate::deep::DEEP } else { FORMAT };
             let feed = match self.feeds.get_mut(&f.output) {
-                Some(feed) if feed.size == size => feed,
+                Some(feed) if feed.size == size && feed.format == format => feed,
                 _ => {
                     let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
                         label: Some("stage feed"),
@@ -554,7 +565,7 @@ impl StageDrawer {
                         mip_level_count: 1,
                         sample_count: 1,
                         dimension: wgpu::TextureDimension::D2,
-                        format: FORMAT,
+                        format,
                         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                             | wgpu::TextureUsages::TEXTURE_BINDING,
                         view_formats: &[],
@@ -564,6 +575,7 @@ impl StageDrawer {
                         f.output,
                         Feed {
                             size,
+                            format,
                             _texture: texture,
                             view,
                             used: now,
@@ -574,7 +586,13 @@ impl StageDrawer {
             };
             feed.used = now;
             let draw: Vec<_> = f.groups.iter().map(OutputGroup::draw).collect();
-            let cmd = gpu.composite(&self.compositor, Slot::Stage, &feed.view, &draw, None);
+            let pipeline = if f.deep {
+                self.deep_compositor
+                    .get_or_insert_with(|| gpu.compositor.pipeline(&gpu.device, crate::deep::DEEP))
+            } else {
+                &self.compositor
+            };
+            let cmd = gpu.composite(pipeline, Slot::Stage, &feed.view, &draw, None);
             // Before the next display's uniforms are written for the slot.
             gpu.submit([cmd]);
         }

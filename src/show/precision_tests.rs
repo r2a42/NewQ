@@ -92,8 +92,9 @@ fn cues_are_decoded_deep_only_where_a_16_bit_display_shows_them() {
     show.outputs[1].precision = Precision::Eight;
     show.outputs[4].precision = Precision::Sixteen;
     assert_eq!(deep(&show), vec![5]);
-    // A canvas (no monitor) set to 16 switches nothing on, its own cues
-    // included: it reaches the 3D stage's screens through 8-bit feeds.
+    // A display with no monitor set to 16 switches nothing on, its own
+    // cues included (no window of its own; a canvas is deep only when a
+    // 16-bit display shows the stage: below).
     show.outputs[4].precision = Precision::Eight;
     show.outputs[3].precision = Precision::Sixteen;
     assert!(deep(&show).is_empty(), "{:?}", deep(&show));
@@ -141,4 +142,42 @@ fn sixteen_to_a_10_bit_monitor_is_written_and_an_older_reader_keeps_it() {
     assert!(matches!(read, Before::Other(_)), "{read:?}");
     assert_eq!(serde_json::to_value(&read).unwrap(), json!("SixteenTo10"));
     let _ = (Before::Eight, Before::Sixteen);
+}
+
+/// A canvas on a screen of the 3D stage, and a sub display in it: decoded
+/// deep while a 16-bit display (with a monitor) shows the stage, so the low
+/// bits reach that display through its 16-bit feed; not for an 8-bit one,
+/// not for a 16-bit display that doesn't show the stage, and not once no
+/// screen shows the canvas.
+#[test]
+fn a_canvas_on_a_screen_is_decoded_deep_when_a_16_bit_display_shows_the_stage() {
+    use crate::stage3d::{Feed, StageSource, WHOLE};
+    let mut show = Show::default();
+    let mut view = display(1, "Stage view");
+    view.source = Some(StageSource::default());
+    let mut canvas = OutputConfig::new(OutputId(2), "Canvas".into());
+    canvas.picture = Some((1920, 1080));
+    let mut sub = OutputConfig::new(OutputId(3), "Inset".into());
+    sub.within = Some(OutputId(2));
+    show.outputs = vec![view, canvas, sub, display(4, "Other")];
+    let s = show.add_surface(None);
+    show.stage3d.surface_mut(s).unwrap().feed = Feed::Display {
+        output: OutputId(2),
+        region: WHOLE,
+    };
+    assert!(show.is_canvas(OutputId(2)));
+    let deep =
+        |s: &Show| -> Vec<u64> { (1..=5).filter(|i| s.decodes_deep(OutputId(*i))).collect() };
+    assert!(deep(&show).is_empty(), "all 8-bit: nothing deep");
+    show.outputs[0].precision = Precision::Sixteen;
+    assert_eq!(deep(&show), vec![1, 2, 3]);
+    // A 16-bit display that doesn't show the stage: only its own.
+    show.outputs[0].precision = Precision::Eight;
+    show.outputs[3].precision = Precision::SixteenTo10;
+    assert_eq!(deep(&show), vec![4]);
+    // The stage view at 16 but no screen shows the canvas: only the view.
+    show.outputs[0].precision = Precision::Sixteen;
+    show.outputs[3].precision = Precision::Eight;
+    show.stage3d.surface_mut(s).unwrap().feed = Feed::default();
+    assert_eq!(deep(&show), vec![1]);
 }

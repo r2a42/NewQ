@@ -168,6 +168,7 @@ fn content_mapped_and_thrown_back_is_the_content_laid_straight_on_a_curved_scree
         feeds: vec![FeedJob {
             output: a,
             groups: vec![group(&content, CANVAS)],
+            deep: false,
             size: CANVAS,
         }],
         throws: vec![throw],

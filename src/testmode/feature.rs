@@ -865,6 +865,7 @@ pub fn stage_trial(
         .map(|o| FeedJob {
             output: *o,
             groups: vec![group()],
+            deep: false,
             size: FEED,
         })
         .collect();
