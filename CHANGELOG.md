@@ -15,6 +15,13 @@ release page, and a release is refused if it has none.
   the test film on this computer, nothing more is downloaded. A computer alone, never in Show
   mode. Tried only on a software graphics card: the stepping and judging were tested by
   simulation, and real computers' ceilings have not been seen yet.
+- **Match the projectors' brightness and colour with the camera.** Camera alignment can now also
+  even out a wall's brightness (a dim projector, darker corners) and make every projector's white,
+  and if you like its red, green and blue, the same: the projectors show a few flat colours after
+  their stripes, and the result has a *Match* slider (how even, against how bright) and a choice of
+  how much colour to match, with a picture of the wall as it will be. Nothing is made brighter;
+  lock the camera's exposure first (a changing one is refused in words). Tried only in simulation,
+  never with a real camera or projector; the camera's own lens falloff is taken as the wall's.
 
 ## 0.38.0
 

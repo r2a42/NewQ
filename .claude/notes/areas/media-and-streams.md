@@ -471,7 +471,9 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
 ## Camera alignment's camera reader
 
   `src/align/camera.rs` (`CameraFeed`): opens a device as a camera cue would (`camera::input_args`,
-  automatic format) and reads `-pix_fmt gray` raw frames at the size asked (scaled by FFmpeg) on an
+  automatic format) and reads `-pix_fmt gray` raw frames (or `rgb24` with `colour`, for the
+  brightness and colour match: `Frame::from_rgb` works the luma out, BT.601 weights in 256ths;
+  `FeedKey::colour` opens it again) at the size asked (scaled by FFmpeg) on an
   "align-camera" thread, keeping the latest numbered, and FFmpeg's last stderr line for the
   error; `reaper::watch` after the spawn; killed when dropped (or when its reader can't start)
   and waited for 5 s at most on a thread. Tested with the `NewQ test pattern` device only
