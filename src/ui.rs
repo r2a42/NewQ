@@ -2943,6 +2943,9 @@ fn cue_list(
     let may_start = media_shown && !st.show_mode;
     let mut may_upload: Option<bool> = None;
     let mut media_waiting = false;
+    if !may_start {
+        st.cue_media.hold();
+    }
 
     // Only the rows in view are laid out and drawn: a show of thousands of cues
     // costs no more per frame than one of a few dozen.
@@ -15148,6 +15151,30 @@ mod tests {
                 "a character of {text:?} has no glyph in the proportional font"
             );
         }
+    }
+
+    /// Every mark the status bar's chips and the Editor's fold use is in one of the fonts.
+    #[test]
+    fn every_status_mark_is_in_a_font_not_drawn_as_a_box() {
+        let defs = super::fonts();
+        let fonts: Vec<ab_glyph::FontRef> = defs.families[&egui::FontFamily::Proportional]
+            .iter()
+            .map(|name| ab_glyph::FontRef::try_from_slice(&defs.font_data[name].font).unwrap())
+            .collect();
+        let held = |c: char| {
+            use ab_glyph::Font;
+            fonts.iter().any(|f| f.glyph_id(c).0 != 0)
+        };
+        let marks = [
+            "✔", "⚠", "🔋", "🔊", "🔇", "⏰", "ℹ", "⏱", "☀", "●", "🗋", "🔒", "⏳", "🖧", "⛔", "▾",
+            "▸",
+        ];
+        let missing: Vec<&str> = marks
+            .iter()
+            .copied()
+            .filter(|m| !m.chars().all(held))
+            .collect();
+        assert!(missing.is_empty(), "drawn as a box: {missing:?}");
     }
 
     /// Every cue type's icon (the cue list, *Cue ▸ Add*) is in one of the interface's fonts.
