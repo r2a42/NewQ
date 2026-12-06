@@ -658,15 +658,6 @@ const FILE: &str = "layout.json";
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_preview_hosts_that_are_no_pane_each_have_their_own_slot() {
-        let hosts = [OPERATOR_PREVIEW, WORKSPACE_PREVIEW, AUDITION_PREVIEW];
-        for (i, h) in hosts.iter().enumerate() {
-            assert!(*h >= PANE_INSTANCES, "{h} is a pane's number");
-            assert!(!hosts[..i].contains(h), "{h} twice");
-        }
-    }
-
     fn sorted(mut v: Vec<Pane>) -> Vec<Pane> {
         v.sort_by_key(|p| p.title());
         v

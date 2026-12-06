@@ -2388,6 +2388,14 @@ fn status_chips(show: &Show, engine: &Engine, st: &UiState) -> (Vec<StatusChip>,
     if let Some((short, full)) = crate::adapters::status() {
         news.push(StatusChip::new(Level::Error, "⚠", short, full));
     }
+    // The audition's own trouble, while its window may be closed: a chip of
+    // its own, never mixed with the house's sound device.
+    if let Some(why) = st.audition.stopped().or(st.audition.refused()) {
+        news.push(
+            StatusChip::new(Level::Warning, "🎧", "Audition refused", why)
+                .noted("audition_refused"),
+        );
+    }
     let basic: Vec<(String, bool)> = st
         .monitors
         .iter()
@@ -19307,9 +19315,11 @@ mod tests {
             );
         }
         // Every preview host (several panes, the Operator view, the
-        // workspace's monitor) has a single slot and tiles of its own, none
+        // workspace's monitor, the Editor view, the Audition window) has a single slot and tiles of its own, none
         // shared with another's or with a window's or a stream's.
-        use crate::dock::{EDITOR_PREVIEW, OPERATOR_PREVIEW, PANE_INSTANCES, WORKSPACE_PREVIEW};
+        use crate::dock::{
+            AUDITION_PREVIEW, EDITOR_PREVIEW, OPERATOR_PREVIEW, PANE_INSTANCES, WORKSPACE_PREVIEW,
+        };
         let mut all: HashSet<usize> = (0..8)
             .map(|n| Slot::Window(n).index())
             .chain([0, 1].map(|n| Slot::Capture(n).index()))
@@ -19324,6 +19334,7 @@ mod tests {
             WORKSPACE_PREVIEW,
             OPERATOR_PREVIEW,
             EDITOR_PREVIEW,
+            AUDITION_PREVIEW,
         ] {
             let places = std::iter::once(Slot::single(host))
                 .chain((0..MULTI_SLOTS as u8).map(|n| Slot::tile(host, n)));
