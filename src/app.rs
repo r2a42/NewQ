@@ -312,6 +312,8 @@ struct DeviceList {
     midi_out: Vec<String>,
     audio: Option<Vec<String>>,
     audio_in: Option<Vec<String>>,
+    /// The system's default audio output's name (with `audio`).
+    audio_default: Option<Option<String>>,
 }
 
 pub struct App {
@@ -854,7 +856,11 @@ impl App {
                     if let Some(devices) = found.audio {
                         log_device_change("audio output", &self.ui.audio_devices, &devices);
                         self.engine.audio.retry_failed(&devices);
+                        self.ui.audition.retry_failed(&devices);
                         self.ui.audio_devices = devices;
+                    }
+                    if let Some(name) = found.audio_default {
+                        self.ui.default_audio_device = name;
                     }
                     if let Some(devices) = found.audio_in {
                         log_device_change("audio input", &self.ui.audio_input_devices, &devices);
@@ -884,6 +890,7 @@ impl App {
                     midi_out: crate::output::midi_outputs(),
                     audio: with_audio.then(audio::output_devices),
                     audio_in: with_audio.then(audio::input_devices),
+                    audio_default: with_audio.then(audio::default_output_name),
                 });
             });
         if spawned.is_ok() {
@@ -2666,7 +2673,8 @@ impl App {
             self.shaders_restarted = Some(Instant::now());
         }
         if self.shaders.is_none()
-            && self.engine.plays_shaders()
+            && (self.engine.plays_shaders()
+                || self.ui.audition.engine().is_some_and(|e| e.plays_shaders()))
             && upload_restart_due(self.shaders_restarted, Instant::now())
         {
             match crate::shader::ShaderRunner::spawn(gpu.clone()) {
@@ -4384,11 +4392,23 @@ impl App {
         };
         self.audition_last = Some(now);
         let epoch = self.ui.show_epoch();
+        let revision = self.ui.show_revision();
         let output = self.ui.prefs.audition_output.clone();
+        // Its picture is a preview: none is decoded unless one is to be shown.
+        let pictures = self.ui.show_audition
+            && !self.ui.prefs.audition_picture_off
+            && self.preview_level() != crate::preview_pace::Level::Paused;
+        let default = self.ui.default_audio_device.clone();
+        self.ui.audition.tend(
+            &self.show,
+            &self.engine,
+            output.as_ref(),
+            default.as_deref(),
+            pictures,
+        );
         self.ui
             .audition
-            .keep_open(&self.show, &self.engine, output.as_ref());
-        self.ui.audition.tick(&self.show, epoch, dt);
+            .tick(&self.show, &self.engine, epoch, revision, dt);
         self.audition_was_active = self.ui.audition.is_active();
     }
 
@@ -4417,14 +4437,7 @@ impl App {
             self.ui.audition_preview = None;
             return;
         };
-        let level = if self.ui.prefs.previews_off || self.ui.preview_governor.held() {
-            crate::preview_pace::Level::Paused
-        } else {
-            crate::preview_pace::effective(
-                self.ui.preview_governor.governed(),
-                self.ui.prefs.preview_cap,
-            )
-        };
+        let level = self.preview_level();
         let now = Instant::now();
         let layers = if uploads_now(true, level, self.audition_uploaded, now) {
             self.audition_uploaded = Some(now);
@@ -4457,6 +4470,18 @@ impl App {
             canvas,
             picture: canvas,
         });
+    }
+
+    /// The level the previews are drawn at now (Paused while they are off).
+    fn preview_level(&self) -> crate::preview_pace::Level {
+        if self.ui.prefs.previews_off || self.ui.preview_governor.held() {
+            crate::preview_pace::Level::Paused
+        } else {
+            crate::preview_pace::effective(
+                self.ui.preview_governor.governed(),
+                self.ui.prefs.preview_cap,
+            )
+        }
     }
 
     /// The displays and the windows on them.

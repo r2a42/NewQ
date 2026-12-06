@@ -369,26 +369,100 @@ pub struct Fold {
 struct Folder {
     fold: Fold,
     scratch: Vec<f32>,
+    /// Each audition channel's gain at the end of the last block: one over
+    /// the show's channels that sounded on it (`fold_into`).
+    gains: [f32; 2],
 }
 
 /// Add `wide` (`n` frames, `FOLD_WIDTH` wide) onto `out` (`n` frames,
-/// `channels` wide) as `fold` says. A channel past the device's is dropped.
-fn fold_into(wide: &[f32], out: &mut [f32], n: usize, channels: usize, fold: Fold) {
-    let (first, count) = (usize::from(fold.first), usize::from(fold.count.max(1)));
-    for (frame, into) in wide
-        .as_chunks::<FOLD_WIDTH>()
-        .0
+/// `channels` wide) as `fold` says, each audition channel scaled by one over
+/// how many of the show's channels sound on it in this block (an eight
+/// channel cue folded onto a pair is as loud as a stereo one, not 12 dB
+/// louder), the gain gliding there across the block. A channel past the
+/// device's is dropped.
+fn fold_into(
+    wide: &[f32],
+    out: &mut [f32],
+    n: usize,
+    channels: usize,
+    fold: Fold,
+    gains: &mut [f32; 2],
+) {
+    let (first, count) = (usize::from(fold.first), usize::from(fold.count.clamp(1, 2)));
+    let frames = &wide.as_chunks::<FOLD_WIDTH>().0[..n.min(wide.len() / FOLD_WIDTH)];
+    let mut sounding = [0usize; 2];
+    for c in 0..FOLD_WIDTH {
+        if frames.iter().any(|f| f[c] != 0.0) {
+            sounding[c % count] += 1;
+        }
+    }
+    let target = sounding.map(|k| 1.0 / k.max(1) as f32);
+    let len = frames.len().max(1) as f32;
+    for (i, (frame, into)) in frames
         .iter()
         .zip(out.chunks_exact_mut(channels.max(1)))
-        .take(n)
+        .enumerate()
     {
+        let t = (i + 1) as f32 / len;
+        let mut sum = [0.0f32; 2];
         for (c, v) in frame.iter().enumerate() {
-            if *v != 0.0
-                && let Some(o) = into.get_mut(first + c % count)
+            sum[c % count] += *v;
+        }
+        for k in 0..count {
+            let g = gains[k] + (target[k] - gains[k]) * t;
+            if sum[k] != 0.0
+                && let Some(o) = into.get_mut(first + k)
             {
-                *o += *v;
+                *o += sum[k] * g;
             }
         }
+    }
+    *gains = target;
+}
+
+#[cfg(test)]
+mod fold_tests {
+    use super::*;
+
+    fn fold_of(width: usize, v: f32, blocks: usize) -> Vec<f32> {
+        let fold = Fold { first: 2, count: 2 };
+        let mut gains = [1.0; 2];
+        let n = 64;
+        let mut out = Vec::new();
+        for _ in 0..blocks {
+            let mut wide = vec![0.0; n * FOLD_WIDTH];
+            for f in 0..n {
+                for c in 0..width {
+                    wide[f * FOLD_WIDTH + c] = v;
+                }
+            }
+            out = vec![0.0; n * 4];
+            fold_into(&wide, &mut out, n, 4, fold, &mut gains);
+        }
+        out
+    }
+
+    #[test]
+    fn a_wide_cue_folded_onto_a_pair_is_as_loud_as_a_stereo_one() {
+        // Stereo: each side as it is, from the first sample.
+        let stereo = fold_of(2, 0.5, 1);
+        assert!(
+            stereo.chunks(4).all(|f| f == [0.0, 0.0, 0.5, 0.5]),
+            "{stereo:?}"
+        );
+        // Eight channels: four on each side, at a quarter each once glided
+        // there (summed, they would be +12 dB: 2.0).
+        let eight = fold_of(8, 0.5, 2);
+        for f in eight.chunks(4) {
+            assert_eq!((f[0], f[1]), (0.0, 0.0));
+            assert!(
+                (f[2] - 0.5).abs() < 1e-6 && (f[3] - 0.5).abs() < 1e-6,
+                "{f:?}"
+            );
+        }
+        // One channel on a pair: the left alone, at its level.
+        let one = fold_of(1, 0.5, 1);
+        assert!(one.chunks(4).all(|f| f == [0.0, 0.0, 0.5, 0.0]), "{one:?}");
     }
 }
 
@@ -418,7 +492,11 @@ impl Mixer {
         self.fold = fold.map(|fold| {
             let mut scratch = vec![0.0; FOLD_FRAMES * FOLD_WIDTH];
             touch(&mut scratch, 0.0);
-            Folder { fold, scratch }
+            Folder {
+                fold,
+                scratch,
+                gains: [1.0; 2],
+            }
         });
         self
     }
@@ -472,7 +550,7 @@ impl Mixer {
             wide.fill(0.0);
             self.mix_wide(wide, n, FOLD_WIDTH);
             let out = &mut mix[done * channels..(done + n) * channels];
-            fold_into(wide, out, n, channels, f.fold);
+            fold_into(wide, out, n, channels, f.fold, &mut f.gains);
             done += n;
         }
         self.fold = Some(f);

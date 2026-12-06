@@ -113,7 +113,7 @@ fn window_menu(ui: &mut Ui, st: &UiState, actions: &mut Vec<Action>) {
     // Both interfaces: the Audition window (`ui/audition.rs`).
     let r = ui
         .selectable_label(st.show_audition, super::settings::AUDITION_ITEM.label)
-        .on_hover_text("Cues heard and seen here alone, never in the house (Alt+Space)");
+        .on_hover_text("Cues heard and seen here alone, never in the house (Ctrl+Shift+A)");
     let r = noted(ui, &super::settings::AUDITION_ITEM.path(), r);
     if r.clicked() {
         actions.push(Action::ToggleAudition);

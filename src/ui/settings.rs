@@ -1843,6 +1843,9 @@ fn audition_section(ui: &mut Ui, st: &mut UiState) {
         if changed {
             save_prefs(st);
         }
+        if let Some(why) = st.audition.refused() {
+            ui.label(RichText::new(why).small().strong().color(STOP_RED));
+        }
         if st.prefs.audition_output.is_none() {
             warning(
                 ui,
@@ -1853,7 +1856,7 @@ fn audition_section(ui: &mut Ui, st: &mut UiState) {
         hint(
             ui,
             &format!(
-                "An audition (🎧 on a cue, Alt+Space, {}) is heard here and seen in the \
+                "An audition (🎧 on a cue, Ctrl+Shift+A, {}) is heard here and seen in the \
                  Audition window only: never on a display, a house audio output or the show \
                  network, in Show mode too. Every channel a cue plays on is folded onto these \
                  (odd channels left, even right). If this device is also one the house plays \

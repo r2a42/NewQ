@@ -5,8 +5,6 @@ pub(crate) mod align_ui;
 mod audio_buses;
 mod audition;
 mod canvas_layout;
-#[cfg(test)]
-pub use audition::AUDITION_HOST;
 mod keys;
 mod leave;
 pub use leave::Question;
@@ -483,6 +481,12 @@ pub struct UiState {
     /// The cue a right-click menu opened on, and the selection and playhead
     /// before it selected that cue (`Action::MenuOpened`), for its Audition.
     menu_moved: Option<(CueId, Option<CueId>, Option<CueId>)>,
+    /// Counts the show's edits: one more each time its serialised form is
+    /// found changed (`draw`), so the audition copies it only then.
+    show_revision: u64,
+    /// The system's default audio output's name (set by the app's device
+    /// scan), to tell it is the same card as a named one.
+    pub default_audio_device: Option<String>,
     /// What the OSC and MIDI listeners are doing (set by the app).
     pub remote_status: RemoteStatus,
     /// A problem with the OSC feedback address (set by the app).
@@ -648,6 +652,11 @@ impl UiState {
     /// (camera alignment ties its run and result to it).
     pub fn show_epoch(&self) -> u64 {
         self.show_epoch
+    }
+
+    /// Changes whenever the show was found edited (`show_revision`).
+    pub fn show_revision(&self) -> u64 {
+        self.show_revision
     }
 
     /// The cues picked, in the order of the show (the one selected alone if
@@ -1007,7 +1016,7 @@ enum Action {
     /// A cue's right-click menu opened on a cue outside the selection, which
     /// it is about to select: where the selection and playhead were.
     MenuOpened(CueId),
-    /// Alt+Space: audition the selected cue.
+    /// Ctrl+Shift+A (Cmd+Shift+A on a Mac): audition the selected cue.
     AuditionSelected,
     /// Audition from the cue standing by, with what it continues into.
     AuditionFromHere,
@@ -1237,7 +1246,6 @@ enum Action {
 }
 
 impl Action {
-    /// Whether this changes the show (or replaces it), and so is refused in show mode.
     /// An audition's (`ui/audition.rs`): it changes nothing of the show.
     fn is_audition(&self) -> bool {
         matches!(
@@ -1253,6 +1261,7 @@ impl Action {
         )
     }
 
+    /// Whether this changes the show (or replaces it), and so is refused in show mode.
     fn edits_the_show(&self) -> bool {
         if let Action::Stage(e) = self {
             return e.edits_the_show();
@@ -1470,10 +1479,7 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
     if !locked {
         keyboard(ui.ctx(), show, st, &mut actions);
         leave::keys_behind(st, &mut actions);
-    } else if ui
-        .ctx()
-        .input_mut(|i| fresh_key(i, egui::Modifiers::ALT, Key::Space))
-    {
+    } else if ui.ctx().input_mut(|i| fresh_key(i, AUDITION_KEYS, Key::A)) {
         // A follower's one key: an audition, heard here alone.
         actions.push(Action::AuditionSelected);
     }
@@ -1594,7 +1600,11 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
         input,
         now - st.json_at,
     ) {
-        st.json = serde_json::to_string(show).ok();
+        let json = serde_json::to_string(show).ok();
+        if json != st.json {
+            st.show_revision = st.show_revision.wrapping_add(1);
+        }
+        st.json = json;
         st.json_at = now;
         st.json_stale = false;
     }
@@ -1853,11 +1863,6 @@ fn keyboard(ctx: &egui::Context, show: &Show, st: &UiState, actions: &mut Vec<Ac
                 }
             }
         }
-        // Alt+Space auditions the selected cue (as QLab's ⌥Space): taken
-        // first, so it is never also a GO.
-        if fresh_key(i, egui::Modifiers::ALT, Key::Space) {
-            actions.push(Action::AuditionSelected);
-        }
         // Space plays and pauses a timeline being worked on, else it is GO
         // (`space_key`); 0 (either one) is GO everywhere.
         if fresh_key(i, egui::Modifiers::NONE, Key::Space) {
@@ -1883,6 +1888,12 @@ fn keyboard(ctx: &egui::Context, show: &Show, st: &UiState, actions: &mut Vec<Ac
         }
         if fresh_key(i, egui::Modifiers::NONE, Key::P) {
             actions.push(Action::TogglePause);
+        }
+        // Ctrl+Shift+A auditions the selected cue (QLab's is ⌥Space, which
+        // most systems keep for the window menu, and a Space chord is one
+        // dropped key from a GO). Before A, which arms.
+        if fresh_key(i, AUDITION_KEYS, Key::A) {
+            actions.push(Action::AuditionSelected);
         }
         if fresh_key(i, egui::Modifiers::NONE, Key::A) {
             actions.push(Action::ToggleArmed);
@@ -5215,7 +5226,7 @@ fn cue_context_menu(
     }
     let a = ui
         .button("🎧 Audition")
-        .on_hover_text("Hear and see this cue here alone, never in the house (Alt+Space)");
+        .on_hover_text("Hear and see this cue here alone, never in the house (Ctrl+Shift+A)");
     #[cfg(test)]
     ui.data_mut(|d| d.insert_temp(egui::Id::new("menu_audition"), a.rect));
     if a.clicked() {
@@ -10508,7 +10519,9 @@ fn inspector_one(
             }
             if ui
                 .button("🎧 Audition")
-                .on_hover_text("Hear and see this cue here alone, never in the house (Alt+Space)")
+                .on_hover_text(
+                    "Hear and see this cue here alone, never in the house (Ctrl+Shift+A)",
+                )
                 .clicked()
             {
                 actions.push(Action::AuditionCue(selected_id));
@@ -13723,6 +13736,9 @@ impl GoGuard {
     }
 }
 
+/// The audition key's modifiers: Ctrl+Shift (Cmd+Shift on a Mac), with A.
+const AUDITION_KEYS: egui::Modifiers = egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT);
+
 /// The 0 key and the GO button: GO.
 pub fn go_key(show: &mut Show, engine: &mut Engine, st: &mut UiState) {
     apply(Action::Go, show, engine, st);
@@ -13755,11 +13771,13 @@ pub fn output_key(
         return true;
     }
     match key {
-        // (Alt+Space auditions here too: never a GO.)
-        Key::Space if mods.alt => apply(Action::AuditionSelected, show, engine, st),
+        // Ctrl+Shift+A auditions here too.
+        Key::A if mods.command && mods.shift && !mods.alt => {
+            apply(Action::AuditionSelected, show, engine, st)
+        }
         Key::Space => space_key(None, show, engine, st),
         Key::Num0 => go_key(show, engine, st),
-        Key::Escape => engine.panic(show),
+        Key::Escape => apply(Action::Panic, show, engine, st),
         Key::ArrowRight | Key::PageDown if st.show_mode => {
             remote_button(Button::Go, show, engine, st)
         }
@@ -14117,8 +14135,12 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
         Action::AuditionFromMenu(id) => {
             // The right click selected the cue, and so moved the playhead:
             // put both back, as they were before the menu opened.
+            // Only if they are still what the right click made them: a GO
+            // while the menu was open moved the playhead on, and stays.
             if let Some((cue, selected, playhead)) = st.menu_moved.take()
                 && cue == id
+                && st.selected == Some(id)
+                && engine.playhead == Some(show.top_id(id))
             {
                 st.selected = selected;
                 engine.playhead = playhead;
@@ -14157,7 +14179,11 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
         }
         Action::Space(hovered) => space_key(hovered, show, engine, st),
         Action::Remote(button) => remote_button(button, show, engine, st),
-        Action::Panic => engine.panic(show),
+        // Esc and STOP ALL: the house fades out, and every audition stops.
+        Action::Panic => {
+            engine.panic(show);
+            st.audition.stop_all();
+        }
         Action::TogglePause => {
             let p = !engine.paused;
             engine.set_paused(p);

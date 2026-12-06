@@ -5,14 +5,9 @@
 use super::*;
 use crate::audition::Audition;
 
-/// The preview host the Audition window's picture is drawn as (its slot is
-/// `Slot::View(AUDITION_HOST, 0)`, its governor id `PreviewId::Other`): no
-/// pane or other preview has it (`dock::OPERATOR_PREVIEW` is 255,
-/// `WORKSPACE_PREVIEW` 254).
-pub const AUDITION_HOST: u8 = 253;
-
-/// The governor's name for the Audition window's picture.
-pub const AUDITION_PREVIEW: crate::preview_pace::PreviewId =
+/// The governor's name for the Audition window's picture (drawn through
+/// `Slot::View(dock::AUDITION_PREVIEW, 0)`).
+pub const AUDITION_PICTURE: crate::preview_pace::PreviewId =
     crate::preview_pace::PreviewId::Other("audition", 0);
 
 /// The words at the top of the window: it never reaches the house.
@@ -24,6 +19,8 @@ pub const NEVER_THE_HOUSE: &str = "Heard and seen here only: never on a display,
 /// mode and on a follower: an audition changes nothing of the show.
 pub(super) fn apply(a: Action, show: &Show, engine: &Engine, st: &mut UiState) {
     let output = st.prefs.audition_output.clone();
+    // What it said of the last action is over.
+    st.audition_note = None;
     if st.test_locked {
         st.audition.stop_all();
         engine_note(
@@ -34,6 +31,16 @@ pub(super) fn apply(a: Action, show: &Show, engine: &Engine, st: &mut UiState) {
             ),
         );
         return;
+    }
+    // An audition opens the window: its picture is wanted from the start
+    // (unless it is turned off), so a film starts with its picture.
+    if matches!(
+        a,
+        Action::AuditionCue(_) | Action::AuditionSelected | Action::AuditionFromHere
+    ) {
+        st.show_audition = true;
+        st.audition
+            .set_pictures(!st.prefs.audition_picture_off && !st.prefs.previews_off);
     }
     match a {
         Action::AuditionCue(id) => {
@@ -95,6 +102,9 @@ fn body(ui: &mut Ui, show: &Show, st: &mut UiState, actions: &mut Vec<Action>) {
     ui.label(RichText::new(NEVER_THE_HOUSE).weak().small());
     let a: &Audition = &st.audition;
     let output = st.prefs.audition_output.as_ref();
+    if let Some(why) = a.refused() {
+        ui.label(RichText::new(why).strong().color(STOP_RED));
+    }
     match a.silent_because(output, &settings::AUDITION.path()) {
         Some(why) => {
             ui.label(RichText::new(why).small().color(PREWAIT));
@@ -109,7 +119,7 @@ fn body(ui: &mut Ui, show: &Show, st: &mut UiState, actions: &mut Vec<Action>) {
         let picked = st.selected.and_then(|id| show.cue(id));
         let b = ui
             .add_enabled(picked.is_some(), egui::Button::new("🎧 Audition selected"))
-            .on_hover_text("Alt+Space");
+            .on_hover_text("Ctrl+Shift+A");
         #[cfg(test)]
         note(ui, "audition_selected", b.rect);
         if b.clicked() {
@@ -203,7 +213,7 @@ fn body(ui: &mut Ui, show: &Show, st: &mut UiState, actions: &mut Vec<Action>) {
     ui.painter().rect_filled(bars, 0.0, Color32::BLACK);
     preview::outline(ui, rect, bars);
     // Every preview asks the one governor, and gives way to the displays.
-    let pace = preview_pace(st, AUDITION_PREVIEW, p.id.0);
+    let pace = preview_pace(st, AUDITION_PICTURE, p.id.0);
     ui.painter().add(preview::callback(
         rect,
         OutputPreview {
@@ -217,7 +227,7 @@ fn body(ui: &mut Ui, show: &Show, st: &mut UiState, actions: &mut Vec<Action>) {
                     slice: p.slice,
                 },
             }],
-            slot: Slot::single(AUDITION_HOST),
+            slot: Slot::single(crate::dock::AUDITION_PREVIEW),
             pace,
         },
     ));

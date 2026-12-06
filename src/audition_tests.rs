@@ -65,7 +65,12 @@ fn house_ready(show: &Show, ff: crate::media::ffmpeg::Ffmpeg, cue: CueId) -> (En
         std::thread::sleep(Duration::from_millis(10));
         e.tick(show, 0.0);
     }
-    std::thread::sleep(Duration::from_millis(500));
+    // Decoded well ahead (more than the second compared): a condition.
+    while e.sound_ready_ahead(cue).is_some_and(|s| s < 1.5) {
+        assert!(began.elapsed().as_secs() < 30, "never decoded ahead");
+        std::thread::sleep(Duration::from_millis(10));
+        e.tick(show, 0.0);
+    }
     (e, card)
 }
 
@@ -114,7 +119,7 @@ fn an_auditioned_sound_reaches_only_the_audition_channels_and_the_house_hears_no
     // Heard in the headphones before the house's GO (a condition, not a time).
     let began = Instant::now();
     loop {
-        a.tick(&show, 1, 0.0);
+        a.tick(&show, &e, 1, 0, 0.0);
         phones_card.mix(480);
         if power(&phones_card.channel(2)) > 1e-4 {
             break;
@@ -126,8 +131,8 @@ fn an_auditioned_sound_reaches_only_the_audition_channels_and_the_house_hears_no
         std::thread::sleep(Duration::from_millis(10));
     }
     let mut phones_heard = [0.0f64; 4];
-    let with = house_run(&mut e, &mut card, &show, house_cue, 100, |_| {
-        a.tick(&show, 1, 0.01);
+    let with = house_run(&mut e, &mut card, &show, house_cue, 100, |h| {
+        a.tick(&show, h, 1, 0, 0.01);
         phones_card.mix(480);
         for (c, p) in phones_heard.iter_mut().enumerate() {
             *p += power(&phones_card.channel(c));
@@ -176,7 +181,7 @@ fn a_fade_auditioned_fades_the_auditions_cue_and_never_the_houses() {
     a.cue(&show, &e, Some(&phones()), far);
     let began = Instant::now();
     loop {
-        a.tick(&show, 1, 0.0);
+        a.tick(&show, &e, 1, 0, 0.0);
         phones_card.mix(480);
         if power(&phones_card.channel(2)) > 1e-4 {
             break;
@@ -189,7 +194,7 @@ fn a_fade_auditioned_fades_the_auditions_cue_and_never_the_houses() {
     }
     a.cue(&show, &e, Some(&phones()), fade);
     for _ in 0..40 {
-        a.tick(&show, 1, 0.01);
+        a.tick(&show, &e, 1, 0, 0.01);
         phones_card.mix(480);
     }
     assert!(
@@ -243,7 +248,7 @@ fn send_and_timecode_cues_auditioned_send_nothing_and_say_what_they_would_have_s
         a.cue(&show, &house, Some(&phones()), id);
     }
     for _ in 0..20 {
-        a.tick(&show, 1, 0.01);
+        a.tick(&show, &house, 1, 0, 0.01);
         card.mix(480);
     }
     // Nothing went to the outbox (a recording one: it would have kept them),
@@ -322,7 +327,7 @@ fn audition_from_here_follows_the_continues_and_leaves_the_playhead_and_standing
     assert_eq!(playing(&a), vec![a_, b], "A and the cue it continues into");
     let mut seen = HashSet::new();
     for _ in 0..300 {
-        a.tick(&show, 1, 0.01);
+        a.tick(&show, &house, 1, 0, 0.01);
         seen.extend(playing(&a));
     }
     assert!(seen.contains(&c), "B is followed by C when it ends");
@@ -372,11 +377,11 @@ fn another_show_opened_stops_the_audition() {
     let (show, [a_, ..]) = chain();
     let house = Engine::for_tests();
     let mut a = Audition::with_engine(Engine::for_audition(None, AudioOut::disabled()), None);
-    a.tick(&show, 1, 0.0);
+    a.tick(&show, &house, 1, 0, 0.0);
     a.cue(&show, &house, None, a_);
-    a.tick(&show, 1, 0.01);
+    a.tick(&show, &house, 1, 0, 0.01);
     assert!(a.is_active());
-    a.tick(&show, 2, 0.01);
+    a.tick(&show, &house, 2, 0, 0.01);
     assert!(!a.is_active());
 }
 
@@ -439,4 +444,264 @@ fn a_picture_is_decoded_no_larger_than_a_preview() {
     assert_eq!(preview_size((640, 360)), (640, 360));
     assert_eq!(preview_size((1080, 1920)), (304, 540));
     assert_eq!(preview_size((0, 0)), (0, 0));
+}
+
+#[test]
+fn the_audition_output_is_refused_only_on_the_channels_the_house_plays_on_of_its_card() {
+    let house = vec![(None, vec![0, 1]), (Some("Desk".into()), vec![0, 1, 2, 3])];
+    let on = |device: Option<&str>, first: u16| AuditionOutput {
+        device: device.map(str::to_string),
+        first,
+        channels: 2,
+    };
+    // The system's default, where the house plays on 1-2: refused.
+    let why = clash(&house, &on(None, 0), None).expect("refused");
+    assert!(why.contains("channel 1 and 2"), "{why}");
+    // Its 3-4 (headphones on a four-out interface): fine.
+    assert_eq!(clash(&house, &on(None, 2), None), None);
+    // The default device named: the same card.
+    assert!(clash(&house, &on(Some("Built-in"), 0), Some("Built-in")).is_some());
+    assert_eq!(clash(&house, &on(Some("Built-in"), 0), Some("Other")), None);
+    // The desk: all four are the house's.
+    assert!(clash(&house, &on(Some("Desk"), 2), None).is_some());
+    // A one-channel audition on 2 of the default card.
+    let mono = AuditionOutput {
+        device: None,
+        first: 1,
+        channels: 1,
+    };
+    assert!(clash(&house, &mono, None).is_some());
+    // Another device: fine.
+    assert_eq!(
+        clash(&house, &on(Some("Headphones"), 0), Some("Built-in")),
+        None
+    );
+}
+
+#[test]
+fn the_houses_channels_are_its_cues_routes_matrices_and_ltc() {
+    use crate::show::Crosspoint;
+    let mut show = Show::default();
+    show.add_audio_output();
+    let mut pair = show.make_cue(CueType::Audio, Some("a.wav".into()), 0);
+    if let Some(m) = pair.kind.media_mut() {
+        m.audio_channel = 4;
+    }
+    let mut grid = show.make_cue(CueType::Audio, Some("b.wav".into()), 1);
+    if let Some(m) = grid.kind.media_mut() {
+        m.matrix = vec![Crosspoint {
+            from: 0,
+            to: 9,
+            db: 0.0,
+        }];
+    }
+    let mut tc = show.make_cue(CueType::Timecode, None, 2);
+    if let CueKind::Timecode(t) = &mut tc.kind {
+        t.sends = TimecodeSends::Ltc;
+        t.ltc_channel = 12;
+    }
+    show.cues.extend([pair, grid, tc]);
+    let house = Engine::for_tests();
+    let mut used = house_channels(&show, &house);
+    assert_eq!(used.len(), 1, "one card: {used:?}");
+    used[0].1.sort_unstable();
+    assert_eq!(used[0], (None, vec![4, 5, 9, 12]));
+}
+
+#[test]
+fn an_audition_on_the_houses_channels_plays_nothing_and_says_why() {
+    let (mut show, [a_, ..]) = chain();
+    show.add_audio_output();
+    let mut tone = show.make_cue(CueType::Audio, Some("tone.wav".into()), 4);
+    if let Some(m) = tone.kind.media_mut() {
+        m.audio_channel = 0;
+    }
+    show.cues.push(tone);
+    let house = Engine::for_tests();
+    // The system's default, channels 1-2: where the tone plays.
+    let mains = AuditionOutput::default();
+    let mut a = Audition::with_engine(
+        Engine::for_audition(None, AudioOut::disabled()),
+        Some(mains.clone()),
+    );
+    a.cue(&show, &house, Some(&mains), a_);
+    assert!(a.rows().is_empty() && !a.is_active());
+    assert!(a.refused().is_some_and(|w| w.starts_with("Not auditioned")));
+    // Channels 3-4 of the same card: it plays.
+    let phones3 = AuditionOutput {
+        first: 2,
+        ..AuditionOutput::default()
+    };
+    let mut a = Audition::with_engine(
+        Engine::for_audition(None, AudioOut::disabled()),
+        Some(phones3.clone()),
+    );
+    a.cue(&show, &house, Some(&phones3), a_);
+    assert_eq!(a.refused(), None);
+    assert!(!a.rows().is_empty());
+}
+
+#[test]
+fn an_audition_that_follows_into_a_camera_never_opens_it_ahead_or_at_all() {
+    let Some((ff, _)) = crate::media::test_media("tone_5s.wav") else {
+        return;
+    };
+    let mut show = Show::default();
+    let mut w = show.make_cue(CueType::Wait, None, 0);
+    if let CueKind::Wait(x) = &mut w.kind {
+        x.duration = 0.5;
+    }
+    w.continue_mode = ContinueMode::AutoFollow;
+    let mut cam = show.make_cue(CueType::Camera, None, 1);
+    if let CueKind::Camera(c) = &mut cam.kind {
+        c.device = crate::show::TEST_PATTERN_DEVICE.to_string();
+    }
+    let mut load = show.make_cue(CueType::Control, None, 2);
+    if let CueKind::Control(c) = &mut load.kind {
+        c.action = crate::show::ControlAction::Load;
+        c.target = Some(cam.id);
+    }
+    let (wait, cam_id, load_id) = (w.id, cam.id, load.id);
+    show.cues.extend([w, cam, load]);
+    let (cam, load) = (cam_id, load_id);
+    let house = Engine::for_tests();
+    let mut a = Audition::with_engine(Engine::for_audition(Some(ff), AudioOut::disabled()), None);
+    a.cue(&show, &house, None, load);
+    a.cue(&show, &house, None, wait);
+    for _ in 0..100 {
+        a.tick(&show, &house, 1, 0, 0.01);
+        let e = a.engine().unwrap();
+        assert!(!e.is_prepared(cam), "the camera was opened ahead");
+        assert!(e.active.iter().all(|c| c.cue_id != cam), "the camera plays");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        a.said()
+            .any(|s| s.cue == cam && s.words.starts_with("not auditioned"))
+    );
+}
+
+/// Two films, the first following into the second.
+fn two_films() -> Option<(Show, crate::media::ffmpeg::Ffmpeg, CueId, CueId)> {
+    let (ff, film) = crate::media::test_media("testsrc_10s.mp4")?;
+    let mut show = Show::default();
+    let mut a = show.make_cue(CueType::Video, Some(film.clone()), 0);
+    a.continue_mode = ContinueMode::AutoFollow;
+    let b = show.make_cue(CueType::Video, Some(film), 1);
+    let ids = (a.id, b.id);
+    show.cues.extend([a, b]);
+    Some((show, ff, ids.0, ids.1))
+}
+
+#[test]
+fn an_audition_stopped_keeps_nothing_ready_and_no_ffmpeg_running() {
+    let Some((show, ff, first, next)) = two_films() else {
+        return;
+    };
+    let house = Engine::for_tests();
+    let mut a = Audition::with_engine(
+        Engine::for_audition(Some(ff), AudioOut::with_playing_device()),
+        None,
+    );
+    a.cue(&show, &house, None, first);
+    let began = Instant::now();
+    while !a.engine().unwrap().is_prepared(next) {
+        assert!(
+            began.elapsed().as_secs() < 30,
+            "the next film never got ready"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+        a.tick(&show, &house, 1, 0, 0.0);
+    }
+    a.stop_all();
+    a.tick(&show, &house, 1, 0, 0.01);
+    assert!(
+        !a.engine().unwrap().is_prepared(next),
+        "its decoders live on"
+    );
+}
+
+#[test]
+fn with_no_picture_wanted_a_film_plays_its_sound_alone() {
+    let Some((show, ff, first, _)) = two_films() else {
+        return;
+    };
+    let mut house = Engine::for_tests();
+    house.ff = Some(ff.clone());
+    // The show's engine has read the film (as it has, the show being open).
+    let m = show.cues[0].kind.media().unwrap().clone();
+    let began = Instant::now();
+    while !matches!(house.media_probe(&m), crate::media::ProbeState::Ready(_)) {
+        assert!(began.elapsed().as_secs() < 30, "never read");
+        std::thread::sleep(Duration::from_millis(10));
+        house.probe.poll();
+    }
+    let (audio, mut card) = AudioOut::with_manual_folded(4, phones().fold(), phones().device);
+    let mut a = Audition::with_engine(Engine::for_audition(Some(ff), audio), Some(phones()));
+    a.set_pictures(false);
+    a.cue(&show, &house, Some(&phones()), first);
+    let display = show.outputs[0].id;
+    let began = Instant::now();
+    loop {
+        // (Its fade-in runs on the ticks' time.)
+        a.tick(&show, &house, 1, 0, 0.01);
+        card.mix(480);
+        let e = a.engine().unwrap();
+        assert!(e.layers(display).is_empty(), "a picture was decoded");
+        if power(&card.channel(2)) > 1e-6 {
+            break;
+        }
+        assert!(began.elapsed().as_secs() < 30, "its sound is never heard");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(matches!(
+        a.show().unwrap().cue(first).unwrap().kind,
+        CueKind::Audio(_)
+    ));
+    // Wanted again: the next copy plays pictures.
+    a.set_pictures(true);
+    a.tick(&show, &house, 1, 0, 0.01);
+    assert!(matches!(
+        a.show().unwrap().cue(first).unwrap().kind,
+        CueKind::Video(_)
+    ));
+}
+
+#[test]
+fn an_audition_output_that_was_unplugged_is_tried_again() {
+    let (show, [a_, ..]) = chain();
+    let gone = crate::show::AudioOutputId(1);
+    let mut a = Audition::with_engine(
+        Engine::for_audition(None, AudioOut::with_broken_output(gone)),
+        None,
+    );
+    let house = Engine::for_tests();
+    a.cue(&show, &house, None, a_);
+    let status = |a: &Audition| {
+        a.engine()
+            .unwrap()
+            .audio
+            .device_status(Some(gone))
+            .unwrap()
+            .error
+    };
+    let before = status(&a);
+    assert_eq!(before.as_deref(), Some("the interface was unplugged"));
+    a.retry_failed(&["usb".to_string()]);
+    assert_ne!(status(&a), before, "it was opened again");
+}
+
+#[test]
+fn channels_past_the_audition_devices_are_said_to_be_silent() {
+    let (show, [a_, ..]) = chain();
+    // A two-channel card, the audition set to its 3-4.
+    let (audio, _card) = AudioOut::with_manual_folded(2, phones().fold(), phones().device);
+    let mut a = Audition::with_engine(Engine::for_audition(None, audio), Some(phones()));
+    let house = Engine::for_tests();
+    a.cue(&show, &house, Some(&phones()), a_);
+    let why = a.silent_because(Some(&phones()), "there").expect("said");
+    assert!(
+        why.contains("has 2 channels") && why.contains("channels 3–4"),
+        "{why}"
+    );
 }

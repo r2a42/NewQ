@@ -88,9 +88,9 @@ impl AuditionOutput {
     }
 }
 
-/// How often the copy of the show is made again while an audition plays, in
-/// seconds of its ticks: an edit (a level, a fade) is heard this soon.
-const RECOPY_EVERY: f64 = 0.25;
+/// A picture that holds until stopped stands, when the audition plays no
+/// pictures, as a wait this long (seconds).
+const HOLD_FOREVER: f64 = 1e9;
 /// Lines of what the audition would have sent, kept for the panel.
 const SAID_KEPT: usize = 20;
 /// The audition decodes pictures no larger than this: it is a preview, and
@@ -128,10 +128,28 @@ pub struct Audition {
     /// The audio output the engine was made for (None: silent).
     made_for: Option<Option<AuditionOutput>>,
     copy: Option<Show>,
-    since_copy: f64,
+    /// What the copy was made from: the show's epoch and revision
+    /// (`UiState::show_revision`) and whether it played pictures. It is made
+    /// again only when one of them changed.
+    copied: Option<(u64, u64, bool)>,
+    /// Copies made (each a `Show::clone`).
+    copies: u64,
     /// The show it was made from (`UiState::show_epoch`): another show
     /// opened stops it.
     epoch: Option<u64>,
+    /// The show's revision at the last tick.
+    revision: u64,
+    /// No picture is wanted (the window closed, its picture off, the previews
+    /// paused or off): its cues play their sound and time, decoding no picture.
+    no_pictures: bool,
+    /// Why nothing may be auditioned now, if so: the audition audio output
+    /// is on channels the house plays on (`clash`).
+    refused: Option<String>,
+    /// What `refused` was worked out for (the show's revision, the output,
+    /// the default device).
+    clash_for: Option<(u64, Option<AuditionOutput>, Option<String>)>,
+    /// The system's default audio output's name, as the app last found it.
+    default_device: Option<String>,
     /// Cues auditioned by hand: armed in the copy, their pre-wait not waited.
     by_hand: HashSet<CueId>,
     said: VecDeque<Said>,
@@ -186,12 +204,80 @@ impl Audition {
         };
         let e = self.engine.as_ref()?;
         let status = e.audio.device_status(None)?;
-        status.error.map(|why| {
-            format!(
+        if let Some(why) = status.error {
+            return Some(format!(
                 "The sound is silent: the audition audio output ({}) can't be opened: {why}",
                 out.words()
+            ));
+        }
+        let f = out.fold();
+        (f.first + f.count > status.channels).then(|| {
+            format!(
+                "The sound is silent: {} has {} channels, and the audition is set to {} \
+                 ({choose_at}).",
+                status.name,
+                status.channels,
+                if f.count == 1 {
+                    format!("channel {}", f.first + 1)
+                } else {
+                    format!("channels {}–{}", f.first + 1, f.first + 2)
+                }
             )
         })
+    }
+
+    /// Why nothing may be auditioned now, in words, if so: the audition
+    /// audio output is on channels the house plays on.
+    pub fn refused(&self) -> Option<&str> {
+        self.refused.as_deref()
+    }
+
+    /// Each pass of the app: the chosen audition output opened ahead (so a
+    /// device, which can take the system a moment to open, is never opened at
+    /// an audition's GO; not while one plays), whether pictures are wanted,
+    /// and whether the output is the house's (worked out again only when the
+    /// show, the output or the default device changed).
+    pub fn tend(
+        &mut self,
+        show: &Show,
+        house: &Engine,
+        output: Option<&AuditionOutput>,
+        default_device: Option<&str>,
+        pictures: bool,
+    ) {
+        self.default_device = default_device.map(str::to_string);
+        self.no_pictures = !pictures;
+        let key = (self.revision, output.cloned(), self.default_device.clone());
+        if self.clash_for.as_ref() != Some(&key) {
+            self.refused =
+                output.and_then(|o| clash(&house_channels(show, house), o, default_device));
+            self.clash_for = Some(key);
+        }
+        let wanted = output.cloned();
+        if wanted.is_none() || self.is_active() || self.made_for.as_ref() == Some(&wanted) {
+            return;
+        }
+        self.ready(show, house, output);
+    }
+
+    /// Whether a picture is wanted (the app says each pass, `tend`; an
+    /// audition that opens the window says so at once).
+    pub fn set_pictures(&mut self, on: bool) {
+        self.no_pictures = !on;
+    }
+
+    /// Try again to open its audio output if it failed or was unplugged
+    /// (`present`: the devices connected now), as the house's are.
+    pub fn retry_failed(&mut self, present: &[String]) {
+        if let Some(e) = self.engine.as_mut() {
+            e.audio.retry_failed(present);
+        }
+    }
+
+    /// Copies of the show made so far (tests).
+    #[cfg(test)]
+    pub fn copies(&self) -> u64 {
+        self.copies
     }
 
     /// Audition cue `id` by itself, now (its pre-wait not waited), armed or not.
@@ -202,7 +288,9 @@ impl Audition {
         self.forget_by_hand_if_idle();
         self.by_hand.insert(id);
         self.ready(show, house, output);
-        self.fire(id);
+        if self.refused.is_none() {
+            self.fire(id);
+        }
     }
 
     /// Audition from the cue standing by in the show (what GO would fire
@@ -219,7 +307,9 @@ impl Audition {
         };
         self.forget_by_hand_if_idle();
         self.ready(show, house, output);
-        self.fire(id);
+        if self.refused.is_none() {
+            self.fire(id);
+        }
         true
     }
 
@@ -229,18 +319,6 @@ impl Audition {
         if !self.is_active() {
             self.by_hand.clear();
         }
-    }
-
-    /// Open the audition audio output ahead of the first audition (each pass:
-    /// cheap unless the setting changed), so that opening a device, which
-    /// can take the system a moment, is never at an audition's GO. Not while
-    /// one plays (that output is changed at the next audition).
-    pub fn keep_open(&mut self, show: &Show, house: &Engine, output: Option<&AuditionOutput>) {
-        let wanted = output.cloned();
-        if wanted.is_none() || self.is_active() || self.made_for.as_ref() == Some(&wanted) {
-            return;
-        }
-        self.ready(show, house, output);
     }
 
     fn fire(&mut self, id: CueId) {
@@ -266,16 +344,26 @@ impl Audition {
             self.engine = None;
             self.made_for = Some(wanted.clone());
         }
-        self.copy = Some(audition_copy(show, &self.by_hand));
-        self.since_copy = 0.0;
-        let copy = self.copy.as_ref().expect("just made");
-        let e = self.engine.get_or_insert_with(|| {
+        if let Some(o) = &wanted {
+            self.refused = clash(
+                &house_channels(show, house),
+                o,
+                self.default_device.as_deref(),
+            );
+        } else {
+            self.refused = None;
+        }
+        self.engine.get_or_insert_with(|| {
             let audio = match &wanted {
                 Some(o) => AudioOut::folded(o.fold()),
                 None => AudioOut::silent(),
             };
             Engine::for_audition(house.ff.clone(), audio)
         });
+        // An audition by hand changes what is armed: a copy of its own.
+        self.make_copy(show, Some(house));
+        let copy = self.copy.as_ref().expect("just made");
+        let e = self.engine.as_mut().expect("just made");
         if let Some(o) = &wanted {
             let here: Vec<_> = copy
                 .audio_outputs
@@ -294,7 +382,7 @@ impl Audition {
     /// Run it on by `dt` seconds (each pass of the app, beside the show's
     /// engine). `epoch`: the show's (`UiState::show_epoch`); another show
     /// stops it.
-    pub fn tick(&mut self, show: &Show, epoch: u64, dt: f64) {
+    pub fn tick(&mut self, show: &Show, house: &Engine, epoch: u64, revision: u64, dt: f64) {
         if self.epoch != Some(epoch) {
             if self.epoch.is_some() {
                 self.stop_all();
@@ -302,18 +390,23 @@ impl Audition {
             }
             self.epoch = Some(epoch);
         }
+        self.revision = revision;
         let Some(e) = self.engine.as_mut() else {
             return;
         };
         if !e.is_active() {
+            // Idle: nothing kept ready (no FFmpeg left running for a cue
+            // that would have followed).
+            e.let_go_of_ready();
             return;
         }
-        self.since_copy += dt.max(0.0);
-        if self.since_copy >= RECOPY_EVERY || self.copy.is_none() {
-            self.copy = Some(audition_copy(show, &self.by_hand));
-            self.since_copy = 0.0;
+        let key = (epoch, revision, !self.no_pictures);
+        if self.copied != Some(key) || self.copy.is_none() {
+            self.make_copy(show, Some(house));
         }
-        let copy = self.copy.as_ref().expect("made above");
+        let (Some(e), Some(copy)) = (self.engine.as_mut(), self.copy.as_ref()) else {
+            return;
+        };
         e.tick(copy, dt);
         // A control cue's arm or disarm is the show's to make: never from here.
         let _ = e.take_show_edits();
@@ -400,6 +493,20 @@ impl Audition {
             .unwrap_or_default()
     }
 
+    /// The copy made again from `show` (a `Show::clone`), its pictures
+    /// taken out when none is wanted (`strip_pictures`).
+    fn make_copy(&mut self, show: &Show, house: Option<&Engine>) {
+        let mut copy = audition_copy(show, &self.by_hand);
+        if self.no_pictures
+            && let Some(e) = self.engine.as_mut()
+        {
+            strip_pictures(&mut copy, show, house, e);
+        }
+        self.copy = Some(copy);
+        self.copies += 1;
+        self.copied = Some((self.epoch.unwrap_or(0), self.revision, !self.no_pictures));
+    }
+
     fn take_said(&mut self) {
         let (Some(e), Some(copy)) = (self.engine.as_mut(), self.copy.as_ref()) else {
             return;
@@ -469,6 +576,145 @@ pub fn audition_copy(show: &Show, by_hand: &HashSet<CueId>) -> Show {
         }
     }
     copy
+}
+
+/// No picture is decoded for the audition (its window closed, its picture
+/// off, the previews paused): a film plays its sound alone (or, with none,
+/// stands as a wait of its length), and a still, title, shape or shader as a
+/// wait of its time. A cue whose file isn't read yet is left as it is.
+fn strip_pictures(copy: &mut Show, show: &Show, house: Option<&Engine>, e: &mut Engine) {
+    use crate::show::{CueKind, WaitCue};
+    for c in &mut copy.cues {
+        let Some(original) = show.cue(c.id) else {
+            continue;
+        };
+        let wait = |e: &mut Engine| match e.cue_duration(show, original) {
+            Some(Some(d)) => Some(CueKind::Wait(WaitCue { duration: d })),
+            Some(None) => Some(CueKind::Wait(WaitCue {
+                duration: HOLD_FOREVER,
+            })),
+            None => None,
+        };
+        let kind = match &c.kind {
+            CueKind::Video(m) => {
+                let info = house
+                    .and_then(|h| h.probe_info(m))
+                    .or_else(|| match e.media_probe(m) {
+                        crate::media::ProbeState::Ready(i) => Some(i),
+                        _ => None,
+                    });
+                match info {
+                    Some(i) if i.has_audio => Some(CueKind::Audio(m.clone())),
+                    Some(_) => wait(e),
+                    None => None,
+                }
+            }
+            CueKind::Image(_) | CueKind::Text(_) | CueKind::Shape(_) | CueKind::Shader(_) => {
+                wait(e)
+            }
+            _ => None,
+        };
+        if let Some(k) = kind {
+            c.kind = k;
+        }
+    }
+}
+
+/// The device channels the house plays on here, by device (the key the
+/// house's `AudioOut` opens it by: None, the system's default): every cue's
+/// route (its pair, or its matrix), every bus's, the room's speakers and LTC.
+pub fn house_channels(show: &Show, house: &Engine) -> Vec<(Option<String>, Vec<u16>)> {
+    use crate::show::CueKind;
+    let first = show.audio_outputs.first().map(|o| o.id);
+    let mut used: Vec<(Option<crate::show::AudioOutputId>, u16)> = Vec::new();
+    let bus_out = |b: crate::show::BusId| {
+        show.audio_buses
+            .iter()
+            .find(|x| x.id == b)
+            .and_then(|x| x.output)
+            .or(first)
+    };
+    for c in &show.cues {
+        if let CueKind::Timecode(t) = &c.kind {
+            if t.sends.ltc() {
+                used.push((t.ltc_output.or(first), t.ltc_channel));
+            }
+            continue;
+        }
+        let Some(m) = c.kind.media() else { continue };
+        if !matches!(
+            c.kind,
+            CueKind::Audio(_) | CueKind::Video(_) | CueKind::LiveAudio(_) | CueKind::Camera(_)
+        ) {
+            continue;
+        }
+        // On a bus: the bus's channels (below).
+        if m.audio_bus.is_some() {
+            continue;
+        }
+        let out = m.audio_output.or(first);
+        if m.matrix.is_empty() {
+            used.push((out, m.audio_channel));
+            used.push((out, m.audio_channel.saturating_add(1)));
+        } else {
+            used.extend(m.matrix.iter().map(|p| (out, p.to)));
+        }
+    }
+    for b in &show.audio_buses {
+        let out = bus_out(b.id);
+        match show.room_of(b.id) {
+            Some((_, speakers)) => used.extend(speakers.iter().map(|s| (out, s.channel))),
+            None => used.extend(b.points().iter().map(|(_, to, _)| (out, *to as u16))),
+        }
+    }
+    let mut by_device: Vec<(Option<String>, Vec<u16>)> = Vec::new();
+    for (out, ch) in used {
+        let Some(key) = house.audio.device_key(out) else {
+            continue; // played on other computers only
+        };
+        match by_device.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, chs)) => {
+                if !chs.contains(&ch) {
+                    chs.push(ch);
+                }
+            }
+            None => by_device.push((key, vec![ch])),
+        }
+    }
+    by_device
+}
+
+/// Why `out` may not be auditioned on, in words, if it may not: it is the
+/// same card as one the house plays on here (None and the default device's
+/// name, `default_device`, being the same card) and its channels are among
+/// those the house plays on there (`house_channels`). Other channels of the
+/// same card are the common case (headphones on 3-4 of a 4-out interface).
+pub fn clash(
+    house: &[(Option<String>, Vec<u16>)],
+    out: &AuditionOutput,
+    default_device: Option<&str>,
+) -> Option<String> {
+    let name = |k: &Option<String>| k.clone().or_else(|| default_device.map(str::to_string));
+    let same = |k: &Option<String>| {
+        *k == out.device || (name(k).is_some() && name(k) == name(&out.device))
+    };
+    let f = out.fold();
+    let ours: Vec<u16> = (f.first..f.first + f.count).collect();
+    let (_, chs) = house
+        .iter()
+        .find(|(k, chs)| same(k) && chs.iter().any(|c| ours.contains(c)))?;
+    let mut hit: Vec<u16> = chs.iter().copied().filter(|c| ours.contains(c)).collect();
+    hit.sort_unstable();
+    let list = hit
+        .iter()
+        .map(|c| (c + 1).to_string())
+        .collect::<Vec<_>>()
+        .join(" and ");
+    Some(format!(
+        "Not auditioned: the audition audio output ({}) is where the house plays: the show's \
+         cues play on channel {list} of that device. Choose other channels or another device.",
+        out.words()
+    ))
 }
 
 #[cfg(test)]

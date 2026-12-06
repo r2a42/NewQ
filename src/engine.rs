@@ -2141,8 +2141,51 @@ impl Engine {
     pub fn load_ahead(&mut self, show: &Show, id: CueId) {
         self.sync_mixing(show);
         for id in show.with_children(id) {
+            // (The audition opens no camera or live input, ahead or not.)
+            if self.audition
+                && show
+                    .cue(id)
+                    .is_some_and(|c| audition_refuses(&c.kind).is_some())
+            {
+                continue;
+            }
             self.loads.insert(id);
         }
+    }
+
+    /// Let go of everything kept ready (and the FFmpeg processes reading for
+    /// it): the audition's, once nothing auditions. Whether there was any.
+    pub fn let_go_of_ready(&mut self) -> bool {
+        let had = !self.prepared.is_empty() || !self.loads.is_empty();
+        self.loads.clear();
+        self.prepared.clear();
+        had
+    }
+
+    /// What is known of `m`'s file, without starting a probe.
+    pub fn probe_info(&self, m: &MediaCue) -> Option<crate::media::ffmpeg::MediaInfo> {
+        if m.sequence_here().is_some() {
+            return None;
+        }
+        match self.probe.peek(&m.file)? {
+            ProbeState::Ready(info) => Some(info.clone()),
+            _ => None,
+        }
+    }
+
+    /// Seconds of sound the decoder of `id` got ready has queued (tests: a
+    /// condition to wait for, not a time).
+    #[cfg(test)]
+    pub fn sound_ready_ahead(&self, id: CueId) -> Option<f64> {
+        self.prepared
+            .iter()
+            .find(|p| p.cue_id == id)
+            .and_then(|p| match &p.kind {
+                PreparedKind::Audio(v) | PreparedKind::Video { voice: Some(v), .. } => {
+                    Some(v.queued_secs())
+                }
+                _ => None,
+            })
     }
 
     /// Let go of everything that was asked to be kept ready.
@@ -5530,6 +5573,10 @@ impl Engine {
                 continue;
             }
             let Some(cue) = as_played(id) else { continue };
+            // The audition opens no camera or live input, ahead or not.
+            if self.audition && audition_refuses(&cue.kind).is_some() {
+                continue;
+            }
             let sig = self.signature(cue);
             if let (Some(sig), Some((failed, _))) = (&sig, self.failed_preps.get(&id))
                 && sig == failed

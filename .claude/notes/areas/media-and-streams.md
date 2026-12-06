@@ -490,3 +490,9 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   The audition device is a stream of its own, also when it is a device the house has open (the
   OS mixes them, or refuses: ASIO, raw ALSA). Test card: `AudioOut::with_manual_folded(channels,
   fold, device)`.
+
+  The fold scales each audition channel by one over the show's channels that sounded on it in the
+  block (`Folder::gains`, glided across the block): a stereo cue is unchanged, an 8-channel cue
+  isn't 12 dB louder (`fold_tests`). `AudioOut::device_key(output)` is the key a house output is
+  opened by here. `AudioOut::silent`'s thread sets its device lost on a panic (`crash::OnPanic`) and
+  a spawn failure leaves the device not open, with the reason.
