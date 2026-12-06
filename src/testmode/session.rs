@@ -3167,6 +3167,9 @@ pub fn open_folder(path: &Path) -> Result<(), String> {
 /// Windows when it was done on the main loop as Start was pressed.
 pub(super) fn write_system(folder: &std::path::Path, head: String, ff: Option<Ffmpeg>) {
     let path = folder.join("system.txt");
+    // Written at once, so a test stopped in its first seconds still has it in
+    // its zip; written again, whole, when the programs have answered.
+    let _ = std::fs::write(&path, format!("{head}{ASKING}"));
     let spawned = std::thread::Builder::new()
         .name("system-report".into())
         .spawn({
@@ -3178,13 +3181,20 @@ pub(super) fn write_system(folder: &std::path::Path, head: String, ff: Option<Ff
                 });
                 let mut text = head;
                 text.push_str(&tool_lines(ff.as_ref()));
-                let _ = std::fs::write(&path, text);
+                // Never half a file for a zip made meanwhile: written beside it, then moved.
+                let part = path.with_extension("txt.part");
+                if std::fs::write(&part, text).is_ok() && std::fs::rename(&part, &path).is_err() {
+                    let _ = std::fs::remove_file(&part);
+                }
             }
         });
     if spawned.is_err() {
         let _ = std::fs::write(&path, head + "FFmpeg and MediaMTX: not asked (no thread)\n");
     }
 }
+
+/// What `system.txt` says until FFmpeg and MediaMTX have answered.
+const ASKING: &str = "FFmpeg and MediaMTX: being asked\n";
 
 /// What a program prints when asked `args`, waited for at most
 /// a few seconds (and stopped then).
@@ -3272,12 +3282,15 @@ mod tests {
         let path = dir.join("system.txt");
         let with_ff = ff.is_some();
         write_system(&dir, "NewQ test\nQuick: yes\n".into(), ff);
+        // The quick part is there at once, for a test stopped in its first seconds.
+        let first = std::fs::read_to_string(&path).unwrap();
+        assert!(first.starts_with("NewQ test\nQuick: yes\n"), "{first}");
         let mut text = String::new();
         assert!(
             wait_for(
                 || {
                     text = std::fs::read_to_string(&path).unwrap_or_default();
-                    text.contains("MediaMTX:")
+                    !text.contains(ASKING) && text.contains("\nMediaMTX: ")
                 },
                 60
             ),
