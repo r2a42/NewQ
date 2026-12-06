@@ -96,12 +96,42 @@ fn follower(
     Some((e, show, id, fake, out))
 }
 
+/// Tick by a clock the test owns (`tick_shared`): it moves by the real time
+/// between ticks (FFmpeg decodes in real time), but never by more than
+/// `STEP` at a tick, so a slow runner only slows the cue's time down.
+fn shared_until(
+    e: &mut Engine,
+    show: &Show,
+    now: &mut f64,
+    what: &str,
+    mut cond: impl FnMut(&Engine) -> bool,
+) {
+    let t0 = Instant::now();
+    let mut last = Instant::now();
+    while !cond(e) {
+        assert!(
+            t0.elapsed() < Duration::from_secs(60),
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        let real = Instant::now();
+        *now += real.duration_since(last).as_secs_f64().min(STEP);
+        last = real;
+        e.tick_shared(show, *now);
+    }
+}
+
+/// The most the test's clock moves at a tick.
+const STEP: f64 = 0.02;
+
 #[test]
 fn a_video_on_its_way_shows_a_card_keeps_its_time_and_takes_the_file_up_where_it_is() {
     let Some((mut e, show, id, fake, out)) = follower("testsrc_10s.mp4", CueType::Video) else {
         return;
     };
-    tick_until(&mut e, &show, "the card", |e| {
+    let mut now = 100.0;
+    e.tick_shared(&show, now);
+    shared_until(&mut e, &show, &mut now, "the card", |e| {
         !e.layers(out).is_empty() && e.cards().iter().any(|(c, t)| *c == id && t.is_some())
     });
     let card = e.cards()[0].1.clone().unwrap();
@@ -117,31 +147,66 @@ fn a_video_on_its_way_shows_a_card_keeps_its_time_and_takes_the_file_up_where_it
     );
     assert!(matches!(e.layers(out)[0].source, LayerSource::Image(..)));
     // Its time goes on while the card is up.
-    tick_until(&mut e, &show, "two seconds of the card", |e| {
+    shared_until(&mut e, &show, &mut now, "two seconds of the card", |e| {
         e.active.iter().any(|a| a.cue_id == id && a.elapsed >= 2.0)
     });
     assert!(e.cards().len() == 1, "still a card");
     fake.arrive();
-    tick_until(&mut e, &show, "the video to take over", |e| {
+    shared_until(&mut e, &show, &mut now, "the take-up", |e| {
+        e.active.iter().any(|a| a.cue_id == id && a.seeking())
+    });
+    // Its decoders are slow to start: their first frame comes when the cue's
+    // time has gone 1.5 s past where they were started, far more than
+    // `TAKE_UP_LEAD`. (Held aside while the clock moves, so they can't come in
+    // before it has; the card isn't looked at again meanwhile.)
+    let a = e.active.iter_mut().find(|a| a.cue_id == id).unwrap();
+    let seek = a.seeking.take().unwrap();
+    let base = seek.base;
+    a.card.as_mut().unwrap().looked = Some(Instant::now());
+    let before = a.elapsed;
+    now += 1.5;
+    e.tick_shared(&show, now);
+    let a = e.active.iter_mut().find(|a| a.cue_id == id).unwrap();
+    assert!(a.elapsed >= before + 1.4, "{before} -> {}", a.elapsed);
+    assert!(a.seeking.is_none() && a.card.is_some());
+    a.seeking = Some(seek);
+    // The card stays until the picture is at the cue's time: it never comes
+    // in behind it (nor more than the take-up's lead ahead).
+    shared_until(&mut e, &show, &mut now, "the video to take over", |e| {
         e.active
             .iter()
             .any(|a| a.cue_id == id && matches!(a.kind, ActiveKind::Video(_)) && !a.seeking())
     });
     assert!(e.cards().is_empty());
-    // Where the cue is by now, not from the start of the file.
-    tick_until(&mut e, &show, "a frame", |e| e.shown_frame(id).is_some());
     let a = e.active.iter().find(|a| a.cue_id == id).unwrap();
-    let shown = e.shown_frame(id).unwrap();
-    assert!(a.elapsed > 2.0, "{}", a.elapsed);
+    let shown = e.shown_frame(id).expect("a frame as the card makes way");
+    // Two frames (`Keeping::behind`) and a tick's step behind at most.
+    let in_step = |shown: f64, elapsed: f64| {
+        shown >= elapsed - 2.0 / 30.0 - STEP - 0.01 && shown <= elapsed + TAKE_UP_LEAD + 0.05
+    };
     assert!(
-        (shown - a.elapsed).abs() < 0.6,
-        "frame {shown} for time {}",
+        in_step(shown, a.elapsed),
+        "frame {shown} for time {} (started at {base})",
         a.elapsed
     );
-    assert!(shown > 1.8, "{shown}");
+    assert!(shown > base + 1.0, "{shown}, started at {base}");
     assert!(matches!(e.layers(out)[0].source, LayerSource::Video(_)));
+    // And it stays in step, at every tick for a second of the cue's time.
+    let (mut last, until) = (shown, a.elapsed + 1.0);
+    shared_until(&mut e, &show, &mut now, "a second in step", |e| {
+        let a = e.active.iter().find(|a| a.cue_id == id).unwrap();
+        let shown = e.shown_frame(id).unwrap();
+        assert!(shown >= last, "the picture went back: {last} -> {shown}");
+        assert!(
+            in_step(shown, a.elapsed),
+            "frame {shown} for time {}",
+            a.elapsed
+        );
+        last = shown;
+        a.elapsed >= until
+    });
     // And it ends when it would have.
-    tick_until(&mut e, &show, "the end", |e| e.active.is_empty());
+    shared_until(&mut e, &show, &mut now, "the end", |e| e.active.is_empty());
 }
 
 #[test]
