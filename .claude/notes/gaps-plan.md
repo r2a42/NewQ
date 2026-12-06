@@ -101,8 +101,10 @@ hosting (VST/AU/CLAP: large, and a crashing plug-in in the show's sound path is 
 ## Agents
 
 Two feature agents at a time, so a slot stays free for review and fixes. Agents share
-`CARGO_TARGET_DIR`; each must check its own new tests are in the binary it runs (`-- --list`), since
-another agent's build can replace it.
+`CARGO_TARGET_DIR` but each sets its own `CARGO_BUILD_BUILD_DIR` (`target/build-<name>`): with cargo
+1.100 two agents otherwise write the same test binary whatever their codegen units, and one runs the
+other's ("0 tests"). Each worktree links `test_media` from the main checkout before its first check.
+A fix commit that adds a new mechanism (not only a correction) gets a second review read.
 
 ## Second round
 
@@ -115,3 +117,30 @@ another agent's build can replace it.
   solved as a projector from stage corners matched on its still, camera rays onto the screens,
   each projector solved by `calib` from hundreds of points with a trimmed refit, Apply as one
   undo step. Tried only in simulation; pinhole camera (no lens distortion).
+
+## Third round (from 0.41, 6 Dec 2026)
+
+The owner: "make this the world's best, most beautiful and most intuitive display software", the
+best of WATCHOUT, disguise and QLab, audio and video only (lighting only as control cues to
+consoles, which OSC/MIDI/MSC out already cover). Release after each major feature, few questions.
+
+What a look at the app showed (headless, demo show, both interfaces): text cut off with no ellipsis
+(target column, Cont., the status bar, the inspector's last row); the new interface's Editor has no
+picture; the inspector is one long form; a playing cue shows only a countdown, no fill, no
+thumbnails or waveforms; monospace debug-style words in the preview header; a progress bar's text
+under its own playhead. The feature comparison (QLab 5.6, WATCHOUT 7.9, disguise r32) ranked:
+audition; installed fonts and rich text; playlist/random groups; cue values set from OSC/MIDI;
+QLab-compatible OSC replies for Companion/Stream Deck; drag/scale/crop on the preview with snapping;
+cue templates and Paste Properties; blend modes; masks; content variants (cue sets/indirections);
+then collaboration, audio slices and envelopes, override controls, speed fades and paths, device
+library, wipes, automatic failover, snapshots, played colours/flags, LUTs, scheduler, nested
+compositions, watched media folders, PosiStageNet, HTML layer.
+
+| Release | What |
+|---|---|
+| 0.41 | **Look and feel**: one theme (type scale, spacing, colours), ellipsis with the whole text on hover everywhere, a status bar of chips, cue rows with a progress fill, thumbnails and waveforms; the new interface's Editor shows the picture. |
+| 0.41/0.42 | **Audition**: play a cue or the standing-by sequence to an audition audio output and an audition preview, never to the house; MIDI/OSC/timecode sends held back. |
+| next | **Inspector in tabs** (Basics, Triggers, Time & loops, Levels, Geometry, Effects), cue templates and Paste Properties. |
+| next | **Two-way OSC** (QLab-compatible replies and updates) and **cue values from outside** (OSC/MIDI faders to level, opacity, position). |
+| next | **Drag, scale and crop on the preview**, snapping, Shift/Ctrl, zoom to pointer, Frame All. |
+| later | Fonts and rich text; playlist/random groups; blend modes and masks; content variants; the rest of the ranked list. |
