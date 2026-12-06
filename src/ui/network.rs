@@ -1143,17 +1143,22 @@ fn passcode_field(ui: &mut Ui, v: &NetView, st: &mut UiState, actions: &mut Vec<
 }
 
 /// A word in the status bar while this computer is in a show network.
-pub fn status(ui: &mut Ui, st: &UiState) {
+pub fn status(st: &UiState) -> Option<super::StatusChip> {
+    use super::theme::Level;
     let v = &st.net;
     if !v.me.on {
-        return;
+        return None;
     }
-    let (text, color, tip) = if v.is_primary() {
+    let (text, level, tip) = if v.is_primary() {
         let ours = v.peers.iter().filter(|p| p.ours).count();
         let online = v.peers.iter().filter(|p| p.ours && p.online).count();
         (
-            format!("Show network: primary · {online}/{ours} computers"),
-            if online == ours { GO_GREEN } else { STOP_RED },
+            format!("Primary · {online}/{ours}"),
+            if online == ours {
+                Level::Good
+            } else {
+                Level::Error
+            },
             format!(
                 "This computer runs the show network. {}.",
                 super::settings::path(SettingsPage::Network, None)
@@ -1161,8 +1166,8 @@ pub fn status(ui: &mut Ui, st: &UiState) {
         )
     } else if let Some(f) = &v.following {
         (
-            format!("Show network: {} · run from {}", v.me.role.label(), f.name),
-            if f.online { GO_GREEN } else { STOP_RED },
+            format!("{} · run from {}", v.me.role.label(), f.name),
+            if f.online { Level::Good } else { Level::Error },
             if f.online {
                 format!(
                     "This computer is {} of the show run from {}.",
@@ -1175,13 +1180,17 @@ pub fn status(ui: &mut Ui, st: &UiState) {
         )
     } else {
         (
-            "Show network: waiting for a primary".to_string(),
-            Color32::from_gray(150),
+            "Waiting for a primary".to_string(),
+            Level::Info,
             "Switched on: the first primary that adds this computer runs it.".to_string(),
         )
     };
-    ui.label(RichText::new(text).color(color))
-        .on_hover_text(tip);
+    Some(super::StatusChip::new(
+        level,
+        "🖧",
+        text,
+        format!("Show network: {tip}"),
+    ))
 }
 
 /// This computer's name, big, while the primary asked it to show it.

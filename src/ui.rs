@@ -32,7 +32,9 @@ pub(crate) mod stage_view;
 mod screen_cue;
 pub(crate) mod shader_cue;
 // Image sequences: the question, the Add item's answer, the cue's rows.
+mod cue_media;
 mod sequence_ui;
+pub(crate) mod theme;
 mod timeline;
 
 use crate::clicker::{BACK_GUARD, Button, Do};
@@ -488,6 +490,10 @@ pub struct UiState {
     pub layout_dir: Option<PathBuf>,
     /// Settings of this computer (see `prefs`).
     pub prefs: crate::prefs::Prefs,
+    /// The cue list's thumbnails and mini waveforms, made off this thread.
+    pub cue_media: cue_media::CueMedia,
+    /// The new interface's Editor view has its picture folded away.
+    pub editor_picture_folded: bool,
     /// Whether the media window is open, and what it last did.
     pub show_media: bool,
     /// Which page the settings pane shows (whether it is open is the layout's).
@@ -949,11 +955,12 @@ struct HandleSel {
     corner: Option<usize>,
 }
 
-const GO_GREEN: Color32 = Color32::from_rgb(38, 160, 70);
-const STOP_RED: Color32 = Color32::from_rgb(190, 50, 45);
-const PLAYING: Color32 = Color32::from_rgb(40, 110, 60);
-const PREWAIT: Color32 = Color32::from_rgb(150, 110, 30);
-const PLAYHEAD: Color32 = Color32::from_rgb(230, 190, 60);
+// The status colours, from the theme (`theme.rs`).
+const GO_GREEN: Color32 = theme::GO;
+const STOP_RED: Color32 = theme::STOP;
+const PLAYING: Color32 = theme::PLAYING;
+const PREWAIT: Color32 = theme::WAITING;
+const PLAYHEAD: Color32 = theme::STANDBY;
 const ROW_H: f32 = 26.0;
 /// How far a group's children are indented in the cue list.
 const CHILD_INDENT: f32 = 14.0;
@@ -1304,10 +1311,7 @@ pub fn fonts() -> egui::FontDefinitions {
 pub fn setup_style(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
     ctx.set_theme(egui::Theme::Dark);
-    ctx.global_style_mut(|s| {
-        s.spacing.item_spacing = Vec2::new(8.0, 6.0);
-        s.spacing.button_padding = Vec2::new(10.0, 4.0);
-    });
+    theme::apply(ctx);
 }
 
 pub fn fmt_time(secs: f64) -> String {
@@ -2057,12 +2061,12 @@ fn transport(
     ui.horizontal(|ui| {
         let go = egui::Button::new(
             RichText::new("GO")
-                .size(34.0)
+                .size(theme::size::DISPLAY)
                 .strong()
                 .color(Color32::WHITE),
         )
         .fill(GO_GREEN)
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::same(theme::radius::LARGE))
         .min_size(Vec2::new(150.0, 76.0));
         let on_timeline = timeline::list_tab::active(show, engine).is_some();
         if ui
@@ -2076,19 +2080,20 @@ fn transport(
         {
             actions.push(Action::Go);
         }
-        ui.add_space(8.0);
+        ui.add_space(theme::space::L);
         ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = theme::space::XS;
             // The cue GO will fire: disarmed cues at the playhead are passed over.
             let at_playhead = engine.playhead.and_then(|id| show.cue_index(id));
             let next = at_playhead
                 .and_then(|i| show.armed_top_from(i))
                 .map(|i| &show.cues[i]);
             let standing = if show.lists.is_empty() {
-                "STANDING BY".to_string()
+                "Standing by".to_string()
             } else {
-                format!("STANDING BY · {}", show.list_name(engine.active_list))
+                format!("Standing by · {}", show.list_name(engine.active_list))
             };
-            ui.label(RichText::new(standing).small().weak());
+            ui.label(theme::caption(standing));
             if let Some((what, then)) = go_readout(show, engine) {
                 #[cfg(test)]
                 ui.data_mut(|d| {
@@ -2097,41 +2102,54 @@ fn transport(
                         (what.clone(), then.clone()),
                     )
                 });
-                ui.label(RichText::new(what).size(24.0).strong().color(PLAYHEAD));
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(what)
+                            .size(theme::size::TITLE)
+                            .color(PLAYHEAD),
+                    )
+                    .truncate(),
+                );
                 if let Some(then) = then {
-                    ui.label(RichText::new(then).italics());
+                    ui.add(egui::Label::new(RichText::new(then).color(theme::TEXT)).truncate());
                 }
                 return;
             }
             match next {
                 Some(c) => {
-                    ui.label(
-                        RichText::new(format!("{}  {}", c.number, c.name))
-                            .size(24.0)
-                            .strong()
-                            .color(PLAYHEAD),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("{}  {}", c.number, c.name))
+                                .size(theme::size::TITLE)
+                                .color(PLAYHEAD),
+                        )
+                        .truncate(),
                     );
                     if !c.notes.trim().is_empty() {
-                        ui.label(RichText::new(c.notes.trim()).italics());
+                        ui.add(
+                            egui::Label::new(RichText::new(c.notes.trim()).color(theme::TEXT))
+                                .truncate(),
+                        );
                     }
                 }
                 None if at_playhead.is_some() => {
-                    ui.label(RichText::new("Nothing armed").size(24.0).weak());
+                    ui.label(RichText::new("Nothing armed").size(theme::size::TITLE).weak());
                 }
                 None => {
-                    ui.label(RichText::new("End of cue list").size(24.0).weak());
+                    ui.label(RichText::new("End of cue list").size(theme::size::TITLE).weak());
                 }
             }
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let stop = egui::Button::new(
                 RichText::new("STOP ALL")
-                    .size(18.0)
+                    .size(theme::size::HEADING)
                     .strong()
                     .color(Color32::WHITE),
             )
             .fill(STOP_RED)
-            .min_size(Vec2::new(120.0, 50.0));
+            .corner_radius(CornerRadius::same(theme::radius::MEDIUM))
+            .min_size(Vec2::new(124.0, theme::TRANSPORT_H + 8.0));
             if ui
                 .add(stop)
                 .on_hover_text("Fade out everything (Esc). Press twice to stop instantly.")
@@ -2140,13 +2158,20 @@ fn transport(
                 actions.push(Action::Panic);
             }
             let mode = if st.show_mode {
-                egui::Button::new(RichText::new("SHOW MODE").size(14.0).strong().color(Color32::BLACK))
-                    .fill(PLAYHEAD)
+                egui::Button::new(
+                    RichText::new("Show mode")
+                        .size(theme::size::BODY + 1.0)
+                        .color(Color32::BLACK),
+                )
+                .fill(PLAYHEAD)
             } else {
-                egui::Button::new(RichText::new("EDIT MODE").size(14.0))
+                egui::Button::new(RichText::new("Edit mode").size(theme::size::BODY + 1.0))
             };
             if ui
-                .add(mode.min_size(Vec2::new(120.0, 50.0)))
+                .add(
+                    mode.corner_radius(CornerRadius::same(theme::radius::MEDIUM))
+                        .min_size(Vec2::new(112.0, theme::TRANSPORT_H + 8.0)),
+                )
                 .on_hover_text(if st.show_mode {
                     "Show mode: the show can't be edited by accident. Click to leave it (asks first)."
                 } else {
@@ -2163,8 +2188,9 @@ fn transport(
             };
             if ui
                 .add(
-                    egui::Button::new(RichText::new(label).size(16.0))
-                        .min_size(Vec2::new(110.0, 50.0)),
+                    egui::Button::new(RichText::new(label).size(theme::size::BODY + 1.0))
+                        .corner_radius(CornerRadius::same(theme::radius::MEDIUM))
+                        .min_size(Vec2::new(104.0, theme::TRANSPORT_H + 8.0)),
                 )
                 .on_hover_text("Pause / resume everything (P)")
                 .clicked()
@@ -2175,151 +2201,406 @@ fn transport(
     });
 }
 
-fn status_bar(ui: &mut Ui, show: &Show, engine: &Engine, st: &UiState) {
-    ui.horizontal(|ui| {
-        if st.show_mode {
-            ui.label(RichText::new("SHOW MODE").color(PREWAIT))
-                .on_hover_text("Edits are refused. Edit ▸ Edit mode (Ctrl+Shift+L).");
+/// One message of the status bar: a chip with a mark and a few words, the
+/// whole of it on hover (and in the list a click opens).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct StatusChip {
+    pub level: theme::Level,
+    pub icon: &'static str,
+    pub short: String,
+    pub full: String,
+    /// Where the tests find it (`net_media::note`), if they look for it.
+    pub note: Option<&'static str>,
+}
+
+impl StatusChip {
+    pub fn new(
+        level: theme::Level,
+        icon: &'static str,
+        short: impl Into<String>,
+        full: impl Into<String>,
+    ) -> StatusChip {
+        StatusChip {
+            level,
+            icon,
+            short: short.into(),
+            full: full.into(),
+            note: None,
         }
-        match &engine.ff {
-            Some(_) => ui.label(RichText::new("✔ ffmpeg").color(GO_GREEN)),
-            None => ui
-                .label(RichText::new("⚠ ffmpeg not found").color(STOP_RED))
-                .on_hover_text(
-                    "Put ffmpeg and ffprobe next to NewQ, in a folder named ffmpeg/bin beside it, \
-                     on your PATH, or set NEWQ_FFMPEG_DIR.",
-                ),
-        };
-        if st.on_battery {
-            ui.label(
-                RichText::new("⚠ on battery: closing the lid will stop the show").color(STOP_RED),
-            )
-            .on_hover_text(
-                "A laptop with its lid closed keeps showing on an external display only \
-                     while it is plugged in. On battery it goes to sleep. Plug it in, or keep \
-                     the lid open.",
-            );
-        }
-        crate::adapters::status(ui);
-        let basic: Vec<(String, bool)> = st
-            .monitors
-            .iter()
-            .map(|m| (m.title().to_string(), m.basic_driver))
-            .collect();
-        crate::adapters::basic_driver_status(ui, &basic);
-        network::status(ui, st);
-        net_media::status(ui, st);
-        if st.keeping_awake {
-            ui.label(RichText::new("☀ awake").weak())
-                .on_hover_text(format!(
-                    "NewQ is keeping this computer and its displays awake while a display is \
+    }
+
+    pub fn noted(mut self, name: &'static str) -> StatusChip {
+        self.note = Some(name);
+        self
+    }
+}
+
+/// The widest a chip's words are drawn (cut short with "…" past it).
+const CHIP_MOST: f32 = 260.0;
+
+/// The status bar's messages: the problems and passing news first (most
+/// serious first), then the steady facts (the show file, the sound, the
+/// network, ffmpeg) that sit at its right.
+fn status_chips(show: &Show, engine: &Engine, st: &UiState) -> (Vec<StatusChip>, Vec<StatusChip>) {
+    use theme::Level;
+    let mut news: Vec<StatusChip> = Vec::new();
+    let mut facts: Vec<StatusChip> = Vec::new();
+    match &engine.ff {
+        Some(_) => facts.push(StatusChip::new(
+            Level::Good,
+            "✔",
+            "ffmpeg",
+            "FFmpeg was found: video and sound files can be played.",
+        )),
+        None => news.push(StatusChip::new(
+            Level::Error,
+            "⚠",
+            "ffmpeg not found",
+            "FFmpeg was not found, so no video or sound file can be played. Put ffmpeg and \
+             ffprobe next to NewQ, in a folder named ffmpeg/bin beside it, on your PATH, or set \
+             NEWQ_FFMPEG_DIR.",
+        )),
+    }
+    if st.on_battery {
+        news.push(StatusChip::new(
+            Level::Error,
+            "🔋",
+            "On battery",
+            "On battery: closing the lid will stop the show. A laptop with its lid closed keeps \
+             showing on an external display only while it is plugged in. On battery it goes to \
+             sleep. Plug it in, or keep the lid open.",
+        ));
+    }
+    if let Some((short, full)) = crate::adapters::status() {
+        news.push(StatusChip::new(Level::Error, "⚠", short, full));
+    }
+    let basic: Vec<(String, bool)> = st
+        .monitors
+        .iter()
+        .map(|m| (m.title().to_string(), m.basic_driver))
+        .collect();
+    if let Some((short, full)) = crate::adapters::basic_driver_status(&basic) {
+        news.push(StatusChip::new(Level::Error, "⚠", short, full));
+    }
+    if let Some(c) = net_media::status(st) {
+        news.push(c);
+    }
+    match engine.audio.summary() {
+        Ok(text) => facts.push(StatusChip::new(
+            Level::Info,
+            "🔊",
+            text.clone(),
+            format!("Sound: {text}"),
+        )),
+        Err(e) => news.push(StatusChip::new(
+            Level::Error,
+            "🔇",
+            "No sound",
+            format!("No sound: {e}"),
+        )),
+    }
+    // Effects that are too much for this computer.
+    if let Some(d) = engine.audio.device_status(None)
+        && d.load_permille > 600
+    {
+        news.push(StatusChip::new(
+            Level::Error,
+            "⚠",
+            format!("Audio at {}%", d.load_permille / 10),
+            format!(
+                "Audio at {}% of its time. Mixing the sound is taking most of the time it has, \
+                 and above about 90% it breaks up. Switch off reverb, echo or other effects, or \
+                 play fewer cues at once.",
+                d.load_permille / 10
+            ),
+        ));
+    }
+    let reads = engine.picture_reads();
+    let late = crate::render::late_frames_permille();
+    if reads > engine.picture_layers() && late > 200 {
+        news.push(StatusChip::new(
+            Level::Error,
+            "⚠",
+            format!("Graphics behind ({}% late)", late / 10),
+            format!(
+                "The graphics card is behind: {}% of frames are late. It can't draw the \
+                 pictures and their effects in time. Lower the blur radius, use fewer effects \
+                 at once, or use smaller pictures.",
+                late / 10
+            ),
+        ));
+    }
+    // Cues playing to a display whose monitor is away: they carry on, to
+    // nothing, until it is back.
+    let mut away: Vec<&str> = engine
+        .active
+        .iter()
+        .filter_map(|a| a.output())
+        .filter(|o| st.dark_outputs.contains(o))
+        .filter_map(|o| show.output(o).map(|o| o.name.as_str()))
+        .collect();
+    away.sort();
+    away.dedup();
+    if !away.is_empty() {
+        news.push(StatusChip::new(
+            Level::Error,
+            "⚠",
+            format!("{} not connected", away.join(", ")),
+            format!(
+                "Playing to {} (not connected). The monitor this display is assigned to isn't \
+                 connected. What is playing carries on and appears when it is back, or choose \
+                 another monitor for it.",
+                away.join(", ")
+            ),
+        ));
+    }
+    // Sound left with the primary this computer took control from.
+    if let Some(line) = st.sound_after_takeover_line(show) {
+        news.push(StatusChip::new(Level::Error, "🔇", line.clone(), line));
+    }
+    // The next cue set for a time of day, if there is one.
+    let timed: Vec<_> = show
+        .cues
+        .iter()
+        .filter(|c| c.armed)
+        .filter_map(|c| c.clock.map(|t| (c.id, t)))
+        .collect();
+    if let Some((id, at, secs)) = clock::upcoming(&timed, clock::now())
+        && let Some(c) = show.cue(id)
+    {
+        news.push(StatusChip::new(
+            Level::Warning,
+            "⏰",
+            format!("{at} {} in {}", c.name, fmt_wait(secs)),
+            format!(
+                "The next cue set to fire at a time of day: {} at {at}, in {}.",
+                c.name,
+                fmt_wait(secs)
+            ),
+        ));
+    }
+    if let Some(note) = network::login_note(st, std::time::Instant::now()) {
+        news.push(StatusChip::new(Level::Warning, "ℹ", note, note));
+    }
+    if let Some((t, msg)) = engine.messages.back()
+        && t.elapsed().as_secs() < 30
+        && msg != crate::autostart::SWITCHED_OFF
+    {
+        news.push(StatusChip::new(
+            Level::Warning,
+            "ℹ",
+            msg.clone(),
+            msg.clone(),
+        ));
+    }
+    // The most serious first (a stable sort keeps their order otherwise).
+    news.sort_by_key(|c| std::cmp::Reverse(c.level));
+
+    if let Some((code, _)) = engine.incoming.last()
+        && let Some(from) = engine.incoming.source()
+    {
+        let text = format!(
+            "{} {} {}",
+            from.label(),
+            code.tc,
+            code.rate.label_drop(code.drop)
+        );
+        facts.push(StatusChip::new(
+            Level::Good,
+            "⏱",
+            text.clone(),
+            format!("The timecode coming in, and where from: {text}"),
+        ));
+    }
+    if st.keeping_awake {
+        facts.push(StatusChip::new(
+            Level::Info,
+            "☀",
+            "Awake",
+            format!(
+                "NewQ is keeping this computer and its displays awake while a display is \
                  showing. {} turns this off.",
-                    settings::POWER.path()
-                ));
+                settings::POWER.path()
+            ),
+        ));
+    }
+    if let Some(c) = network::status(st) {
+        facts.push(c);
+    }
+    let (name, whole) = match &st.show_path {
+        Some(p) => (
+            p.file_name().map_or_else(
+                || p.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            ),
+            p.display().to_string(),
+        ),
+        None => (
+            "Unsaved show".to_string(),
+            "This show has not been saved yet".to_string(),
+        ),
+    };
+    facts.push(StatusChip::new(
+        if st.dirty {
+            theme::Level::Warning
+        } else {
+            theme::Level::Info
+        },
+        if st.dirty { "●" } else { "🗋" },
+        name,
+        if st.dirty {
+            format!("{whole}, with changes not saved yet")
+        } else {
+            whole
+        },
+    ));
+    (news, facts)
+}
+
+/// How wide `chip` is drawn.
+fn chip_width(ui: &Ui, chip: &StatusChip) -> f32 {
+    let g = theme::one_line(
+        ui,
+        format!("{} {}", chip.icon, chip.short),
+        egui::FontId::proportional(theme::size::CAPTION + 1.0),
+        Color32::WHITE,
+        CHIP_MOST,
+    );
+    g.size().x + 2.0 * theme::space::M
+}
+
+/// Draw one chip; its response (hover for the whole message).
+fn draw_chip(ui: &mut Ui, chip: &StatusChip) -> egui::Response {
+    let color = chip.level.color();
+    let galley = theme::one_line(
+        ui,
+        format!("{} {}", chip.icon, chip.short),
+        egui::FontId::proportional(theme::size::CAPTION + 1.0),
+        color,
+        CHIP_MOST,
+    );
+    let size = Vec2::new(galley.size().x + 2.0 * theme::space::M, 20.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let fill = match chip.level {
+        theme::Level::Info => theme::RAISED.gamma_multiply(0.6),
+        _ => color.gamma_multiply(0.16),
+    };
+    let fill = if resp.hovered() {
+        fill.gamma_multiply(1.6)
+    } else {
+        fill
+    };
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(theme::radius::SMALL), fill);
+    ui.painter().galley(
+        egui::pos2(
+            rect.left() + theme::space::M,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        color,
+    );
+    if let Some(name) = chip.note {
+        net_media::note(ui, name, rect);
+    }
+    #[cfg(test)]
+    ui.data_mut(|d| {
+        d.get_temp_mut_or_default::<Vec<(String, egui::Rect)>>(egui::Id::new("status_chips"))
+            .push((chip.short.clone(), rect))
+    });
+    let full = chip.full.clone();
+    resp.on_hover_ui(|ui| {
+        ui.set_max_width(360.0);
+        ui.label(full);
+    })
+}
+
+/// The list of every message, opened by a click on a chip or the count.
+fn chip_list(resp: &egui::Response, chips: &[StatusChip]) {
+    egui::Popup::menu(resp).show(|ui| {
+        ui.set_max_width(420.0);
+        for c in chips {
+            ui.horizontal_top(|ui| {
+                ui.label(RichText::new(c.icon).color(c.level.color()));
+                ui.add(egui::Label::new(RichText::new(&c.full).color(theme::TEXT)).wrap());
+            });
+            ui.add_space(theme::space::S);
         }
-        match engine.audio.summary() {
-            Ok(text) => ui.label(format!("🔊 {text}")),
-            Err(e) => ui.label(RichText::new(format!("🔇 {e}")).color(STOP_RED)),
-        };
-        // Effects that are too much for this computer.
-        if let Some(d) = engine.audio.device_status(None)
-            && d.load_permille > 600
-        {
-            ui.label(
-                RichText::new(format!("⚠ audio at {}% of its time", d.load_permille / 10))
-                    .color(STOP_RED),
-            )
-            .on_hover_text(
-                "Mixing the sound is taking most of the time it has, and above about 90% it \
-                 breaks up. Switch off reverb, echo or other effects, or play fewer cues at \
-                 once.",
+    });
+}
+
+fn status_bar(ui: &mut Ui, show: &Show, engine: &Engine, st: &UiState) {
+    #[cfg(test)]
+    ui.data_mut(|d| d.remove::<Vec<(String, egui::Rect)>>(egui::Id::new("status_chips")));
+    let (news, facts) = status_chips(show, engine, st);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::space::S + 2.0;
+        if st.show_mode {
+            draw_chip(
+                ui,
+                &StatusChip::new(
+                    theme::Level::Warning,
+                    "🔒",
+                    "Show mode",
+                    "Show mode: edits are refused. Edit ▸ Edit mode (Ctrl+Shift+L).",
+                ),
             );
         }
-        let reads = engine.picture_reads();
-        let late = crate::render::late_frames_permille();
-        if reads > engine.picture_layers() && late > 200 {
-            ui.label(
-                RichText::new(format!("⚠ graphics behind ({}% of frames late)", late / 10))
-                    .color(STOP_RED),
-            )
-            .on_hover_text(
-                "The graphics card can't draw the pictures and their effects in time. Lower \
-                 the blur radius, use fewer effects at once, or use smaller pictures.",
-            );
+        // The facts at the right, as many as fit beside the news.
+        let gap = ui.spacing().item_spacing.x;
+        let mut room = ui.available_width();
+        let mut fact_w = 0.0;
+        let mut shown_facts = Vec::new();
+        for f in facts.iter().rev() {
+            let w = chip_width(ui, f) + gap;
+            // The show file always; the others while the news keeps some room.
+            if shown_facts.is_empty() || fact_w + w < room * 0.55 {
+                fact_w += w;
+                shown_facts.push(f);
+            }
         }
-        // The next cue set for a time of day, if there is one.
-        let timed: Vec<_> = show
-            .cues
+        room -= fact_w;
+        // Several messages: their count first, a click lists them all.
+        let serious: Vec<&StatusChip> = news
             .iter()
-            .filter(|c| c.armed)
-            .filter_map(|c| c.clock.map(|t| (c.id, t)))
+            .filter(|c| c.level >= theme::Level::Warning)
             .collect();
-        if let Some((id, at, secs)) = clock::upcoming(&timed, clock::now())
-            && let Some(c) = show.cue(id)
-        {
-            ui.label(
-                RichText::new(format!("⏰ {at}  {}  in {}", c.name, fmt_wait(secs))).color(PREWAIT),
-            )
-            .on_hover_text("The next cue set to fire at a time of day");
-        }
-        if let Some((code, _)) = engine.incoming.last()
-            && let Some(from) = engine.incoming.source()
-        {
-            ui.label(
-                RichText::new(format!(
-                    "⏱ {} {} {}",
-                    from.label(),
-                    code.tc,
-                    code.rate.label_drop(code.drop)
-                ))
-                .color(GO_GREEN),
-            )
-            .on_hover_text("The timecode coming in, and where from");
-        }
-        // Cues playing to a display whose monitor is away: they carry on, to
-        // nothing, until it is back.
-        let mut away: Vec<&str> = engine
-            .active
-            .iter()
-            .filter_map(|a| a.output())
-            .filter(|o| st.dark_outputs.contains(o))
-            .filter_map(|o| show.output(o).map(|o| o.name.as_str()))
-            .collect();
-        away.sort();
-        away.dedup();
-        if !away.is_empty() {
-            ui.label(
-                RichText::new(format!("⚠ playing to {} (not connected)", away.join(", ")))
-                    .color(STOP_RED),
-            )
-            .on_hover_text(
-                "The monitor this display is assigned to isn't connected. What is playing \
-                 carries on and appears when it is back, or choose another monitor for it.",
+        if news.len() > 1 {
+            let worst = news[0].level;
+            let n = news.len();
+            let count = StatusChip::new(
+                worst,
+                worst.mark(),
+                format!("{n}"),
+                format!(
+                    "{n} messages{}. Click for all of them.",
+                    if serious.is_empty() {
+                        ""
+                    } else {
+                        ", the most serious first"
+                    }
+                ),
             );
+            room -= chip_width(ui, &count) + gap;
+            let r = draw_chip(ui, &count);
+            chip_list(&r, &news);
         }
-        ui.separator();
-        let path = st
-            .show_path
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "unsaved show".into());
-        ui.label(format!("{}{}", path, if st.dirty { " •" } else { "" }));
-        ui.separator();
-        // Sound left with the primary this computer took control from.
-        if let Some(line) = st.sound_after_takeover_line(show) {
-            ui.label(RichText::new(line).color(STOP_RED));
-            ui.separator();
+        // The news, as many as fit; the rest are in the count's list.
+        for (k, c) in news.iter().enumerate() {
+            let w = chip_width(ui, c) + gap;
+            // The first always, and a noted chip (the tests look for it).
+            if w <= room || k == 0 || c.note.is_some() {
+                room -= w;
+                let r = draw_chip(ui, c);
+                chip_list(&r, &news[k..k + 1]);
+            }
         }
-        if let Some(note) = network::login_note(st, std::time::Instant::now()) {
-            ui.label(RichText::new(note).color(PLAYHEAD));
-            ui.separator();
-        }
-        if let Some((t, msg)) = engine.messages.back()
-            && t.elapsed().as_secs() < 30
-            && msg != crate::autostart::SWITCHED_OFF
-        {
-            ui.label(RichText::new(msg).color(PLAYHEAD));
-        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            for f in shown_facts {
+                let r = draw_chip(ui, f);
+                chip_list(&r, std::slice::from_ref(f));
+            }
+        });
     });
 }
 
@@ -2625,41 +2906,40 @@ fn cue_list(
             ui.label(RichText::new(format!("{n} cues selected")).weak());
         }
     });
-    // Column layout: (title, width); a width of 0 takes the remaining space.
-    let cols: [(&str, f32); 9] = [
-        ("", 26.0),
-        ("#", 52.0),
-        ("", 30.0),
-        ("Name", 0.0),
-        ("Target", 200.0),
-        ("Fade in / out", 175.0),
-        ("Pre-wait", 70.0),
-        ("Duration", 80.0),
-        ("Cont.", 50.0),
-    ];
     let total = ui.available_width();
-    let fixed: f32 = cols.iter().map(|c| c.1).sum();
-    let flex = (total - fixed).max(120.0);
-    let col_x = |i: usize, left: f32| {
-        let mut x = left;
-        for c in &cols[..i] {
-            x += if c.1 == 0.0 { flex } else { c.1 };
-        }
-        x
-    };
+    let cols = list_columns(total, !st.prefs.hide_cue_media);
+    let col_x = |i: usize, left: f32| left + cols[..i].iter().map(|c| c.1).sum::<f32>();
 
     let (header, _) = ui.allocate_exact_size(Vec2::new(total, 20.0), Sense::hover());
     let painter = ui.painter();
-    for (i, (title, _)) in cols.iter().enumerate() {
-        painter.text(
-            egui::pos2(col_x(i, header.left()) + 4.0, header.center().y),
-            egui::Align2::LEFT_CENTER,
-            *title,
-            egui::FontId::proportional(12.0),
-            ui.visuals().weak_text_color(),
+    for (i, (title, w)) in cols.iter().enumerate() {
+        if title.is_empty() {
+            continue;
+        }
+        let galley = theme::one_line(
+            ui,
+            (*title).into(),
+            egui::FontId::proportional(theme::size::CAPTION),
+            theme::TEXT_WEAK,
+            w - 8.0,
+        );
+        painter.galley(
+            egui::pos2(
+                col_x(i, header.left()) + 4.0,
+                header.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            theme::TEXT_WEAK,
         );
     }
     ui.separator();
+    st.cue_media.poll();
+    // New pictures are made only out of Show mode, and uploaded only when the
+    // previews may draw (they give way to the displays).
+    let media_shown = !st.prefs.hide_cue_media;
+    let may_start = media_shown && !st.show_mode;
+    let mut may_upload: Option<bool> = None;
+    let mut media_waiting = false;
 
     // Only the rows in view are laid out and drawn: a show of thousands of cues
     // costs no more per frame than one of a few dozen.
@@ -2759,7 +3039,7 @@ fn cue_list(
                 };
                 let fold = match &c.kind {
                     CueKind::Group(g) => {
-                        let x = col_x(3, rect.left()) + 2.0;
+                        let x = col_x(COL_NAME, rect.left()) + 2.0;
                         let arrow = egui::Rect::from_min_size(
                             egui::pos2(x, rect.top()),
                             Vec2::new(FOLD_W, ROW_H),
@@ -2882,23 +3162,28 @@ fn cue_list(
                         tint,
                     );
                 }
-                // Progress fill for running cues.
-                let (frac, color) = match status {
-                    CueStatus::Playing { elapsed, duration } => (
-                        duration
-                            .map(|d| (elapsed / d.max(1e-6)).clamp(0.0, 1.0))
-                            .unwrap_or(1.0),
-                        PLAYING,
-                    ),
-                    CueStatus::PreWait { remaining, total } => {
-                        (1.0 - remaining / total.max(1e-6), PREWAIT)
+                // The row is its cue's progress bar: elapsed against its
+                // length, a pre-wait counting down, or (no end) a gentle pulse.
+                let now = ui.input(|i| i.time);
+                match row_progress(&status, now) {
+                    RowProgress::Idle => {}
+                    RowProgress::Part { frac, waiting } => {
+                        let color = if waiting { PREWAIT } else { PLAYING };
+                        let mut r = rect;
+                        r.set_width(rect.width() * frac);
+                        painter.rect_filled(r, 2.0, color.gamma_multiply(0.6));
+                        // Its leading edge, a little brighter.
+                        if frac < 1.0 {
+                            painter.vline(
+                                r.right(),
+                                r.y_range(),
+                                Stroke::new(2.0, color.gamma_multiply(1.4)),
+                            );
+                        }
                     }
-                    CueStatus::Idle => (0.0, Color32::TRANSPARENT),
-                };
-                if frac > 0.0 {
-                    let mut r = rect;
-                    r.set_width(rect.width() * frac as f32);
-                    painter.rect_filled(r, 2.0, color.gamma_multiply(0.55));
+                    RowProgress::Open { glow } => {
+                        painter.rect_filled(rect, 2.0, PLAYING.gamma_multiply(glow));
+                    }
                 }
                 if at_playhead {
                     painter.rect_stroke(
@@ -2915,31 +3200,33 @@ fn cue_list(
                 } else {
                     v.weak_text_color()
                 };
-                let font = egui::FontId::proportional(14.0);
+                let font = egui::FontId::proportional(theme::size::BODY);
                 let y = rect.center().y;
-                let marker = match status {
-                    CueStatus::Playing { .. } => "▶",
-                    CueStatus::PreWait { .. } => "…",
-                    CueStatus::Idle if at_playhead => "➡",
-                    CueStatus::Idle => "",
+                let (marker, marker_color) = match status {
+                    CueStatus::Playing { .. } => ("▶", theme::GO),
+                    CueStatus::PreWait { .. } => ("…", PLAYHEAD),
+                    CueStatus::Idle if at_playhead => ("➡", PLAYHEAD),
+                    CueStatus::Idle => ("", PLAYHEAD),
                 };
-                let cell_dx = |i: usize, dx: f32, text: String, color: Color32| {
+                // The text cut short with "…" where it doesn't fit, and the
+                // whole of it on hover.
+                let pointer = resp.hover_pos();
+                let mut whole: Option<String> = None;
+                let mut cell_dx = |i: usize, dx: f32, text: String, color: Color32| {
                     let x0 = col_x(i, rect.left());
-                    let w = if cols[i].1 == 0.0 { flex } else { cols[i].1 };
-                    let clip = egui::Rect::from_min_max(
-                        egui::pos2(x0, rect.top()),
-                        egui::pos2(x0 + w - 4.0, rect.bottom()),
-                    );
-                    painter.with_clip_rect(clip).text(
-                        egui::pos2(x0 + 4.0 + dx, y),
-                        egui::Align2::LEFT_CENTER,
-                        text,
-                        font.clone(),
-                        color,
-                    );
+                    let room = cols[i].1 - 8.0 - dx;
+                    if text.is_empty() || room <= 0.0 {
+                        return;
+                    }
+                    let galley = theme::one_line(ui, text.clone(), font.clone(), color, room);
+                    let at = egui::pos2(x0 + 4.0 + dx, y - galley.size().y / 2.0);
+                    if galley.elided && pointer.is_some_and(|p| (x0..x0 + cols[i].1).contains(&p.x))
+                    {
+                        whole = Some(text);
+                    }
+                    painter.galley(at, galley, color);
                 };
-                let cell = |i: usize, text: String, color: Color32| cell_dx(i, 0.0, text, color);
-                cell(0, marker.into(), PLAYHEAD);
+                cell_dx(COL_MARK, 0.0, marker.into(), marker_color);
                 if marker.is_empty() && engine.is_prepared(c.id) {
                     painter.circle_filled(egui::pos2(rect.left() + 12.0, y), 3.5, GO_GREEN);
                 } else if marker.is_empty() && !live {
@@ -2949,11 +3236,73 @@ fn cue_list(
                         Stroke::new(1.0, v.weak_text_color()),
                     );
                 }
-                cell_dx(1, indent, c.number.clone(), text_color);
-                cell_dx(2, indent, c.kind.cue_type().icon().into(), text_color);
+                cell_dx(COL_NUMBER, indent, c.number.clone(), text_color);
+                cell_dx(
+                    COL_ICON,
+                    indent,
+                    c.kind.cue_type().icon().into(),
+                    text_color,
+                );
+                // Its picture or the shape of its sound.
+                if media_shown {
+                    let ctx = ui.ctx().clone();
+                    let may_upload = *may_upload.get_or_insert_with(|| {
+                        let b = st.preview_budget(crate::preview_pace::PreviewId::Other(
+                            "cue pictures",
+                            0,
+                        ));
+                        b.draw && !b.paused
+                    });
+                    let cell = egui::Rect::from_min_size(
+                        egui::pos2(col_x(COL_MEDIA, rect.left()) + 2.0, rect.top() + 3.0),
+                        Vec2::new(cols[COL_MEDIA].1 - 6.0, ROW_H - 6.0),
+                    );
+                    match st
+                        .cue_media
+                        .look(&ctx, engine.ff.as_ref(), c, may_start, may_upload)
+                    {
+                        cue_media::Look::Picture(tex) => {
+                            let size = tex.size_vec2();
+                            let scale = (cell.width() / size.x).min(cell.height() / size.y);
+                            let r = egui::Rect::from_center_size(cell.center(), size * scale);
+                            painter.rect_filled(r, 2.0, theme::INSET);
+                            painter.image(
+                                tex.id(),
+                                r,
+                                egui::Rect::from_min_max(
+                                    egui::pos2(0.0, 0.0),
+                                    egui::pos2(1.0, 1.0),
+                                ),
+                                if live {
+                                    Color32::WHITE
+                                } else {
+                                    Color32::from_gray(110)
+                                },
+                            );
+                        }
+                        cue_media::Look::Wave(peaks) => {
+                            painter.rect_filled(cell, 2.0, theme::INSET);
+                            cue_media::paint_wave(
+                                &painter,
+                                cell.shrink2(Vec2::new(2.0, 1.0)),
+                                &peaks,
+                                if live {
+                                    theme::ACCENT
+                                } else {
+                                    v.weak_text_color()
+                                },
+                            );
+                        }
+                        cue_media::Look::Waiting => {
+                            media_waiting = true;
+                            painter.rect_filled(cell, 2.0, theme::INSET);
+                        }
+                        cue_media::Look::Nothing => {}
+                    }
+                }
                 if let Some(collapsed) = fold {
                     // Drawn, not typed: the default font has no triangle glyphs.
-                    let mid = egui::pos2(col_x(3, rect.left()) + 2.0 + FOLD_W / 2.0, y);
+                    let mid = egui::pos2(col_x(COL_NAME, rect.left()) + 2.0 + FOLD_W / 2.0, y);
                     let tri = if collapsed {
                         [(-3.0, -5.0), (-3.0, 5.0), (4.0, 0.0)]
                     } else {
@@ -2966,9 +3315,9 @@ fn cue_list(
                         text_color,
                         Stroke::NONE,
                     ));
-                    cell_dx(3, FOLD_W, name_with_key(c), text_color);
+                    cell_dx(COL_NAME, FOLD_W, name_with_key(c), text_color);
                 } else {
-                    cell(3, name_with_key(c), text_color);
+                    cell_dx(COL_NAME, 0.0, name_with_key(c), text_color);
                 }
                 let weak = v.weak_text_color();
                 let missing = c.kind.media().is_some_and(|m| {
@@ -2985,8 +3334,9 @@ fn cue_list(
                     .media()
                     .and_then(|m| m.output)
                     .is_some_and(|o| st.dark_outputs.contains(&o));
-                cell(
-                    4,
+                cell_dx(
+                    COL_TARGET,
+                    0.0,
                     if missing {
                         format!("⚠ missing: {}", cue_target_text(show, c))
                     } else if dark {
@@ -3003,9 +3353,10 @@ fn cue_list(
                         None => weak,
                     },
                 );
-                cell(5, fades_text(c), weak);
-                cell(
-                    6,
+                cell_dx(COL_FADES, 0.0, fades_text(c), weak);
+                cell_dx(
+                    COL_PRE_WAIT,
+                    0.0,
                     if c.pre_wait > 0.0 {
                         fmt_time(c.pre_wait)
                     } else {
@@ -3024,9 +3375,14 @@ fn cue_list(
                         _ => String::new(),
                     },
                 };
-                cell(7, dur, weak);
-                cell(
-                    8,
+                let dur_color = match status {
+                    CueStatus::Playing { .. } => text_color,
+                    _ => weak,
+                };
+                cell_dx(COL_DURATION, 0.0, dur, dur_color);
+                cell_dx(
+                    COL_CONTINUE,
+                    0.0,
                     match c.continue_mode {
                         _ if c.parent.is_some() => "",
                         ContinueMode::DoNotContinue => "",
@@ -3038,8 +3394,18 @@ fn cue_list(
                     .into(),
                     PLAYHEAD,
                 );
+                if let Some(text) = whole
+                    && lack.is_none()
+                {
+                    resp.clone().on_hover_text(text);
+                }
             }
         });
+    if media_waiting {
+        // Drawn again when the pictures being made may be ready.
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(250));
+    }
     // What is being dragged, next to the pointer.
     if let Some(d) = &dragged
         && let Some(pos) = ui.ctx().pointer_latest_pos()
@@ -3057,6 +3423,86 @@ fn cue_list(
         let at = egui::Rect::from_min_size(pos + Vec2::new(16.0, 16.0), galley.size()).expand(5.0);
         painter.rect_filled(at, 4.0, Color32::from_black_alpha(215));
         painter.galley(at.min + Vec2::splat(5.0), galley, Color32::WHITE);
+    }
+}
+
+/// The cue list's columns, in order (`COL_*`).
+const COL_MARK: usize = 0;
+const COL_NUMBER: usize = 1;
+const COL_ICON: usize = 2;
+const COL_MEDIA: usize = 3;
+const COL_NAME: usize = 4;
+const COL_TARGET: usize = 5;
+const COL_FADES: usize = 6;
+const COL_PRE_WAIT: usize = 7;
+const COL_DURATION: usize = 8;
+const COL_CONTINUE: usize = 9;
+/// The width of the column of pictures and waveforms (`cue_media`).
+const MEDIA_COL_W: f32 = 48.0;
+
+/// The cue list's columns, (title, width), for a list `total` wide: Name and
+/// Target share what the others leave, Name the larger part.
+fn list_columns(total: f32, media: bool) -> [(&'static str, f32); 10] {
+    let mut cols = [
+        ("", 22.0),
+        ("#", 48.0),
+        ("", 26.0),
+        ("", if media { MEDIA_COL_W } else { 0.0 }),
+        ("Name", 0.0),
+        ("Target", 0.0),
+        ("Fade in / out", 160.0),
+        ("Pre-wait", 66.0),
+        ("Duration", 76.0),
+        ("Cont.", 72.0),
+    ];
+    let fixed: f32 = cols.iter().map(|c| c.1).sum();
+    let rest = (total - fixed).max(220.0);
+    let target = (rest * 0.42).clamp(100.0, 360.0);
+    cols[COL_TARGET].1 = target;
+    cols[COL_NAME].1 = rest - target;
+    cols
+}
+
+/// How a cue's row shows its progress.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RowProgress {
+    Idle,
+    /// This much of the row filled: of its length played, or of its pre-wait gone.
+    Part {
+        frac: f32,
+        waiting: bool,
+    },
+    /// A cue with no end (a still, a loop): the whole row, its strength
+    /// (the fill's alpha) rising and falling slowly with the time.
+    Open {
+        glow: f32,
+    },
+}
+
+/// How long one pulse of an open-ended cue's row takes, in seconds.
+const PULSE_SECS: f64 = 2.4;
+
+/// The progress a row shows for `status` at time `now` (seconds, egui's clock).
+fn row_progress(status: &CueStatus, now: f64) -> RowProgress {
+    match *status {
+        CueStatus::Playing {
+            duration: Some(d),
+            elapsed,
+        } => RowProgress::Part {
+            frac: (elapsed / d.max(1e-6)).clamp(0.0, 1.0) as f32,
+            waiting: false,
+        },
+        CueStatus::Playing { duration: None, .. } => {
+            let phase = (now / PULSE_SECS).fract() * std::f64::consts::TAU;
+            RowProgress::Open {
+                glow: (0.38 + 0.14 * phase.sin()) as f32,
+            }
+        }
+        CueStatus::PreWait { remaining, total } => RowProgress::Part {
+            frac: (1.0 - remaining / total.max(1e-6)).clamp(0.0, 1.0) as f32,
+            waiting: true,
+        },
+        CueStatus::Idle => RowProgress::Idle,
     }
 }
 
@@ -4761,40 +5207,46 @@ fn active_panel(
         });
         // A timeline clip whose end the clock keeps is shown on that clock.
         let (elapsed, duration) = a.panel_times(show);
-        let mut text = match duration {
-            Some(d) => format!(
-                "{} / {}  (-{})",
-                fmt_time(elapsed),
-                fmt_time(d),
-                fmt_time((d - elapsed).max(0.0))
+        // Where it is at the left, what is left at the right, over the bar.
+        let (left, mut right) = match duration {
+            Some(d) => (
+                format!("{} / {}", fmt_time(elapsed), fmt_time(d)),
+                format!("-{}", fmt_time((d - elapsed).max(0.0))),
             ),
             None => match (a.pass_len, a.pass_number()) {
                 // A loop that never ends: where it is in this pass.
-                (Some(len), Some(n)) => format!(
-                    "{} / {}  (loop {n}, {} in all)",
-                    fmt_time(a.bar_position()),
-                    fmt_time(len),
-                    fmt_time(a.elapsed)
+                (Some(len), Some(n)) => (
+                    format!("{} / {}", fmt_time(a.bar_position()), fmt_time(len)),
+                    format!("loop {n} · {} in all", fmt_time(a.elapsed)),
                 ),
-                _ => format!("{} / ∞", fmt_time(elapsed)),
+                _ => (fmt_time(elapsed), "∞".to_string()),
             },
         };
-        if !a.started {
-            text = "loading…".into();
-        } else if a.held {
-            text.push_str("  holding");
-        } else if a.stopping {
-            text.push_str("  fading out");
+        let left = if a.started {
+            left
+        } else {
+            right.clear();
+            "loading…".into()
+        };
+        if a.started && a.held {
+            right = format!("holding · {right}");
+        } else if a.started && a.stopping {
+            right = format!("fading out · {right}");
         }
+        let text = BarText { left, right };
         let fill = if a.stopping { PREWAIT } else { PLAYING };
         match a.scrub_length(show).filter(|_| !a.on_the_clock(show)) {
             Some(length) => progress_scrubber(ui, a, length, text, fill, &scrubbable, st, actions),
             None => {
                 let frac = duration.map_or(1.0, |d| (elapsed / d.max(1e-6)).clamp(0.0, 1.0));
-                ui.add(egui::ProgressBar::new(frac as f32).text(text).fill(fill));
+                let (rect, _) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), BAR_TEXT_H + BAR_H),
+                    Sense::hover(),
+                );
+                paint_bar(ui, rect, frac as f32, fill, &text);
             }
         }
-        ui.add_space(4.0);
+        ui.add_space(theme::space::M);
     }
     stage_edit::active_screens(ui, show, st, actions);
 }
@@ -4852,15 +5304,16 @@ fn progress_scrubber(
     ui: &mut Ui,
     a: &ActiveCue,
     length: f64,
-    text: String,
+    text: BarText,
     fill: Color32,
     scrubbable: &[(u64, f64, f64)],
     st: &mut UiState,
     actions: &mut Vec<Action>,
 ) {
     let now = ui.input(|i| i.time);
+    // The words above the bar and the bar under them: all of it moves the cue.
     let (rect, bar) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), ui.spacing().interact_size.y),
+        Vec2::new(ui.available_width(), BAR_TEXT_H + BAR_H),
         Sense::click_and_drag(),
     );
     // Stay where it was moved to until the cue has caught up.
@@ -4959,34 +5412,92 @@ fn progress_scrubber(
 
     // Drawn last, so it shows where it was moved to.
     let shown = st.scrubs.get(&a.instance).map_or(shown, |s| s.pos);
-    let painter = ui.painter();
-    let radius = CornerRadius::same(3);
-    painter.rect_filled(rect, radius, ui.visuals().extreme_bg_color);
     let frac = (shown / length.max(1e-6)).clamp(0.0, 1.0) as f32;
-    painter.rect_filled(
-        egui::Rect::from_min_size(rect.min, Vec2::new(rect.width() * frac, rect.height())),
-        radius,
-        fill,
-    );
-    let x = rect.left() + rect.width() * frac;
-    painter.line_segment(
-        [pos2(x, rect.top()), pos2(x, rect.bottom())],
-        Stroke::new(2.0, Color32::WHITE),
-    );
-    painter.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        if held.is_some() {
-            format!("{} / {}", fmt_time(shown), fmt_time(length))
-        } else {
-            text
-        },
-        egui::TextStyle::Body.resolve(ui.style()),
-        Color32::WHITE,
-    );
+    let text = if held.is_some() {
+        BarText {
+            left: format!("{} / {}", fmt_time(shown), fmt_time(length)),
+            right: format!("-{}", fmt_time((length - shown).max(0.0))),
+        }
+    } else {
+        text
+    };
+    paint_bar(ui, rect, frac, fill, &text);
+    if bar.hovered() || bar.dragged() {
+        // Where a click would take it.
+        if let Some(p) = bar.hover_pos() {
+            let bar_rect = bar_part(rect);
+            ui.painter().vline(
+                p.x.clamp(bar_rect.left(), bar_rect.right()),
+                bar_rect.expand2(Vec2::new(0.0, 2.0)).y_range(),
+                Stroke::new(1.0, theme::TEXT_WEAK),
+            );
+        }
+    }
     bar.on_hover_text(
         "Drag or click to jump to a point. Scroll to move. Hold Shift to move every cue that \
          can be moved by the same amount.",
+    );
+}
+
+/// The words over a playing cue's bar: where it is (left) and what is left (right).
+struct BarText {
+    left: String,
+    right: String,
+}
+
+/// The height of the words over a playing cue's bar, and of the bar.
+const BAR_TEXT_H: f32 = 17.0;
+const BAR_H: f32 = 8.0;
+
+/// The bar itself, under its words.
+fn bar_part(rect: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_max(pos2(rect.left(), rect.bottom() - BAR_H), rect.max)
+}
+
+/// A playing cue's bar: its words on a line of their own over a slim bar, so
+/// the line where it is never runs through them.
+fn paint_bar(ui: &Ui, rect: egui::Rect, frac: f32, fill: Color32, text: &BarText) {
+    let painter = ui.painter();
+    let bar = bar_part(rect);
+    let radius = CornerRadius::same(theme::radius::SMALL);
+    painter.rect_filled(bar, radius, theme::INSET);
+    let frac = frac.clamp(0.0, 1.0);
+    painter.rect_filled(
+        egui::Rect::from_min_size(bar.min, Vec2::new(bar.width() * frac, bar.height())),
+        radius,
+        fill,
+    );
+    let x = bar.left() + bar.width() * frac;
+    painter.line_segment(
+        [pos2(x, bar.top() - 1.0), pos2(x, bar.bottom() + 1.0)],
+        Stroke::new(2.0, theme::TEXT_STRONG),
+    );
+    let font = egui::FontId::proportional(theme::size::CAPTION + 1.0);
+    let y = rect.top() + BAR_TEXT_H / 2.0 - 1.0;
+    let right = theme::one_line(
+        ui,
+        text.right.clone(),
+        font.clone(),
+        theme::TEXT,
+        rect.width() * 0.5,
+    );
+    let right_w = right.size().x;
+    painter.galley(
+        pos2(rect.right() - right_w, y - right.size().y / 2.0),
+        right,
+        theme::TEXT,
+    );
+    let left = theme::one_line(
+        ui,
+        text.left.clone(),
+        font,
+        theme::TEXT_STRONG,
+        (rect.width() - right_w - theme::space::M).max(10.0),
+    );
+    painter.galley(
+        pos2(rect.left(), y - left.size().y / 2.0),
+        left,
+        theme::TEXT_STRONG,
     );
 }
 
@@ -5014,6 +5525,24 @@ pub fn fps_reading(st: &UiState, id: OutputId) -> Option<String> {
     st.preview_fps
         .filter(|(_, at)| at.elapsed() < crate::fps::FRESH)
         .map(|(f, _)| format!("{} in this window", crate::fps::text(f)))
+}
+
+/// The Preview header's quiet word for how fast `id` is drawn ("57 fps", or
+/// "Idle"), and the whole of it for the hover.
+fn fps_words(st: &UiState, id: OutputId) -> (String, String) {
+    match fps_reading(st, id) {
+        Some(whole) => {
+            let short = whole
+                .trim_end_matches(" on the display")
+                .trim_end_matches(" in this window")
+                .to_string();
+            (short, whole)
+        }
+        None => (
+            "Idle".into(),
+            "Not drawing now: nothing has changed to draw".into(),
+        ),
+    }
 }
 
 /// `fill`: the pane is the preview's own, so the picture takes the height
@@ -5675,15 +6204,14 @@ fn output_previews(ui: &mut Ui, show: &mut Show, st: &mut UiState, fill: bool, h
         };
         // In the multiview each tile says its own.
         if mode == PreviewMode::Single {
-            ui.label(
-                RichText::new(fps_reading(st, st.previews[i].id).unwrap_or_else(|| "not drawing".into()))
-                    .monospace()
-                    .strong(),
-            )
-            .on_hover_text(format!(
-                "How many pictures a second are being drawn: on the display's own window while it has one, otherwise in this window. {} can write it on the display's picture too.",
-                settings::PREVIEWS.path()
-            ));
+            let (short, detail) = fps_words(st, st.previews[i].id);
+            ui.label(RichText::new(short).small().color(theme::TEXT_WEAK))
+                .on_hover_text(format!(
+                    "{detail}. How many pictures a second are being drawn: on the display's own \
+                     window while it has one, otherwise in this window. {} can write it on the \
+                     display's picture too.",
+                    settings::PREVIEWS.path()
+                ));
         }
         ui.separator();
         if mode == PreviewMode::Multiview {
@@ -5717,9 +6245,16 @@ fn output_previews(ui: &mut Ui, show: &mut Show, st: &mut UiState, fill: bool, h
                         );
                 });
             } else {
-                ui.label(RichText::new(&st.previews[i].name).strong());
+                ui.add(egui::Label::new(RichText::new(&st.previews[i].name).strong()).extend());
             }
-            ui.label(RichText::new(route_words(st, st.previews[i].id)).weak().small());
+            ui.add(
+                egui::Label::new(
+                    RichText::new(route_words(st, st.previews[i].id))
+                        .weak()
+                        .small(),
+                )
+                .extend(),
+            );
         }
     });
     if chosen != id {
@@ -13661,6 +14196,7 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
             {
                 engine.probe.invalidate(&file);
                 engine.waveforms.invalidate(&file);
+                st.cue_media.forget(&file);
                 // An image sequence's cue given a frame of another: that
                 // sequence (its rate kept), as the dialog's thread found it,
                 // else as the frame's name says (no folder is read here);
@@ -18427,7 +18963,7 @@ mod tests {
         // Every preview host (several panes, the Operator view, the
         // workspace's monitor) has a single slot and tiles of its own, none
         // shared with another's or with a window's or a stream's.
-        use crate::dock::{OPERATOR_PREVIEW, PANE_INSTANCES, WORKSPACE_PREVIEW};
+        use crate::dock::{EDITOR_PREVIEW, OPERATOR_PREVIEW, PANE_INSTANCES, WORKSPACE_PREVIEW};
         let mut all: HashSet<usize> = (0..8)
             .map(|n| Slot::Window(n).index())
             .chain([0, 1].map(|n| Slot::Capture(n).index()))
@@ -18441,6 +18977,7 @@ mod tests {
             PANE_INSTANCES - 1,
             WORKSPACE_PREVIEW,
             OPERATOR_PREVIEW,
+            EDITOR_PREVIEW,
         ] {
             let places = std::iter::once(Slot::single(host))
                 .chain((0..MULTI_SLOTS as u8).map(|n| Slot::tile(host, n)));
@@ -18722,6 +19259,212 @@ mod tests {
                 Some("Preview at 30 fps (this computer's setting)")
             );
             assert_eq!(pace.unwrap().scale, 1.0);
+        }
+    }
+
+    #[test]
+    fn the_editor_view_shows_the_picture_through_the_governor_and_folds_it_away() {
+        use crate::dock::EDITOR_PREVIEW;
+        use crate::preview_pace::PreviewId;
+        let mut show = Show::default();
+        let mut e = Engine::for_tests();
+        let mut st = UiState {
+            previews: vec![preview(1)],
+            ..UiState::default()
+        };
+        st.prefs.new_layout = true;
+        let ctx = egui::Context::default();
+        let mut t = 0.0;
+        let mut frame = |st: &mut UiState, show: &mut Show, events: Vec<egui::Event>| {
+            t += 0.05;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 760.0))),
+                time: Some(t),
+                events,
+                ..Default::default()
+            };
+            let mut o = ctx.run_ui(input, |ui| draw(ui, show, &mut e, st));
+            o.textures_delta.clear();
+        };
+        for _ in 0..3 {
+            frame(&mut st, &mut show, vec![]);
+        }
+        assert_eq!(st.modern_view, modern::View::Editor);
+        assert!(
+            st.preview_governor
+                .asked
+                .borrow()
+                .contains(&PreviewId::Single(EDITOR_PREVIEW)),
+            "the Editor's picture asks the governor"
+        );
+        // Its picture sits in the side panel, above what is playing, and is
+        // no taller than half the window.
+        let pic = ctx
+            .data(|d| d.get_temp::<Rect>(test_key("preview_picture", EDITOR_PREVIEW)))
+            .expect("the picture was drawn");
+        assert!(pic.left() > 640.0 && pic.height() < 380.0, "{pic:?}");
+        // Folded away, it asks no more.
+        let fold = ctx
+            .data(|d| d.get_temp::<Rect>(egui::Id::new("editor_picture_fold")))
+            .unwrap()
+            .center();
+        for ev in [
+            egui::Event::PointerMoved(fold),
+            egui::Event::PointerButton {
+                pos: fold,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+            egui::Event::PointerButton {
+                pos: fold,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            },
+        ] {
+            frame(&mut st, &mut show, vec![ev]);
+        }
+        assert!(st.editor_picture_folded);
+        st.preview_governor.asked.borrow_mut().clear();
+        for _ in 0..2 {
+            frame(&mut st, &mut show, vec![]);
+        }
+        assert!(
+            !st.preview_governor
+                .asked
+                .borrow()
+                .contains(&PreviewId::Single(EDITOR_PREVIEW))
+        );
+    }
+
+    #[test]
+    fn the_status_bar_is_chips_that_fit_with_a_count_and_the_whole_message_on_hover() {
+        let show = Show::default();
+        let mut e = Engine::for_tests();
+        e.ff = None;
+        let long = "Cue 3.5 (Underscore): The requested audio device is not available. It may \
+                    have been disconnected.";
+        e.messages
+            .push_back((std::time::Instant::now(), long.to_string()));
+        let st = UiState {
+            on_battery: true,
+            ..UiState::default()
+        };
+        let (news, facts) = status_chips(&show, &e, &st);
+        assert!(news.len() >= 3, "{news:?}");
+        assert!(
+            news.windows(2).all(|w| w[0].level >= w[1].level),
+            "the most serious first: {news:?}"
+        );
+        // Each says a few words, and the whole of it on hover.
+        assert!(news.iter().any(|c| c.full == long), "{news:?}");
+        assert!(facts.iter().any(|c| c.short == "Unsaved show"));
+        let ctx = egui::Context::default();
+        for w in [1280.0, 900.0] {
+            for _ in 0..2 {
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, 30.0))),
+                    ..Default::default()
+                };
+                let mut o = ctx.run_ui(input, |ui| status_bar(ui, &show, &e, &st));
+                o.textures_delta.clear();
+            }
+            let mut chips = ctx
+                .data(|d| d.get_temp::<Vec<(String, Rect)>>(egui::Id::new("status_chips")))
+                .expect("chips drawn");
+            // The count of the messages first.
+            assert_eq!(chips[0].0, news.len().to_string(), "{chips:?}");
+            // Every chip inside the bar, none over another, each one line.
+            chips.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
+            for (name, r) in &chips {
+                assert!(r.left() >= 0.0 && r.right() <= w + 0.5, "{name} at {r:?}");
+                assert!(r.height() <= 22.0, "{name} at {r:?}");
+            }
+            for pair in chips.windows(2) {
+                assert!(pair[0].1.right() <= pair[1].1.left() + 0.5, "{pair:?}");
+            }
+            // The show's name at the right.
+            assert!(chips.iter().any(|(n, _)| n == "Unsaved show"));
+        }
+    }
+
+    #[test]
+    fn a_rows_progress_fills_by_its_time_and_an_open_ended_cue_pulses_gently() {
+        let part = |status: CueStatus| row_progress(&status, 0.0);
+        assert_eq!(
+            part(CueStatus::Playing {
+                elapsed: 2.0,
+                duration: Some(8.0)
+            }),
+            RowProgress::Part {
+                frac: 0.25,
+                waiting: false
+            }
+        );
+        assert_eq!(
+            part(CueStatus::PreWait {
+                remaining: 1.0,
+                total: 4.0
+            }),
+            RowProgress::Part {
+                frac: 0.75,
+                waiting: true
+            }
+        );
+        // Past its end, or with a length of nothing: full, never more.
+        assert_eq!(
+            part(CueStatus::Playing {
+                elapsed: 9.0,
+                duration: Some(0.0)
+            }),
+            RowProgress::Part {
+                frac: 1.0,
+                waiting: false
+            }
+        );
+        assert_eq!(part(CueStatus::Idle), RowProgress::Idle);
+        // No end: the whole row, rising and falling within gentle bounds.
+        let glows: Vec<f32> = (0..48)
+            .map(|k| {
+                match row_progress(
+                    &CueStatus::Playing {
+                        elapsed: 3.0,
+                        duration: None,
+                    },
+                    k as f64 * PULSE_SECS / 48.0,
+                ) {
+                    RowProgress::Open { glow } => glow,
+                    other => panic!("{other:?}"),
+                }
+            })
+            .collect();
+        let (lo, hi) = glows
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(l, h), g| (l.min(*g), h.max(*g)));
+        assert!(lo >= 0.2 && hi <= 0.6 && hi - lo > 0.15, "{lo} {hi}");
+    }
+
+    #[test]
+    fn the_cue_lists_columns_fill_its_width_and_give_the_names_the_most() {
+        for total in [600.0, 840.0, 1000.0, 1640.0] {
+            for media in [true, false] {
+                let cols = list_columns(total, media);
+                let sum: f32 = cols.iter().map(|c| c.1).sum();
+                if total >= 760.0 {
+                    assert!((sum - total).abs() < 0.5, "{total} {media}: {sum}");
+                }
+                assert!(cols[COL_NAME].1 >= cols[COL_TARGET].1, "{total}: {cols:?}");
+                assert!(cols[COL_TARGET].1 >= 100.0);
+                assert_eq!(cols[COL_MEDIA].1 > 0.0, media);
+            }
+            // Hiding the pictures gives their width to the names and targets.
+            let shown = list_columns(total, true);
+            let hidden = list_columns(total, false);
+            assert!(
+                hidden[COL_NAME].1 + hidden[COL_TARGET].1
+                    >= shown[COL_NAME].1 + shown[COL_TARGET].1 - 0.5
+            );
         }
     }
 

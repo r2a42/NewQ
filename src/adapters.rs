@@ -299,32 +299,35 @@ pub fn basic_driver_report(who: &str, screen: usize, name: &str) -> String {
 }
 
 /// The status bar's warning for this computer's screens on Windows' basic
-/// display driver (`monitors`: name and whether it is), with the whole
-/// sentence on hover.
-pub fn basic_driver_status(ui: &mut egui::Ui, monitors: &[(String, bool)]) {
+/// display driver (`monitors`: name and whether it is): its short words and
+/// the whole of it, a sentence a monitor.
+pub fn basic_driver_status(monitors: &[(String, bool)]) -> Option<(&'static str, String)> {
     let said: Vec<String> = monitors
         .iter()
         .enumerate()
         .filter(|(_, (_, basic))| *basic)
         .map(|(i, (name, _))| basic_driver_sentence(None, i, name))
         .collect();
-    if said.is_empty() {
-        return;
-    }
-    ui.label(
-        egui::RichText::new("⚠ a monitor has no graphics driver: pictures very slow")
-            .color(egui::Color32::from_rgb(230, 70, 60)),
-    )
-    .on_hover_text(said.join("\n"));
+    (!said.is_empty()).then(|| ("No graphics driver", said.join("\n")))
 }
 
-/// The status bar's warning while this computer draws in software.
-pub fn status(ui: &mut egui::Ui) {
-    let Some(s) = crate::gpu::drawing_in_software() else {
-        return;
+/// The status bar's warning while this computer draws in software: its short
+/// words and the whole sentence.
+pub fn status() -> Option<(&'static str, String)> {
+    let s = crate::gpu::drawing_in_software()?;
+    let short = if s.lost {
+        "Graphics card lost"
+    } else {
+        "Drawing in software"
     };
-    ui.label(egui::RichText::new(s.short()).color(egui::Color32::from_rgb(230, 70, 60)))
-        .on_hover_text(s.sentence("This computer"));
+    Some((
+        short,
+        format!(
+            "{}. {}",
+            s.short().trim_start_matches("⚠ "),
+            s.sentence("This computer")
+        ),
+    ))
 }
 
 #[cfg(test)]
