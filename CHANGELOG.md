@@ -6,6 +6,8 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+## 0.41.0
+
 - **A calmer, clearer look.** The control window has one set of colours, type sizes, spacing and
   corners: dark greys that read well in a dark booth, one blue for what is chosen, green for GO
   and what plays, amber for what stands by, red for STOP ALL and errors. GO stays big and green.
@@ -31,6 +33,8 @@ release page, and a release is refused if it has none.
 - The transport and the new interface's strip are tidied: *Standing by* and *Next* are easier to
   read, the buttons beside GO are one height, and *Edit mode*/*Show mode* are no longer in
   capitals.
+- Test Mode's *system.txt* is written as soon as a test starts and completed once FFmpeg and
+  MediaMTX have answered, so a test stopped in its first seconds still has it.
 
 ## 0.40.0
 
