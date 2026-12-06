@@ -2479,7 +2479,10 @@ fn draw_chip(ui: &mut Ui, chip: &StatusChip) -> egui::Response {
         color,
         CHIP_MOST,
     );
-    let size = Vec2::new(galley.size().x + 2.0 * theme::space::M, 20.0);
+    let size = Vec2::new(
+        galley.size().x + 2.0 * theme::space::M,
+        galley.size().y + theme::space::S,
+    );
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let fill = match chip.level {
         theme::Level::Info => theme::RAISED.gamma_multiply(0.6),
