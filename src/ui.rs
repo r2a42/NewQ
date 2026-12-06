@@ -480,6 +480,9 @@ pub struct UiState {
     pub audition_preview: Option<PreviewOutput>,
     /// A line the Audition window says (nothing standing by, a test running).
     pub audition_note: Option<String>,
+    /// The cue a right-click menu opened on, and the selection and playhead
+    /// before it selected that cue (`Action::MenuOpened`), for its Audition.
+    menu_moved: Option<(CueId, Option<CueId>, Option<CueId>)>,
     /// What the OSC and MIDI listeners are doing (set by the app).
     pub remote_status: RemoteStatus,
     /// A problem with the OSC feedback address (set by the app).
@@ -997,6 +1000,13 @@ enum Action {
     /// Audition a cue (`crate::audition`), by itself, now: heard and seen
     /// here alone. Never an edit: allowed in Show mode and on a follower.
     AuditionCue(CueId),
+    /// A cue's right-click menu's Audition: as `AuditionCue`, and the
+    /// selection and playhead the right click moved are put back
+    /// (`UiState::menu_moved`): an audition never moves standing-by.
+    AuditionFromMenu(CueId),
+    /// A cue's right-click menu opened on a cue outside the selection, which
+    /// it is about to select: where the selection and playhead were.
+    MenuOpened(CueId),
     /// Alt+Space: audition the selected cue.
     AuditionSelected,
     /// Audition from the cue standing by, with what it continues into.
@@ -1233,6 +1243,7 @@ impl Action {
         matches!(
             self,
             Action::AuditionCue(_)
+                | Action::AuditionFromMenu(_)
                 | Action::AuditionSelected
                 | Action::AuditionFromHere
                 | Action::AuditionStop(_)
@@ -1459,6 +1470,12 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
     if !locked {
         keyboard(ui.ctx(), show, st, &mut actions);
         leave::keys_behind(st, &mut actions);
+    } else if ui
+        .ctx()
+        .input_mut(|i| fresh_key(i, egui::Modifiers::ALT, Key::Space))
+    {
+        // A follower's one key: an audition, heard here alone.
+        actions.push(Action::AuditionSelected);
     }
     timeline::next_pass(st);
 
@@ -5189,6 +5206,7 @@ fn cue_context_menu(
 ) {
     // Right-clicking a cue of the selection keeps the selection.
     if !picked.contains(&c.id) {
+        actions.push(Action::MenuOpened(c.id));
         actions.push(Action::Select(c.id));
     }
     if ui.button("▶ Fire").clicked() {
@@ -5201,7 +5219,7 @@ fn cue_context_menu(
     #[cfg(test)]
     ui.data_mut(|d| d.insert_temp(egui::Id::new("menu_audition"), a.rect));
     if a.clicked() {
-        actions.push(Action::AuditionCue(c.id));
+        actions.push(Action::AuditionFromMenu(c.id));
         ui.close();
     }
     if ui.button("Fade out").clicked() {
@@ -14060,6 +14078,12 @@ fn set_show_mode(st: &mut UiState, engine: &mut Engine, on: bool) {
 
 fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState) {
     st.sync_selection();
+    if !matches!(
+        action,
+        Action::MenuOpened(_) | Action::Select(_) | Action::AuditionFromMenu(_)
+    ) {
+        st.menu_moved = None;
+    }
     // While a test show is in place of the show, nothing may change it, save
     // it over the real one, or open another.
     if st.test_locked
@@ -14087,6 +14111,20 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
     let sel_idx = st.selected.and_then(|id| show.cue_index(id));
     match action {
         // An audition's: it changes nothing of the show (`ui/audition.rs`).
+        Action::MenuOpened(id) => {
+            st.menu_moved = Some((id, st.selected, engine.playhead));
+        }
+        Action::AuditionFromMenu(id) => {
+            // The right click selected the cue, and so moved the playhead:
+            // put both back, as they were before the menu opened.
+            if let Some((cue, selected, playhead)) = st.menu_moved.take()
+                && cue == id
+            {
+                st.selected = selected;
+                engine.playhead = playhead;
+            }
+            audition::apply(Action::AuditionCue(id), show, engine, st);
+        }
         a @ (Action::AuditionCue(_)
         | Action::AuditionSelected
         | Action::AuditionFromHere

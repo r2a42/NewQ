@@ -199,6 +199,7 @@ impl Audition {
         if show.cue(id).is_none() {
             return;
         }
+        self.forget_by_hand_if_idle();
         self.by_hand.insert(id);
         self.ready(show, house, output);
         self.fire(id);
@@ -216,9 +217,30 @@ impl Audition {
         let Some(id) = standing_by(show, house) else {
             return false;
         };
+        self.forget_by_hand_if_idle();
         self.ready(show, house, output);
         self.fire(id);
         true
+    }
+
+    /// Nothing auditioning: what was auditioned by hand is over (a send cue
+    /// takes no time, so no tick of an active engine ever cleared it).
+    fn forget_by_hand_if_idle(&mut self) {
+        if !self.is_active() {
+            self.by_hand.clear();
+        }
+    }
+
+    /// Open the audition audio output ahead of the first audition (each pass:
+    /// cheap unless the setting changed), so that opening a device, which
+    /// can take the system a moment, is never at an audition's GO. Not while
+    /// one plays (that output is changed at the next audition).
+    pub fn keep_open(&mut self, show: &Show, house: &Engine, output: Option<&AuditionOutput>) {
+        let wanted = output.cloned();
+        if wanted.is_none() || self.is_active() || self.made_for.as_ref() == Some(&wanted) {
+            return;
+        }
+        self.ready(show, house, output);
     }
 
     fn fire(&mut self, id: CueId) {

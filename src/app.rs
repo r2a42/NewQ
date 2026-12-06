@@ -4384,6 +4384,10 @@ impl App {
         };
         self.audition_last = Some(now);
         let epoch = self.ui.show_epoch();
+        let output = self.ui.prefs.audition_output.clone();
+        self.ui
+            .audition
+            .keep_open(&self.show, &self.engine, output.as_ref());
         self.ui.audition.tick(&self.show, epoch, dt);
         self.audition_was_active = self.ui.audition.is_active();
     }

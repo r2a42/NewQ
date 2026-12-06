@@ -20,7 +20,8 @@ release page, and a release is refused if it has none.
   Control and timecode cues send nothing and the window says what they would have sent. It works
   in Show mode. With no audition audio output chosen the picture plays and the window says the
   sound is silent. Camera and live sound cues aren't auditioned (the house may be using the
-  device). Tried with NewQ's test sound cards and the software graphics card, never with real
+  device). Esc and *Stop All* stop the house, not an audition: the Audition window has its own
+  *Stop all*. Tried with NewQ's test sound cards and the software graphics card, never with real
   headphones or a real interface.
 
 ## 0.41.0

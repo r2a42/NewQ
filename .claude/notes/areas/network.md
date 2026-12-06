@@ -461,3 +461,6 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
   (`ui::draw` lets `Action::is_audition` through on a locked follower). Tests:
   `net/play_tests.rs` `an_audition_on_the_primary_sends_nothing_to_the_followers` (`World::audition`,
   `World::commands`), `ui/audition_tests.rs` (primary's `net_take` empty; follower).
+  On a follower its media is found as the show engine's is (R20): `cards::local_file`/`local_media`
+  take the app's finder (`net::media::finder`) whatever the engine's net mode, so a partial file is
+  never played by an audition either. Not tried on a real follower.
