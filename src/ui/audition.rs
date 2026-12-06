@@ -39,8 +39,7 @@ pub(super) fn apply(a: Action, show: &Show, engine: &Engine, st: &mut UiState) {
         Action::AuditionCue(_) | Action::AuditionSelected | Action::AuditionFromHere
     ) {
         st.show_audition = true;
-        st.audition
-            .set_pictures(!st.prefs.audition_picture_off && !st.prefs.previews_off);
+        st.audition.set_pictures(pictures_wanted(st));
     }
     match a {
         Action::AuditionCue(id) => {
@@ -67,6 +66,14 @@ pub(super) fn apply(a: Action, show: &Show, engine: &Engine, st: &mut UiState) {
         Action::ToggleAudition => st.show_audition = !st.show_audition,
         _ => {}
     }
+}
+
+/// Whether the audition decodes pictures: its window is open and neither its
+/// picture nor the previews are turned off. Never by the governor's level: it
+/// pauses the previews by itself under load, and a film started then would
+/// be sound alone for its whole run. (Its drawing is paced by the governor.)
+pub fn pictures_wanted(st: &UiState) -> bool {
+    st.show_audition && !st.prefs.audition_picture_off && !st.prefs.previews_off
 }
 
 /// A line for the window (the audition's own engine says the rest).
@@ -102,7 +109,9 @@ fn body(ui: &mut Ui, show: &Show, st: &mut UiState, actions: &mut Vec<Action>) {
     ui.label(RichText::new(NEVER_THE_HOUSE).weak().small());
     let a: &Audition = &st.audition;
     let output = st.prefs.audition_output.as_ref();
-    if let Some(why) = a.refused() {
+    if let Some(why) = a.stopped() {
+        ui.label(RichText::new(why).strong().color(STOP_RED));
+    } else if let Some(why) = a.refused() {
         ui.label(RichText::new(why).strong().color(STOP_RED));
     }
     match a.silent_because(output, &settings::AUDITION.path()) {

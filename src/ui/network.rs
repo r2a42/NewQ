@@ -1268,7 +1268,7 @@ impl UiState {
         engine.sync_lists(show);
         self.saved_json = Some(json.clone());
         self.history.reset(json.clone());
-        self.json = Some(json);
+        self.set_json(Some(json));
         self.json_stale = false;
         if self.selected.is_some_and(|id| show.cue(id).is_none()) {
             self.selected = engine.playhead.filter(|id| show.cue(*id).is_some());

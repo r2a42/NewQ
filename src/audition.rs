@@ -88,6 +88,10 @@ impl AuditionOutput {
     }
 }
 
+/// The copy of the show is made again at most this often while an audition
+/// plays (a slider dragged doesn't clone the show every frame).
+const RECOPY_MOST: f64 = 0.25;
+
 /// A picture that holds until stopped stands, when the audition plays no
 /// pictures, as a wait this long (seconds).
 const HOLD_FOREVER: f64 = 1e9;
@@ -150,6 +154,12 @@ pub struct Audition {
     clash_for: Option<(u64, Option<AuditionOutput>, Option<String>)>,
     /// The system's default audio output's name, as the app last found it.
     default_device: Option<String>,
+    /// What stopped the audition, if a refusal did (said in the window until
+    /// the next audition).
+    stopped: Option<String>,
+    /// Seconds since the copy was last made (copies are made at most every
+    /// `RECOPY_MOST`).
+    since_copy: f64,
     /// Cues auditioned by hand: armed in the copy, their pre-wait not waited.
     by_hand: HashSet<CueId>,
     said: VecDeque<Said>,
@@ -198,9 +208,22 @@ impl Audition {
         choose_at: &str,
     ) -> Option<String> {
         let Some(out) = output else {
-            return Some(format!(
-                "The sound is silent: no audition audio output is chosen ({choose_at})."
-            ));
+            // (Its silent mixer keeps the time; one that failed is said too:
+            // the audition can't play until it is started again.)
+            let failed = self
+                .engine
+                .as_ref()
+                .and_then(|e| e.audio.device_status(None))
+                .and_then(|s| s.error);
+            return Some(match failed {
+                Some(e) => format!(
+                    "The sound is silent: no audition audio output is chosen ({choose_at}), \
+                     and {e}."
+                ),
+                None => format!(
+                    "The sound is silent: no audition audio output is chosen ({choose_at})."
+                ),
+            });
         };
         let e = self.engine.as_ref()?;
         let status = e.audio.device_status(None)?;
@@ -232,6 +255,38 @@ impl Audition {
         self.refused.as_deref()
     }
 
+    /// What stopped the audition while it played, if a refusal did.
+    pub fn stopped(&self) -> Option<&str> {
+        self.stopped.as_deref()
+    }
+
+    /// The name the audition's device is known by, for telling it is the
+    /// house's card: the one it opened calls itself, else the one chosen, else
+    /// (the system's default) the default's as last found.
+    fn audition_name(&self, out: &AuditionOutput) -> Option<String> {
+        let open = self
+            .engine
+            .as_ref()
+            .filter(|_| self.made_for.as_ref() == Some(&Some(out.clone())))
+            .and_then(|e| opened_name(e.audio.device_status(None)));
+        open.or_else(|| out.device.clone())
+            .or_else(|| self.default_device.clone())
+    }
+
+    /// Whether `out` is on the house's channels (`clash`), worked out now.
+    fn clash_now(&self, show: &Show, house: &Engine, out: &AuditionOutput) -> Option<String> {
+        let mut cards = house_channels(show, house);
+        // A house default with no device open yet: known by the default's
+        // name as last found.
+        for c in cards
+            .iter_mut()
+            .filter(|c| c.key.is_none() && c.name.is_none())
+        {
+            c.name = self.default_device.clone();
+        }
+        clash(&cards, out, self.audition_name(out).as_deref())
+    }
+
     /// Each pass of the app: the chosen audition output opened ahead (so a
     /// device, which can take the system a moment to open, is never opened at
     /// an audition's GO; not while one plays), whether pictures are wanted,
@@ -249,12 +304,23 @@ impl Audition {
         self.no_pictures = !pictures;
         let key = (self.revision, output.cloned(), self.default_device.clone());
         if self.clash_for.as_ref() != Some(&key) {
-            self.refused =
-                output.and_then(|o| clash(&house_channels(show, house), o, default_device));
+            self.refused = output.and_then(|o| self.clash_now(show, house, o));
             self.clash_for = Some(key);
+            // Refused while it plays (a house cue routed onto its channels):
+            // it stops at once, and says why.
+            if let Some(why) = self.refused.clone()
+                && self.is_active()
+            {
+                self.stop_all();
+                self.stopped = Some(format!("The audition was stopped. {why}"));
+            }
         }
         let wanted = output.cloned();
-        if wanted.is_none() || self.is_active() || self.made_for.as_ref() == Some(&wanted) {
+        if wanted.is_none()
+            || self.refused.is_some()
+            || self.is_active()
+            || self.made_for.as_ref() == Some(&wanted)
+        {
             return;
         }
         self.ready(show, house, output);
@@ -344,15 +410,8 @@ impl Audition {
             self.engine = None;
             self.made_for = Some(wanted.clone());
         }
-        if let Some(o) = &wanted {
-            self.refused = clash(
-                &house_channels(show, house),
-                o,
-                self.default_device.as_deref(),
-            );
-        } else {
-            self.refused = None;
-        }
+        self.stopped = None;
+        self.refused = wanted.as_ref().and_then(|o| self.clash_now(show, house, o));
         self.engine.get_or_insert_with(|| {
             let audio = match &wanted {
                 Some(o) => AudioOut::folded(o.fold()),
@@ -364,7 +423,8 @@ impl Audition {
         self.make_copy(show, Some(house));
         let copy = self.copy.as_ref().expect("just made");
         let e = self.engine.as_mut().expect("just made");
-        if let Some(o) = &wanted {
+        // (Refused: its device isn't opened.)
+        if let Some(o) = wanted.as_ref().filter(|_| self.refused.is_none()) {
             let here: Vec<_> = copy
                 .audio_outputs
                 .iter()
@@ -400,8 +460,9 @@ impl Audition {
             e.let_go_of_ready();
             return;
         }
+        self.since_copy += dt.max(0.0);
         let key = (epoch, revision, !self.no_pictures);
-        if self.copied != Some(key) || self.copy.is_none() {
+        if self.copy.is_none() || (self.copied != Some(key) && self.since_copy >= RECOPY_MOST) {
             self.make_copy(show, Some(house));
         }
         let (Some(e), Some(copy)) = (self.engine.as_mut(), self.copy.as_ref()) else {
@@ -460,7 +521,8 @@ impl Audition {
                     number,
                     name,
                     elapsed: a.elapsed.max(0.0),
-                    duration: a.duration,
+                    // (A still stood in for by a wait holds: no length.)
+                    duration: a.duration.filter(|d| *d < HOLD_FOREVER),
                     waiting: false,
                 }
             })
@@ -504,6 +566,7 @@ impl Audition {
         }
         self.copy = Some(copy);
         self.copies += 1;
+        self.since_copy = 0.0;
         self.copied = Some((self.epoch.unwrap_or(0), self.revision, !self.no_pictures));
     }
 
@@ -620,21 +683,35 @@ fn strip_pictures(copy: &mut Show, show: &Show, house: Option<&Engine>, e: &mut 
     }
 }
 
-/// The device channels the house plays on here, by device (the key the
-/// house's `AudioOut` opens it by: None, the system's default): every cue's
-/// route (its pair, or its matrix), every bus's, the room's speakers and LTC.
-pub fn house_channels(show: &Show, house: &Engine) -> Vec<(Option<String>, Vec<u16>)> {
+/// A card the house plays on here: the key its `AudioOut` opens it by
+/// (None: the system's default), the name the device it opened calls itself
+/// (None if it has none open), and the channels the show plays on there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HouseCard {
+    pub key: Option<String>,
+    pub name: Option<String>,
+    pub channels: Vec<u16>,
+}
+
+/// The name an open device calls itself, without the " (muted)" NewQ adds
+/// under `NEWQ_MUTE` (None when it couldn't be opened).
+fn opened_name(status: Option<crate::media::audio::DeviceStatus>) -> Option<String> {
+    let s = status.filter(|s| s.error.is_none())?;
+    Some(s.name.trim_end_matches(" (muted)").to_string())
+}
+
+/// The device channels the house plays on here, by card: what armed cues
+/// actually route (a cue's pair or matrix; a bus's points or speakers when
+/// an armed cue plays on it; LTC).
+pub fn house_channels(show: &Show, house: &Engine) -> Vec<HouseCard> {
     use crate::show::CueKind;
     let first = show.audio_outputs.first().map(|o| o.id);
     let mut used: Vec<(Option<crate::show::AudioOutputId>, u16)> = Vec::new();
-    let bus_out = |b: crate::show::BusId| {
-        show.audio_buses
-            .iter()
-            .find(|x| x.id == b)
-            .and_then(|x| x.output)
-            .or(first)
-    };
-    for c in &show.cues {
+    let mut buses: Vec<crate::show::BusId> = Vec::new();
+    for (i, c) in show.cues.iter().enumerate() {
+        if !show.is_armed(i) {
+            continue;
+        }
         if let CueKind::Timecode(t) = &c.kind {
             if t.sends.ltc() {
                 used.push((t.ltc_output.or(first), t.ltc_channel));
@@ -649,7 +726,10 @@ pub fn house_channels(show: &Show, house: &Engine) -> Vec<(Option<String>, Vec<u
             continue;
         }
         // On a bus: the bus's channels (below).
-        if m.audio_bus.is_some() {
+        if let Some(b) = m.audio_bus {
+            if !buses.contains(&b) {
+                buses.push(b);
+            }
             continue;
         }
         let out = m.audio_output.or(first);
@@ -660,50 +740,60 @@ pub fn house_channels(show: &Show, house: &Engine) -> Vec<(Option<String>, Vec<u
             used.extend(m.matrix.iter().map(|p| (out, p.to)));
         }
     }
-    for b in &show.audio_buses {
-        let out = bus_out(b.id);
+    for b in show.audio_buses.iter().filter(|b| buses.contains(&b.id)) {
+        let out = b
+            .output
+            .filter(|o| show.audio_outputs.iter().any(|x| x.id == *o))
+            .or(first);
         match show.room_of(b.id) {
             Some((_, speakers)) => used.extend(speakers.iter().map(|s| (out, s.channel))),
             None => used.extend(b.points().iter().map(|(_, to, _)| (out, *to as u16))),
         }
     }
-    let mut by_device: Vec<(Option<String>, Vec<u16>)> = Vec::new();
+    let mut cards: Vec<HouseCard> = Vec::new();
     for (out, ch) in used {
         let Some(key) = house.audio.device_key(out) else {
             continue; // played on other computers only
         };
-        match by_device.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, chs)) => {
-                if !chs.contains(&ch) {
-                    chs.push(ch);
+        let name = opened_name(house.audio.device_status(out));
+        match cards.iter_mut().find(|c| c.key == key) {
+            Some(c) => {
+                if !c.channels.contains(&ch) {
+                    c.channels.push(ch);
                 }
             }
-            None => by_device.push((key, vec![ch])),
+            None => cards.push(HouseCard {
+                key,
+                name,
+                channels: vec![ch],
+            }),
         }
     }
-    by_device
+    cards
 }
 
 /// Why `out` may not be auditioned on, in words, if it may not: it is the
-/// same card as one the house plays on here (None and the default device's
-/// name, `default_device`, being the same card) and its channels are among
-/// those the house plays on there (`house_channels`). Other channels of the
+/// same card as one the house plays on here and its channels are among those
+/// the house plays on there (`house_channels`). The same card: the same key,
+/// or the same name as the devices opened call themselves (`name`: the
+/// audition's own device's, once open; else the one chosen, or for the
+/// system's default the default's name as last found). Other channels of the
 /// same card are the common case (headphones on 3-4 of a 4-out interface).
-pub fn clash(
-    house: &[(Option<String>, Vec<u16>)],
-    out: &AuditionOutput,
-    default_device: Option<&str>,
-) -> Option<String> {
-    let name = |k: &Option<String>| k.clone().or_else(|| default_device.map(str::to_string));
-    let same = |k: &Option<String>| {
-        *k == out.device || (name(k).is_some() && name(k) == name(&out.device))
-    };
+/// Aliases of one card (ALSA's default, pipewire and sysdefault, a Mac's
+/// aggregate device) can't be told apart by name.
+pub fn clash(house: &[HouseCard], out: &AuditionOutput, name: Option<&str>) -> Option<String> {
+    let same = |c: &HouseCard| c.key == out.device || (name.is_some() && c.name.as_deref() == name);
     let f = out.fold();
     let ours: Vec<u16> = (f.first..f.first + f.count).collect();
-    let (_, chs) = house
+    let card = house
         .iter()
-        .find(|(k, chs)| same(k) && chs.iter().any(|c| ours.contains(c)))?;
-    let mut hit: Vec<u16> = chs.iter().copied().filter(|c| ours.contains(c)).collect();
+        .find(|c| same(c) && c.channels.iter().any(|ch| ours.contains(ch)))?;
+    let mut hit: Vec<u16> = card
+        .channels
+        .iter()
+        .copied()
+        .filter(|c| ours.contains(c))
+        .collect();
     hit.sort_unstable();
     let list = hit
         .iter()

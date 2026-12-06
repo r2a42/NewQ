@@ -233,3 +233,22 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
     its `AudioOut` by the app's device scan. Device opening stays on the main thread, in `tend` when
     the setting changes (and at start), as the house's outputs are opened in `sync_audio_outputs`.
   - The shader runner is started for the audition's shader cues too.
+
+### Audition, after the second review
+
+  - `house_channels` -> `HouseCard { key, name, channels }`: armed cues only, a bus's channels only
+    when an armed cue plays on it; `name` is what the house's open device calls itself
+    (`DeviceStatus::name` without " (muted)"). `clash(cards, out, name)`: same key, or the same
+    name, the audition's being its own open device's (`audition_name`), else the one chosen, else
+    the scanned default; a house default with nothing open takes the scanned default's name.
+    A refused output is never opened (`ready` skips `sync_placed`); `tend` stops a running
+    audition the moment it becomes refused (`stopped`, said in red).
+  - Copies at most every `RECOPY_MOST` (0.25 s) while the show keeps changing. `UiState::set_json`
+    is the one setter of `json` (it bumps `show_revision`: `draw`, the follower's put-back,
+    `took_synced_show`, a test's stash); `refresh_json` for the app while auditioning and the
+    window isn't drawn.
+  - `ui::audition_pictures_wanted`: the window open and neither its picture nor the previews off;
+    never the governor's level. A still held as a wait shows no length (`HOLD_FOREVER`).
+  - `ui::stop_everything(show, engine, st, HouseStop)` is every house stop-all and panic
+    (`Action::Panic`, the presenter remote's fade, `Command::StopAll`); it stops the auditions. A
+    locked follower: Esc is `AuditionStopAll`, a `Panic` that reaches the filter becomes one.
