@@ -492,8 +492,6 @@ pub struct UiState {
     pub prefs: crate::prefs::Prefs,
     /// The cue list's thumbnails and mini waveforms, made off this thread.
     pub cue_media: cue_media::CueMedia,
-    /// The new interface's Editor view has its picture folded away.
-    pub editor_picture_folded: bool,
     /// Whether the media window is open, and what it last did.
     pub show_media: bool,
     /// Which page the settings pane shows (whether it is open is the layout's).
@@ -2211,6 +2209,8 @@ pub(crate) struct StatusChip {
     pub full: String,
     /// Where the tests find it (`net_media::note`), if they look for it.
     pub note: Option<&'static str>,
+    /// Always drawn, cut short if need be (the latest message).
+    pub keep: bool,
 }
 
 impl StatusChip {
@@ -2226,7 +2226,13 @@ impl StatusChip {
             short: short.into(),
             full: full.into(),
             note: None,
+            keep: false,
         }
+    }
+
+    pub fn kept(mut self) -> StatusChip {
+        self.keep = true;
+        self
     }
 
     pub fn noted(mut self, name: &'static str) -> StatusChip {
@@ -2235,8 +2241,10 @@ impl StatusChip {
     }
 }
 
-/// The widest a chip's words are drawn (cut short with "…" past it).
+/// The widest a chip is drawn (its words cut short with "…" past it).
 const CHIP_MOST: f32 = 260.0;
+/// What a chip that must be seen is given at least, when the bar is short of room.
+const CHIP_FORCED: f32 = 160.0;
 
 /// The status bar's messages: the problems and passing news first (most
 /// serious first), then the steady facts (the show file, the sound, the
@@ -2386,16 +2394,19 @@ fn status_chips(show: &Show, engine: &Engine, st: &UiState) -> (Vec<StatusChip>,
         && t.elapsed().as_secs() < 30
         && msg != crate::autostart::SWITCHED_OFF
     {
-        news.push(StatusChip::new(
-            Level::Warning,
-            "ℹ",
-            msg.clone(),
-            msg.clone(),
-        ));
+        news.push(StatusChip::new(Level::Warning, "ℹ", msg.clone(), msg.clone()).kept());
     }
-    // The most serious first (a stable sort keeps their order otherwise).
-    news.sort_by_key(|c| std::cmp::Reverse(c.level));
-
+    if let Some(why) = &st.save_failed {
+        news.push(
+            StatusChip::new(
+                Level::Error,
+                "⚠",
+                "Save failed",
+                format!("The show was not saved: {why}"),
+            )
+            .kept(),
+        );
+    }
     if let Some((code, _)) = engine.incoming.last()
         && let Some(from) = engine.incoming.source()
     {
@@ -2424,8 +2435,14 @@ fn status_chips(show: &Show, engine: &Engine, st: &UiState) -> (Vec<StatusChip>,
             ),
         ));
     }
+    // The show network: with the facts while all is well, with the problems
+    // (counted, always in reach) when a computer or the primary is lost.
     if let Some(c) = network::status(st) {
-        facts.push(c);
+        if c.level == Level::Error {
+            news.push(c);
+        } else {
+            facts.push(c);
+        }
     }
     let (name, whole) = match &st.show_path {
         Some(p) => (
@@ -2454,6 +2471,8 @@ fn status_chips(show: &Show, engine: &Engine, st: &UiState) -> (Vec<StatusChip>,
             whole
         },
     ));
+    // The most serious first (a stable sort keeps their order otherwise).
+    news.sort_by_key(|c| std::cmp::Reverse(c.level));
     (news, facts)
 }
 
@@ -2464,20 +2483,20 @@ fn chip_width(ui: &Ui, chip: &StatusChip) -> f32 {
         format!("{} {}", chip.icon, chip.short),
         egui::FontId::proportional(theme::size::CAPTION + 1.0),
         Color32::WHITE,
-        CHIP_MOST,
+        CHIP_MOST - 2.0 * theme::space::M,
     );
     g.size().x + 2.0 * theme::space::M
 }
 
-/// Draw one chip; its response (hover for the whole message).
-fn draw_chip(ui: &mut Ui, chip: &StatusChip) -> egui::Response {
+/// Draw one chip no wider than `most`; its response (hover for the whole message).
+fn draw_chip(ui: &mut Ui, chip: &StatusChip, most: f32) -> egui::Response {
     let color = chip.level.color();
     let galley = theme::one_line(
         ui,
         format!("{} {}", chip.icon, chip.short),
         egui::FontId::proportional(theme::size::CAPTION + 1.0),
         color,
-        CHIP_MOST,
+        (most.min(CHIP_MOST) - 2.0 * theme::space::M).max(12.0),
     );
     let size = Vec2::new(
         galley.size().x + 2.0 * theme::space::M,
@@ -2534,7 +2553,10 @@ fn chip_list(resp: &egui::Response, chips: &[StatusChip]) {
 
 fn status_bar(ui: &mut Ui, show: &Show, engine: &Engine, st: &UiState) {
     #[cfg(test)]
-    ui.data_mut(|d| d.remove::<Vec<(String, egui::Rect)>>(egui::Id::new("status_chips")));
+    ui.data_mut(|d| {
+        d.remove::<Vec<(String, egui::Rect)>>(egui::Id::new("status_chips"));
+        d.remove::<Vec<String>>(egui::Id::new("status_listed"));
+    });
     let (news, facts) = status_chips(show, engine, st);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = theme::space::S + 2.0;
@@ -2547,60 +2569,98 @@ fn status_bar(ui: &mut Ui, show: &Show, engine: &Engine, st: &UiState) {
                     "Show mode",
                     "Show mode: edits are refused. Edit ▸ Edit mode (Ctrl+Shift+L).",
                 ),
+                CHIP_MOST,
             );
         }
-        // The facts at the right, as many as fit beside the news.
         let gap = ui.spacing().item_spacing.x;
         let mut room = ui.available_width();
+        // The facts at the right, as many as fit in a little over half of it
+        // (the show file always); the rest are in the count's list.
         let mut fact_w = 0.0;
         let mut shown_facts = Vec::new();
+        let mut dropped: Vec<StatusChip> = Vec::new();
         for f in facts.iter().rev() {
             let w = chip_width(ui, f) + gap;
-            // The show file always; the others while the news keeps some room.
             if shown_facts.is_empty() || fact_w + w < room * 0.55 {
                 fact_w += w;
                 shown_facts.push(f);
+            } else {
+                dropped.push(f.clone());
             }
         }
         room -= fact_w;
-        // Several messages: their count first, a click lists them all.
-        let serious: Vec<&StatusChip> = news
-            .iter()
-            .filter(|c| c.level >= theme::Level::Warning)
-            .collect();
-        if news.len() > 1 {
-            let worst = news[0].level;
-            let n = news.len();
+        // Everything the count's list holds: the news, then the facts left out.
+        let listed: Vec<StatusChip> = news.iter().cloned().chain(dropped).collect();
+        #[cfg(test)]
+        ui.data_mut(|d| {
+            d.insert_temp(
+                egui::Id::new("status_listed"),
+                listed
+                    .iter()
+                    .map(|c| c.short.clone())
+                    .collect::<Vec<String>>(),
+            )
+        });
+        // Several: their count first, coloured by the worst, a click lists them all.
+        if listed.len() > 1 {
+            let worst = listed
+                .iter()
+                .map(|c| c.level)
+                .max()
+                .unwrap_or(theme::Level::Info);
+            let n = listed.len();
             let count = StatusChip::new(
                 worst,
                 worst.mark(),
                 format!("{n}"),
-                format!(
-                    "{n} messages{}. Click for all of them.",
-                    if serious.is_empty() {
-                        ""
-                    } else {
-                        ", the most serious first"
-                    }
-                ),
+                format!("{n} messages, the most serious first. Click for all of them."),
             );
             room -= chip_width(ui, &count) + gap;
-            let r = draw_chip(ui, &count);
-            chip_list(&r, &news);
+            let r = draw_chip(ui, &count, CHIP_MOST);
+            chip_list(&r, &listed);
         }
-        // The news, as many as fit; the rest are in the count's list.
+        // The news that must be seen (the most serious, the latest message,
+        // one the tests look for) have their room first, cut short if need be;
+        // the others as they fit.
+        let forced = |k: usize, c: &StatusChip| k == 0 || c.keep || c.note.is_some();
+        let widths: Vec<f32> = news.iter().map(|c| chip_width(ui, c) + gap).collect();
+        let forced_need: f32 = news
+            .iter()
+            .enumerate()
+            .filter(|(k, c)| forced(*k, c))
+            .map(|(k, _)| widths[k].min(CHIP_FORCED + gap))
+            .sum();
+        let mut free = room - forced_need;
+        let drawn: Vec<bool> = news
+            .iter()
+            .enumerate()
+            .map(|(k, c)| {
+                if forced(k, c) {
+                    true
+                } else if widths[k] <= free {
+                    free -= widths[k];
+                    true
+                } else {
+                    false
+                }
+            })
+            .collect();
         for (k, c) in news.iter().enumerate() {
-            let w = chip_width(ui, c) + gap;
-            // The first always, and a noted chip (the tests look for it).
-            if w <= room || k == 0 || c.note.is_some() {
-                room -= w;
-                let r = draw_chip(ui, c);
-                chip_list(&r, &news[k..k + 1]);
+            if !drawn[k] {
+                continue;
             }
+            let most = widths[k].min(room);
+            if most < 48.0 {
+                // No room at all: in the count's list only.
+                continue;
+            }
+            room -= most;
+            let r = draw_chip(ui, c, most - gap);
+            chip_list(&r, &news[k..k + 1]);
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             for f in shown_facts {
-                let r = draw_chip(ui, f);
+                let r = draw_chip(ui, f, CHIP_MOST);
                 chip_list(&r, std::slice::from_ref(f));
             }
         });
@@ -2937,10 +2997,11 @@ fn cue_list(
     }
     ui.separator();
     st.cue_media.poll();
-    // New pictures are made only out of Show mode, and uploaded only when the
-    // previews may draw (they give way to the displays).
+    // New pictures are made only out of Show mode with the previews on, and
+    // made and uploaded only when the governor lets the previews draw (they
+    // give way to the displays).
     let media_shown = !st.prefs.hide_cue_media;
-    let may_start = media_shown && !st.show_mode;
+    let may_start = media_shown && !st.show_mode && !st.prefs.previews_off;
     let mut may_upload: Option<bool> = None;
     let mut media_waiting = false;
     if !may_start {
@@ -3220,7 +3281,14 @@ fn cue_list(
                 let mut whole: Option<String> = None;
                 let mut cell_dx = |i: usize, dx: f32, text: String, color: Color32| {
                     let x0 = col_x(i, rect.left());
-                    let room = cols[i].1 - 8.0 - dx;
+                    // A child's indent doesn't take from its number's room
+                    // (it runs on into the icon's column, whose own indent
+                    // keeps clear of it), and the icon is never cut.
+                    let room = match i {
+                        COL_NUMBER => cols[i].1 - 8.0,
+                        COL_ICON => 200.0,
+                        _ => cols[i].1 - 8.0 - dx,
+                    };
                     if text.is_empty() || room <= 0.0 {
                         return;
                     }
@@ -3263,10 +3331,13 @@ fn cue_list(
                         egui::pos2(col_x(COL_MEDIA, rect.left()) + 2.0, rect.top() + 3.0),
                         Vec2::new(cols[COL_MEDIA].1 - 6.0, ROW_H - 6.0),
                     );
-                    match st
-                        .cue_media
-                        .look(&ctx, engine.ff.as_ref(), c, may_start, may_upload)
-                    {
+                    match st.cue_media.look(
+                        &ctx,
+                        engine.ff.as_ref(),
+                        c,
+                        may_start && may_upload,
+                        may_upload,
+                    ) {
                         cue_media::Look::Picture(tex) => {
                             let size = tex.size_vec2();
                             let scale = (cell.width() / size.x).min(cell.height() / size.y);
@@ -5433,7 +5504,7 @@ fn progress_scrubber(
         if let Some(p) = bar.hover_pos() {
             let bar_rect = bar_part(rect);
             ui.painter().vline(
-                p.x.clamp(bar_rect.left(), bar_rect.right()),
+                within(p.x, bar_rect.left(), bar_rect.right()),
                 bar_rect.expand2(Vec2::new(0.0, 2.0)).y_range(),
                 Stroke::new(1.0, theme::TEXT_WEAK),
             );
@@ -14717,6 +14788,7 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
                     new.display()
                 );
                 engine.probe.invalidate(&new);
+                st.cue_media.forget(&new);
             }
         }
         Action::CollectMedia(dest) => {
@@ -19355,7 +19427,7 @@ mod tests {
         ] {
             frame(&mut st, &mut show, vec![ev]);
         }
-        assert!(st.editor_picture_folded);
+        assert!(st.prefs.editor_picture_folded);
         st.preview_governor.asked.borrow_mut().clear();
         for _ in 0..2 {
             frame(&mut st, &mut show, vec![]);
@@ -19417,6 +19489,120 @@ mod tests {
             // The show's name at the right.
             assert!(chips.iter().any(|(n, _)| n == "Unsaved show"));
         }
+    }
+
+    #[test]
+    fn the_status_bar_keeps_the_latest_message_and_lists_what_it_leaves_out_when_narrow() {
+        let show = Show::default();
+        let mut e = Engine::for_tests();
+        e.ff = None;
+        let latest = "Cue 7: could not open its file";
+        e.messages
+            .push_back((std::time::Instant::now(), latest.to_string()));
+        let st = UiState {
+            on_battery: true,
+            keeping_awake: true,
+            save_failed: Some("the disk is full".into()),
+            ..UiState::default()
+        };
+        let (news, facts) = status_chips(&show, &e, &st);
+        // A failed save is an error, counted with the others.
+        assert!(
+            news.iter()
+                .any(|c| c.short == "Save failed" && c.level == theme::Level::Error)
+        );
+        let ctx = egui::Context::default();
+        for w in [1280.0, 700.0, 520.0] {
+            for _ in 0..2 {
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, 30.0))),
+                    ..Default::default()
+                };
+                let mut o = ctx.run_ui(input, |ui| status_bar(ui, &show, &e, &st));
+                o.textures_delta.clear();
+            }
+            let mut chips = ctx
+                .data(|d| d.get_temp::<Vec<(String, Rect)>>(egui::Id::new("status_chips")))
+                .expect("chips drawn");
+            let listed = ctx
+                .data(|d| d.get_temp::<Vec<String>>(egui::Id::new("status_listed")))
+                .expect("the count's list");
+            // The latest message is drawn, however narrow (cut short if need be).
+            assert!(chips.iter().any(|(n, _)| n == latest), "{w}: {chips:?}");
+            assert!(
+                chips.iter().any(|(n, _)| n == "Save failed"),
+                "{w}: {chips:?}"
+            );
+            // Every fact is drawn or in the count's list.
+            for f in &facts {
+                assert!(
+                    chips.iter().any(|(n, _)| *n == f.short) || listed.contains(&f.short),
+                    "{w}: {} is nowhere",
+                    f.short
+                );
+            }
+            // Every message is in the count's list.
+            for c in &news {
+                assert!(listed.contains(&c.short), "{w}: {}", c.short);
+            }
+            // Inside the bar, none over another.
+            chips.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
+            for (name, r) in &chips {
+                assert!(
+                    r.left() >= 0.0 && r.right() <= w + 0.5,
+                    "{w}: {name} at {r:?}"
+                );
+            }
+            for pair in chips.windows(2) {
+                assert!(pair[0].1.right() <= pair[1].1.left() + 0.5, "{w}: {pair:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_group_childs_row_keeps_its_number_and_its_icon() {
+        let mut show = Show::default();
+        let mut g = show.make_cue(CueType::Group, None, 0);
+        g.number = "10".into();
+        let gid = g.id;
+        show.cues.push(g);
+        let mut child = show.make_cue(CueType::Video, None, 1);
+        child.number = "100.5".into();
+        child.parent = Some(gid);
+        show.cues.push(child);
+        let mut e = Engine::for_tests();
+        let mut st = UiState::default();
+        let ctx = egui::Context::default();
+        let mut texts: Vec<(String, bool)> = Vec::new();
+        for _ in 0..2 {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 400.0))),
+                ..Default::default()
+            };
+            let mut actions = Vec::new();
+            let mut o = ctx.run_ui(input, |ui| {
+                cue_list(ui, &show, &mut e, &mut st, &mut actions)
+            });
+            o.textures_delta.clear();
+            texts = o
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.galley.elided)),
+                    _ => None,
+                })
+                .collect();
+        }
+        assert!(
+            texts.iter().any(|(t, cut)| t == "100.5" && !cut),
+            "the child's number whole: {texts:?}"
+        );
+        let icon = CueType::Video.icon();
+        assert_eq!(
+            texts.iter().filter(|(t, cut)| t == icon && !cut).count(),
+            1,
+            "the child's icon whole: {texts:?}"
+        );
     }
 
     #[test]

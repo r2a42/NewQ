@@ -137,6 +137,9 @@ pub fn open_previews(st: &UiState) -> Vec<String> {
         .collect();
     if st.prefs.new_layout {
         v.push("the new interface, whose Operator view has a preview of its own".into());
+        if !st.prefs.editor_picture_folded {
+            v.push("the new interface's Editor view, with a picture of its own".into());
+        }
     }
     v
 }

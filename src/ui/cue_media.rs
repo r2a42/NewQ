@@ -18,6 +18,7 @@ use crate::show::{Cue, CueKind};
 use egui::{Color32, ColorImage, TextureHandle, TextureOptions};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -75,7 +76,9 @@ pub fn wanted(c: &Cue) -> Option<(Kind, &Path)> {
 type Key = (PathBuf, Kind);
 
 enum Made {
-    Picture(Arc<ColorImage>),
+    /// The picture and its number: each picture made has a new one, so a
+    /// window's texture of an older picture of the same file is never shown.
+    Picture(Arc<ColorImage>, u64),
     Wave(Arc<[f32]>),
     /// Couldn't be made (no such file here yet, or FFmpeg couldn't read it),
     /// when: tried again after `RETRY`, never every frame.
@@ -106,13 +109,18 @@ struct Shared {
     queue: Mutex<Queue>,
     wake: Condvar,
     done: Mutex<Vec<(Key, Made)>>,
+    /// The worker is running (cleared if it stops, so the next request
+    /// starts another).
+    alive: AtomicBool,
 }
+
+/// Each picture's number (`Made::Picture`).
+static PICTURES: AtomicU64 = AtomicU64::new(0);
 
 /// The cue list's pictures and waveforms (in `UiState`).
 pub struct CueMedia {
     entries: HashMap<Key, Entry>,
     shared: Arc<Shared>,
-    worker: bool,
     clock: u64,
     /// Whether work may be started at all (off in tests unless one turns it on,
     /// so the other tests don't run FFmpeg for every cue list they draw).
@@ -126,7 +134,6 @@ impl Default for CueMedia {
         CueMedia {
             entries: HashMap::new(),
             shared: Arc::default(),
-            worker: false,
             clock: 0,
             enabled: cfg!(not(test)),
         }
@@ -147,7 +154,7 @@ impl Drop for CueMedia {
 #[derive(Clone, Default)]
 struct Textures {
     /// By the file and the picture made of it (a file made again is a new one).
-    held: HashMap<(Key, usize), (TextureHandle, u64)>,
+    held: HashMap<(Key, u64), (TextureHandle, u64)>,
     frame: u64,
     uploaded: usize,
 }
@@ -199,8 +206,9 @@ impl CueMedia {
     }
 
     /// What cue `c`'s row shows. `may_start`: a new picture may be asked for
-    /// (not in Show mode); `may_upload`: a new texture may be uploaded now
-    /// (the governor lets the previews draw).
+    /// (not in Show mode, previews on, the governor letting them draw);
+    /// `may_upload`: a new texture may be uploaded now (the governor lets the
+    /// previews draw).
     pub fn look(
         &mut self,
         ctx: &egui::Context,
@@ -232,7 +240,7 @@ impl CueMedia {
                     None => Look::Waiting,
                     Some(Made::Failed(_)) => Look::Nothing,
                     Some(Made::Wave(w)) => Look::Wave(w.clone()),
-                    Some(Made::Picture(img)) => texture(ctx, &key, img, may_upload),
+                    Some(Made::Picture(img, n)) => texture(ctx, &key, img, *n, may_upload),
                 }
             }
             None => {
@@ -310,14 +318,15 @@ impl CueMedia {
             },
         );
         self.shared.wake.notify_one();
-        if !self.worker {
-            self.worker = true;
+        if !self.shared.alive.swap(true, Ordering::SeqCst) {
             let shared = self.shared.clone();
             let ff = ff.clone();
             let spawned = std::thread::Builder::new()
                 .name("cue-pictures".into())
                 .spawn(move || work(&shared, &ff));
             if let Err(e) = spawned {
+                // Tried again at the next request.
+                self.shared.alive.store(false, Ordering::SeqCst);
                 log::warn!("could not start making the cue list's pictures: {e}");
             }
         }
@@ -326,6 +335,8 @@ impl CueMedia {
 
 /// The worker: one job at a time, newest first, until the cache is dropped.
 fn work(shared: &Shared, ff: &Ffmpeg) {
+    // Said if it dies, so the next request starts another.
+    let _said = crate::crash::OnPanic(|| shared.alive.store(false, Ordering::SeqCst));
     loop {
         let job = {
             let Ok(mut q) = shared.queue.lock() else {
@@ -333,6 +344,7 @@ fn work(shared: &Shared, ff: &Ffmpeg) {
             };
             loop {
                 if q.closed {
+                    shared.alive.store(false, Ordering::SeqCst);
                     return;
                 }
                 if let Some(j) = q.jobs.pop_front() {
@@ -358,31 +370,110 @@ fn make(ff: &Ffmpeg, job: &Job) -> Option<Made> {
         return None;
     }
     match job.key.1 {
-        Kind::Picture { still } => {
-            thumbnail(ff, &job.file, still).map(|img| Made::Picture(Arc::new(img)))
-        }
-        Kind::Wave => {
-            let w = crate::media::waveform::read(ff, &job.file, None).ok()?;
-            Some(Made::Wave(mini_wave(&w).into()))
-        }
+        Kind::Picture { still } => thumbnail(ff, &job.file, still)
+            .map(|img| Made::Picture(Arc::new(img), PICTURES.fetch_add(1, Ordering::Relaxed))),
+        Kind::Wave => wave(ff, &job.file, LIMIT).map(|w| Made::Wave(w.into())),
     }
 }
 
-/// `w` in `WAVE_PEAKS` slices, scaled so its loudest is 1 (a quiet file still
-/// shows its shape).
-pub fn mini_wave(w: &crate::media::waveform::Waveform) -> Vec<f32> {
-    if w.duration <= 0.0 || w.peaks.is_empty() {
+/// How many samples a second the sound is read at (as `waveform` does).
+const WAVE_RATE: usize = 4000;
+/// How many samples each coarse peak covers while reading.
+const PER_PEAK: usize = 100;
+
+/// `file`'s sound in `WAVE_PEAKS` slices (`slices`), read by FFmpeg within
+/// `limit`: a file or a share that hangs is given up (FFmpeg killed) and the
+/// worker goes on to the next.
+fn wave(ff: &Ffmpeg, file: &Path, limit: Duration) -> Option<Vec<f32>> {
+    use std::io::Read;
+    let deadline = Instant::now() + limit;
+    let mut cmd = ff.command();
+    cmd.arg("-i").arg(file).args([
+        "-map",
+        "0:a:0",
+        "-vn",
+        "-sn",
+        "-dn",
+        "-ac",
+        "1",
+        "-ar",
+        &WAVE_RATE.to_string(),
+        "-f",
+        "f32le",
+        "pipe:1",
+    ]);
+    // Its complaints aren't wanted, and unread they could fill the pipe.
+    cmd.stderr(std::process::Stdio::null());
+    let mut child = cmd.spawn().ok()?;
+    crate::reaper::watch(&child);
+    let mut out = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut peaks = Vec::new();
+        let (mut loudest, mut count) = (0.0f32, 0);
+        let mut buf = vec![0u8; 16 * 1024];
+        let mut leftover: Vec<u8> = Vec::new();
+        while let Ok(n) = out.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            leftover.extend_from_slice(&buf[..n]);
+            let whole = leftover.len() / 4 * 4;
+            for chunk in leftover[..whole].as_chunks::<4>().0 {
+                let s = f32::from_le_bytes(*chunk);
+                loudest = loudest.max(s.abs().min(1.0));
+                count += 1;
+                if count == PER_PEAK {
+                    peaks.push(loudest);
+                    (loudest, count) = (0.0, 0);
+                }
+            }
+            leftover.drain(..whole);
+        }
+        if count > 0 {
+            peaks.push(loudest);
+        }
+        let _ = tx.send(peaks);
+    });
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => break,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+    // What it wrote, waited for only a little past the limit (on Windows
+    // another process can hold the pipe open).
+    let rest = deadline
+        .saturating_duration_since(Instant::now())
+        .max(Duration::from_secs(2));
+    let peaks = rx.recv_timeout(rest).ok()?;
+    (!peaks.is_empty()).then(|| slices(&peaks))
+}
+
+/// `peaks` in `WAVE_PEAKS` slices, each its loudest, scaled so the loudest
+/// is 1 (a quiet file still shows its shape).
+pub fn slices(peaks: &[f32]) -> Vec<f32> {
+    if peaks.is_empty() {
         return Vec::new();
     }
-    let step = w.duration / WAVE_PEAKS as f64;
-    let peaks: Vec<f32> = (0..WAVE_PEAKS)
-        .map(|i| w.peak_between(i as f64 * step, (i as f64 + 1.0) * step - 1e-9))
+    let n = peaks.len();
+    let out: Vec<f32> = (0..WAVE_PEAKS)
+        .map(|i| {
+            let a = i * n / WAVE_PEAKS;
+            let b = ((i + 1) * n / WAVE_PEAKS).max(a + 1).min(n);
+            peaks[a.min(n - 1)..b].iter().copied().fold(0.0, f32::max)
+        })
         .collect();
-    let loudest = peaks.iter().copied().fold(0.0, f32::max);
+    let loudest = out.iter().copied().fold(0.0, f32::max);
     if loudest <= 1e-4 {
-        return peaks;
+        return out;
     }
-    peaks.iter().map(|p| p / loudest).collect()
+    out.iter().map(|p| p / loudest).collect()
 }
 
 /// A small picture of `file`: its frame a second in (the first, for a still
@@ -426,7 +517,13 @@ fn thumbnail(ff: &Ffmpeg, file: &Path, still: bool) -> Option<ColorImage> {
 
 /// The window's texture of `img`, uploading it if the window hasn't one and
 /// may upload now.
-fn texture(ctx: &egui::Context, key: &Key, img: &Arc<ColorImage>, may_upload: bool) -> Look {
+fn texture(
+    ctx: &egui::Context,
+    key: &Key,
+    img: &Arc<ColorImage>,
+    number: u64,
+    may_upload: bool,
+) -> Look {
     let id = egui::Id::new("cue_media_textures");
     let frame = ctx.cumulative_frame_nr();
     // Not uploaded inside `data_mut`: that holds the context, which uploading takes too.
@@ -436,7 +533,7 @@ fn texture(ctx: &egui::Context, key: &Key, img: &Arc<ColorImage>, may_upload: bo
             t.frame = frame;
             t.uploaded = 0;
         }
-        if let Some((tex, used)) = t.held.get_mut(&(key.clone(), Arc::as_ptr(img) as usize)) {
+        if let Some((tex, used)) = t.held.get_mut(&(key.clone(), number)) {
             *used = frame;
             return (Some(tex.clone()), false);
         }
@@ -450,8 +547,11 @@ fn texture(ctx: &egui::Context, key: &Key, img: &Arc<ColorImage>, may_upload: bo
         return Look::Picture(tex);
     }
     if !may {
-        // Drawn again soon, when it may be uploaded.
-        ctx.request_repaint_after(Duration::from_millis(100));
+        // More than a frame takes: drawn again soon for the rest. Not while
+        // the governor holds the previews back (they wait for it, unhurried).
+        if may_upload {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
         return Look::Waiting;
     }
     let tex = ctx.load_texture(
@@ -463,10 +563,7 @@ fn texture(ctx: &egui::Context, key: &Key, img: &Arc<ColorImage>, may_upload: bo
         let t = d.get_temp_mut_or_default::<Textures>(id);
         // The window's older picture of the same file goes.
         t.held.retain(|(k, _), _| k != key);
-        t.held.insert(
-            (key.clone(), Arc::as_ptr(img) as usize),
-            (tex.clone(), frame),
-        );
+        t.held.insert((key.clone(), number), (tex.clone(), frame));
         while t.held.len() > KEEP_TEXTURES {
             let Some(oldest) = t
                 .held
@@ -512,28 +609,27 @@ pub fn paint_wave(painter: &egui::Painter, rect: egui::Rect, peaks: &[f32], colo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::media::waveform::Waveform;
+
+    /// An `Ffmpeg` that is never run (for the tests of the queue).
+    fn never_run() -> Ffmpeg {
+        Ffmpeg {
+            ffmpeg: PathBuf::from("/nowhere/ffmpeg"),
+            ffprobe: PathBuf::from("/nowhere/ffprobe"),
+        }
+    }
 
     #[test]
     fn a_mini_waveform_has_its_slices_and_its_loudest_is_one() {
         // Loud in the first half, quiet in the second.
-        let samples = (0..8000).map(|i| if i < 4000 { 0.5 } else { 0.05 });
-        let mut w = Waveform::from_samples(samples, 10);
-        w.duration = 2.0;
-        let m = mini_wave(&w);
+        let peaks: Vec<f32> = (0..400).map(|i| if i < 200 { 0.5 } else { 0.05 }).collect();
+        let m = slices(&peaks);
         assert_eq!(m.len(), WAVE_PEAKS);
         assert!((m[0] - 1.0).abs() < 1e-6);
         assert!(m[WAVE_PEAKS - 1] < 0.2);
-        let silent = Waveform {
-            duration: 1.0,
-            peaks: vec![0.0; 100],
-        };
-        assert!(mini_wave(&silent).iter().all(|p| *p == 0.0));
-        let empty = Waveform {
-            duration: 0.0,
-            peaks: Vec::new(),
-        };
-        assert!(mini_wave(&empty).is_empty());
+        // Fewer peaks than slices: each slice still has one.
+        assert_eq!(slices(&[0.2, 0.4]).len(), WAVE_PEAKS);
+        assert!(slices(&[0.0; 100]).iter().all(|p| *p == 0.0));
+        assert!(slices(&[]).is_empty());
     }
 
     /// FFmpeg, or None (the test skips) unless `NEWQ_REQUIRE_MEDIA` is set.
@@ -545,6 +641,22 @@ mod tests {
         ff
     }
 
+    fn media_file(file: &str) -> Option<PathBuf> {
+        let path = std::env::current_dir()
+            .unwrap()
+            .join("test_media")
+            .join(file);
+        if !path.is_file() {
+            assert!(
+                std::env::var_os("NEWQ_REQUIRE_MEDIA").is_none(),
+                "{} is missing",
+                path.display()
+            );
+            return None;
+        }
+        Some(path)
+    }
+
     fn cue(ty: crate::show::CueType, file: &str) -> Cue {
         let path = std::env::current_dir()
             .unwrap()
@@ -554,27 +666,35 @@ mod tests {
     }
 
     #[test]
+    fn reading_a_sound_is_given_up_at_its_limit() {
+        let (Some(ff), Some(tone)) = (ffmpeg(), media_file("tone_5s.wav")) else {
+            return;
+        };
+        // No time at all: FFmpeg is stopped and nothing comes back.
+        assert_eq!(wave(&ff, &tone, Duration::ZERO), None);
+        // Time enough: a steady tone, loud all through.
+        let w = wave(&ff, &tone, LIMIT).expect("read");
+        assert_eq!(w.len(), WAVE_PEAKS);
+        assert!(w.iter().all(|p| *p > 0.5), "{w:?}");
+    }
+
+    #[test]
     fn video_image_and_audio_cues_get_their_pictures_off_the_ui_thread() {
         use crate::show::CueType;
         let Some(ff) = ffmpeg() else {
             return;
         };
-        let cues = [
-            (cue(CueType::Video, "testsrc_10s.mp4"), "picture"),
-            (cue(CueType::Image, "color_red.png"), "picture"),
-            (cue(CueType::Audio, "tone_5s.wav"), "wave"),
-        ];
-        for (c, _) in &cues {
-            let m = c.kind.file_media().unwrap();
-            if !m.file.is_file() {
-                assert!(
-                    std::env::var_os("NEWQ_REQUIRE_MEDIA").is_none(),
-                    "{} is missing",
-                    m.file.display()
-                );
+        for f in ["testsrc_10s.mp4", "color_red.png", "tone_5s.wav"] {
+            if media_file(f).is_none() {
                 return;
             }
         }
+        let cues = [
+            (cue(CueType::Video, "testsrc_10s.mp4"), "picture"),
+            (cue(CueType::Image, "color_red.png"), "picture"),
+            (cue(CueType::Video, "smpte_8s.mp4"), "picture"),
+            (cue(CueType::Audio, "tone_5s.wav"), "wave"),
+        ];
         let ctx = egui::Context::default();
         let mut media = CueMedia::default();
         media.enabled = true;
@@ -586,11 +706,14 @@ mod tests {
             ));
         }
         assert_eq!(media.kept(), 0, "nothing asked for in Show mode");
-        // Out of it, each is asked for once and comes back in its own time.
+        // Out of it, each is asked for once and comes back in its own time,
+        // a few uploaded a frame: frames go on until all are.
         let deadline = Instant::now() + Duration::from_secs(60);
         let mut got: Vec<Option<&str>> = vec![None; cues.len()];
         while got.iter().any(Option::is_none) {
             assert!(Instant::now() < deadline, "not made: {got:?}");
+            let mut o = ctx.run_ui(egui::RawInput::default(), |_| {});
+            o.textures_delta.clear();
             media.poll();
             for (k, (c, _)) in cues.iter().enumerate() {
                 match media.look(&ctx, Some(&ff), c, true, true) {
@@ -600,7 +723,6 @@ mod tests {
                     }
                     Look::Wave(w) => {
                         assert_eq!(w.len(), WAVE_PEAKS);
-                        // A steady tone: loud all through.
                         assert!(w.iter().all(|p| *p > 0.5), "{w:?}");
                         got[k] = Some("wave");
                     }
@@ -613,35 +735,49 @@ mod tests {
         let want: Vec<Option<&str>> = cues.iter().map(|(_, w)| Some(*w)).collect();
         assert_eq!(got, want);
         // The red still is red in the middle.
-        if let Some(Made::Picture(img)) = media
-            .entries
-            .get(&(
-                cues[1].0.kind.file_media().unwrap().file.clone(),
-                Kind::Picture { still: true },
-            ))
-            .and_then(|e| e.made.as_ref())
-        {
-            let p = img.pixels[THUMB_W * THUMB_H / 2 + THUMB_W / 2];
-            assert!(p.r() > 200 && p.g() < 40 && p.b() < 40, "{p:?}");
-        } else {
-            panic!("the still's picture is kept");
+        let still = (
+            cues[1].0.kind.file_media().unwrap().file.clone(),
+            Kind::Picture { still: true },
+        );
+        match media.entries.get(&still).and_then(|e| e.made.as_ref()) {
+            Some(Made::Picture(img, _)) => {
+                let p = img.pixels[THUMB_W * THUMB_H / 2 + THUMB_W / 2];
+                assert!(p.r() > 200 && p.g() < 40 && p.b() < 40, "{p:?}");
+            }
+            _ => panic!("the still's picture is kept"),
         }
-        // A file replaced is made again.
-        let file = cues[0].0.kind.file_media().unwrap().file.clone();
+        // A file replaced is made again, and its new picture replaces the
+        // window's old one.
+        let video = &cues[0].0;
+        let file = video.kind.file_media().unwrap().file.clone();
+        let Look::Picture(old) = media.look(&ctx, Some(&ff), video, true, true) else {
+            panic!("drawn")
+        };
         media.forget(&file);
         assert!(matches!(
-            media.look(&ctx, Some(&ff), &cues[0].0, true, true),
+            media.look(&ctx, Some(&ff), video, true, true),
             Look::Waiting
         ));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            assert!(Instant::now() < deadline, "not made again");
+            let mut o = ctx.run_ui(egui::RawInput::default(), |_| {});
+            o.textures_delta.clear();
+            media.poll();
+            if let Look::Picture(new) = media.look(&ctx, Some(&ff), video, true, true) {
+                assert_ne!(new.id(), old.id(), "the new picture, not the old texture");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]
     fn show_mode_lets_the_waiting_requests_go() {
-        let Some(ff) = Ffmpeg::locate() else {
-            return;
-        };
+        let ff = never_run();
         let mut media = CueMedia::default();
-        media.worker = true; // nothing takes from the queue here
+        // Nothing takes from the queue here.
+        media.shared.alive.store(true, Ordering::SeqCst);
         for n in 0..5 {
             let key = (PathBuf::from(format!("/nowhere/{n}.wav")), Kind::Wave);
             media.ask(&ff, key.clone(), key.0.clone());
@@ -649,6 +785,40 @@ mod tests {
         media.hold();
         assert!(media.shared.queue.lock().unwrap().jobs.is_empty());
         assert_eq!(media.kept(), 0, "asked for again after Show mode");
+    }
+
+    #[test]
+    fn a_worker_that_stops_is_started_again_by_the_next_request() {
+        let ff = never_run();
+        let mut media = CueMedia::default();
+        let key = (PathBuf::from("/nowhere/a.wav"), Kind::Wave);
+        media.ask(&ff, key.clone(), key.0.clone());
+        // It runs, and fails the file (it isn't there), and is still running.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while media.kept() == 0 || media.entries[&key].made.is_none() {
+            assert!(Instant::now() < deadline);
+            media.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(media.shared.alive.load(Ordering::SeqCst));
+        // A worker that died says so (as OnPanic does)...
+        media.shared.alive.store(false, Ordering::SeqCst);
+        // ...and the next request starts another, which does the work.
+        let other = (PathBuf::from("/nowhere/b.wav"), Kind::Wave);
+        media.ask(&ff, other.clone(), other.0.clone());
+        assert!(media.shared.alive.load(Ordering::SeqCst));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            assert!(Instant::now() < deadline, "the new worker made nothing");
+            media.poll();
+            if matches!(
+                media.entries.get(&other).and_then(|e| e.made.as_ref()),
+                Some(Made::Failed(_))
+            ) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
@@ -678,13 +848,11 @@ mod tests {
 
     #[test]
     fn a_queue_of_rows_scrolled_past_keeps_only_the_latest() {
-        let Some(ff) = Ffmpeg::locate() else {
-            return;
-        };
+        let ff = never_run();
         let mut media = CueMedia::default();
         // No worker takes from the queue here: asked for faster than it can
         // be worked, the queue never grows past its limit.
-        media.worker = true;
+        media.shared.alive.store(true, Ordering::SeqCst);
         for n in 0..QUEUE * 3 {
             let key = (PathBuf::from(format!("/nowhere/{n}.wav")), Kind::Wave);
             media.ask(&ff, key.clone(), key.0.clone());

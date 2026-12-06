@@ -1250,3 +1250,34 @@ fn a_computer_whose_newq_predates_light_matches_is_named_when_the_show_has_one()
     )));
     assert_eq!(light_matches_unknown_there(&show, "0.38.0"), None);
 }
+
+#[test]
+fn a_computer_lost_is_a_problem_in_the_status_bar_not_a_fact_that_can_be_left_out() {
+    use super::super::theme::Level;
+    let show = Show::default();
+    let e = Engine::for_tests();
+    let mut v = primary_view();
+    let mut st = UiState {
+        net: Arc::new(v.clone()),
+        ..UiState::default()
+    };
+    let (news, facts) = super::super::status_chips(&show, &e, &st);
+    let all_well = facts
+        .iter()
+        .find(|c| c.short.starts_with("Primary"))
+        .expect("a fact");
+    assert_eq!(all_well.level, Level::Good);
+    assert!(!news.iter().any(|c| c.short.starts_with("Primary")));
+    // The display computer goes offline: an error, among the news.
+    for p in &mut v.peers {
+        p.online = false;
+    }
+    st.net = Arc::new(v);
+    let (news, facts) = super::super::status_chips(&show, &e, &st);
+    let lost = news
+        .iter()
+        .find(|c| c.short.starts_with("Primary"))
+        .expect("news");
+    assert_eq!(lost.level, Level::Error);
+    assert!(!facts.iter().any(|c| c.short.starts_with("Primary")));
+}

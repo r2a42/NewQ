@@ -117,6 +117,10 @@ pub struct Prefs {
     /// (`ui::cue_media`), on this computer. Written only when hidden.
     #[serde(default, skip_serializing_if = "is_false")]
     pub hide_cue_media: bool,
+    /// The new interface's Editor view has its picture folded away (to spare
+    /// the graphics card), on this computer. Written only when folded.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub editor_picture_folded: bool,
 }
 
 fn is_zero(v: &u16) -> bool {
@@ -343,6 +347,7 @@ mod tests {
             ltc_device: Some("Line In".into()),
             ltc_channel: 3,
             hide_cue_media: true,
+            editor_picture_folded: true,
             test_pick: TestPick {
                 level: crate::testmode::Level::Medium,
                 parts: crate::testmode::choice::Parts {
@@ -445,17 +450,20 @@ mod tests {
         // A file from before it (0.40) reads with the column shown.
         std::fs::write(dir.join(FILE), "{\"hw_decode\":true,\"new_layout\":true}").unwrap();
         let p = Prefs::load(&dir);
-        assert!(!p.hide_cue_media && p.new_layout);
+        assert!(!p.hide_cue_media && !p.editor_picture_folded && p.new_layout);
         // Shown, the default: not written.
         p.save(&dir).unwrap();
         let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
         assert!(!text.contains("hide_cue_media"), "{text}");
-        // Hidden: written, and read back.
+        assert!(!text.contains("editor_picture_folded"), "{text}");
+        // Hidden and folded: written, and read back.
         let mut p = p;
         p.hide_cue_media = true;
+        p.editor_picture_folded = true;
         p.save(&dir).unwrap();
         let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
         assert!(text.contains("\"hide_cue_media\":true"), "{text}");
+        assert!(text.contains("\"editor_picture_folded\":true"), "{text}");
         assert_eq!(Prefs::load(&dir), p);
         let _ = std::fs::remove_dir_all(dir);
     }

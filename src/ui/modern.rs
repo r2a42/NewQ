@@ -376,7 +376,7 @@ fn view_tab(here: bool, label: &str) -> egui::Button<'_> {
 /// (`dock::EDITOR_PREVIEW`, through the governor as every preview is), which
 /// folds away to its title.
 fn editor_picture(ui: &mut Ui, show: &mut Show, st: &mut UiState) {
-    let open = !st.editor_picture_folded;
+    let open = !st.prefs.editor_picture_folded;
     let r = ui
         .add(
             egui::Button::new(
@@ -393,7 +393,9 @@ fn editor_picture(ui: &mut Ui, show: &mut Show, st: &mut UiState) {
     #[cfg(test)]
     ui.data_mut(|d| d.insert_temp(egui::Id::new("editor_picture_fold"), r.rect));
     if r.clicked() {
-        st.editor_picture_folded = open;
+        // Kept on this computer: folded to spare the graphics card, it stays so.
+        st.prefs.editor_picture_folded = open;
+        settings::save_prefs(st);
     }
     if open {
         // At most half the height in sight, so what is playing stays in view.
