@@ -4496,8 +4496,10 @@ impl Engine {
             }
         };
         // Values set from outside (OSC, MIDI faders) glide on (`engine/outside.rs`).
-        let live: Vec<u64> = self.active.iter().map(|a| a.instance).collect();
-        self.outside.step(if paused { 0.0 } else { dt }, &live);
+        if !self.outside.is_empty() {
+            let live: Vec<u64> = self.active.iter().map(|a| a.instance).collect();
+            self.outside.step(if paused { 0.0 } else { dt }, &live);
+        }
         let outside = &self.outside;
         self.active.retain_mut(|a| {
             // The last cue's turn ends here, with its drop if it was dropped.

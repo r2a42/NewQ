@@ -154,6 +154,7 @@ impl OscServer {
     }
 
     /// TCP clients connected now.
+    #[cfg(test)]
     pub fn connections(&self) -> usize {
         self.connections.lock().len()
     }
