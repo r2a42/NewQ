@@ -77,8 +77,13 @@ type Key = (PathBuf, Kind);
 enum Made {
     Picture(Arc<ColorImage>),
     Wave(Arc<[f32]>),
-    Failed,
+    /// Couldn't be made (no such file here yet, or FFmpeg couldn't read it),
+    /// when: tried again after `RETRY`, never every frame.
+    Failed(Instant),
 }
+
+/// How long a picture that couldn't be made waits before it is tried again.
+const RETRY: Duration = Duration::from_secs(30);
 
 struct Entry {
     made: Option<Made>,
@@ -141,7 +146,8 @@ impl Drop for CueMedia {
 /// The textures one window has uploaded, by key, with when each was last drawn.
 #[derive(Clone, Default)]
 struct Textures {
-    held: HashMap<Key, (TextureHandle, u64)>,
+    /// By the file and the picture made of it (a file made again is a new one).
+    held: HashMap<(Key, usize), (TextureHandle, u64)>,
     frame: u64,
     uploaded: usize,
 }
@@ -209,12 +215,22 @@ impl CueMedia {
         let key: Key = (path.to_path_buf(), kind);
         self.clock += 1;
         let clock = self.clock;
+        // One that failed a while ago is tried again (its file may be here now).
+        if let Some(Entry {
+            made: Some(Made::Failed(at)),
+            ..
+        }) = self.entries.get(&key)
+            && at.elapsed() >= RETRY
+            && may_start
+        {
+            self.entries.remove(&key);
+        }
         match self.entries.get_mut(&key) {
             Some(e) => {
                 e.used = clock;
                 match &e.made {
                     None => Look::Waiting,
-                    Some(Made::Failed) => Look::Nothing,
+                    Some(Made::Failed(_)) => Look::Nothing,
                     Some(Made::Wave(w)) => Look::Wave(w.clone()),
                     Some(Made::Picture(img)) => texture(ctx, &key, img, may_upload),
                 }
@@ -227,17 +243,38 @@ impl CueMedia {
                     return Look::Nothing;
                 };
                 // In a show network, the store's copy once it is here (asked
-                // again while it isn't): never a partial file (R20).
+                // again after `RETRY` while it isn't): never a partial file
+                // (R20). Whether it is a file is looked at by the worker, not
+                // here: a drive that is gone can take a while to answer.
                 let file = match crate::net::media::local_path(path) {
                     crate::net::media::Local::Here(f) => f,
-                    _ => return Look::Nothing,
+                    _ => {
+                        self.clock += 1;
+                        self.entries.insert(
+                            key,
+                            Entry {
+                                made: Some(Made::Failed(Instant::now())),
+                                used: self.clock,
+                            },
+                        );
+                        return Look::Nothing;
+                    }
                 };
-                if !file.is_file() {
-                    return Look::Nothing;
-                }
                 self.ask(ff, key, file);
                 Look::Waiting
             }
+        }
+    }
+
+    /// Show mode: what waits in the queue is let go (what is being made now
+    /// finishes), and nothing new is started until it ends.
+    pub fn hold(&mut self) {
+        let dropped: Vec<Key> = match self.shared.queue.lock() {
+            Ok(mut q) if !q.jobs.is_empty() => q.jobs.drain(..).map(|j| j.key).collect(),
+            _ => return,
+        };
+        for k in dropped {
+            self.entries.remove(&k);
         }
     }
 
@@ -309,7 +346,7 @@ fn work(shared: &Shared, ff: &Ffmpeg) {
         };
         let made = crate::crash::survive("cue pictures", || make(ff, &job))
             .flatten()
-            .unwrap_or(Made::Failed);
+            .unwrap_or_else(|| Made::Failed(Instant::now()));
         if let Ok(mut d) = shared.done.lock() {
             d.push((job.key, made));
         }
@@ -317,6 +354,9 @@ fn work(shared: &Shared, ff: &Ffmpeg) {
 }
 
 fn make(ff: &Ffmpeg, job: &Job) -> Option<Made> {
+    if !job.file.is_file() {
+        return None;
+    }
     match job.key.1 {
         Kind::Picture { still } => {
             thumbnail(ff, &job.file, still).map(|img| Made::Picture(Arc::new(img)))
@@ -396,7 +436,7 @@ fn texture(ctx: &egui::Context, key: &Key, img: &Arc<ColorImage>, may_upload: bo
             t.frame = frame;
             t.uploaded = 0;
         }
-        if let Some((tex, used)) = t.held.get_mut(key) {
+        if let Some((tex, used)) = t.held.get_mut(&(key.clone(), Arc::as_ptr(img) as usize)) {
             *used = frame;
             return (Some(tex.clone()), false);
         }
@@ -421,7 +461,12 @@ fn texture(ctx: &egui::Context, key: &Key, img: &Arc<ColorImage>, may_upload: bo
     );
     ctx.data_mut(|d| {
         let t = d.get_temp_mut_or_default::<Textures>(id);
-        t.held.insert(key.clone(), (tex.clone(), frame));
+        // The window's older picture of the same file goes.
+        t.held.retain(|(k, _), _| k != key);
+        t.held.insert(
+            (key.clone(), Arc::as_ptr(img) as usize),
+            (tex.clone(), frame),
+        );
         while t.held.len() > KEEP_TEXTURES {
             let Some(oldest) = t
                 .held
@@ -588,6 +633,22 @@ mod tests {
             media.look(&ctx, Some(&ff), &cues[0].0, true, true),
             Look::Waiting
         ));
+    }
+
+    #[test]
+    fn show_mode_lets_the_waiting_requests_go() {
+        let Some(ff) = Ffmpeg::locate() else {
+            return;
+        };
+        let mut media = CueMedia::default();
+        media.worker = true; // nothing takes from the queue here
+        for n in 0..5 {
+            let key = (PathBuf::from(format!("/nowhere/{n}.wav")), Kind::Wave);
+            media.ask(&ff, key.clone(), key.0.clone());
+        }
+        media.hold();
+        assert!(media.shared.queue.lock().unwrap().jobs.is_empty());
+        assert_eq!(media.kept(), 0, "asked for again after Show mode");
     }
 
     #[test]
