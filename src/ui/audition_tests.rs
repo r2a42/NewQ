@@ -908,3 +908,30 @@ fn the_audition_wants_pictures_by_its_window_and_settings_alone() {
     st.prefs.previews_off = true;
     assert!(!audition::pictures_wanted(&st));
 }
+
+#[test]
+fn a_refused_audition_is_a_chip_of_its_own_in_the_status_bar() {
+    let (mut show, a, _) = two_cues();
+    show.add_audio_output();
+    let mut tone = show.make_cue(CueType::Audio, Some("tone.wav".into()), 2);
+    tone.kind.media_mut().unwrap().audio_channel = 0;
+    show.cues.push(tone);
+    let mut st = UiState::default();
+    let mains = AuditionOutput::default();
+    st.prefs.audition_output = Some(mains.clone());
+    st.audition = Audition::with_engine(
+        Engine::for_audition(None, AudioOut::disabled()),
+        Some(mains),
+    );
+    let mut e = Engine::for_tests();
+    let chips = |st: &UiState, e: &Engine, show: &Show| {
+        status_chips(show, e, st)
+            .0
+            .into_iter()
+            .filter(|c| c.short == "Audition refused")
+            .count()
+    };
+    assert_eq!(chips(&st, &e, &show), 0);
+    apply(Action::AuditionCue(a), &mut show, &mut e, &mut st);
+    assert_eq!(chips(&st, &e, &show), 1);
+}

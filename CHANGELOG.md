@@ -9,7 +9,6 @@ release page, and a release is refused if it has none.
 - A display computer whose video arrives while its cue is already playing now brings the picture in
   in step with the cue: the "Media transferring" card stays until the video is ready at the right
   moment, instead of the video coming in late and running fast to catch up.
-
 - **Audition a cue while the house is in.** Right-click a cue ▸ *Audition*, the 🎧 button in its
   inspector, or **Ctrl+Shift+A** (Cmd+Shift+A on a Mac) for the selected cue plays it on this computer alone: its sound on
   the *audition audio output* (choose a device and its channels, usually headphones, in
