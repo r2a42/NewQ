@@ -21,6 +21,8 @@ pub use screen::{ScreenCue, ScreenTarget};
 pub mod shader;
 pub use shader::{ParamValue, ShaderCue};
 pub mod buses;
+pub mod faders;
+pub use faders::{MidiFader, ValueTarget};
 pub mod room;
 pub use room::{Panning, PartMove, Place, PlaceTarget, Placed, Speaker};
 #[cfg(test)]
@@ -377,6 +379,13 @@ pub struct RemoteSettings {
     pub web_pin: String,
     /// Send the show's state as OSC to this `host:port` (see `feedback.rs`); empty = off.
     pub osc_feedback: String,
+    /// Control changes on the MIDI input that move a cue's value (`show::faders`).
+    /// The input and the cues are the show's, so the mappings are too.
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "compat::lenient_vec"
+    )]
+    pub midi_faders: Vec<MidiFader>,
 }
 
 impl Default for RemoteSettings {
@@ -395,6 +404,7 @@ impl Default for RemoteSettings {
             web_port: 8080,
             web_pin: String::new(),
             osc_feedback: String::new(),
+            midi_faders: Vec::new(),
         }
     }
 }

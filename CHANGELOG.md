@@ -6,6 +6,22 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+- **Companion and Stream Deck can see the show, not just fire it.** NewQ now answers OSC as QLab
+  does: Bitfocus Companion's QLab module (and other tools made for QLab) can ask for the cue
+  lists, what is playing and each cue's name, colour and progress, and is told when the playhead
+  moves or a cue starts or stops, so its buttons can light up. OSC is heard over TCP too, on the
+  same port (53000 unless you changed it), as Companion prefers; no passcode is asked. See
+  *Settings ▸ OSC ▸ Companion and Stream Deck*. (Tried with loopback sockets and against what the
+  Companion module sends, not with a running Companion or Stream Deck.)
+- **Faders from outside move a cue while it plays.** `/cue/3/sliderLevel/0 -6`,
+  `/cue/3/opacity 0.5`, `/cue/3/translation 0.1 0`, `/cue/3/scale 1.2` (and `/+` or `/-` after
+  them for a dial) change the cue's level, opacity, position or scale; the playing cue glides
+  there in 50 ms, so there's no zipper noise or jump. The cue itself changes, as in QLab, and a
+  burst of moves is one step to undo; in Show mode only the playing cue takes it.
+- **MIDI faders.** *Settings ▸ MIDI ▸ Faders*: give a fader or knob on a MIDI controller a cue
+  and a value (level, opacity, position or scale) with a range; press Learn and move it. (Tried
+  in simulation, not with a real MIDI controller.)
+
 ## 0.42.0
 
 - A display computer whose video arrives while its cue is already playing now brings the picture in

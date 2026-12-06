@@ -490,6 +490,9 @@ pub struct UiState {
     pub default_audio_device: Option<String>,
     /// What the OSC and MIDI listeners are doing (set by the app).
     pub remote_status: RemoteStatus,
+    /// The MIDI fader (by its place in the show's list) waiting to learn the
+    /// next control change (`outside::midi_command`).
+    pub fader_learn: Option<usize>,
     /// A problem with the OSC feedback address (set by the app).
     pub feedback_error: Option<String>,
     pub dirty: bool,
@@ -13920,6 +13923,9 @@ pub fn run_remote(cmd: Command, show: &mut Show, engine: &mut Engine, st: &mut U
         }
         Command::Timeline { timeline, does } => {
             crate::remote::run_timeline(show, engine, &timeline, &does)
+        }
+        Command::Fader { channel, cc, value } => {
+            crate::outside::midi_command(show, engine, st, channel, cc, value)
         }
         Command::Note(note) => {
             // A note bound to a cue fires it; otherwise it names a cue number.

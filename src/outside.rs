@@ -1,0 +1,180 @@
+//! Cue values set from outside: an OSC message (`/cue/3/opacity 0.5`,
+//! `qlab.rs`) or a MIDI fader (`show::faders`) moves a cue's level, opacity,
+//! position or scale.
+//!
+//! The rule, as QLab's: a value set from outside changes the cue itself, as an
+//! edit made in the inspector would (so it is saved, marked unsaved, and a
+//! burst of moves is one step to undo: `History` takes a run of changes less
+//! than `history::SETTLE` apart as one), and every playing instance of the
+//! cue glides to it (`engine/outside.rs`, `GLIDE`). Where the show can't be
+//! edited (Show mode, a test's copy of the show) the cue is left as it is and
+//! the playing instances alone take the value, holding it until they end.
+//! A show network's follower listens to no controller (ruling R8); on the
+//! primary a change to the cue reaches the followers as any edit does.
+
+use crate::engine::Engine;
+use crate::show::{CueId, CueKind, Show, ValueTarget};
+
+/// What a set did.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Done {
+    /// The value it was set to (after a relative change, and within its limits).
+    pub value: f32,
+    /// How many playing instances took it.
+    pub live: usize,
+    /// Whether the stored cue was changed.
+    pub stored: bool,
+}
+
+/// Whether `target` means something to this kind of cue.
+pub fn fits(kind: &CueKind, target: ValueTarget) -> Result<(), String> {
+    let sound_only = matches!(kind, CueKind::Audio(_) | CueKind::LiveAudio(_));
+    let picture_only = matches!(
+        kind,
+        CueKind::Image(_) | CueKind::Text(_) | CueKind::Shape(_) | CueKind::Shader(_)
+    );
+    if kind.media().is_none() {
+        return Err("it plays no sound or picture".into());
+    }
+    if sound_only && target.is_picture() {
+        return Err("it is a sound, with no picture".into());
+    }
+    if picture_only && target == ValueTarget::Level {
+        return Err("it is a picture, with no sound".into());
+    }
+    if matches!(target, ValueTarget::Other(_)) {
+        return Err("this NewQ doesn't know that value".into());
+    }
+    Ok(())
+}
+
+/// The value now: what a playing instance holds from outside, else the cue's.
+pub fn current(show: &Show, engine: &Engine, cue: CueId, target: ValueTarget) -> Option<f32> {
+    let m = show.cue(cue)?.kind.media()?;
+    Some(
+        engine
+            .held_from_outside(cue, target)
+            .unwrap_or_else(|| target.stored(m)),
+    )
+}
+
+/// Set `target` of `cue` to `value` (added to the value now with
+/// `relative`). `may_edit`: the stored cue may change (not in Show mode).
+pub fn set(
+    show: &mut Show,
+    engine: &mut Engine,
+    cue: CueId,
+    target: ValueTarget,
+    value: f32,
+    relative: bool,
+    may_edit: bool,
+) -> Result<Done, String> {
+    let c = show.cue(cue).ok_or("there is no such cue")?;
+    fits(&c.kind, target)?;
+    let base = if relative {
+        current(show, engine, cue, target).unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let value = target
+        .bounded(base + value)
+        .ok_or("the value is not a number")?;
+    let mut stored = false;
+    if may_edit && let Some(m) = show.cue_mut(cue).and_then(|c| c.kind.media_mut()) {
+        // Only a change marks the show unsaved and makes a step to undo.
+        if target.stored(m) != value
+            || (target == ValueTarget::Scale && m.transform.scale_y != value)
+        {
+            target.store(m, value);
+        }
+        stored = true;
+    }
+    let live = engine.set_from_outside(cue, target, value, !stored);
+    Ok(Done {
+        value,
+        live,
+        stored,
+    })
+}
+
+/// A control change from the MIDI input: the show's faders on that channel
+/// and controller set their cues. Returns what to say, if anything (a fader
+/// whose cue is missing says so once per move, which the log's repeat filter
+/// folds).
+pub fn midi_cc(
+    show: &mut Show,
+    engine: &mut Engine,
+    channel: u8,
+    cc: u8,
+    value: u8,
+    may_edit: bool,
+) -> Vec<String> {
+    let mut said = Vec::new();
+    let faders: Vec<_> = show
+        .remote
+        .midi_faders
+        .iter()
+        .filter(|f| f.channel == channel && f.cc == cc)
+        .cloned()
+        .collect();
+    for f in faders {
+        let Some(v) = f.value_at(value) else { continue };
+        let Some(id) = show
+            .cues
+            .iter()
+            .find(|c| c.number == f.cue.trim())
+            .map(|c| c.id)
+        else {
+            said.push(format!(
+                "MIDI fader (CC {cc} on channel {}): there is no cue numbered {}",
+                channel + 1,
+                f.cue
+            ));
+            continue;
+        };
+        if let Err(e) = set(show, engine, id, f.target, v, false, may_edit) {
+            said.push(format!("MIDI fader: cue {}: {e}", f.cue));
+        }
+    }
+    said
+}
+
+/// Learn the next control change for fader `index`: give it this channel and
+/// controller. What to say.
+pub fn learn(show: &mut Show, index: usize, channel: u8, cc: u8) -> Option<String> {
+    let f = show.remote.midi_faders.get_mut(index)?;
+    f.channel = channel & 0x0F;
+    f.cc = cc & 0x7F;
+    Some(format!(
+        "MIDI fader {} learnt: CC {} on channel {}",
+        index + 1,
+        f.cc,
+        f.channel + 1
+    ))
+}
+
+/// A control change from the MIDI input, run on the main thread: learnt by
+/// the fader waiting for one (`UiState::fader_learn`), else moving the faders
+/// on it.
+pub fn midi_command(
+    show: &mut Show,
+    engine: &mut Engine,
+    st: &mut crate::ui::UiState,
+    channel: u8,
+    cc: u8,
+    value: u8,
+) {
+    if let Some(i) = st.fader_learn.take() {
+        if let Some(said) = learn(show, i, channel, cc) {
+            engine.log(said);
+        }
+        return;
+    }
+    let edit = crate::qlab::run::may_edit(st);
+    for said in midi_cc(show, engine, channel, cc, value, edit) {
+        engine.log(said);
+    }
+}
+
+#[cfg(test)]
+mod tests;

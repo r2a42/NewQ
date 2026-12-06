@@ -450,6 +450,8 @@ pub struct App {
     /// When the web remote's page was last given the show's state.
     last_web_state: Instant,
     feedback: crate::feedback::Feedback,
+    /// QLab-shaped OSC: its clients, replies and updates (`qlab::run`).
+    qlab: crate::qlab::run::Qlab,
     /// The unattended-run log (`NEWQ_STATS`, see stats.rs).
     stats: Option<crate::stats::StatsLog>,
     /// Where the main loop's time went, named when it stalls.
@@ -735,6 +737,7 @@ impl App {
             last_autosave: Instant::now(),
             last_web_state: Instant::now(),
             feedback: crate::feedback::Feedback::new(),
+            qlab: Default::default(),
             stats: crate::stats::StatsLog::from_env(&crate::crash::log_dir()),
             crumbs: crate::crumbs::Crumbs::new(),
             cycle_cpu: None,
@@ -1145,15 +1148,21 @@ impl App {
             self.remote
                 .set_web_state(crate::web::snapshot_json(&self.show, &mut self.engine));
         }
+        let heard_osc = self.run_osc(now);
         let commands = self.remote.drain();
         if commands.is_empty() {
+            if heard_osc && let Some(ctl) = &mut self.control {
+                ctl.next_repaint = Some(now);
+            }
             return;
         }
         for c in commands {
-            // (Running timecode is thirty of these a second.)
+            // (Running timecode is thirty of these a second, a fader as many.)
             if matches!(
                 c,
-                crate::remote::Command::Timecode(..) | crate::remote::Command::Ltc(..)
+                crate::remote::Command::Timecode(..)
+                    | crate::remote::Command::Ltc(..)
+                    | crate::remote::Command::Fader { .. }
             ) {
                 log::trace!("remote: {c:?}");
             } else {
@@ -1164,6 +1173,34 @@ impl App {
         if let Some(ctl) = &mut self.control {
             ctl.next_repaint = Some(now);
         }
+    }
+
+    /// Answer and act on what OSC heard (QLab's way, `qlab::run`), and tell
+    /// the clients that asked for updates. Whether anything was heard.
+    fn run_osc(&mut self, now: Instant) -> bool {
+        use crate::qlab::server::Event;
+        let port = self.remote.status.osc_port.unwrap_or(0);
+        let events = self.remote.drain_osc();
+        let heard = !events.is_empty();
+        let remote = &self.remote;
+        let mut send = |peer, packet: &[u8]| remote.send_osc(peer, packet);
+        for e in events {
+            match e {
+                Event::Message(m) => self.qlab.handle(
+                    m,
+                    &mut self.show,
+                    &mut self.engine,
+                    &mut self.ui,
+                    port,
+                    now,
+                    &mut send,
+                ),
+                Event::Closed(peer) => self.qlab.closed(peer),
+            }
+        }
+        self.qlab
+            .tick(&self.show, &mut self.engine, &self.ui, port, now, &mut send);
+        heard
     }
 
     /// The displays have just changed, and the main window may be moved about

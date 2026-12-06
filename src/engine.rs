@@ -5,6 +5,7 @@ mod buses;
 mod cards;
 mod displays;
 mod net;
+mod outside;
 mod place;
 mod screens;
 pub use screens::length as screen_cue_length;
@@ -1378,6 +1379,8 @@ pub struct Engine {
     /// What the audition's cues would have sent, or why one wasn't played,
     /// by cue (taken by `take_would_send`).
     would_send: Vec<(CueId, String)>,
+    /// Values set from outside gliding on playing cues (`engine/outside.rs`).
+    outside: outside::Glides,
 }
 
 /// Where the shared clock was at the last `Engine::tick_shared`.
@@ -1492,6 +1495,7 @@ impl Engine {
             rooms: place::Rooms::default(),
             audition: false,
             would_send: Vec::new(),
+            outside: outside::Glides::default(),
         }
     }
 
@@ -1571,6 +1575,7 @@ impl Engine {
             rooms: place::Rooms::default(),
             audition: false,
             would_send: Vec::new(),
+            outside: outside::Glides::default(),
         }
     }
 
@@ -4490,6 +4495,10 @@ impl Engine {
                 }
             }
         };
+        // Values set from outside (OSC, MIDI faders) glide on (`engine/outside.rs`).
+        let live: Vec<u64> = self.active.iter().map(|a| a.instance).collect();
+        self.outside.step(if paused { 0.0 } else { dt }, &live);
+        let outside = &self.outside;
         self.active.retain_mut(|a| {
             // The last cue's turn ends here, with its drop if it was dropped.
             note(&mut turn);
@@ -4984,6 +4993,7 @@ impl Engine {
                     Some(lt) => lt.apply(&m.transform),
                     None => m.motion.transform_at(&m.transform, kt),
                 };
+                let geometry = outside.geometry(a.instance, geometry);
                 match &mut a.kind {
                     ActiveKind::Video(v) => {
                         v.output = m.output;
@@ -5028,10 +5038,12 @@ impl Engine {
                 }
                 if !a.faded && !a.stopping && !a.auto_faded {
                     if !a.opacity.ramping() {
-                        a.opacity.value = m.motion.opacity_at(m.opacity, kt);
+                        a.opacity.value = outside
+                            .opacity(a.instance)
+                            .unwrap_or_else(|| m.motion.opacity_at(m.opacity, kt));
                     }
                     if !a.volume.ramping() {
-                        a.volume.value = m.volume_db;
+                        a.volume.value = outside.level(a.instance).unwrap_or(m.volume_db);
                     }
                 }
                 // Automatic fade-out before the media ends (a clip whose end its
