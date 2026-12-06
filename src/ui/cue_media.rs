@@ -52,10 +52,37 @@ pub enum Kind {
 pub enum Look {
     Picture(TextureHandle),
     Wave(Arc<[f32]>),
-    /// Being made, or waiting for its turn.
+    /// With the worker: being made, or waiting for its turn there.
     Waiting,
+    /// Held back by the preview governor (not started or not uploaded yet):
+    /// drawn again when the previews are due, not while they are paused.
+    Held,
     /// Nothing to show (no file, not that kind of cue, or it couldn't be read).
     Nothing,
+}
+
+/// What the preview governor allows the column now (`PreviewId::Other("cue
+/// pictures", 0)`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Budget {
+    /// Previews may draw: start and upload.
+    Draw,
+    /// Not due yet: again after this long.
+    Later(Duration),
+    /// Paused to protect the displays: nothing new, no repaints asked.
+    Paused,
+}
+
+impl Budget {
+    pub fn of(b: crate::preview_pace::PreviewBudget) -> Budget {
+        if b.paused {
+            Budget::Paused
+        } else if b.draw {
+            Budget::Draw
+        } else {
+            Budget::Later(b.every.max(Duration::from_millis(16)))
+        }
+    }
 }
 
 /// The kind of picture a cue's row gets, and its file. None for cues with none.
@@ -80,9 +107,10 @@ enum Made {
     /// window's texture of an older picture of the same file is never shown.
     Picture(Arc<ColorImage>, u64),
     Wave(Arc<[f32]>),
-    /// Couldn't be made (no such file here yet, or FFmpeg couldn't read it),
-    /// when: tried again after `RETRY`, never every frame.
-    Failed(Instant),
+    /// Couldn't be made. With a time: no such file here yet, tried again
+    /// after `RETRY`, never every frame. None: FFmpeg couldn't read it, or
+    /// took too long; not tried again until the file is forgotten (`forget`).
+    Failed(Option<Instant>),
 }
 
 /// How long a picture that couldn't be made waits before it is tried again.
@@ -102,6 +130,9 @@ struct Job {
 struct Queue {
     jobs: VecDeque<Job>,
     closed: bool,
+    /// For the tests: the worker stops as if it had died.
+    #[cfg(test)]
+    die: bool,
 }
 
 #[derive(Default)]
@@ -122,6 +153,8 @@ pub struct CueMedia {
     entries: HashMap<Key, Entry>,
     shared: Arc<Shared>,
     clock: u64,
+    /// The FFmpeg the worker was started with, to start it again.
+    ff: Option<Ffmpeg>,
     /// Whether work may be started at all (off in tests unless one turns it on,
     /// so the other tests don't run FFmpeg for every cue list they draw).
     pub enabled: bool,
@@ -135,6 +168,7 @@ impl Default for CueMedia {
             entries: HashMap::new(),
             shared: Arc::default(),
             clock: 0,
+            ff: None,
             enabled: cfg!(not(test)),
         }
     }
@@ -167,16 +201,20 @@ impl CueMedia {
             Err(_) => return,
         };
         for (key, made) in done {
+            // One forgotten (or let go) since it was asked for isn't kept.
+            let Some(e) = self.entries.get_mut(&key).filter(|e| e.made.is_none()) else {
+                continue;
+            };
             self.clock += 1;
-            self.entries.insert(
-                key,
-                Entry {
-                    made: Some(made),
-                    used: self.clock,
-                },
-            );
+            e.made = Some(made);
+            e.used = self.clock;
         }
         self.trim();
+        // A worker that stopped with work waiting: another is started.
+        let waiting = self.shared.queue.lock().is_ok_and(|q| !q.jobs.is_empty());
+        if waiting && !self.shared.alive.load(Ordering::SeqCst) {
+            self.start_worker();
+        }
     }
 
     /// How many thumbnails and waveforms are kept (for the tests).
@@ -206,16 +244,15 @@ impl CueMedia {
     }
 
     /// What cue `c`'s row shows. `may_start`: a new picture may be asked for
-    /// (not in Show mode, previews on, the governor letting them draw);
-    /// `may_upload`: a new texture may be uploaded now (the governor lets the
-    /// previews draw).
+    /// at all (not in Show mode, previews on); `budget`: what the governor
+    /// allows now (start and upload only on `Budget::Draw`).
     pub fn look(
         &mut self,
         ctx: &egui::Context,
         ff: Option<&Ffmpeg>,
         c: &Cue,
         may_start: bool,
-        may_upload: bool,
+        budget: Budget,
     ) -> Look {
         let Some((kind, path)) = wanted(c) else {
             return Look::Nothing;
@@ -225,7 +262,7 @@ impl CueMedia {
         let clock = self.clock;
         // One that failed a while ago is tried again (its file may be here now).
         if let Some(Entry {
-            made: Some(Made::Failed(at)),
+            made: Some(Made::Failed(Some(at))),
             ..
         }) = self.entries.get(&key)
             && at.elapsed() >= RETRY
@@ -240,12 +277,17 @@ impl CueMedia {
                     None => Look::Waiting,
                     Some(Made::Failed(_)) => Look::Nothing,
                     Some(Made::Wave(w)) => Look::Wave(w.clone()),
-                    Some(Made::Picture(img, n)) => texture(ctx, &key, img, *n, may_upload),
+                    Some(Made::Picture(img, n)) => {
+                        texture(ctx, &key, img, *n, budget == Budget::Draw)
+                    }
                 }
             }
             None => {
                 if !(may_start && self.enabled) {
                     return Look::Nothing;
+                }
+                if budget != Budget::Draw {
+                    return Look::Held;
                 }
                 let Some(ff) = ff else {
                     return Look::Nothing;
@@ -261,7 +303,7 @@ impl CueMedia {
                         self.entries.insert(
                             key,
                             Entry {
-                                made: Some(Made::Failed(Instant::now())),
+                                made: Some(Made::Failed(Some(Instant::now()))),
                                 used: self.clock,
                             },
                         );
@@ -274,7 +316,7 @@ impl CueMedia {
         }
     }
 
-    /// Show mode: what waits in the queue is let go (what is being made now
+    /// Show mode, or the previews paused: what waits in the queue is let go (what is being made now
     /// finishes), and nothing new is started until it ends.
     pub fn hold(&mut self) {
         let dropped: Vec<Key> = match self.shared.queue.lock() {
@@ -318,25 +360,49 @@ impl CueMedia {
             },
         );
         self.shared.wake.notify_one();
-        if !self.shared.alive.swap(true, Ordering::SeqCst) {
-            let shared = self.shared.clone();
-            let ff = ff.clone();
-            let spawned = std::thread::Builder::new()
-                .name("cue-pictures".into())
-                .spawn(move || work(&shared, &ff));
-            if let Err(e) = spawned {
-                // Tried again at the next request.
-                self.shared.alive.store(false, Ordering::SeqCst);
-                log::warn!("could not start making the cue list's pictures: {e}");
-            }
+        if self.ff.is_none() {
+            self.ff = Some(ff.clone());
         }
+        if !self.shared.alive.load(Ordering::SeqCst) {
+            self.start_worker();
+        }
+    }
+
+    /// Start the worker (none is running).
+    fn start_worker(&mut self) {
+        let Some(ff) = self.ff.clone() else {
+            return;
+        };
+        if self.shared.alive.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let shared = self.shared.clone();
+        let spawned = std::thread::Builder::new()
+            .name("cue-pictures".into())
+            .spawn(move || work(&shared, &ff));
+        if let Err(e) = spawned {
+            // Tried again at the next request or poll.
+            self.shared.alive.store(false, Ordering::SeqCst);
+            log::warn!("could not start making the cue list's pictures: {e}");
+        }
+    }
+}
+
+/// Clears `Shared::alive` however the worker ends.
+struct Alive<'a>(&'a AtomicBool);
+
+impl Drop for Alive<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 
 /// The worker: one job at a time, newest first, until the cache is dropped.
 fn work(shared: &Shared, ff: &Ffmpeg) {
-    // Said if it dies, so the next request starts another.
-    let _said = crate::crash::OnPanic(|| shared.alive.store(false, Ordering::SeqCst));
+    // However it ends (a panic too, said as `crash::OnPanic` says it), the
+    // next request or poll starts another.
+    let _alive = Alive(&shared.alive);
+    let _said = crate::crash::OnPanic(|| log::warn!("the cue list's pictures stopped"));
     loop {
         let job = {
             let Ok(mut q) = shared.queue.lock() else {
@@ -344,7 +410,10 @@ fn work(shared: &Shared, ff: &Ffmpeg) {
             };
             loop {
                 if q.closed {
-                    shared.alive.store(false, Ordering::SeqCst);
+                    return;
+                }
+                #[cfg(test)]
+                if std::mem::take(&mut q.die) {
                     return;
                 }
                 if let Some(j) = q.jobs.pop_front() {
@@ -356,24 +425,26 @@ fn work(shared: &Shared, ff: &Ffmpeg) {
                 };
             }
         };
-        let made = crate::crash::survive("cue pictures", || make(ff, &job))
-            .flatten()
-            .unwrap_or_else(|| Made::Failed(Instant::now()));
+        let made =
+            crate::crash::survive("cue pictures", || make(ff, &job)).unwrap_or(Made::Failed(None));
         if let Ok(mut d) = shared.done.lock() {
             d.push((job.key, made));
         }
     }
 }
 
-fn make(ff: &Ffmpeg, job: &Job) -> Option<Made> {
+fn make(ff: &Ffmpeg, job: &Job) -> Made {
     if !job.file.is_file() {
-        return None;
+        // Perhaps here later (copied in, a drive plugged back).
+        return Made::Failed(Some(Instant::now()));
     }
-    match job.key.1 {
+    let made = match job.key.1 {
         Kind::Picture { still } => thumbnail(ff, &job.file, still)
             .map(|img| Made::Picture(Arc::new(img), PICTURES.fetch_add(1, Ordering::Relaxed))),
         Kind::Wave => wave(ff, &job.file, LIMIT).map(|w| Made::Wave(w.into())),
-    }
+    };
+    // Unreadable, or too slow: not run again for it until it is forgotten.
+    made.unwrap_or(Made::Failed(None))
 }
 
 /// How many samples a second the sound is read at (as `waveform` does).
@@ -436,13 +507,16 @@ fn wave(ff: &Ffmpeg, file: &Path, limit: Duration) -> Option<Vec<f32>> {
         let _ = tx.send(peaks);
     });
     loop {
+        // The limit first: past it, nothing that came is used.
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
         match child.try_wait() {
-            Ok(Some(_)) | Err(_) => break,
-            Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
+            // A decode that failed part way gives nothing, not half a shape.
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) | Err(_) => return None,
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
         }
     }
@@ -547,12 +621,9 @@ fn texture(
         return Look::Picture(tex);
     }
     if !may {
-        // More than a frame takes: drawn again soon for the rest. Not while
-        // the governor holds the previews back (they wait for it, unhurried).
-        if may_upload {
-            ctx.request_repaint_after(Duration::from_millis(100));
-        }
-        return Look::Waiting;
+        // Held back: by the governor, or more than a frame takes. The caller
+        // asks for the repaint the governor allows.
+        return Look::Held;
     }
     let tex = ctx.load_texture(
         format!("cue picture {}", key.0.display()),
@@ -684,7 +755,12 @@ mod tests {
         let Some(ff) = ffmpeg() else {
             return;
         };
-        for f in ["testsrc_10s.mp4", "color_red.png", "tone_5s.wav"] {
+        for f in [
+            "testsrc_10s.mp4",
+            "color_red.png",
+            "smpte_8s.mp4",
+            "tone_5s.wav",
+        ] {
             if media_file(f).is_none() {
                 return;
             }
@@ -701,7 +777,7 @@ mod tests {
         // In Show mode nothing new is started.
         for (c, _) in &cues {
             assert!(matches!(
-                media.look(&ctx, Some(&ff), c, false, true),
+                media.look(&ctx, Some(&ff), c, false, Budget::Draw),
                 Look::Nothing
             ));
         }
@@ -716,7 +792,7 @@ mod tests {
             o.textures_delta.clear();
             media.poll();
             for (k, (c, _)) in cues.iter().enumerate() {
-                match media.look(&ctx, Some(&ff), c, true, true) {
+                match media.look(&ctx, Some(&ff), c, true, Budget::Draw) {
                     Look::Picture(tex) => {
                         assert_eq!(tex.size(), [THUMB_W, THUMB_H]);
                         got[k] = Some("picture");
@@ -726,7 +802,7 @@ mod tests {
                         assert!(w.iter().all(|p| *p > 0.5), "{w:?}");
                         got[k] = Some("wave");
                     }
-                    Look::Waiting => {}
+                    Look::Waiting | Look::Held => {}
                     Look::Nothing => panic!("{} could not be read", c.name),
                 }
             }
@@ -750,12 +826,12 @@ mod tests {
         // window's old one.
         let video = &cues[0].0;
         let file = video.kind.file_media().unwrap().file.clone();
-        let Look::Picture(old) = media.look(&ctx, Some(&ff), video, true, true) else {
+        let Look::Picture(old) = media.look(&ctx, Some(&ff), video, true, Budget::Draw) else {
             panic!("drawn")
         };
         media.forget(&file);
         assert!(matches!(
-            media.look(&ctx, Some(&ff), video, true, true),
+            media.look(&ctx, Some(&ff), video, true, Budget::Draw),
             Look::Waiting
         ));
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -764,7 +840,7 @@ mod tests {
             let mut o = ctx.run_ui(egui::RawInput::default(), |_| {});
             o.textures_delta.clear();
             media.poll();
-            if let Look::Picture(new) = media.look(&ctx, Some(&ff), video, true, true) {
+            if let Look::Picture(new) = media.look(&ctx, Some(&ff), video, true, Budget::Draw) {
                 assert_ne!(new.id(), old.id(), "the new picture, not the old texture");
                 break;
             }
@@ -787,38 +863,119 @@ mod tests {
         assert_eq!(media.kept(), 0, "asked for again after Show mode");
     }
 
+    /// Wait (on a condition, not a time) for `key` to be made.
+    fn until_made(media: &mut CueMedia, key: &Key) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !media.entries.get(key).is_some_and(|e| e.made.is_some()) {
+            assert!(Instant::now() < deadline, "{key:?} not made");
+            media.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
-    fn a_worker_that_stops_is_started_again_by_the_next_request() {
+    fn a_worker_that_dies_is_started_again_with_the_work_that_waits() {
         let ff = never_run();
         let mut media = CueMedia::default();
-        let key = (PathBuf::from("/nowhere/a.wav"), Kind::Wave);
-        media.ask(&ff, key.clone(), key.0.clone());
-        // It runs, and fails the file (it isn't there), and is still running.
+        let a = (PathBuf::from("/nowhere/a.wav"), Kind::Wave);
+        media.ask(&ff, a.clone(), a.0.clone());
+        // It runs: the file isn't there, so it is tried again later.
+        until_made(&mut media, &a);
+        assert!(matches!(
+            media.entries[&a].made,
+            Some(Made::Failed(Some(_)))
+        ));
+        // It dies...
+        media.shared.queue.lock().unwrap().die = true;
+        media.shared.wake.notify_all();
         let deadline = Instant::now() + Duration::from_secs(20);
-        while media.kept() == 0 || media.entries[&key].made.is_none() {
-            assert!(Instant::now() < deadline);
-            media.poll();
+        while media.shared.alive.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "it didn't stop");
             std::thread::sleep(Duration::from_millis(5));
         }
+        // ...with work waiting (put there as `ask` would, without starting one).
+        let b = (PathBuf::from("/nowhere/b.wav"), Kind::Wave);
+        media.entries.insert(
+            b.clone(),
+            Entry {
+                made: None,
+                used: 0,
+            },
+        );
+        media.shared.queue.lock().unwrap().jobs.push_back(Job {
+            key: b.clone(),
+            file: b.0.clone(),
+        });
+        // The next poll starts another, which does it.
+        media.poll();
         assert!(media.shared.alive.load(Ordering::SeqCst));
-        // A worker that died says so (as OnPanic does)...
-        media.shared.alive.store(false, Ordering::SeqCst);
-        // ...and the next request starts another, which does the work.
-        let other = (PathBuf::from("/nowhere/b.wav"), Kind::Wave);
-        media.ask(&ff, other.clone(), other.0.clone());
-        assert!(media.shared.alive.load(Ordering::SeqCst));
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            assert!(Instant::now() < deadline, "the new worker made nothing");
-            media.poll();
-            if matches!(
-                media.entries.get(&other).and_then(|e| e.made.as_ref()),
-                Some(Made::Failed(_))
-            ) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
+        until_made(&mut media, &b);
+    }
+
+    #[test]
+    fn what_was_forgotten_meanwhile_is_not_kept_and_a_failure_waits_for_forget() {
+        let mut media = CueMedia::default();
+        let a = (PathBuf::from("/m/a.wav"), Kind::Wave);
+        // Made for a file forgotten since it was asked for: dropped.
+        media
+            .shared
+            .done
+            .lock()
+            .unwrap()
+            .push((a.clone(), Made::Wave(vec![0.5; WAVE_PEAKS].into())));
+        media.poll();
+        assert_eq!(media.kept(), 0);
+        // A file FFmpeg couldn't read (or too slow) isn't run again...
+        media.entries.insert(
+            a.clone(),
+            Entry {
+                made: Some(Made::Failed(None)),
+                used: 0,
+            },
+        );
+        let ctx = egui::Context::default();
+        let mut c = cue(crate::show::CueType::Audio, "x.wav");
+        if let CueKind::Audio(m) = &mut c.kind {
+            m.file = a.0.clone();
         }
+        let ff = never_run();
+        media.enabled = true;
+        assert!(matches!(
+            media.look(&ctx, Some(&ff), &c, true, Budget::Draw),
+            Look::Nothing
+        ));
+        assert!(media.shared.queue.lock().unwrap().jobs.is_empty());
+        // ...until it is forgotten.
+        media.forget(&a.0);
+        media.shared.alive.store(true, Ordering::SeqCst); // nothing takes it here
+        assert!(matches!(
+            media.look(&ctx, Some(&ff), &c, true, Budget::Draw),
+            Look::Waiting
+        ));
+    }
+
+    #[test]
+    fn the_governor_holds_new_rows_back_without_starting_them() {
+        let ctx = egui::Context::default();
+        let ff = never_run();
+        let mut media = CueMedia::default();
+        media.enabled = true;
+        media.shared.alive.store(true, Ordering::SeqCst); // nothing takes from the queue
+        let mut c = cue(crate::show::CueType::Audio, "x.wav");
+        if let CueKind::Audio(m) = &mut c.kind {
+            m.file = PathBuf::from("/nowhere/x.wav");
+        }
+        for budget in [Budget::Paused, Budget::Later(Duration::from_millis(200))] {
+            assert!(matches!(
+                media.look(&ctx, Some(&ff), &c, true, budget),
+                Look::Held
+            ));
+            assert!(media.shared.queue.lock().unwrap().jobs.is_empty());
+        }
+        assert!(matches!(
+            media.look(&ctx, Some(&ff), &c, true, Budget::Draw),
+            Look::Waiting
+        ));
     }
 
     #[test]
