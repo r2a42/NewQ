@@ -330,7 +330,10 @@ mixer's load, `media-and-streams.md`'s area).
   `test_locked`); an audition keeps the control window drawing and the loop ticking, nothing else.
   Actions `AuditionCue`/`AuditionSelected`/`AuditionFromHere`/…/`ToggleAudition` go to
   `audition::apply` before anything else in `apply`: never edits (Show mode), let through on a
-  follower, refused under Test Mode. Alt+Space is consumed before Space (egui's
+  follower, refused under Test Mode. The cue menu's Audition is `AuditionFromMenu`: the right
+  click's `Select` (which moves the playhead) is preceded by `MenuOpened`, which keeps
+  `UiState::menu_moved`, and the audition puts the selection and playhead back (cleared by any
+  other action). A locked follower reads Alt+Space alone of the keys. Alt+Space is consumed before Space (egui's
   `matches_logically` lets Space match with Alt held); `output_key` takes it too. The cue menu's
   *🎧 Audition* (before the Show-mode cut) and the inspector's button. Tests:
   `ui/audition_tests.rs` (by mouse at 1280×760 in both interfaces and Show mode; Show mode with

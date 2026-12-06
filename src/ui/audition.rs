@@ -55,6 +55,8 @@ pub(super) fn apply(a: Action, show: &Show, engine: &Engine, st: &mut UiState) {
         Action::AuditionStop(instance) => st.audition.stop(instance),
         Action::AuditionStopWaiting(cue) => st.audition.stop_waiting(cue),
         Action::AuditionStopAll => st.audition.stop_all(),
+        // (`ui::apply` takes these itself.)
+        Action::AuditionFromMenu(_) | Action::MenuOpened(_) => {}
         Action::ToggleAudition => st.show_audition = !st.show_audition,
         _ => {}
     }
@@ -81,7 +83,8 @@ pub(super) fn window(
         .open(&mut open)
         .collapsible(false)
         .default_width(420.0)
-        .default_pos(ctx.content_rect().right_top() + egui::vec2(-440.0, 80.0))
+        // Below the transport (GO, Pause, Stop All), at the right.
+        .default_pos(ctx.content_rect().right_top() + egui::vec2(-440.0, 140.0))
         .show(ctx, |ui| body(ui, show, st, actions));
     if !open {
         st.show_audition = false;

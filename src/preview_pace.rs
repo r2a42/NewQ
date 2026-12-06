@@ -985,8 +985,8 @@ pub enum PreviewId {
     Stage(u8),
     /// The Displays page's area editor, by the monitor it shows.
     Area(usize),
-    /// Any other kind, by its name and number. (None yet.)
-    #[allow(dead_code)]
+    /// Any other kind, by its name and number: the Audition window's picture
+    /// (`ui::audition::AUDITION_PREVIEW`).
     Other(&'static str, u32),
 }
 

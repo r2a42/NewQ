@@ -130,8 +130,17 @@ stays on the computer until you send it yourself.
     auditioned, since the house may be using the device.
   - The picture is the display of the last picture auditioned, drawn at preview size
     and paced like the other previews: it gives way to the displays.
+  - Auditioning from a cue's right-click menu leaves the playhead and the selection
+    where they were (the right click selects the cue while its menu is open, as
+    always; *Audition* puts them back). Esc and *Stop All* are the house's: they
+    don't stop an audition (the Audition window's *Stop all* does). On a follower of
+    a show network, Alt+Space and the menu's *Audition* still work, here only.
+  - The audition audio output is opened when it is chosen (and when NewQ starts),
+    not at the first audition.
   - Tried with NewQ's test sound cards and a software graphics card, not with real
-    headphones or a real interface.
+    headphones or a real interface. On Windows, Alt+Space is also the system's
+    window-menu key: NewQ takes it while its window has focus, but this was only
+    tried on Linux.
 - **Quitting during a show:** File ▸ Quit, Ctrl+Q (Command-Q on a Mac), the main
   window's close button and Alt+F4 ask first while cues are playing or show mode is
   on ("Cues are playing. Quit and stop them?"), and then about unsaved changes (Save,

@@ -194,7 +194,8 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   audio)` (`audition: true`, `Outbox::dry()`, instances from `AUDITION_INSTANCES` = 2^48 so no
   texture keyed by instance is shared) plays a copy of the show (`audition_copy`: each audio output
   plain, no EQ/delay/limiter/speakers/computers, at least one; cues auditioned by hand armed and
-  their pre-wait 0). Chosen because the house is read from the show's engine alone (its `active`,
+  their pre-wait 0; `by_hand` is forgotten once nothing auditions). The copy is cloned every
+  `RECOPY_EVERY` while auditioning: a cost on big shows. Chosen because the house is read from the show's engine alone (its `active`,
   `layers`, buses, net gate, playhead, Test Mode, autosave, the network): a flag would need a filter
   at every one of those readers. The audition engine's own `active`/playhead/buses/screens/timelines
   make fades, levels, control cues and continues work on its cues only. In it: `sends_here()` is
@@ -204,7 +205,8 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   `Audition::tick`; it is never given `on_clock`/`on_code`. `Audition` (in `UiState::audition`):
   `cue` (by hand), `from_here` (`standing_by`: the show engine's `go_plan`, only read), `tick(show,
   epoch, dt)` (the copy remade every `RECOPY_EVERY` 0.25 s while active; another `show_epoch` stops
-  all), `stop`, `stop_waiting`, `stop_all`, `rows`, `said`, `silent_because`, `display` (the last
+  all), `keep_open` (the app opens the chosen output ahead, each pass, cheap unless changed),
+  `stop`, `stop_waiting`, `stop_all`, `rows`, `said`, `silent_because`, `display` (the last
   visual cue's). The engine is made at the first audition and again when the audition output
   changes (`made_for`); decode sizes are the show's capped at `PICTURE_MOST` 960×540. Tests:
   `src/audition_tests.rs` (sound, fades, sends, from here, disarmed, camera, epoch, copy, prefs).

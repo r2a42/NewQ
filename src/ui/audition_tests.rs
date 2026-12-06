@@ -146,20 +146,24 @@ fn a_cue_is_auditioned_from_its_menu_stopped_in_the_window_and_by_alt_space_in_b
             st.prefs.new_layout = modern;
             st.show_mode = show_mode;
             st.audition = quiet_audition();
+            st.selected = Some(a);
             let mut w = Win::new(&mut show, &mut st);
             w.e.playhead = Some(a);
             let case = format!("modern {modern}, show mode {show_mode}");
 
-            // Right-click the first cue: its menu's Audition.
-            let at = w.row(&mut show, &mut st, a).center() + vec2(40.0, 0.0);
+            // Right-click the second cue (the first stands by): its menu's
+            // Audition.
+            let at = w.row(&mut show, &mut st, b).center() + vec2(40.0, 0.0);
             w.press(&mut show, &mut st, at, PointerButton::Secondary);
             let item = w.ctx.data(|d| d.get_temp(egui::Id::new("menu_audition")));
             w.click(&mut show, &mut st, item, "the menu's Audition");
-            assert_eq!(auditioning(&st), vec![a], "{case}");
+            assert_eq!(auditioning(&st), vec![b], "{case}");
             assert!(st.show_audition, "{case}: the Audition window opens");
-            // The show: nothing played, the playhead where it was.
+            // The show: nothing played, standing by and the selection where
+            // they were (the right click had moved them).
             assert!(!w.e.is_active(), "{case}");
             assert_eq!(w.e.playhead, Some(a), "{case}");
+            assert_eq!(st.selected, Some(a), "{case}");
 
             // The window lists it; its Stop stops it.
             w.settle(&mut show, &mut st);
@@ -396,5 +400,137 @@ fn a_test_running_stops_the_audition_and_refuses_another() {
         st.audition_note
             .as_deref()
             .is_some_and(|n| n.contains("test"))
+    );
+}
+
+/// A follower of a show network (locked: the show is run from the primary).
+fn follower(st: &mut UiState) {
+    use crate::net::hub::NetView;
+    use crate::net::node::{Identity, NetworkId, Role};
+    st.net = std::sync::Arc::new(NetView {
+        me: Identity {
+            on: true,
+            network: Some(NetworkId(7)),
+            role: Role::Display,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    assert!(network::locked(st));
+}
+
+#[test]
+fn on_a_followers_locked_window_alt_space_auditions_here_and_space_does_nothing() {
+    for modern in [false, true] {
+        let (mut show, a, _) = two_cues();
+        let mut st = UiState::default();
+        st.prefs.new_layout = modern;
+        st.audition = quiet_audition();
+        st.selected = Some(a);
+        follower(&mut st);
+        let mut w = Win::new(&mut show, &mut st);
+        w.e.net_set_mode(NetMode::Follower);
+        w.alt_space(&mut show, &mut st);
+        assert_eq!(auditioning(&st), vec![a], "modern {modern}");
+        assert!(
+            !w.e.is_active() && w.e.net_take().is_empty(),
+            "modern {modern}"
+        );
+    }
+}
+
+#[test]
+fn alt_space_in_a_displays_window_auditions_and_is_no_go() {
+    let (mut show, a, _) = two_cues();
+    let mut st = UiState::default();
+    st.audition = quiet_audition();
+    st.selected = Some(a);
+    let mut e = Engine::for_tests();
+    e.playhead = Some(a);
+    assert!(output_key(
+        Key::Space,
+        egui::Modifiers::ALT,
+        &mut show,
+        &mut e,
+        &mut st
+    ));
+    assert_eq!(auditioning(&st), vec![a]);
+    assert!(!e.is_active());
+    assert_eq!(e.playhead, Some(a));
+}
+
+#[test]
+fn the_audition_picture_asks_the_preview_governor() {
+    let (mut show, a, _) = two_cues();
+    let mut st = UiState::default();
+    st.audition = quiet_audition();
+    st.show_audition = true;
+    let display = show.outputs[0].id;
+    st.audition_preview = Some(PreviewOutput {
+        id: display,
+        name: "Main".into(),
+        layers: Vec::new(),
+        warp: crate::gpu::IDENTITY,
+        mesh: None,
+        slice: Geometry::WHOLE,
+        canvas: (1920, 1080),
+        picture: (1920, 1080),
+    });
+    let mut w = Win::new(&mut show, &mut st);
+    apply(Action::AuditionCue(a), &mut show, &mut w.e, &mut st);
+    st.preview_governor.asked.borrow_mut().clear();
+    w.settle(&mut show, &mut st);
+    assert!(
+        st.preview_governor
+            .asked
+            .borrow()
+            .contains(&audition::AUDITION_PREVIEW),
+        "{:?}",
+        st.preview_governor.asked.borrow()
+    );
+    assert!(audition::noted(&w.ctx, "audition_picture").is_some());
+    // No picture asked for: not drawn, and the governor isn't asked.
+    st.prefs.audition_picture_off = true;
+    st.preview_governor.asked.borrow_mut().clear();
+    w.settle(&mut show, &mut st);
+    assert!(
+        !st.preview_governor
+            .asked
+            .borrow()
+            .contains(&audition::AUDITION_PREVIEW)
+    );
+}
+
+#[test]
+fn a_send_cue_auditioned_by_hand_is_not_armed_for_a_later_audition_from_here() {
+    let mut show = Show::default();
+    let send = show.make_cue(CueType::Send, None, 0);
+    let mut wait = show.make_cue(CueType::Wait, None, 1);
+    if let CueKind::Wait(x) = &mut wait.kind {
+        x.duration = 5.0;
+    }
+    wait.pre_wait = 1.0;
+    let (s, wid) = (send.id, wait.id);
+    show.cues.push(send);
+    show.cues.push(wait);
+    let mut st = UiState::default();
+    st.audition = quiet_audition();
+    let mut e = Engine::for_tests();
+    // By hand: no pre-wait. Then from here on it: its pre-wait, as in the show.
+    apply(Action::AuditionCue(wid), &mut show, &mut e, &mut st);
+    assert!(
+        st.audition
+            .rows()
+            .iter()
+            .any(|r| r.cue == wid && !r.waiting)
+    );
+    apply(Action::AuditionStopAll, &mut show, &mut e, &mut st);
+    apply(Action::AuditionCue(s), &mut show, &mut e, &mut st);
+    e.playhead = Some(wid);
+    apply(Action::AuditionFromHere, &mut show, &mut e, &mut st);
+    assert!(
+        st.audition.rows().iter().any(|r| r.cue == wid && r.waiting),
+        "its pre-wait is waited: {:?}",
+        st.audition.rows()
     );
 }
