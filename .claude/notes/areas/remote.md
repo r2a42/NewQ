@@ -14,6 +14,36 @@ is a piece of a longer entry that covered several areas.
   (`ActiveKind::Timecode`, dropped to stop). Send cues' `Program` target runs only
   when `Prefs::allow_scripts` (per computer; `output::set_scripts_allowed`).
 
+- `src/qlab.rs` (with `qlab/server.rs`, `qlab/run.rs`, `qlab/tests.rs`): two-way OSC in QLab's
+  shape for Companion/Stream Deck. Pure: `messages`/`osc_args` (every argument), `ask` (an
+  address to an `Ask`: `Do(Command)` from `remote::osc_command` for actions, `Get`/`Values`/
+  `Children`/`PlayheadId` queries, `Set` values from outside with `/+` `/-`, the session's
+  `Updates`/`Thump`/`Connect`/`AlwaysReply`, `Setting` for the workspace settings Companion polls),
+  `answer` (queries to JSON from a `World`), `reply` (`/reply<address>` + QLab's JSON),
+  `Clients` (bounded `MAX_CLIENTS`; UDP forgotten after `SILENCE` 61 s by a passed-in `now`, TCP
+  kept while open), `watch`/`updates` (playbackPosition per list, cue_id per changed cue (its JSON
+  and running/paused hashed), cue_id L<list> when a list's cues change, dashboard), SLIP
+  `slip`/`Unslip`. Ids: a cue's is its `CueId`, a list's `L<id>`, the workspace's
+  `workspace_id` (FNV of the show's path, else its name). Types and colours map to names
+  Companion's module keeps (`type_name`, `color_name`); `/version` says `5 (NewQ x)` so it talks
+  QLab 5. `server.rs`: `OscServer` (UDP + TCP on the same port, `MAX_CONNECTIONS` 16, a writer
+  queue of `QUEUE` per connection; full: closed); `Event::{Message, Closed}` to
+  `Remote::drain_osc`, replies by `Remote::send_osc`. `run.rs`: `Qlab::handle` (on the main thread,
+  `App::run_osc`; actions through `ui::run_remote`; queries always answered, actions and sets
+  only after `/alwaysReply 1`, as QLab) and `Qlab::tick` (updates every `UPDATE_EVERY`). A
+  follower listens to nothing (R8), as before. `/cue/x/preview` waits for Audition (TODO in the tests).
+- `src/outside.rs` (tests `outside/tests.rs`): cue values from outside (`show::faders::ValueTarget`:
+  level dB, opacity, x, y, scale). `set` changes the stored cue (an edit: `History` folds a burst)
+  unless `may_edit` is false (Show mode, a test's copy: `qlab::run::may_edit`), and calls
+  `Engine::set_from_outside`: `engine/outside.rs` `Glides` per instance, `GLIDE` 50 ms, applied in
+  the tick where level, opacity and geometry are copied from the cue; one that `keep`s (stored
+  unchanged) holds until the instance ends. MIDI: `Command::Fader` (any channel's CC, before the
+  channel filter) -> `outside::midi_command` (learn via `UiState::fader_learn`, else the show's
+  `RemoteSettings::midi_faders`, `MidiFader::value_at` interpolates its range either way).
+  Settings: `settings::COMPANION`, `settings::FADERS`. In Show mode on a network's primary a live
+  value doesn't reach followers (said in README). Only tried with loopback sockets and simulated
+  engines: no real Companion or MIDI controller.
+
 - `src/clicker.rs`: presenter remote. `decide` is the pure GO/Back logic (Back pauses, Back again
   fades out and stops, GO resumes; `BACK_GUARD` ignores a double press); `Shared` is the learned keys
   and learning flow; a Windows low-level keyboard hook and a Mac `CGEventTap` (Input Monitoring) feed

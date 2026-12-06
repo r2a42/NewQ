@@ -6,16 +6,14 @@
 //! commands, and wake the event loop to act on them.
 
 use crate::engine::Engine;
+use crate::qlab::Peer;
+use crate::qlab::server::{Event, OscServer};
 use crate::show::{CueId, PauseFreeze, RemoteSettings, Show, TIMELINE_STOP_FADE, TimelineKey};
 use crate::timecode::{self, QuarterFrames, Rate, Timecode};
 use crate::timeline::model;
 use crate::web::WebServer;
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use std::net::UdpSocket;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::JoinHandle;
-use std::time::Duration;
 
 /// What a remote message asks for. Cues are named by their cue number.
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +69,13 @@ pub enum Command {
     Timeline {
         timeline: String,
         does: TimelineDo,
+    },
+    /// A MIDI control change (channel 0 to 15): moves the show's MIDI faders
+    /// on it (`outside::midi_command`), or is learnt by one.
+    Fader {
+        channel: u8,
+        cc: u8,
+        value: u8,
     },
 }
 
@@ -602,6 +607,16 @@ pub fn parse_midi_for(msg: &[u8], channel: Option<u8>, device: Option<u8>) -> Ve
     if !(0x80..0xF0).contains(&status) {
         return Vec::new();
     }
+    // A fader says its own channel (`MidiFader::channel`): not filtered here.
+    if status & 0xF0 == 0xB0
+        && let (Some(&cc), Some(&value)) = (msg.get(1), msg.get(2))
+    {
+        return vec![Command::Fader {
+            channel: status & 0x0F,
+            cc: cc & 0x7F,
+            value: value & 0x7F,
+        }];
+    }
     if channel.is_some_and(|c| c != status & 0x0F) {
         return Vec::new();
     }
@@ -636,69 +651,14 @@ pub fn midi_commands(
 
 // ----- Listeners ------------------------------------------------------------
 
-/// Receives OSC packets on a UDP port.
-struct OscListener {
-    stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
-    port: u16,
-}
-
-impl OscListener {
-    fn start(
-        port: u16,
-        tx: Sender<Command>,
-        wake: Arc<dyn Fn() + Send + Sync>,
-    ) -> Result<Self, String> {
-        let socket = UdpSocket::bind(("0.0.0.0", port)).map_err(|e| e.to_string())?;
-        // Wake now and then to notice that we were asked to stop.
-        socket
-            .set_read_timeout(Some(Duration::from_millis(200)))
-            .map_err(|e| e.to_string())?;
-        let port = socket.local_addr().map_err(|e| e.to_string())?.port();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop2 = stop.clone();
-        let thread = std::thread::Builder::new()
-            .name("osc-listener".into())
-            .spawn(move || {
-                let mut buf = vec![0u8; 65536];
-                while !stop2.load(Ordering::Relaxed) {
-                    let Ok((n, _)) = socket.recv_from(&mut buf) else {
-                        continue;
-                    };
-                    let commands = parse_osc(&buf[..n]);
-                    if commands.is_empty() {
-                        continue;
-                    }
-                    for c in commands {
-                        let _ = tx.send(c);
-                    }
-                    wake();
-                }
-            })
-            .map_err(|e| e.to_string())?;
-        Ok(OscListener {
-            stop,
-            thread: Some(thread),
-            port,
-        })
-    }
-}
-
-impl Drop for OscListener {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-    }
-}
-
 /// What the settings panel shows about the listeners.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RemoteStatus {
     /// The UDP port OSC is listening on.
     pub osc_port: Option<u16>,
     pub osc_error: Option<String>,
+    /// The TCP port OSC is listening on too (QLab's way, SLIP framed), or why not.
+    pub osc_tcp: Option<Result<u16, String>>,
     /// The MIDI input that is connected.
     pub midi_port: Option<String>,
     pub midi_error: Option<String>,
@@ -712,7 +672,10 @@ pub struct Remote {
     tx: Sender<Command>,
     rx: Receiver<Command>,
     wake: Arc<dyn Fn() + Send + Sync>,
-    osc: Option<OscListener>,
+    osc: Option<OscServer>,
+    /// What the OSC sockets heard, for `qlab::run` on the main thread.
+    osc_tx: Sender<Event>,
+    osc_rx: Receiver<Event>,
     midi: Option<midir::MidiInputConnection<()>>,
     web: Option<WebServer>,
     /// The show's state as the web remote's page reads it.
@@ -726,9 +689,12 @@ impl Remote {
     /// `wake` is called (from a listener thread) when commands are waiting.
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Remote {
         let (tx, rx) = unbounded();
+        let (osc_tx, osc_rx) = unbounded();
         Remote {
             tx,
             rx,
+            osc_tx,
+            osc_rx,
             wake: Arc::new(wake),
             osc: None,
             midi: None,
@@ -747,10 +713,12 @@ impl Remote {
             self.osc = None;
             self.status.osc_port = None;
             self.status.osc_error = None;
+            self.status.osc_tcp = None;
             if wanted.osc {
-                match OscListener::start(wanted.osc_port, self.tx.clone(), self.wake.clone()) {
+                match OscServer::start(wanted.osc_port, self.osc_tx.clone(), self.wake.clone()) {
                     Ok(l) => {
                         self.status.osc_port = Some(l.port);
+                        self.status.osc_tcp = Some(l.tcp.clone());
                         self.osc = Some(l);
                     }
                     Err(e) => self.status.osc_error = Some(e),
@@ -877,6 +845,19 @@ impl Remote {
     /// Commands that have arrived since the last call.
     pub fn drain(&self) -> Vec<Command> {
         self.rx.try_iter().collect()
+    }
+
+    /// OSC messages (and TCP clients gone) since the last call.
+    pub fn drain_osc(&self) -> Vec<Event> {
+        self.osc_rx.try_iter().collect()
+    }
+
+    /// Send an OSC packet back to a client (`qlab::run`).
+    pub fn send_osc(&self, peer: Peer, packet: &[u8]) -> Result<(), String> {
+        match &self.osc {
+            Some(s) => s.send(peer, packet),
+            None => Err("OSC is off".into()),
+        }
     }
 }
 
@@ -1017,7 +998,11 @@ pub mod fixtures {
 mod tests {
     use super::*;
     use crate::engine::RunState;
+    use crate::qlab::Incoming;
     use crate::timeline::edit;
+    use std::net::UdpSocket;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
 
     /// An OSC message with the given address and no arguments.
     fn osc(address: &str) -> Vec<u8> {
@@ -1240,7 +1225,16 @@ mod tests {
             parse_midi(&[0xC3, 7], None),
             vec![Command::Select("7".into())]
         );
-        assert!(parse_midi(&[0xB0, 1, 2], None).is_empty(), "control change");
+        assert_eq!(
+            parse_midi(&[0xB3, 1, 2], Some(0)),
+            vec![Command::Fader {
+                channel: 3,
+                cc: 1,
+                value: 2
+            }],
+            "a control change, on any channel: a fader names its own"
+        );
+        assert!(parse_midi(&[0xB0, 1], None).is_empty(), "cut short");
     }
 
     #[test]
@@ -1286,13 +1280,21 @@ mod tests {
             .unwrap();
         let mut got = Vec::new();
         for _ in 0..200 {
-            got.extend(remote.drain());
+            got.extend(remote.drain_osc());
             if got.len() >= 2 {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(got, vec![Command::Go, Command::Fire("5".into())]);
+        let from = crate::qlab::Peer::Udp(sender.local_addr().unwrap());
+        let msg = |a: &str| {
+            Event::Message(Incoming {
+                peer: from,
+                address: a.into(),
+                args: Vec::new(),
+            })
+        };
+        assert_eq!(got, vec![msg("/go"), msg("/cue/5/start")]);
         assert!(woken.load(Ordering::SeqCst));
     }
 

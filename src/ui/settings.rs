@@ -225,6 +225,10 @@ pub const STOP_ALL: Section = section_of(SettingsPage::Show, "Stop All", false);
 pub const LAYERS: Section = section_of(SettingsPage::Show, "Layers", false);
 /// Following timecode (MTC, LTC or either): the show's.
 pub const TIMECODE: Section = section_of(SettingsPage::Midi, "Timecode", false);
+/// MIDI faders: control changes that move a cue's value (`show::faders`).
+pub const FADERS: Section = section_of(SettingsPage::Midi, "Faders", false);
+/// Companion, Stream Deck and other QLab-speaking controllers (`qlab.rs`).
+pub const COMPANION: Section = section_of(SettingsPage::Osc, "Companion and Stream Deck", false);
 /// The audio input and channel LTC comes in on: this computer's.
 pub const LTC_INPUT: Section = section_of(SettingsPage::ThisComputer, "LTC input", true);
 /// The audition audio output and picture (`crate::audition`).
@@ -275,7 +279,7 @@ pub const ALIGN_CAMERA: Section = section_of(
 /// the presenter remote's is left out while it is switched off). A tab of
 /// the 3D stage page counts as drawn by its label, whichever tab is chosen.
 #[cfg(test)]
-pub const SECTIONS: [Section; 24] = [
+pub const SECTIONS: [Section; 26] = [
     NAME_AND_FILE,
     STOP_ALL,
     GO_GUARD,
@@ -292,6 +296,8 @@ pub const SECTIONS: [Section; 24] = [
     LTC_INPUT,
     AUDITION,
     RECOVERY_AND_LOGS,
+    COMPANION,
+    FADERS,
     TIMECODE,
     BUSES,
     STAGE_VENUE,
@@ -1456,7 +1462,7 @@ fn listener_status(
 fn osc_page(ui: &mut Ui, show: &mut Show, st: &UiState) {
     let status = &st.remote_status;
     let r = &mut show.remote;
-    section(ui, "OSC over UDP", |ui| {
+    section(ui, "OSC over UDP and TCP", |ui| {
         ui.checkbox(&mut r.osc, "Listen for OSC");
         if r.osc {
             ui.horizontal(|ui| {
@@ -1470,11 +1476,16 @@ fn osc_page(ui: &mut Ui, show: &mut Show, st: &UiState) {
             listener_status(
                 ui,
                 &status.osc_error,
-                status
-                    .osc_port
-                    .map(|p| format!("Listening on UDP port {p}")),
+                status.osc_port.map(|p| match &status.osc_tcp {
+                    Some(Ok(t)) if *t == p => format!("Listening on UDP and TCP port {p}"),
+                    Some(Ok(t)) => format!("Listening on UDP port {p} and TCP port {t}"),
+                    _ => format!("Listening on UDP port {p}"),
+                }),
                 Some("Starting…"),
             );
+            if let Some(Err(e)) = &status.osc_tcp {
+                warning(ui, &format!("TCP isn't heard ({e}): UDP still is."));
+            }
             warning(
                 ui,
                 "Anyone who can reach this port on your network can control the show.",
@@ -1512,12 +1523,30 @@ fn osc_page(ui: &mut Ui, show: &mut Show, st: &UiState) {
             );
         }
     });
+    section(ui, &COMPANION.heading(), |ui| {
+        hint(
+            ui,
+            "NewQ answers as QLab does, so Bitfocus Companion's QLab module (and other tools \
+             made for QLab) can run the show and show what it is doing: give it this \
+             computer's address and the port above (53000 is QLab's and Companion's). It \
+             asks for no passcode. Replies go back to whoever asked; a controller that asks \
+             for updates is told of changes until it has been silent for a minute.",
+        );
+        if !r.osc {
+            warning(ui, "Turn on Listen for OSC above first.");
+        }
+    });
     if r.osc {
         section(ui, "What it understands", |ui| {
             ui.label(
                 RichText::new(
-                    "/go  /panic  /stop  /pause  /resume\n/playhead/next  /playhead/previous\n\
-                     /cue/<number>/start  go  select  stop  fade",
+                    "/go  /panic  /stop  /pause  /resume  /reset\n\
+                     /playhead/next  /playhead/previous  /select/<number>\n\
+                     /cue/<number>/start  go  load  stop  pause  resume  fade\n\
+                     /cue/<number>/name  number  type  isRunning  duration … (replied)\n\
+                     /cue/<number>/sliderLevel/0 <dB>   opacity <0 to 1>\n\
+                     /cue/<number>/translation <x> <y>   scale <n>   (/+ or /- after: add)\n\
+                     /cueLists  /runningCues  /updates 1  /thump  /version",
                 )
                 .monospace()
                 .small(),
@@ -1596,7 +1625,78 @@ fn midi_page(ui: &mut Ui, show: &mut Show, st: &mut UiState, engine: &Engine) {
             );
         }
     });
+    faders_section(ui, r, st);
     timecode_section(ui, r, engine);
+}
+
+/// The show's MIDI faders: a control change to a cue's value, each with a
+/// Learn button that takes the next control change the input hears.
+fn faders_section(ui: &mut Ui, r: &mut RemoteSettings, st: &mut UiState) {
+    use crate::show::{MidiFader, ValueTarget};
+    section(ui, &FADERS.heading(), |ui| {
+        hint(
+            ui,
+            "A fader or knob on a MIDI controller moves a cue's level, opacity, position or \
+             scale while it plays (and changes the cue, except in Show mode). Press Learn, \
+             then move the fader.",
+        );
+        if !r.midi {
+            warning(ui, "Faders come in on the MIDI input: turn it on above.");
+        }
+        let mut remove = None;
+        egui::Grid::new("midi_faders")
+            .num_columns(6)
+            .spacing([8.0, 6.0])
+            .show(ui, |ui| {
+                for (i, f) in r.midi_faders.iter_mut().enumerate() {
+                    let learning = st.fader_learn == Some(i);
+                    let words = if learning {
+                        "Move it now…".to_string()
+                    } else {
+                        format!("Learn · CC {} ch {}", f.cc, f.channel + 1)
+                    };
+                    if ui
+                        .selectable_label(learning, words)
+                        .on_hover_text("Press, then move the fader or knob")
+                        .clicked()
+                    {
+                        st.fader_learn = if learning { None } else { Some(i) };
+                    }
+                    ui.label("Cue");
+                    ui.add(egui::TextEdit::singleline(&mut f.cue).desired_width(50.0));
+                    let before = f.target;
+                    egui::ComboBox::from_id_salt(("fader_target", i))
+                        .selected_text(f.target.label())
+                        .show_ui(ui, |ui| {
+                            for t in ValueTarget::OFFERED {
+                                ui.selectable_value(&mut f.target, t, t.label());
+                            }
+                        });
+                    if f.target != before {
+                        (f.low, f.high) = f.target.default_range();
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut f.low).speed(0.01))
+                            .on_hover_text("At the bottom of the fader");
+                        ui.label("to");
+                        ui.add(egui::DragValue::new(&mut f.high).speed(0.01))
+                            .on_hover_text("At the top of the fader");
+                    });
+                    if ui.small_button("Remove").clicked() {
+                        remove = Some(i);
+                    }
+                    ui.end_row();
+                }
+            });
+        if let Some(i) = remove {
+            r.midi_faders.remove(i);
+            st.fader_learn = None;
+        }
+        if ui.button("Add a fader").clicked() {
+            r.midi_faders.push(MidiFader::new(ValueTarget::Level));
+            st.fader_learn = Some(r.midi_faders.len() - 1);
+        }
+    });
 }
 
 /// The words of the MIDI page's drop-frame choice for incoming MTC.

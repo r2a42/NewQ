@@ -1455,7 +1455,7 @@ stays on the computer until you send it yourself.
   the settings; they are saved in the show. Both are off until you
   enable them, because anyone who can reach the OSC port on your network can
   drive the show. Cues are named by their cue number.
-  - *OSC over UDP* (port 53000 by default), in the shape of QLab's so the
+  - *OSC over UDP and TCP* (port 53000 by default; TCP framed with SLIP, as QLab's), in the shape of QLab's so the
     Companion and Stream Deck modules for it can drive NewQ: `/go`, `/panic`,
     `/stop`, `/pause`, `/resume`, `/reset` (stop everything and put the
     playhead back at the top), `/playhead/next`, `/playhead/previous`,
@@ -1466,9 +1466,66 @@ stays on the computer until you send it yourself.
     with 1 or 0 as its argument. Where a cue number goes you can say
     `selected`, `playhead` or `active` (every cue playing), or use
     `/cue_id/<id>/…` with a cue's own id. A `/workspace/<id>` in front is
-    accepted and ignored. Other arguments are ignored and bundles work.
-    (NewQ doesn't send QLab's replies and updates, so a button can fire a cue
-    but won't show its state; *OSC feedback* below sends NewQ's own.)
+    accepted and ignored. Bundles work. NewQ answers and keeps controllers up to
+    date as QLab does: see *OSC for Companion and Stream Deck* below.
+  - *OSC for Companion and Stream Deck* (*Settings ▸ OSC ▸ Companion and Stream
+    Deck*). In Bitfocus Companion add the **Figure 53 QLab** module ("QLab
+    Advance"), give it this computer's address and port 53000, and leave TCP on
+    (its default) for buttons that show what is playing; NewQ asks for no
+    passcode. NewQ replies to whoever asked (the address and port a UDP message
+    came from, or its TCP connection) on `/reply/<the address asked>` with QLab's
+    JSON: `{"workspace_id", "address", "status": "ok" | "error", "data"}`. The open
+    show is the one workspace; its id stays the same while the show is the same
+    file.
+
+    | Address | Answer (`data`) |
+    |---|---|
+    | `/workspaces` | the open show: `uniqueID`, `displayName`, `version`, `port` |
+    | `/version` | `5 (NewQ <version>)`: the QLab dialect it speaks, then its own |
+    | `/connect` | `ok` (no passcode) |
+    | `/cueLists` | each cue list (`uniqueID` `L<id>`, `type` "Cue List") with its cues, a group's inside it |
+    | `/runningCues`, `/runningOrPausedCues`, `/selectedCues` | those cues |
+    | `/playheadID`, `/cue_id/L<list>/playheadID` | the uniqueID of the cue at the playhead, or `none` |
+    | `/cue/<n>/<key>` (no argument) | that property: `name`, `number`, `notes`, `type`, `colorName`, `armed`, `isRunning`, `isPaused`, `isBroken`, `duration`, `actionElapsed`, `percentActionElapsed`, `preWait`, `continueMode`, `parent`, `uniqueID`, `sliderLevel/0`, `opacity`, `translation`, `scale` and the rest of QLab's usual keys |
+    | `/cue/<n>/valuesForKeys ["number","isRunning",…]` | those properties at once (`/cue/active/…`: each cue playing) |
+    | `/cue/<n>/children` | a group's (or `/cue_id/L<list>/…` a list's) cues |
+    | `/updates 1` / `/updates 0` | start or stop being told of changes |
+    | `/thump` | `thump`: a heartbeat |
+    | `/alwaysReply 1` | from now on actions (`/go`) and sets are answered too; otherwise, as in QLab, only questions are |
+
+    A client that asked `/updates 1` is sent, at most four times a second and only
+    when something changed: `/update/workspace/<id>/cueList/L<list>/playbackPosition
+    <cue id>` (the playhead moved), `/update/workspace/<id>/cue_id/<cue id>` (a cue
+    started, stopped, paused, or was changed: ask it what it is now),
+    `/update/workspace/<id>/cue_id/L<list>` (a list's cues were added, removed or
+    moved), and `/update/workspace/<id>/dashboard` (paused, the selection, Show
+    mode). A UDP client that sends nothing for 61 seconds is forgotten (send
+    `/thump` now and then); a TCP client is told until it closes. At most 32
+    clients are remembered and 16 TCP connections served at once. `/cue_id/L<list>/go`
+    works that cue list, and `/togglePause` pauses or goes on. (Tried against
+    loopback sockets and the Companion QLab module's source, not a running
+    Companion or Stream Deck.)
+  - *Cue values from outside*: a fader or dial moves a cue's value while it
+    plays: `/cue/<n>/sliderLevel/0 <dB>` (or NewQ's `/cue/<n>/level <dB>`),
+    `/cue/<n>/opacity <0 to 1>`, `/cue/<n>/translation <x> <y>` (or
+    `translationX`, `translationY`), `/cue/<n>/scale <n>` (or `<x> <y>`, `scaleX`,
+    `scaleY`). Position is NewQ's: a fraction of the display's width and height
+    from its centre (0.5 is half a display right), not QLab's pixels; scale 1 is as
+    fitted. Add `/+` or `/-` to the address to add or take away (`/cue/3/opacity/+
+    0.05`), as an encoder dial sends. As in QLab, the value changes the cue itself
+    (saved with the show, and a burst of moves is one step to undo), and every
+    playing instance of it glides there in 50 ms, so a fader moved in steps makes
+    no zipper noise and no jumps. In Show mode the cue is left as it was and the
+    playing cue alone takes the value, until it ends. In a show network, the
+    primary alone listens; outside Show mode the change reaches the other
+    computers as any edit does, but in Show mode a value from outside changes the
+    primary's own pictures and sound only.
+  - *MIDI faders* (*Settings ▸ MIDI ▸ Faders*, saved in the show): a control
+    change on a channel moves a cue's level, opacity, position or scale over a
+    range you set (either way round). Press **Add a fader** (or a fader's
+    **Learn**), move the fader on the controller, and type the cue's number. The
+    same rules as OSC's values apply. (Tried with the parser and a simulated
+    engine, not a real MIDI controller.)
   - *Timelines over OSC*: `/timeline/<timeline>/…`, where the timeline is a
     timeline list's name (case doesn't count, and `_` stands for a space), a
     timeline group's cue number, or a reference that can't be mistaken:
