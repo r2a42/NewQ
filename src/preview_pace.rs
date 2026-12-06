@@ -986,7 +986,7 @@ pub enum PreviewId {
     /// The Displays page's area editor, by the monitor it shows.
     Area(usize),
     /// Any other kind, by its name and number: the Audition window's picture
-    /// (`ui::audition::AUDITION_PREVIEW`).
+    /// (`ui::audition::AUDITION_PICTURE`).
     Other(&'static str, u32),
 }
 

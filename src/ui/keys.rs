@@ -14,8 +14,8 @@ pub(super) const KEYS: [(&str, &str); 32] = [
         "GO, everywhere (on a timeline, as GO does there: nothing while it runs)",
     ),
     (
-        "Alt+Space",
-        "Audition the selected cue: heard and seen on this computer alone, never in the house (Window ▸ Audition)",
+        "Ctrl+Shift+A",
+        "Audition the selected cue: heard and seen on this computer alone, never in the house",
     ),
     ("Esc", "Fade out everything (press twice: stop now)"),
     ("P", "Pause / resume everything"),
@@ -100,8 +100,8 @@ pub(super) const KEYS: [(&str, &str); 32] = [
 const KEY_WIDTH: f32 = 200.0;
 
 /// Said under the table, as the README says it under its own.
-const AFTER: &str = "Space, 0, Esc, Alt+Space and the cues' hotkeys also work while an output window has \
-                     focus; in show mode, so do the arrows and Page Up/Down. On a Mac, Ctrl \
+const AFTER: &str = "Space, 0, Esc, Ctrl+Shift+A and the cues' hotkeys also work while an output window \
+                     has focus; in show mode, so do the arrows and Page Up/Down. On a Mac, Ctrl \
                      is Cmd. Drag media files onto the window to add cues.";
 
 /// The keyboard shortcuts window, while `UiState::show_keys`.

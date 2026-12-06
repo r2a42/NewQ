@@ -338,3 +338,11 @@ mixer's load, `media-and-streams.md`'s area).
   *🎧 Audition* (before the Show-mode cut) and the inspector's button. Tests:
   `ui/audition_tests.rs` (by mouse at 1280×760 in both interfaces and Show mode; Show mode with
   the house playing on a test card), `app/audition_picture_tests.rs` (lavapipe).
+
+  After the review: the key is **Ctrl+Shift+A** (`AUDITION_KEYS`, Cmd+Shift+A on a Mac), before A
+  (arm); Alt+Space and Shift+Space are what they were. The picture's host is
+  `dock::AUDITION_PREVIEW` (252; `dock` tests the hosts that are no pane differ), its governor id
+  `ui::audition::AUDITION_PICTURE`. Esc and STOP ALL (`Action::Panic`, `output_key`'s Esc) stop every
+  audition too. The menu's Audition puts the playhead and selection back only if they are still
+  what its right click made them (a GO meanwhile stays). `audition_note` is cleared by the next
+  audition action.

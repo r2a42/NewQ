@@ -210,3 +210,26 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   visual cue's). The engine is made at the first audition and again when the audition output
   changes (`made_for`); decode sizes are the show's capped at `PICTURE_MOST` 960×540. Tests:
   `src/audition_tests.rs` (sound, fades, sends, from here, disarmed, camera, epoch, copy, prefs).
+
+### Audition, after the review (2026-12)
+
+  - **Never the house's channels**: `house_channels(show, house)` (every cue's pair or matrix, every
+    bus's points or speakers, LTC; by the key the house's `AudioOut::device_key` opens it by) and
+    `clash` (same card: equal keys, or None and the default device's name, `UiState::
+    default_audio_device` from the device scan's `audio::default_output_name`; and overlapping
+    channels) set `Audition::refused`: nothing is fired, the window and Settings say it in red.
+    Worked out in `ready` and in `tend` (each pass, again only when the revision, output or default
+    changed).
+  - **The copy** is made only when the show's epoch, `UiState::show_revision` (bumped in `draw`
+    when the serialised show changed) or the picture wish changed (`copied`, `copies` for tests),
+    and at each audition (by hand changes what is armed).
+  - **No picture wanted** (`tend`'s `pictures`, `set_pictures`; the window closed, its picture off,
+    previews off or Paused): `strip_pictures` makes a film an Audio cue (a Wait of its length with
+    no sound) and a still/title/shape/shader a Wait of its time, by the house's probe
+    (`Engine::probe_info`, `ProbeCache::peek`) or its own. Decided at each cue's start: a film
+    already playing keeps its picture.
+  - The audition engine never prepares a camera or live input (`update_preload`, `load_ahead`); idle,
+    `Engine::let_go_of_ready` drops what it kept ready (no FFmpeg left). `retry_failed` is called on
+    its `AudioOut` by the app's device scan. Device opening stays on the main thread, in `tend` when
+    the setting changes (and at start), as the house's outputs are opened in `sync_audio_outputs`.
+  - The shader runner is started for the audition's shader cues too.

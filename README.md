@@ -103,7 +103,7 @@ stays on the computer until you send it yourself.
   in the middle of a show comes back in show mode; it isn't saved in the show.
 - **Audition: preview a cue while the show plays or the house is in.** Right-click a
   cue ▸ *Audition*, press the 🎧 *Audition* button in its inspector, or press
-  **Alt+Space** (as QLab's ⌥Space) to play the selected cue on this computer alone:
+  **Ctrl+Shift+A** (Cmd+Shift+A on a Mac) to play the selected cue on this computer alone:
   its sound on the *audition audio output* and its picture in the *Audition* window
   (*Window ▸ Audition*, which opens by itself). Nothing of it reaches the house: no
   display, no house audio output, no MIDI, OSC, MSC or timecode to other gear, and
@@ -119,9 +119,15 @@ stays on the computer until you send it yourself.
     still heard. The house's EQ, delays, limiter and room speakers are the room's and
     aren't applied; a cue's own fades, levels, effects and its bus are. With none
     chosen an audition still plays its picture, and the window says the sound is
-    silent and why. The same device as a house output is opened a second time: most
-    systems mix the two, but one that a single program must have alone (an ASIO
-    driver, a raw ALSA device) refuses, and the window says so.
+    silent and why (as it does when the channels are past the device's). The same
+    device as a house output is fine on channels the house doesn't play on
+    (headphones on 3–4 of a four-out interface); on channels the show's cues, buses,
+    speakers or LTC use there, nothing is auditioned and the window and the settings
+    say so in red (the system's default device and its name count as one card). Such
+    a device is opened a second time: most systems mix the two, but one that a
+    single program must have alone (an ASIO driver, a raw ALSA device) refuses, and
+    the window says so. The show's channels are folded at a level that keeps a wide
+    cue as loud as a stereo one (each side divided by the channels that sound on it).
   - Send, MIDI Show Control and timecode cues are run in the audition but send
     nothing: the window says, in words, what each would have sent ("would send OSC
     10.0.0.5:53000 /cue/1/go"), so an audition never fires a console. Control cues
@@ -129,18 +135,20 @@ stays on the computer until you send it yourself.
     house's); their arm and disarm aren't made. Camera and live sound cues aren't
     auditioned, since the house may be using the device.
   - The picture is the display of the last picture auditioned, drawn at preview size
-    and paced like the other previews: it gives way to the displays.
+    and paced like the other previews: it gives way to the displays. With the window
+    closed, its picture off, or the previews paused or off, no picture is decoded at
+    all: a film plays its sound alone, and a still or title keeps its time silently
+    (a film already playing keeps its picture until it ends).
   - Auditioning from a cue's right-click menu leaves the playhead and the selection
     where they were (the right click selects the cue while its menu is open, as
-    always; *Audition* puts them back). Esc and *Stop All* are the house's: they
-    don't stop an audition (the Audition window's *Stop all* does). On a follower of
-    a show network, Alt+Space and the menu's *Audition* still work, here only.
+    always; *Audition* puts them back, unless a GO moved the playhead meanwhile).
+    Esc and *STOP ALL* stop every audition too, in both interfaces and from a
+    display's window. On a follower of a show network, Ctrl+Shift+A and the menu's
+    *Audition* still work, here only.
   - The audition audio output is opened when it is chosen (and when NewQ starts),
     not at the first audition.
   - Tried with NewQ's test sound cards and a software graphics card, not with real
-    headphones or a real interface. On Windows, Alt+Space is also the system's
-    window-menu key: NewQ takes it while its window has focus, but this was only
-    tried on Linux.
+    headphones or a real interface.
 - **Quitting during a show:** File ▸ Quit, Ctrl+Q (Command-Q on a Mac), the main
   window's close button and Alt+F4 ask first while cues are playing or show mode is
   on ("Cues are playing. Quit and stop them?"), and then about unsaved changes (Save,
@@ -3392,7 +3400,7 @@ night is about 3,000 rows.
 |-----------------------|-------------------------------------------------|
 | Space                 | GO on a cue list; on a timeline you are working on (a timeline list's tab, or the tracks editor you last clicked in or are pointing at): play / pause it — running, it pauses; paused, parked, at a pause cue or in a loop it does what GO does there; stopped, it runs |
 | 0 (top row or keypad) | GO, everywhere (on a timeline, as GO does there: nothing while it runs) |
-| Alt+Space             | Audition the selected cue: heard and seen on this computer alone, never in the house (Window ▸ Audition) |
+| Ctrl+Shift+A          | Audition the selected cue: heard and seen on this computer alone, never in the house |
 | Esc                   | Fade out everything (press twice: stop now)     |
 | P                     | Pause / resume everything                       |
 | A                     | Arm / disarm the selected cue                   |
@@ -3423,7 +3431,7 @@ night is about 3,000 rows.
 | F (pointing at a 3D view) | See all of the 3D stage (double-click does too) |
 | Esc (in a 3D view looking through a projector) | Leave the look through its lens |
 
-Space, 0, Esc, Alt+Space and the cues' hotkeys also work, the same way, while an output
+Space, 0, Esc, Ctrl+Shift+A and the cues' hotkeys also work, the same way, while an output
 window has focus (a cue given 0 takes it from GO there too); in show mode, so do the arrows
 and Page Up/Down.
 

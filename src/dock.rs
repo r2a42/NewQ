@@ -35,6 +35,8 @@ pub const OPERATOR_PREVIEW: u8 = 255;
 pub const WORKSPACE_PREVIEW: u8 = 254;
 /// And the new interface's Editor view, above what is playing.
 pub const EDITOR_PREVIEW: u8 = 253;
+/// And the Audition window's picture (`ui/audition.rs`).
+pub const AUDITION_PREVIEW: u8 = 252;
 /// Instances below this are Preview panes.
 pub const PANE_INSTANCES: u8 = 250;
 
@@ -655,6 +657,15 @@ const FILE: &str = "layout.json";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_preview_hosts_that_are_no_pane_each_have_their_own_slot() {
+        let hosts = [OPERATOR_PREVIEW, WORKSPACE_PREVIEW, AUDITION_PREVIEW];
+        for (i, h) in hosts.iter().enumerate() {
+            assert!(*h >= PANE_INSTANCES, "{h} is a pane's number");
+            assert!(!hosts[..i].contains(h), "{h} twice");
+        }
+    }
 
     fn sorted(mut v: Vec<Pane>) -> Vec<Pane> {
         v.sort_by_key(|p| p.title());

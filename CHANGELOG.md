@@ -11,7 +11,7 @@ release page, and a release is refused if it has none.
   moment, instead of the video coming in late and running fast to catch up.
 
 - **Audition a cue while the house is in.** Right-click a cue ▸ *Audition*, the 🎧 button in its
-  inspector, or **Alt+Space** for the selected cue plays it on this computer alone: its sound on
+  inspector, or **Ctrl+Shift+A** (Cmd+Shift+A on a Mac) for the selected cue plays it on this computer alone: its sound on
   the *audition audio output* (choose a device and its channels, usually headphones, in
   *Settings ▸ This computer ▸ Audition*) and its picture in the *Audition* window (*Window ▸
   Audition*), never on a display, a house audio output or the other computers of a show network.
@@ -20,8 +20,8 @@ release page, and a release is refused if it has none.
   Control and timecode cues send nothing and the window says what they would have sent. It works
   in Show mode. With no audition audio output chosen the picture plays and the window says the
   sound is silent. Camera and live sound cues aren't auditioned (the house may be using the
-  device). Esc and *Stop All* stop the house, not an audition: the Audition window has its own
-  *Stop all*. Tried with NewQ's test sound cards and the software graphics card, never with real
+  device). If the audition output is on channels the show plays on, nothing is auditioned and
+  NewQ says so in red. Esc and *STOP ALL* stop auditions too. Tried with NewQ's test sound cards and the software graphics card, never with real
   headphones or a real interface.
 
 ## 0.41.0

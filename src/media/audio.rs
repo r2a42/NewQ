@@ -929,12 +929,15 @@ impl AudioOut {
     /// computer with no sound device (a build server), where sound cues could
     /// otherwise not be tried at all. The thread ends with the `AudioOut`.
     pub fn silent() -> AudioOut {
-        let (good, mut mixer) = Device::for_test(2);
-        let mut out = AudioOut::new();
-        out.devices.insert(None, good);
-        let _ = std::thread::Builder::new()
+        let (mut good, mut mixer) = Device::for_test(2);
+        let lost = good.lost.clone();
+        let spawned = std::thread::Builder::new()
             .name("silent-mixer".into())
             .spawn(move || {
+                // Its voices are over if it dies: said, not waited for.
+                let _said = crate::crash::OnPanic(move || {
+                    lost.set("the silent mixer stopped (a report was saved)".into());
+                });
                 let frames = 480;
                 let mut mix = vec![0.0f32; frames * 2];
                 // Kept to the clock over the long run, however the sleeps fall.
@@ -955,6 +958,13 @@ impl AudioOut {
                     std::thread::sleep(Duration::from_millis(5));
                 }
             });
+        if let Err(e) = spawned {
+            log::error!("the silent mixer could not be started: {e}");
+            good.open = false;
+            good.error = Some(format!("the silent mixer could not be started: {e}"));
+        }
+        let mut out = AudioOut::new();
+        out.devices.insert(None, good);
         out
     }
 
@@ -1150,6 +1160,22 @@ impl AudioOut {
             output: self.sound_output(output, bus).or(self.first_output),
             direct: false,
         }
+    }
+
+    /// The device `output` (None: the first) plays on here, by the name it is
+    /// opened by (None: the system's default), or None when it plays only on
+    /// other computers.
+    pub fn device_key(&self, output: Option<AudioOutputId>) -> Option<Option<String>> {
+        let output = output.or(self.first_output);
+        if self.is_elsewhere(output) {
+            return None;
+        }
+        Some(
+            output
+                .and_then(|id| self.routes.get(&id))
+                .unwrap_or(&self.default_key)
+                .clone(),
+        )
     }
 
     /// Whether `output` (None = the default) is given only to other computers.
@@ -2409,6 +2435,19 @@ impl Voice {
     pub fn clock_with_lead(&self) -> f64 {
         self.shared.played_frames.load(Ordering::Relaxed) as f64 / self.sample_rate as f64
     }
+    /// Seconds decoded and not yet played (tests).
+    #[cfg(test)]
+    pub fn queued_secs(&self) -> f64 {
+        let s = &self.shared;
+        let played = s.played_frames.load(Ordering::Relaxed);
+        let lead = s.lead_total.load(Ordering::Relaxed);
+        let ahead = s
+            .received_frames
+            .load(Ordering::Relaxed)
+            .saturating_sub(played.saturating_sub(lead));
+        ahead as f64 / f64::from(self.sample_rate.max(1))
+    }
+
     /// Some audio has been decoded and is ready to play.
     pub fn ready(&self) -> bool {
         self.shared.received_frames.load(Ordering::Relaxed) > 0 || self.finished()
@@ -2447,6 +2486,16 @@ pub fn output_devices() -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The name of the system's default audio output, as `output_devices` names
+/// it (the audition tells it is the same card as a named one by it).
+pub fn default_output_name() -> Option<String> {
+    cpal::default_host()
+        .default_output_device()?
+        .description()
+        .ok()
+        .map(|d| d.to_string())
 }
 
 /// Names of the audio input devices that are connected now.

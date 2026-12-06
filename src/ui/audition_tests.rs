@@ -1,6 +1,6 @@
 //! Audition in the whole window, at 1280×760 in both interfaces, by mouse and
 //! key: a cue's right-click menu auditions it, the Audition window lists it
-//! and stops it, Alt+Space auditions the selected cue and is never a GO. Then
+//! and stops it, Ctrl+Shift+A auditions the selected cue and is never a GO. Then
 //! through `apply` with the show's engine on a test sound card: in Show mode,
 //! with the house playing, an audition changes no sample the house hears and
 //! no layer it sees; and on a show network's primary it is never sent.
@@ -15,10 +15,15 @@ use egui::{Event, Key, PointerButton, Pos2, RawInput, Rect, vec2};
 
 const SIZE: egui::Vec2 = vec2(1280.0, 760.0);
 
+/// Seconds of sound decoded ahead before a run is compared (it mixes 1 s).
+const AHEAD: f64 = 1.5;
+
 struct Win {
     ctx: egui::Context,
     e: Engine,
     t: f64,
+    /// Each text drawn in the last frame and its middle.
+    spots: Vec<(String, Pos2)>,
 }
 
 impl Win {
@@ -27,6 +32,7 @@ impl Win {
             ctx: egui::Context::default(),
             e: Engine::for_tests(),
             t: 1.0,
+            spots: Vec::new(),
         };
         w.settle(show, st);
         w
@@ -49,9 +55,20 @@ impl Win {
         let e = &mut self.e;
         let mut out = self.ctx.run_ui(input, |ui| draw(ui, show, e, st));
         out.textures_delta.clear();
+        self.spots = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some((
+                    t.galley.text().to_string(),
+                    t.pos + t.galley.rect.center().to_vec2(),
+                )),
+                _ => None,
+            })
+            .collect();
         // The app's pass: the audition runs on beside the show.
-        let epoch = st.show_epoch();
-        st.audition.tick(show, epoch, 1.0 / 60.0);
+        let (epoch, revision) = (st.show_epoch(), st.show_revision());
+        st.audition.tick(show, &self.e, epoch, revision, 1.0 / 60.0);
     }
 
     fn frame(&mut self, show: &mut Show, st: &mut UiState, events: Vec<Event>) {
@@ -95,20 +112,42 @@ impl Win {
         self.press(show, st, r.center(), PointerButton::Primary);
     }
 
-    fn alt_space(&mut self, show: &mut Show, st: &mut UiState) {
-        let alt = egui::Modifiers::ALT;
+    /// `key` pressed and let go with `mods` held.
+    fn chord(&mut self, show: &mut Show, st: &mut UiState, key: Key, mods: egui::Modifiers) {
         let k = |pressed| Event::Key {
-            key: Key::Space,
+            key,
             physical_key: None,
             pressed,
             repeat: false,
-            modifiers: alt,
+            modifiers: mods,
         };
-        self.frame_with(show, st, vec![Event::ModifiersChanged(alt)], alt);
-        self.frame_with(show, st, vec![k(true)], alt);
-        self.frame_with(show, st, vec![k(false)], alt);
+        self.frame_with(show, st, vec![Event::ModifiersChanged(mods)], mods);
+        self.frame_with(show, st, vec![k(true)], mods);
+        self.frame_with(show, st, vec![k(false)], mods);
         self.frame(show, st, vec![Event::ModifiersChanged(Default::default())]);
         self.settle(show, st);
+    }
+
+    /// The audition key: Ctrl+Shift+A (Cmd+Shift+A on a Mac).
+    fn audition_key(&mut self, show: &mut Show, st: &mut UiState) {
+        self.chord(
+            show,
+            st,
+            Key::A,
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        );
+    }
+
+    /// Clicks the text `words` (the last drawn, the one on top).
+    fn click_words(&mut self, show: &mut Show, st: &mut UiState, words: &str) {
+        let at = self
+            .spots
+            .iter()
+            .rev()
+            .find(|(t, _)| t == words)
+            .map(|(_, p)| *p)
+            .unwrap_or_else(|| panic!("no {words:?}"));
+        self.press(show, st, at, PointerButton::Primary);
     }
 }
 
@@ -138,7 +177,7 @@ fn auditioning(st: &UiState) -> Vec<CueId> {
 }
 
 #[test]
-fn a_cue_is_auditioned_from_its_menu_stopped_in_the_window_and_by_alt_space_in_both_interfaces() {
+fn a_cue_is_auditioned_from_its_menu_stopped_in_the_window_and_by_its_key_in_both_interfaces() {
     for modern in [false, true] {
         for show_mode in [false, true] {
             let (mut show, a, b) = two_cues();
@@ -171,11 +210,11 @@ fn a_cue_is_auditioned_from_its_menu_stopped_in_the_window_and_by_alt_space_in_b
             w.click(&mut show, &mut st, stop, "the row's Stop");
             assert!(auditioning(&st).is_empty(), "{case}");
 
-            // Alt+Space auditions the selected cue, and is no GO.
+            // Ctrl+Shift+A auditions the selected cue, and is no GO.
             st.selected = Some(b);
-            w.alt_space(&mut show, &mut st);
+            w.audition_key(&mut show, &mut st);
             assert_eq!(auditioning(&st), vec![b], "{case}");
-            assert!(!w.e.is_active(), "{case}: Alt+Space fired the show");
+            assert!(!w.e.is_active(), "{case}: the audition key fired the show");
             assert_eq!(w.e.playhead, Some(a), "{case}");
 
             // Stop all, from the window.
@@ -230,7 +269,12 @@ fn house_engine(
         std::thread::sleep(std::time::Duration::from_millis(10));
         e.tick(show, 0.0);
     }
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    // Decoded well ahead (more than the second compared), a condition.
+    while e.sound_ready_ahead(sound).is_some_and(|s| s < AHEAD) {
+        assert!(began.elapsed().as_secs() < 30, "never decoded ahead");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        e.tick(show, 0.0);
+    }
     (e, card)
 }
 
@@ -273,7 +317,7 @@ fn house_run(
                 .collect(),
         );
         let epoch = st.show_epoch();
-        st.audition.tick(&show, epoch, 0.01);
+        st.audition.tick(&show, &e, epoch, 0, 0.01);
     }
     (heard, seen, e)
 }
@@ -340,7 +384,7 @@ fn in_show_mode_with_the_house_playing_an_audition_changes_nothing_the_house_hea
     let began = std::time::Instant::now();
     loop {
         let epoch = st.show_epoch();
-        st.audition.tick(&show, epoch, 0.01);
+        st.audition.tick(&show, &e, epoch, 0, 0.01);
         phones_card.mix(480);
         let p = |c: usize| phones_card.channel(c).iter().map(|s| s * s).sum::<f32>();
         assert_eq!((p(0), p(1)), (0.0, 0.0), "outside the audition's channels");
@@ -420,7 +464,7 @@ fn follower(st: &mut UiState) {
 }
 
 #[test]
-fn on_a_followers_locked_window_alt_space_auditions_here_and_space_does_nothing() {
+fn on_a_followers_locked_window_the_audition_key_auditions_here() {
     for modern in [false, true] {
         let (mut show, a, _) = two_cues();
         let mut st = UiState::default();
@@ -430,7 +474,7 @@ fn on_a_followers_locked_window_alt_space_auditions_here_and_space_does_nothing(
         follower(&mut st);
         let mut w = Win::new(&mut show, &mut st);
         w.e.net_set_mode(NetMode::Follower);
-        w.alt_space(&mut show, &mut st);
+        w.audition_key(&mut show, &mut st);
         assert_eq!(auditioning(&st), vec![a], "modern {modern}");
         assert!(
             !w.e.is_active() && w.e.net_take().is_empty(),
@@ -440,23 +484,217 @@ fn on_a_followers_locked_window_alt_space_auditions_here_and_space_does_nothing(
 }
 
 #[test]
-fn alt_space_in_a_displays_window_auditions_and_is_no_go() {
+fn the_audition_key_in_a_displays_window_auditions_and_is_no_go() {
     let (mut show, a, _) = two_cues();
     let mut st = UiState::default();
     st.audition = quiet_audition();
     st.selected = Some(a);
     let mut e = Engine::for_tests();
     e.playhead = Some(a);
+    let chord = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+    assert!(output_key(Key::A, chord, &mut show, &mut e, &mut st));
+    assert_eq!(auditioning(&st), vec![a]);
+    assert!(!e.is_active());
+    assert_eq!(e.playhead, Some(a));
+    // Esc there stops it (and fades the house out, as always).
     assert!(output_key(
-        Key::Space,
-        egui::Modifiers::ALT,
+        Key::Escape,
+        Default::default(),
         &mut show,
         &mut e,
         &mut st
     ));
-    assert_eq!(auditioning(&st), vec![a]);
-    assert!(!e.is_active());
-    assert_eq!(e.playhead, Some(a));
+    assert!(auditioning(&st).is_empty());
+    // Alt+Space and Shift+Space are what they were (GO), never an audition.
+    for mods in [egui::Modifiers::ALT, egui::Modifiers::SHIFT] {
+        let mut e = Engine::for_tests();
+        e.playhead = Some(a);
+        output_key(Key::Space, mods, &mut show, &mut e, &mut st);
+        assert!(auditioning(&st).is_empty(), "{mods:?}");
+        assert!(e.is_active(), "{mods:?}: GO, as before");
+    }
+}
+
+#[test]
+fn alt_space_and_shift_space_in_the_window_audition_nothing() {
+    for mods in [egui::Modifiers::ALT, egui::Modifiers::SHIFT] {
+        let (mut show, a, _) = two_cues();
+        let mut st = UiState::default();
+        st.audition = quiet_audition();
+        st.selected = Some(a);
+        let mut w = Win::new(&mut show, &mut st);
+        w.chord(&mut show, &mut st, Key::Space, mods);
+        assert!(auditioning(&st).is_empty(), "{mods:?}");
+    }
+}
+
+#[test]
+fn stop_all_and_esc_stop_every_audition_in_both_interfaces() {
+    for modern in [false, true] {
+        for by_key in [false, true] {
+            let (mut show, a, b) = two_cues();
+            let mut st = UiState::default();
+            st.prefs.new_layout = modern;
+            st.audition = quiet_audition();
+            let mut w = Win::new(&mut show, &mut st);
+            apply(Action::AuditionCue(a), &mut show, &mut w.e, &mut st);
+            apply(Action::AuditionCue(b), &mut show, &mut w.e, &mut st);
+            w.settle(&mut show, &mut st);
+            assert_eq!(auditioning(&st).len(), 2);
+            if by_key {
+                w.chord(&mut show, &mut st, Key::Escape, Default::default());
+            } else {
+                w.click_words(&mut show, &mut st, "STOP ALL");
+            }
+            assert!(
+                auditioning(&st).is_empty(),
+                "modern {modern}, by key {by_key}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_go_while_the_menu_is_open_is_not_undone_by_its_audition() {
+    let (mut show, a, b) = two_cues();
+    let mut st = UiState::default();
+    st.audition = quiet_audition();
+    st.selected = Some(a);
+    let mut w = Win::new(&mut show, &mut st);
+    w.e.playhead = Some(a);
+    let at = w.row(&mut show, &mut st, b).center() + vec2(40.0, 0.0);
+    w.press(&mut show, &mut st, at, PointerButton::Secondary);
+    // The right click put the playhead on b; a GO now fires b and moves on.
+    assert_eq!(w.e.playhead, Some(b));
+    // (A remote's or the network's GO: straight to the engine, not an
+    // action of this window.)
+    w.e.go(&show);
+    let after_go = (w.e.playhead, st.selected);
+    assert_ne!(after_go.0, Some(b), "GO moved the playhead on");
+    let item = w.ctx.data(|d| d.get_temp(egui::Id::new("menu_audition")));
+    w.click(&mut show, &mut st, item, "the menu's Audition");
+    assert_eq!(auditioning(&st), vec![b]);
+    assert_eq!(
+        (w.e.playhead, st.selected),
+        after_go,
+        "the audition put back what the GO had moved"
+    );
+}
+
+#[test]
+fn what_the_window_said_is_cleared_by_the_next_audition() {
+    let (mut show, a, _) = two_cues();
+    let mut st = UiState::default();
+    st.audition = quiet_audition();
+    let mut e = Engine::for_tests();
+    apply(Action::AuditionFromHere, &mut show, &mut e, &mut st);
+    assert!(st.audition_note.is_some(), "nothing stands by");
+    apply(Action::AuditionCue(a), &mut show, &mut e, &mut st);
+    assert_eq!(st.audition_note, None);
+}
+
+#[test]
+fn an_edit_during_an_audition_is_picked_up_and_no_copy_is_made_while_nothing_changes() {
+    let (mut show, a, _) = two_cues();
+    let mut st = UiState::default();
+    st.audition = quiet_audition();
+    let mut w = Win::new(&mut show, &mut st);
+    apply(Action::AuditionCue(a), &mut show, &mut w.e, &mut st);
+    w.settle(&mut show, &mut st);
+    let made = st.audition.copies();
+    for _ in 0..60 {
+        w.frame(&mut show, &mut st, vec![]);
+    }
+    assert_eq!(
+        st.audition.copies(),
+        made,
+        "a second of ticks, nothing edited"
+    );
+    // An edit (as the inspector makes one): copied once, and heard.
+    show.cues[0].name = "Walk-in, louder".into();
+    st.json_stale = true;
+    w.settle(&mut show, &mut st);
+    assert_eq!(st.audition.copies(), made + 1);
+    assert_eq!(
+        st.audition.rows()[0].name,
+        "Walk-in, louder",
+        "the audition plays the edited cue"
+    );
+}
+
+#[test]
+fn an_audition_output_on_the_houses_channels_is_refused_in_red_in_the_window_and_settings() {
+    let (mut show, a, _) = two_cues();
+    show.add_audio_output();
+    let mut tone = show.make_cue(CueType::Audio, Some("tone.wav".into()), 2);
+    if let Some(m) = tone.kind.media_mut() {
+        m.audio_channel = 0;
+    }
+    show.cues.push(tone);
+    let mut st = UiState::default();
+    // The house plays on the system's default device (channels 1-2): the
+    // audition is set to the same card by its name, channels 1-2.
+    st.default_audio_device = Some("Speakers".into());
+    let out = AuditionOutput {
+        device: Some("Speakers".into()),
+        first: 0,
+        channels: 2,
+    };
+    st.prefs.audition_output = Some(out.clone());
+    st.audition =
+        Audition::with_engine(Engine::for_audition(None, AudioOut::disabled()), Some(out));
+    let mut w = Win::new(&mut show, &mut st);
+    let default = st.default_audio_device.clone();
+    st.audition.tend(
+        &show,
+        &w.e,
+        st.prefs.audition_output.as_ref(),
+        default.as_deref(),
+        true,
+    );
+    apply(Action::AuditionCue(a), &mut show, &mut w.e, &mut st);
+    assert!(auditioning(&st).is_empty(), "nothing is played");
+    let why = st.audition.refused().expect("said").to_string();
+    assert!(why.contains("channel 1 and 2"), "{why}");
+    w.settle(&mut show, &mut st);
+    assert!(w.spots.iter().any(|(t, _)| *t == why), "in the window");
+    // And on the settings page.
+    st.settings_page = settings::SettingsPage::ThisComputer;
+    apply(Action::ToggleSettings, &mut show, &mut w.e, &mut st);
+    for _ in 0..3 {
+        w.frame(&mut show, &mut st, vec![]);
+    }
+    // Down the page to its Audition section, by the wheel.
+    let over = w
+        .spots
+        .iter()
+        .find(|(t, _)| t == "Power")
+        .map(|(_, p)| *p)
+        .expect("the page");
+    for _ in 0..40 {
+        if w.spots.iter().filter(|(t, _)| *t == why).count() >= 2 {
+            break;
+        }
+        w.frame(&mut show, &mut st, vec![Event::PointerMoved(over)]);
+        w.frame(
+            &mut show,
+            &mut st,
+            vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -120.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: Default::default(),
+            }],
+        );
+        for _ in 0..5 {
+            w.frame(&mut show, &mut st, vec![]);
+        }
+    }
+    assert!(
+        w.spots.iter().filter(|(t, _)| *t == why).count() >= 2,
+        "in the settings too: {:?}",
+        w.spots.iter().map(|s| &s.0).collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -484,7 +722,7 @@ fn the_audition_picture_asks_the_preview_governor() {
         st.preview_governor
             .asked
             .borrow()
-            .contains(&audition::AUDITION_PREVIEW),
+            .contains(&audition::AUDITION_PICTURE),
         "{:?}",
         st.preview_governor.asked.borrow()
     );
@@ -497,7 +735,7 @@ fn the_audition_picture_asks_the_preview_governor() {
         !st.preview_governor
             .asked
             .borrow()
-            .contains(&audition::AUDITION_PREVIEW)
+            .contains(&audition::AUDITION_PICTURE)
     );
 }
 

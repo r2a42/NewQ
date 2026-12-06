@@ -150,7 +150,7 @@ fn a_film_auditioned_on_a_display_changes_no_pixel_of_it_and_is_seen_in_the_audi
     let mut seen = Textures::new();
     let began = Instant::now();
     let audition_layers = loop {
-        a.tick(&show, 1, 0.0);
+        a.tick(&show, &e, 1, 0, 0.0);
         let copy = a.show().expect("made").clone();
         let ae = a.engine_mut().expect("made");
         if ae
@@ -193,7 +193,7 @@ fn a_film_auditioned_on_a_display_changes_no_pixel_of_it_and_is_seen_in_the_audi
     let preview = frame_in(
         &gpu,
         &[group(audition_layers)],
-        crate::gpu::Slot::single(crate::ui::AUDITION_HOST),
+        crate::gpu::Slot::single(crate::dock::AUDITION_PREVIEW),
     );
     assert_ne!(preview, alone, "the audition shows its own picture");
     let lit = preview
