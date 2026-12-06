@@ -122,13 +122,18 @@ mixer's load, `media-and-streams.md`'s area).
   column of thumbnails (96 × 54, FFmpeg a second in, through `net::media::local_path`) and mini
   waveforms (its own `wave`: FFmpeg killed at `LIMIT`, coarse peaks reduced by `slices` to
   `WAVE_PEAKS`; whether the file is there is looked at by the worker, a failure retried after
-  `RETRY`), made on one `cue-pictures` thread (`Shared::alive`, cleared by `crash::OnPanic` or a
-  failed spawn, so the next request starts another) from a
+  `RETRY`; one FFmpeg couldn't read, or that ran past `LIMIT` or failed part way, is
+  `Failed(None)` until `forget`), made on one `cue-pictures` thread (`Shared::alive`, cleared by
+  a drop guard on every exit, with `crash::OnPanic` saying so, or by a failed spawn; `poll`
+  restarts it when work waits, and drops results for files forgotten meanwhile) from a
   queue of the latest `QUEUE` asked for (rows in sight only; dropped ones are asked again), kept
   in an LRU of `KEEP`; each egui context keeps its textures (`KEEP_TEXTURES`, at most
   `UPLOADS_PER_FRAME`, keyed by each picture's number so a picture made again replaces the old),
   uploaded only when `PreviewId::Other("cue pictures", 0)` may draw (no repaint asked while it
-  may not). No job starts unless that budget lets previews draw, nor with `Prefs::previews_off`,
+  may not). `look` takes a `Budget` (`Draw`, `Later(every)`, `Paused`) and returns `Held` for
+  rows the governor holds back: the list repaints after `every` (100 ms at `Draw`), never while
+  paused, and a pause lets the queue go (`hold`); 250 ms only for jobs with the worker. No job
+  starts unless that budget lets previews draw, nor with `Prefs::previews_off`,
   in Show mode (`CueMedia::hold` lets the queue go) or under `Prefs::hide_cue_media` (Settings ▸ Interface ▸ Cue list,
   `settings::CUE_LIST_LOOK`); off in tests unless `CueMedia::enabled`. `Action::SetCueFile`
   and the relink forget a file's.
@@ -136,11 +141,13 @@ mixer's load, `media-and-streams.md`'s area).
   `note` for the tests' `net_rects`); `adapters::status`/`basic_driver_status`,
   `network::status`, `net_media::status` return chips. `status_bar` draws a count chip (its
   click lists every message, `chip_list`) when there are several, then the news as they fit
-  (the first, a `keep` one — the latest engine message, *Save failed* from `UiState::save_failed`
-  — and a noted one always, cut short to the room left), and the facts right-aligned in about
-  half the bar; facts left out are in the count's list, and a red network state is news (an
+  (`plan_chips`: the first, a `keep` one — the latest engine message, *Save failed* from `UiState::save_failed`
+  — and a noted one always, each cut short so the ones after it keep at least their room; the count whenever anything
+  isn't drawn), and the facts right-aligned in about half the bar (30 % with news, the show
+  file cut short); facts left out are in the count's list, and a red network state is news (an
   error, counted), not a fact. Hover gives `full`. Engine messages carry no level, so they are
-  Warning. A group child's indent doesn't take its number's room, and the type icon is never cut.
+  Warning. A group child's indent is its number's only (the # column is 58 wide); the type icon is never
+  indented or cut.
   The Active panel's bars: `paint_bar` draws `BarText` (left: where, right: what is left) on a
   line of its own over a `BAR_H` bar, so the playhead line never crosses the words;
   `progress_scrubber` uses it, its whole rect still the scrubber. The Preview header's rate is
