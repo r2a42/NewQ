@@ -106,6 +106,43 @@ mixer's load, `media-and-streams.md`'s area).
   stage surface; display computers' cards keep "Screen N"), *audio output*, *3D stage*,
   *Test Mode*, *Media manager*, *Show mode*.
 
+- The look (0.41): `src/ui/theme.rs` is the one theme: the type scale (`size::CAPTION`, `BODY`,
+  `HEADING`, `TITLE`, `DISPLAY`), `space`, `radius`, `BUTTON_H`/`TRANSPORT_H`, the palette (greys
+  `BG`/`INSET`/`ROW`/`RAISED`, text `TEXT_STRONG`/`TEXT`/`TEXT_WEAK`, one `ACCENT`, status `GO`,
+  `PLAYING`, `STANDBY`, `WAITING`, `WARNING`, `ERROR`, `STOP`; `Level` for status messages),
+  `one_line` (a one-row galley cut short with "…") and `apply`, which `setup_style` calls (the
+  main window, each pop-out; most UI tests draw with egui's default style, so a token change
+  doesn't move what they click). `ui.rs`'s `GO_GREEN`, `STOP_RED`, `PLAYING`, `PREWAIT`,
+  `PLAYHEAD` are the theme's. Data drawings (room plan, timeline lanes, alignment) keep their own
+  colours; `theme.rs`'s test checks the text's contrast.
+  The cue list: `list_columns` (`COL_*`; Name and Target share what the others leave), each
+  cell through `one_line` with the whole text on hover when cut; `row_progress` (`RowProgress`:
+  a fill for elapsed or a pre-wait, `Open { glow }` pulsing over `PULSE_SECS` for a cue with no
+  end, a pure function of egui's time). `src/ui/cue_media.rs` (`UiState::cue_media`): the
+  column of thumbnails (96 × 54, FFmpeg a second in, through `net::media::local_path`) and mini
+  waveforms (`waveform::read` reduced to `WAVE_PEAKS`), made on one `cue-pictures` thread from a
+  queue of the latest `QUEUE` asked for (rows in sight only; dropped ones are asked again), kept
+  in an LRU of `KEEP`; each egui context keeps its textures (`KEEP_TEXTURES`, at most
+  `UPLOADS_PER_FRAME`), uploaded only when `PreviewId::Other("cue pictures", 0)` may draw. No job
+  starts in Show mode or under `Prefs::hide_cue_media` (Settings ▸ Interface ▸ Cue list,
+  `settings::CUE_LIST_LOOK`); off in tests unless `CueMedia::enabled`. `Action::SetCueFile`
+  forgets a file's.
+  The status bar: `status_chips` -> (news, facts) of `StatusChip` (level, icon, short, full,
+  `note` for the tests' `net_rects`); `adapters::status`/`basic_driver_status`,
+  `network::status`, `net_media::status` return chips. `status_bar` draws a count chip (its
+  click lists every message, `chip_list`) when there are several, then the news as they fit
+  (the first and a noted one always), and the facts right-aligned; hover gives `full`.
+  The Active panel's bars: `paint_bar` draws `BarText` (left: where, right: what is left) on a
+  line of its own over a `BAR_H` bar, so the playhead line never crosses the words;
+  `progress_scrubber` uses it, its whole rect still the scrubber. The Preview header's rate is
+  `fps_words` (short, detail on hover). The new interface's Editor has `editor_picture`: a
+  foldable preview (`UiState::editor_picture_folded`, not saved) of host `dock::EDITOR_PREVIEW`
+  (253) through `output_previews`, at most half the side panel's height. Tests: `theme.rs`,
+  `cue_media.rs` (real media, Show mode, the LRU and the queue), ui.rs
+  `the_editor_view_shows_the_picture_…`, `the_status_bar_is_chips_…`, `a_rows_progress_…`,
+  `the_cue_lists_columns_…`, prefs `the_cue_pictures_column_…`. Looked at under Xvfb at
+  1280×760 and 1920×1080, both interfaces.
+
 - `src/dock.rs`: the pane layout (an `egui_dock` tree plus the popped-out panes),
   saved per computer as `layout.json` in the log folder, not in the show.
   `ui.rs::dock_area` draws the tiles; each pop-out is an OS window in

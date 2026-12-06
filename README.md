@@ -331,8 +331,9 @@ stays on the computer until you send it yourself.
   views under one strip (the strip has GO and what it will fire, Stop all,
   Pause and *Show mode*; *Classic interface* switches back).
   The same show and settings, kept per computer, and nothing in the show file
-  changes. *Editor* is the cue list with the inspector under it and what is
-  playing beside it. *Operator* is for running a show: the next cue large, a big
+  changes. *Editor* is the cue list with the inspector under it and, beside it, the picture of
+  a display (a preview of its own, with the same modes as the Preview pane, paced like every
+  preview; click *Picture* to fold it away) above what is playing. *Operator* is for running a show: the next cue large, a big
   GO, the cues after it, what is running with the time left (with Fade out and
   Stop), the picture of the display, and lights for FFmpeg, the audio output,
   each display's monitor and each audio device. *Patch* draws cues, displays
@@ -446,7 +447,16 @@ stays on the computer until you send it yourself.
 - **Cue list with a GO button.** Space (or 0) fires the cue at the playhead and the
   playhead moves on. Cues can have pre-waits and can **auto-continue** (fire the
   next cue at the same time) or **auto-follow** (fire the next cue when this one
-  finishes).
+  finishes). A playing cue's row is its progress bar (a cue with no end, such as a still,
+  glows gently instead), and the Active panel shows each one's bar with where it is at the left
+  and the time left at the right. Beside each name is a small picture of a video or image cue,
+  or the shape of an audio cue's sound, made in the background (never in Show mode) and hidden
+  on this computer by *Settings ▸ Interface ▸ Cue list*. Words too long for their column end in
+  "…", with the whole of them on hover.
+- **The status bar** is a row of short chips, each a mark and a few words coloured by how serious
+  it is (green all well, amber worth a look, red wrong), with the whole message on hover or a
+  click. With several messages their count comes first; click it to read them all, the most
+  serious first. The show's file, the sound device, the show network and FFmpeg sit at the right.
 - **Cue types:** Video, Image, Audio, Text, Fade, Stop, Wait and Group.
 - **Built-in transitions on every video/image cue:** no extra cues needed to
   change what's on screen. Each cue chooses how it enters its display:
