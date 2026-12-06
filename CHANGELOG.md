@@ -6,6 +6,32 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+- **A calmer, clearer look.** The control window has one set of colours, type sizes, spacing and
+  corners: dark greys that read well in a dark booth, one blue for what is chosen, green for GO
+  and what plays, amber for what stands by, red for STOP ALL and errors. GO stays big and green.
+  Scroll bars stay in sight, so a pane with more below says so.
+- **The cue list shows each cue's picture or sound.** A small thumbnail of each video and image
+  cue and the shape of each audio cue's sound, beside its name. They are made in the background,
+  never in Show mode, and kept a limited number at a time; *Settings ▸ Interface ▸ Cue list*
+  hides them on this computer to give the names the room.
+- **A playing cue's row is its progress bar**, filling as it plays (and as its pre-wait runs
+  down); a cue with no end, such as a still, glows gently while it is up.
+- **Words that don't fit end in "…"** in the cue list (Target, Fade, Cont. and the rest), with
+  the whole of them on hover, instead of being cut off mid-letter. The Name and Target columns
+  share the width the others leave.
+- **The status bar is short chips**: a mark and a few words each, coloured by how serious it is,
+  with the whole message on hover or a click. With several messages, a count comes first; click
+  it for all of them, the most serious first. The show's file name and the sound device sit at
+  the right.
+- **The Active panel's bar** has its times above it, where it is at the left and what is left at
+  the right, so the line that shows where it is never covers them.
+- **The new interface's Editor view shows the picture**, above what is playing, through the same
+  preview pacing as every preview (it gives way to the displays). Click *Picture* to fold it away.
+- The Preview pane's header says its rate quietly ("57 fps", or "Idle") with the detail on hover.
+- The transport and the new interface's strip are tidied: *Standing by* and *Next* are easier to
+  read, the buttons beside GO are one height, and *Edit mode*/*Show mode* are no longer in
+  capitals.
+
 ## 0.40.0
 
 - Pressing *Start* in Test Mode no longer freezes the window for a few seconds on Windows: what
