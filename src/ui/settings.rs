@@ -240,6 +240,8 @@ pub const LIBRARY: Section = section_of(
 pub const TIMELINE_EDITOR: Section = section_of(SettingsPage::Interface, "Timeline editor", true);
 pub const INTERFACE: Section = section_of(SettingsPage::Interface, "Classic or new", true);
 pub const PREVIEWS: Section = section_of(SettingsPage::Interface, "Previews", true);
+/// How the cue list looks on this computer: its column of pictures.
+pub const CUE_LIST_LOOK: Section = section_of(SettingsPage::Interface, "Cue list", true);
 pub const POWER: Section = section_of(SettingsPage::ThisComputer, "Power", true);
 pub const DECODING: Section = section_of(SettingsPage::ThisComputer, "Decoding", true);
 /// What a show may start on this computer: a streaming server, programs.
@@ -271,7 +273,7 @@ pub const ALIGN_CAMERA: Section = section_of(
 /// the presenter remote's is left out while it is switched off). A tab of
 /// the 3D stage page counts as drawn by its label, whichever tab is chosen.
 #[cfg(test)]
-pub const SECTIONS: [Section; 22] = [
+pub const SECTIONS: [Section; 23] = [
     NAME_AND_FILE,
     STOP_ALL,
     GO_GUARD,
@@ -280,6 +282,7 @@ pub const SECTIONS: [Section; 22] = [
     LIBRARY,
     TIMELINE_EDITOR,
     INTERFACE,
+    CUE_LIST_LOOK,
     PREVIEWS,
     POWER,
     DECODING,
@@ -775,6 +778,22 @@ fn interface_page(ui: &mut Ui, st: &mut UiState, actions: &mut Vec<Action>) {
     });
     section(ui, &INTERFACE.heading(), |ui| {
         interface_choice(ui, st, actions);
+    });
+    section(ui, &CUE_LIST_LOOK.heading(), |ui| {
+        let mut shown = !st.prefs.hide_cue_media;
+        let r = ui.checkbox(&mut shown, "Show pictures and waveforms in the cue list");
+        #[cfg(test)]
+        note_rect(ui, "cue_media", r.rect);
+        if r.changed() {
+            st.prefs.hide_cue_media = !shown;
+            save_prefs(st);
+        }
+        hint(
+            ui,
+            "A small picture of each video and image cue, and the shape of each audio cue's \
+             sound, beside its name. They are made in the background, never in Show mode; \
+             hide them to give the list's width to the names.",
+        );
     });
     section(ui, &PREVIEWS.heading(), |ui| {
         preview_settings(ui, st);

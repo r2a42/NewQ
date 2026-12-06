@@ -33,6 +33,8 @@ pub const PREVIEW: Pane = Pane::Preview(0);
 pub const OPERATOR_PREVIEW: u8 = 255;
 /// And the timeline workspace's monitor (one output, chosen in its own menu).
 pub const WORKSPACE_PREVIEW: u8 = 254;
+/// And the new interface's Editor view, above what is playing.
+pub const EDITOR_PREVIEW: u8 = 253;
 /// Instances below this are Preview panes.
 pub const PANE_INSTANCES: u8 = 250;
 

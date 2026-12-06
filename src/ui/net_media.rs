@@ -15,7 +15,7 @@ use crate::net::proto::Msg;
 
 /// For the tests: where a control was drawn (shares the network page's list).
 #[cfg(test)]
-fn note(ui: &Ui, name: impl Into<String>, rect: egui::Rect) {
+pub(super) fn note(ui: &Ui, name: impl Into<String>, rect: egui::Rect) {
     let name = name.into();
     let rect = if ui.clip_rect().contains_rect(rect) {
         rect
@@ -29,7 +29,7 @@ fn note(ui: &Ui, name: impl Into<String>, rect: egui::Rect) {
 }
 
 #[cfg(not(test))]
-fn note(_: &Ui, _: impl Into<String>, _: egui::Rect) {}
+pub(super) fn note(_: &Ui, _: impl Into<String>, _: egui::Rect) {}
 
 /// The primary's media section, at the top of its list of computers: all
 /// of them together, then what the primary itself serves.
@@ -308,38 +308,38 @@ pub fn own(ui: &mut Ui, st: &UiState) {
 
 /// The status bar: on the primary while anything transfers (R16), on a
 /// follower its own progress.
-pub fn status(ui: &mut Ui, st: &UiState) {
+pub fn status(st: &UiState) -> Option<super::StatusChip> {
+    use super::theme::Level;
     let m = &st.media;
-    match m.side {
+    let chip = match m.side {
         Side::Primary => {
-            if let Some(text) = m.notice() {
-                let r = ui
-                    .label(RichText::new(format!("⏳ {text}")).color(PREWAIT))
-                    .on_hover_text(format!(
-                        "The other computers are being sent the show's media. Each plays what it \
-                         has; a display whose file hasn't arrived shows a card in the cue's place. \
-                         Copying uses the disks and the network, so playback may be less smooth \
-                         until it is done. {} has each computer's progress.",
-                        super::settings::path(SettingsPage::Network, None)
-                    ));
-                note(ui, "media_notice", r.rect);
-            }
+            let text = m.notice()?;
+            super::StatusChip::new(
+                Level::Warning,
+                "⏳",
+                text.clone(),
+                format!(
+                    "{text}. The other computers are being sent the show's media. Each plays what \
+                     it has; a display whose file hasn't arrived shows a card in the cue's place. \
+                     Copying uses the disks and the network, so playback may be less smooth \
+                     until it is done. {} has each computer's progress.",
+                    super::settings::path(SettingsPage::Network, None)
+                ),
+            )
         }
         Side::Follower => {
-            if let Some(r) = &m.own
-                && words::busy(&r.progress)
-            {
-                let r = ui
-                    .label(
-                        RichText::new(format!("⏳ Media: {}", words::progress(&r.progress)))
-                            .color(PREWAIT),
-                    )
-                    .on_hover_text("The show's media is being copied to this computer.");
-                note(ui, "media_notice", r.rect);
-            }
+            let r = m.own.as_ref().filter(|r| words::busy(&r.progress))?;
+            let text = format!("Media: {}", words::progress(&r.progress));
+            super::StatusChip::new(
+                Level::Warning,
+                "⏳",
+                text.clone(),
+                format!("{text}. The show's media is being copied to this computer."),
+            )
         }
-        Side::Off => {}
-    }
+        Side::Off => return None,
+    };
+    Some(chip.noted("media_notice"))
 }
 
 /// The cue list's mark for a cue whose file hasn't reached every computer:

@@ -157,13 +157,13 @@ fn strip(
         if !st.settings_open() && st.modern_view != View::Operator {
             let go = egui::Button::new(
                 RichText::new("GO")
-                    .size(22.0)
+                    .size(theme::size::TITLE)
                     .strong()
                     .color(Color32::WHITE),
             )
             .fill(GO_GREEN)
-            .corner_radius(CornerRadius::same(8))
-            .min_size(Vec2::new(90.0, 44.0));
+            .corner_radius(CornerRadius::same(theme::radius::LARGE))
+            .min_size(Vec2::new(96.0, theme::TRANSPORT_H));
             let on_timeline = timeline::list_tab::active(show, engine).is_some();
             if ui
                 .add(go)
@@ -176,30 +176,42 @@ fn strip(
             {
                 actions.push(Action::Go);
             }
-            ui.add_space(4.0);
+            ui.add_space(theme::space::M);
             // A fixed width, so the view tabs after it stay put as the read-out
             // changes (a long name is cut short; the whole of it on hover).
             ui.vertical(|ui| {
                 ui.set_width(HEADER_NEXT_WIDTH);
-                ui.label(
-                    RichText::new(format!("NEXT · {}", show.list_name(engine.active_list)))
-                        .small()
-                        .weak(),
-                );
+                ui.spacing_mut().item_spacing.y = theme::space::XS;
+                ui.label(theme::caption(format!(
+                    "Next · {}",
+                    show.list_name(engine.active_list)
+                )));
                 let (text, hover) = match (go_readout(show, engine), next_cue(show, engine)) {
                     (Some((what, then)), _) => {
                         let hover = match &then {
                             Some(then) => format!("GO: {what}, {then}"),
                             None => format!("GO: {what}"),
                         };
-                        (RichText::new(what).strong().color(PLAYHEAD), hover)
+                        (
+                            RichText::new(what)
+                                .size(theme::size::HEADING)
+                                .color(PLAYHEAD),
+                            hover,
+                        )
                     }
                     (None, Some(c)) => {
                         let label = cue_label(c);
-                        (RichText::new(&label).strong().color(PLAYHEAD), label)
+                        (
+                            RichText::new(&label)
+                                .size(theme::size::HEADING)
+                                .color(PLAYHEAD),
+                            label,
+                        )
                     }
                     (None, None) => (
-                        RichText::new("End of cue list").weak(),
+                        RichText::new("End of cue list")
+                            .size(theme::size::HEADING)
+                            .weak(),
                         "End of cue list".into(),
                     ),
                 };
@@ -208,7 +220,7 @@ fn strip(
                 ui.add(egui::Label::new(text).truncate())
                     .on_hover_text(hover);
             });
-            ui.add_space(12.0);
+            ui.add_space(theme::space::L);
         }
         for v in View::ALL {
             // The Timeline view is there while the editor opens as a workspace.
@@ -216,7 +228,7 @@ fn strip(
                 continue;
             }
             let here = st.modern_view == v && !st.settings_open();
-            let r = ui.selectable_label(here, v.label()).on_hover_text(v.hint());
+            let r = ui.add(view_tab(here, v.label())).on_hover_text(v.hint());
             #[cfg(test)]
             ui.data_mut(|d| {
                 d.get_temp_mut_or_default::<Vec<(View, Rect)>>(egui::Id::new("modern_views"))
@@ -227,20 +239,22 @@ fn strip(
             }
         }
         let settings = st.settings_open();
-        if ui.selectable_label(settings, "Settings").clicked() {
+        if ui.add(view_tab(settings, "Settings")).clicked() {
             actions.push(Action::ToggleSettings);
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let tall = Vec2::new(0.0, STRIP_BUTTON_H);
             if ui
-                .button("Classic interface")
+                .add(egui::Button::new("Classic interface").min_size(tall))
                 .on_hover_text("Go back to the panes: the same show, laid out as before")
                 .clicked()
             {
                 actions.push(Action::SetNewLayout(false));
             }
+            ui.add_space(theme::space::M);
             let stop = egui::Button::new(RichText::new("STOP ALL").strong().color(Color32::WHITE))
                 .fill(STOP_RED)
-                .min_size(Vec2::new(90.0, 36.0));
+                .min_size(Vec2::new(100.0, STRIP_BUTTON_H));
             if ui
                 .add(stop)
                 .on_hover_text("Fade out everything (Esc). Press twice to stop instantly.")
@@ -250,14 +264,22 @@ fn strip(
             }
             let pause = if engine.paused { "Resume" } else { "Pause" };
             if ui
-                .button(pause)
+                .add(egui::Button::new(pause).min_size(Vec2::new(72.0, STRIP_BUTTON_H)))
                 .on_hover_text("Pause / resume everything (P)")
                 .clicked()
             {
                 actions.push(Action::TogglePause);
             }
+            let mode = egui::Button::new(if st.show_mode {
+                RichText::new("Show mode").color(Color32::BLACK)
+            } else {
+                RichText::new("Show mode")
+            })
+            .selected(st.show_mode)
+            .min_size(Vec2::new(0.0, STRIP_BUTTON_H));
+            let mode = if st.show_mode { mode.fill(PLAYHEAD) } else { mode };
             if ui
-                .selectable_label(st.show_mode, "Show mode")
+                .add(mode)
                 .on_hover_text("Show mode: nothing can be edited by accident. Click again for edit mode.")
                 .clicked()
             {
@@ -322,14 +344,65 @@ fn editor(
     }
     egui::Panel::right("modern_active")
         .resizable(true)
-        .default_size(260.0)
-        .min_size(160.0)
+        .default_size(EDITOR_SIDE_WIDTH)
+        .min_size(180.0)
         .show(ui, |ui| {
+            editor_picture(ui, show, st);
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| active_panel(ui, show, engine, st, actions));
         });
     egui::CentralPanel::default().show(ui, |ui| cue_list(ui, show, engine, st, actions));
+}
+
+/// How wide the Editor view's side (the picture and what is playing) is at first.
+const EDITOR_SIDE_WIDTH: f32 = 320.0;
+/// The strip's buttons' height (GO is taller).
+const STRIP_BUTTON_H: f32 = 32.0;
+
+/// A view's tab on the strip: the chosen one filled with the accent.
+fn view_tab(here: bool, label: &str) -> egui::Button<'_> {
+    egui::Button::new(if here {
+        RichText::new(label).color(theme::TEXT_STRONG)
+    } else {
+        RichText::new(label).color(theme::TEXT)
+    })
+    .selected(here)
+    .frame_when_inactive(here)
+    .min_size(Vec2::new(0.0, STRIP_BUTTON_H))
+}
+
+/// The Editor view's picture, above what is playing: a preview of its own
+/// (`dock::EDITOR_PREVIEW`, through the governor as every preview is), which
+/// folds away to its title.
+fn editor_picture(ui: &mut Ui, show: &mut Show, st: &mut UiState) {
+    let open = !st.editor_picture_folded;
+    let r = ui
+        .add(
+            egui::Button::new(
+                RichText::new(format!("{}  Picture", if open { "▾" } else { "▸" }))
+                    .color(theme::TEXT),
+            )
+            .frame(false),
+        )
+        .on_hover_text(if open {
+            "Fold the picture away"
+        } else {
+            "Show the picture of a display here"
+        });
+    #[cfg(test)]
+    ui.data_mut(|d| d.insert_temp(egui::Id::new("editor_picture_fold"), r.rect));
+    if r.clicked() {
+        st.editor_picture_folded = open;
+    }
+    if open {
+        // At most half the height in sight, so what is playing stays in view.
+        let most = ui.available_height() * 0.5;
+        ui.allocate_ui(Vec2::new(ui.available_width(), most), |ui| {
+            output_previews(ui, show, st, false, crate::dock::EDITOR_PREVIEW);
+        });
+    }
+    ui.separator();
 }
 
 /// The operator's screen.
@@ -376,11 +449,10 @@ fn operator(
     }
     egui::CentralPanel::default().show(ui, |ui| {
         let next = next_cue(show, engine);
-        ui.label(
-            RichText::new(format!("NEXT · {}", show.list_name(engine.active_list)))
-                .small()
-                .weak(),
-        );
+        ui.label(theme::caption(format!(
+            "Next · {}",
+            show.list_name(engine.active_list)
+        )));
         let readout = go_readout(show, engine);
         match next {
             _ if let Some((what, then)) = &readout => {

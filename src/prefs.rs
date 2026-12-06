@@ -113,6 +113,10 @@ pub struct Prefs {
     pub ltc_device: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub ltc_channel: u16,
+    /// The cue list without its column of thumbnails and mini waveforms
+    /// (`ui::cue_media`), on this computer. Written only when hidden.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hide_cue_media: bool,
 }
 
 fn is_zero(v: &u16) -> bool {
@@ -338,6 +342,7 @@ mod tests {
             start_at_login_cleaned: true,
             ltc_device: Some("Line In".into()),
             ltc_channel: 3,
+            hide_cue_media: true,
             test_pick: TestPick {
                 level: crate::testmode::Level::Medium,
                 parts: crate::testmode::choice::Parts {
@@ -429,6 +434,29 @@ mod tests {
             text.contains("\"test_pick\":{\"level\":\"Medium\",\"flavour\":\"Timeline\",\"parts\":{\"cue_list\":false,\"timeline\":true,\"network\":false}}"),
             "{text}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_cue_pictures_column_is_shown_by_default_and_written_only_when_hidden() {
+        let dir = std::env::temp_dir().join(format!("newq_prefs_cue_media_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A file from before it (0.40) reads with the column shown.
+        std::fs::write(dir.join(FILE), "{\"hw_decode\":true,\"new_layout\":true}").unwrap();
+        let p = Prefs::load(&dir);
+        assert!(!p.hide_cue_media && p.new_layout);
+        // Shown, the default: not written.
+        p.save(&dir).unwrap();
+        let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        assert!(!text.contains("hide_cue_media"), "{text}");
+        // Hidden: written, and read back.
+        let mut p = p;
+        p.hide_cue_media = true;
+        p.save(&dir).unwrap();
+        let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        assert!(text.contains("\"hide_cue_media\":true"), "{text}");
+        assert_eq!(Prefs::load(&dir), p);
         let _ = std::fs::remove_dir_all(dir);
     }
 
