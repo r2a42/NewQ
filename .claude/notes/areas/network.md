@@ -162,7 +162,8 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
   with `Show::no_transfer_cards`) or `Silent` (`ActiveKind::Wait`), with the length from the facts;
   `ActiveCue::card` (`CardState`) is redrawn about once a second (`tend_cards`); once the file is
   `Here`, `take_up` starts decoders `TAKE_UP_LEAD` ahead as a `Seek { keep_time }` that `apply_seek`
-  turns into Video or Audio (**never a partial file**, R20). Preloads skip files that aren't here;
+  turns into Video or Audio; a picture's card stays until its decoders have passed over the frames the
+  cue has gone by (in step by `Keeping::behind`; after `TAKE_UP_PATIENCE` it comes in all the same) (**never a partial file**, R20). Preloads skip files that aren't here;
   `ProbeCache` asks through the finder (`via`, `through_store`, `read_here`). Tests:
   `net/media/tests.rs` (loopback hubs), `engine/cards_tests.rs` (real media, fake finder), media rows in
   `ui/network_tests.rs`. UI: `ui/net_media.rs` (the Show network page's media rows and policy, the

@@ -5718,7 +5718,31 @@ fn draw_text_on_thread(cue: TextCue, size: (u32, u32)) -> Receiver<Result<RgbaIm
 /// so if it had to leave the sound out.
 fn apply_seek(a: &mut ActiveCue, paused: bool) -> Option<&'static str> {
     let s = a.seeking.as_mut()?;
-    let video_ready = s.player.as_mut().is_none_or(|p| p.ready());
+    let mut video_ready = s.player.as_mut().is_none_or(|p| p.ready());
+    // A file taken up from its card (`cards.rs`): its decoders were started a
+    // little ahead of the cue, but may have taken longer than that to start.
+    // The card stays while the new picture passes over the frames the cue's
+    // time has gone by (they are never shown), so it comes in in step rather
+    // than behind and then running fast (R21: nothing waits or jumps). A
+    // picture that can't catch up comes in all the same in the end.
+    if video_ready
+        && s.keep_time
+        && let Some(p) = s.player.as_mut()
+    {
+        let k = p.update((a.elapsed - s.base - a.video_lag).max(0.0));
+        if k.looks == 0 || k.behind > 0 {
+            if s.spawned_at.elapsed() < cards::TAKE_UP_PATIENCE {
+                return None;
+            }
+            log::info!(
+                "a file taken up from its card is still {:.2} s behind its cue after {:?}: \
+                 it is shown all the same",
+                k.worst_lag,
+                cards::TAKE_UP_PATIENCE
+            );
+            video_ready = true;
+        }
+    }
     let audio_ready = s.voice.as_ref().is_none_or(|v| v.ready());
     if s.player
         .as_mut()

@@ -3,8 +3,10 @@
 //! picture's place ("Media transferring", or "Media not found") or, for a
 //! sound, silence. About once a second the card is brought up to date; when
 //! the file is here, whole and verified (`net::media::local_path`), the cue
-//! takes it up where it is by then in its time, as a jump that keeps its
-//! time. A partial file is never opened: only `Local::Here`'s path is.
+//! takes it up where it is by then in its time: the card stays until the
+//! new picture has a frame at the cue's time (`apply_seek`), so the picture
+//! comes in in step and the cue's time goes on as it was. A partial file is
+//! never opened: only `Local::Here`'s path is.
 //!
 //! Alone or on the primary nothing here runs: every file is `Here`.
 
@@ -55,8 +57,16 @@ const SEQ_AGAIN: Duration = Duration::from_millis(250);
 const CARD_EVERY: Duration = Duration::from_millis(1000);
 
 /// How far ahead of the cue's time the decoders of a file that has arrived
-/// are started, to have a frame by the time the cue gets there.
+/// are started, to have a frame by the time the cue gets there. A decoder
+/// slower to start than this isn't shown behind: the card stays while it
+/// passes over the frames the cue has gone by (`apply_seek`).
 const TAKE_UP_LEAD: f64 = 0.25;
+
+/// How long the card waits for the picture of a file taken up to come into
+/// step with its cue (from when its decoders were started); then it is shown
+/// all the same, catching up as it can (a computer too slow to decode it in
+/// time would otherwise keep its card to the end).
+pub(super) const TAKE_UP_PATIENCE: Duration = Duration::from_secs(4);
 
 /// A cue showing a card (or silence) for a file on its way.
 pub(super) struct CardState {
@@ -309,8 +319,8 @@ impl Engine {
     }
 
     /// The file of a cue showing a card is here: start its decoders where the
-    /// cue will be in a moment (they are swapped in once they have a frame,
-    /// the cue's time going on as it was). False if it must wait (its file
+    /// cue will be in a moment (they are swapped in once they have a frame
+    /// at the cue's time, `apply_seek`, the cue's time going on as it was). False if it must wait (its file
     /// is still being read).
     fn take_up(&mut self, show: &Show, instance: u64) -> bool {
         let Some(a) = self.active.iter().find(|a| a.instance == instance) else {
