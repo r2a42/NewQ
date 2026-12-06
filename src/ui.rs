@@ -15762,11 +15762,12 @@ mod tests {
     fn the_fold_arrow_toggles_a_group_and_the_rest_of_the_row_selects_it() {
         let show = grouped_show();
         let group = show.cues[1].id;
-        // Scan the name column for the arrow, and a plain part of the row for selecting.
+        // Scan where the name column starts for the arrow (past the number,
+        // icon and picture columns), and a plain part of the row for selecting.
         let mut toggles = Vec::new();
         let mut selects = Vec::new();
         for y in (0..170).step_by(4) {
-            for x in (100..150).step_by(2) {
+            for x in (100..210).step_by(2) {
                 let at = pos2(x as f32, y as f32);
                 let actions = click_list(&show, at);
                 let toggled = actions
