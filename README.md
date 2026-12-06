@@ -97,10 +97,41 @@ stays on the computer until you send it yourself.
   right (or *Edit ▸ Show mode*, **Ctrl+Shift+L**) switches between them. In show
   mode nothing in the show can be changed by accident: the inspector, settings,
   the list's editing commands, arming, dropping files, New and Open are all
-  refused, and a cue's right-click menu is only Fire, Fade out and Stop; GO, stop,
+  refused, and a cue's right-click menu is only Fire, Audition, Fade out and Stop; GO, stop,
   pause, the cart, hotkeys, OSC, MIDI and the web remote work as always. Leaving
   show mode asks first. The mode is remembered for this computer, so a restart
   in the middle of a show comes back in show mode; it isn't saved in the show.
+- **Audition: preview a cue while the show plays or the house is in.** Right-click a
+  cue ▸ *Audition*, press the 🎧 *Audition* button in its inspector, or press
+  **Alt+Space** (as QLab's ⌥Space) to play the selected cue on this computer alone:
+  its sound on the *audition audio output* and its picture in the *Audition* window
+  (*Window ▸ Audition*, which opens by itself). Nothing of it reaches the house: no
+  display, no house audio output, no MIDI, OSC, MSC or timecode to other gear, and
+  nothing to the other computers of a show network, on a primary or a follower alike.
+  The window lists what is auditioning, each with *Stop*, and *Stop all*;
+  *Audition from here* plays the cue standing by and the cues it continues into
+  (auto-continue and auto-follow), without moving the playhead. It works in Show
+  mode, since that is when it is wanted.
+  - *Settings ▸ This computer ▸ Audition* chooses the audio output (a device and
+    its first channel, a pair or one channel; usually headphones). Every channel a
+    cue plays on is folded onto those: the show's odd channels on the left, its even
+    ones on the right, so a cue routed to channels 7 and 8 of the house interface is
+    still heard. The house's EQ, delays, limiter and room speakers are the room's and
+    aren't applied; a cue's own fades, levels, effects and its bus are. With none
+    chosen an audition still plays its picture, and the window says the sound is
+    silent and why. The same device as a house output is opened a second time: most
+    systems mix the two, but one that a single program must have alone (an ASIO
+    driver, a raw ALSA device) refuses, and the window says so.
+  - Send, MIDI Show Control and timecode cues are run in the audition but send
+    nothing: the window says, in words, what each would have sent ("would send OSC
+    10.0.0.5:53000 /cue/1/go"), so an audition never fires a console. Control cues
+    act on the audition's own cues (a fade fades the auditioned cue, never the
+    house's); their arm and disarm aren't made. Camera and live sound cues aren't
+    auditioned, since the house may be using the device.
+  - The picture is the display of the last picture auditioned, drawn at preview size
+    and paced like the other previews: it gives way to the displays.
+  - Tried with NewQ's test sound cards and a software graphics card, not with real
+    headphones or a real interface.
 - **Quitting during a show:** File ▸ Quit, Ctrl+Q (Command-Q on a Mac), the main
   window's close button and Alt+F4 ask first while cues are playing or show mode is
   on ("Cues are playing. Quit and stop them?"), and then about unsaved changes (Save,
@@ -3352,6 +3383,7 @@ night is about 3,000 rows.
 |-----------------------|-------------------------------------------------|
 | Space                 | GO on a cue list; on a timeline you are working on (a timeline list's tab, or the tracks editor you last clicked in or are pointing at): play / pause it — running, it pauses; paused, parked, at a pause cue or in a loop it does what GO does there; stopped, it runs |
 | 0 (top row or keypad) | GO, everywhere (on a timeline, as GO does there: nothing while it runs) |
+| Alt+Space             | Audition the selected cue: heard and seen on this computer alone, never in the house (Window ▸ Audition) |
 | Esc                   | Fade out everything (press twice: stop now)     |
 | P                     | Pause / resume everything                       |
 | A                     | Arm / disarm the selected cue                   |
@@ -3382,8 +3414,8 @@ night is about 3,000 rows.
 | F (pointing at a 3D view) | See all of the 3D stage (double-click does too) |
 | Esc (in a 3D view looking through a projector) | Leave the look through its lens |
 
-Space, 0, Esc and the cues' hotkeys also work, the same way, while an output window
-has focus (a cue given 0 takes it from GO there too); in show mode, so do the arrows
+Space, 0, Esc, Alt+Space and the cues' hotkeys also work, the same way, while an output
+window has focus (a cue given 0 takes it from GO there too); in show mode, so do the arrows
 and Page Up/Down.
 
 ## Getting FFmpeg

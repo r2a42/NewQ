@@ -10,6 +10,19 @@ release page, and a release is refused if it has none.
   in step with the cue: the "Media transferring" card stays until the video is ready at the right
   moment, instead of the video coming in late and running fast to catch up.
 
+- **Audition a cue while the house is in.** Right-click a cue ▸ *Audition*, the 🎧 button in its
+  inspector, or **Alt+Space** for the selected cue plays it on this computer alone: its sound on
+  the *audition audio output* (choose a device and its channels, usually headphones, in
+  *Settings ▸ This computer ▸ Audition*) and its picture in the *Audition* window (*Window ▸
+  Audition*), never on a display, a house audio output or the other computers of a show network.
+  *Audition from here* plays the cue standing by and what it continues into, without moving the
+  playhead. Fades, levels and a cue's own effects are heard as in the show; send, MIDI Show
+  Control and timecode cues send nothing and the window says what they would have sent. It works
+  in Show mode. With no audition audio output chosen the picture plays and the window says the
+  sound is silent. Camera and live sound cues aren't auditioned (the house may be using the
+  device). Tried with NewQ's test sound cards and the software graphics card, never with real
+  headphones or a real interface.
+
 ## 0.41.0
 
 - **A calmer, clearer look.** The control window has one set of colours, type sizes, spacing and

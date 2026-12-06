@@ -227,6 +227,8 @@ pub const LAYERS: Section = section_of(SettingsPage::Show, "Layers", false);
 pub const TIMECODE: Section = section_of(SettingsPage::Midi, "Timecode", false);
 /// The audio input and channel LTC comes in on: this computer's.
 pub const LTC_INPUT: Section = section_of(SettingsPage::ThisComputer, "LTC input", true);
+/// The audition audio output and picture (`crate::audition`).
+pub const AUDITION: Section = section_of(SettingsPage::ThisComputer, "Audition", true);
 /// The guard against a second GO (`Show::go_guard_ms`).
 pub const GO_GUARD: Section = section_of(SettingsPage::Show, "GO", false);
 pub const FILES: Section = section_of(SettingsPage::Media, "Files", false);
@@ -288,6 +290,7 @@ pub const SECTIONS: [Section; 23] = [
     DECODING,
     ALLOWED_HERE,
     LTC_INPUT,
+    AUDITION,
     RECOVERY_AND_LOGS,
     TIMECODE,
     BUSES,
@@ -353,6 +356,10 @@ pub const TIMELINE_OPENS_ITEM: MenuItem = MenuItem {
 pub const CART_ITEM: MenuItem = MenuItem {
     menu: WINDOW_MENU,
     label: "Cart",
+};
+pub const AUDITION_ITEM: MenuItem = MenuItem {
+    menu: WINDOW_MENU,
+    label: "Audition",
 };
 pub const KEYS_ITEM: MenuItem = MenuItem {
     menu: HELP_MENU,
@@ -945,6 +952,7 @@ fn computer_page(ui: &mut Ui, st: &mut UiState, follows_ltc: bool) {
         );
     });
     ltc_input_section(ui, st, follows_ltc);
+    audition_section(ui, st);
     if crate::clicker::AVAILABLE {
         section(ui, &PRESENTER_REMOTE.heading(), |ui| {
             presenter_remote(ui, st)
@@ -1739,6 +1747,121 @@ fn ltc_input_section(ui: &mut Ui, st: &mut UiState, followed: bool) {
             "Any rate (24, 25, 29.97 drop or non-drop, 30), either polarity, a tape running up \
              to a tenth fast or slow. 29.97 non-drop and 30 are told apart by how long a frame \
              lasts. Kept on this computer: another computer running this show chooses its own.",
+        );
+    });
+}
+
+/// The audition audio output (a device and its channels, usually headphones)
+/// and whether the Audition window shows a picture, kept on this computer.
+fn audition_section(ui: &mut Ui, st: &mut UiState) {
+    section(ui, &AUDITION.heading(), |ui| {
+        let mut changed = false;
+        let p = &mut st.prefs;
+        egui::Grid::new("settings_audition")
+            .num_columns(2)
+            .spacing([12.0, 6.0])
+            .show(ui, |ui| {
+                ui.label("Audio output");
+                let text = match &p.audition_output {
+                    None => "None: the sound is silent".to_string(),
+                    Some(o) => o.device.clone().unwrap_or_else(|| "System default".into()),
+                };
+                let c = egui::ComboBox::from_id_salt("audition_device")
+                    .selected_text(text)
+                    .width(240.0)
+                    .show_ui(ui, |ui| {
+                        let keep =
+                            |p: &crate::prefs::Prefs| p.audition_output.clone().unwrap_or_default();
+                        if ui
+                            .selectable_label(
+                                p.audition_output.is_none(),
+                                "None: the sound is silent",
+                            )
+                            .clicked()
+                        {
+                            p.audition_output = None;
+                            changed = true;
+                        }
+                        let now = p.audition_output.as_ref().map(|o| o.device.clone());
+                        if ui
+                            .selectable_label(now == Some(None), "System default")
+                            .clicked()
+                        {
+                            p.audition_output = Some(crate::audition::AuditionOutput {
+                                device: None,
+                                ..keep(p)
+                            });
+                            changed = true;
+                        }
+                        for d in &st.audio_devices {
+                            if ui
+                                .selectable_label(now.as_ref() == Some(&Some(d.clone())), d)
+                                .clicked()
+                            {
+                                p.audition_output = Some(crate::audition::AuditionOutput {
+                                    device: Some(d.clone()),
+                                    ..keep(p)
+                                });
+                                changed = true;
+                            }
+                        }
+                    });
+                #[cfg(test)]
+                note_rect(ui, "audition_device", c.response.rect);
+                let _ = c;
+                ui.end_row();
+                if let Some(o) = &mut p.audition_output {
+                    ui.label("Channels");
+                    ui.horizontal(|ui| {
+                        // (A channel from a hand-edited file may be anything.)
+                        let mut n = o.first.min(62) + 1;
+                        let r = ui.add(egui::DragValue::new(&mut n).range(1..=63).speed(0.1));
+                        #[cfg(test)]
+                        note_rect(ui, "audition_first", r.rect);
+                        if r.changed() {
+                            o.first = n.saturating_sub(1);
+                            changed = true;
+                        }
+                        let pair = o.channels != 1;
+                        if ui.radio(pair, format!("and {} (a pair)", n + 1)).clicked() && !pair {
+                            o.channels = 2;
+                            changed = true;
+                        }
+                        if ui.radio(!pair, "alone").clicked() && pair {
+                            o.channels = 1;
+                            changed = true;
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+        let t = ui.checkbox(
+            &mut p.audition_picture_off,
+            "No picture in the Audition window (its sound and words only)",
+        );
+        changed |= t.changed();
+        if changed {
+            save_prefs(st);
+        }
+        if st.prefs.audition_output.is_none() {
+            warning(
+                ui,
+                "No audition audio output: an audition plays its picture, and its sound is \
+                 silent.",
+            );
+        }
+        hint(
+            ui,
+            &format!(
+                "An audition (🎧 on a cue, Alt+Space, {}) is heard here and seen in the \
+                 Audition window only: never on a display, a house audio output or the show \
+                 network, in Show mode too. Every channel a cue plays on is folded onto these \
+                 (odd channels left, even right). If this device is also one the house plays \
+                 on, it is opened a second time: most systems mix the two, but one that lets \
+                 a single program have it (an ASIO driver, a raw ALSA device) refuses, and the \
+                 Audition window says so.",
+                AUDITION_ITEM.path()
+            ),
         );
     });
 }

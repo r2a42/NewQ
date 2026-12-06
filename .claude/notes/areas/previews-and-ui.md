@@ -315,3 +315,23 @@ mixer's load, `media-and-streams.md`'s area).
   greyed out below 16 bits with a hint; *SDR white* in nits while HDR; the window's note (sent,
   sent but unconfirmed, or why SDR is sent: monitor not in HDR, none offered, refused) from
   `UiState::output_hdr` (`compositor-and-displays.md`, "HDR output"). Previews stay SDR.
+
+## The Audition window (`src/ui/audition.rs`)
+
+  A floating `egui::Window` (no dock pane: the layout file is untouched), opened by an audition or
+  *Window ▸ Audition* (`settings::AUDITION_ITEM`, both interfaces): the rows with Stop
+  (`AuditionStop`/`AuditionStopWaiting`), Audition selected, Audition from here, Stop all, what
+  would have been sent, why the sound is silent (`settings::AUDITION`, This computer, `Prefs::
+  audition_output`/`audition_picture_off`, lenient, unwritten at default), and the picture. The
+  picture is `UiState::audition_preview`, made by `App::audition_picture` from the audition engine's
+  layers into `App::audition_textures` (uploads paced by `uploads_now` like preview-only work),
+  drawn through `Slot::View(AUDITION_HOST = 253, 0)` and the governor (`PreviewId::Other("audition",
+  0)`). `App::tick_audition` ticks it after Test Mode (dt 0 after a rest; stopped while
+  `test_locked`); an audition keeps the control window drawing and the loop ticking, nothing else.
+  Actions `AuditionCue`/`AuditionSelected`/`AuditionFromHere`/…/`ToggleAudition` go to
+  `audition::apply` before anything else in `apply`: never edits (Show mode), let through on a
+  follower, refused under Test Mode. Alt+Space is consumed before Space (egui's
+  `matches_logically` lets Space match with Alt held); `output_key` takes it too. The cue menu's
+  *🎧 Audition* (before the Show-mode cut) and the inspector's button. Tests:
+  `ui/audition_tests.rs` (by mouse at 1280×760 in both interfaces and Show mode; Show mode with
+  the house playing on a test card), `app/audition_picture_tests.rs` (lavapipe).

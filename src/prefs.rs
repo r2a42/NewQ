@@ -121,6 +121,19 @@ pub struct Prefs {
     /// the graphics card), on this computer. Written only when folded.
     #[serde(default, skip_serializing_if = "is_false")]
     pub editor_picture_folded: bool,
+    /// The audio output auditions are heard on, on this computer (None: none
+    /// chosen; an audition then plays its picture with its sound silent).
+    /// Read leniently: one this NewQ can't read is none chosen, never the
+    /// end of the other settings.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::show::compat::lenient"
+    )]
+    pub audition_output: Option<crate::audition::AuditionOutput>,
+    /// The Audition window shows no picture (sound and words only).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub audition_picture_off: bool,
 }
 
 fn is_zero(v: &u16) -> bool {
@@ -348,6 +361,12 @@ mod tests {
             ltc_channel: 3,
             hide_cue_media: true,
             editor_picture_folded: true,
+            audition_output: Some(crate::audition::AuditionOutput {
+                device: Some("Phones".into()),
+                first: 2,
+                channels: 1,
+            }),
+            audition_picture_off: true,
             test_pick: TestPick {
                 level: crate::testmode::Level::Medium,
                 parts: crate::testmode::choice::Parts {

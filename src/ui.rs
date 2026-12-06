@@ -3,7 +3,10 @@
 pub(crate) mod align_place;
 pub(crate) mod align_ui;
 mod audio_buses;
+mod audition;
 mod canvas_layout;
+#[cfg(test)]
+pub use audition::AUDITION_HOST;
 mod keys;
 mod leave;
 pub use leave::Question;
@@ -468,6 +471,15 @@ pub struct UiState {
     pub audio_devices: Vec<String>,
     /// The audio input devices that are connected now.
     pub audio_input_devices: Vec<String>,
+    /// The audition (`crate::audition`): a cue heard and seen here alone, by
+    /// an engine of its own, never the show's.
+    pub audition: crate::audition::Audition,
+    /// The Audition window is open (Window ▸ Audition; an audition opens it).
+    pub show_audition: bool,
+    /// The audition's picture, made by the app each pass from its layers.
+    pub audition_preview: Option<PreviewOutput>,
+    /// A line the Audition window says (nothing standing by, a test running).
+    pub audition_note: Option<String>,
     /// What the OSC and MIDI listeners are doing (set by the app).
     pub remote_status: RemoteStatus,
     /// A problem with the OSC feedback address (set by the app).
@@ -982,6 +994,20 @@ enum Action {
     /// allowed in show mode: it is the rehearsal and restart tool.
     PutScreen(crate::stage3d::SurfaceId, crate::stage3d::Placement),
     Go,
+    /// Audition a cue (`crate::audition`), by itself, now: heard and seen
+    /// here alone. Never an edit: allowed in Show mode and on a follower.
+    AuditionCue(CueId),
+    /// Alt+Space: audition the selected cue.
+    AuditionSelected,
+    /// Audition from the cue standing by, with what it continues into.
+    AuditionFromHere,
+    /// Stop a cue auditioning (its instance in the audition's engine).
+    AuditionStop(u64),
+    /// Stop an auditioned cue still waiting out its pre-wait.
+    AuditionStopWaiting(CueId),
+    AuditionStopAll,
+    /// Window ▸ Audition.
+    ToggleAudition,
     /// The Space key: on a timeline being worked on, its play/pause; else GO
     /// (`space_key`). With the timeline of an editor the pointer was over.
     Space(Option<crate::timeline::TimelineKey>),
@@ -1202,6 +1228,20 @@ enum Action {
 
 impl Action {
     /// Whether this changes the show (or replaces it), and so is refused in show mode.
+    /// An audition's (`ui/audition.rs`): it changes nothing of the show.
+    fn is_audition(&self) -> bool {
+        matches!(
+            self,
+            Action::AuditionCue(_)
+                | Action::AuditionSelected
+                | Action::AuditionFromHere
+                | Action::AuditionStop(_)
+                | Action::AuditionStopWaiting(_)
+                | Action::AuditionStopAll
+                | Action::ToggleAudition
+        )
+    }
+
     fn edits_the_show(&self) -> bool {
         if let Action::Stage(e) = self {
             return e.edits_the_show();
@@ -1491,6 +1531,7 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
     keys::window(ui.ctx(), st);
     crate::testmode::gui::window(ui.ctx(), engine, st);
     crate::testmode::gui::stats_window(ui.ctx(), st);
+    audition::window(ui.ctx(), show, st, &mut actions);
     if st.confirm_edit_mode {
         egui::Window::new("Leave show mode?")
             .collapsible(false)
@@ -1512,9 +1553,10 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
     if std::mem::take(&mut st.want_new_preview) {
         actions.push(Action::NewPreview);
     }
-    // A follower does nothing but what the network asks of it.
+    // A follower does nothing but what the network asks of it, and auditions
+    // (heard here alone, never sent).
     if locked {
-        actions.retain(|a| matches!(a, Action::Net(_)));
+        actions.retain(|a| matches!(a, Action::Net(_)) || a.is_audition());
     }
     // Actions change state after this frame was laid out; show the result now
     // rather than on the next mouse move.
@@ -1793,6 +1835,11 @@ fn keyboard(ctx: &egui::Context, show: &Show, st: &UiState, actions: &mut Vec<Ac
                     actions.push(Action::FireCue(id));
                 }
             }
+        }
+        // Alt+Space auditions the selected cue (as QLab's ⌥Space): taken
+        // first, so it is never also a GO.
+        if fresh_key(i, egui::Modifiers::ALT, Key::Space) {
+            actions.push(Action::AuditionSelected);
         }
         // Space plays and pauses a timeline being worked on, else it is GO
         // (`space_key`); 0 (either one) is GO everywhere.
@@ -5146,6 +5193,15 @@ fn cue_context_menu(
     }
     if ui.button("▶ Fire").clicked() {
         actions.push(Action::FireCue(c.id));
+        ui.close();
+    }
+    let a = ui
+        .button("🎧 Audition")
+        .on_hover_text("Hear and see this cue here alone, never in the house (Alt+Space)");
+    #[cfg(test)]
+    ui.data_mut(|d| d.insert_temp(egui::Id::new("menu_audition"), a.rect));
+    if a.clicked() {
+        actions.push(Action::AuditionCue(c.id));
         ui.close();
     }
     if ui.button("Fade out").clicked() {
@@ -10433,6 +10489,13 @@ fn inspector_one(
                 actions.push(Action::FadeOutSelected);
             }
             if ui
+                .button("🎧 Audition")
+                .on_hover_text("Hear and see this cue here alone, never in the house (Alt+Space)")
+                .clicked()
+            {
+                actions.push(Action::AuditionCue(selected_id));
+            }
+            if ui
                 .button("▶ Fire")
                 .on_hover_text("Play this cue now without moving the playhead")
                 .clicked()
@@ -13674,6 +13737,8 @@ pub fn output_key(
         return true;
     }
     match key {
+        // (Alt+Space auditions here too: never a GO.)
+        Key::Space if mods.alt => apply(Action::AuditionSelected, show, engine, st),
         Key::Space => space_key(None, show, engine, st),
         Key::Num0 => go_key(show, engine, st),
         Key::Escape => engine.panic(show),
@@ -14021,6 +14086,14 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
     }
     let sel_idx = st.selected.and_then(|id| show.cue_index(id));
     match action {
+        // An audition's: it changes nothing of the show (`ui/audition.rs`).
+        a @ (Action::AuditionCue(_)
+        | Action::AuditionSelected
+        | Action::AuditionFromHere
+        | Action::AuditionStop(_)
+        | Action::AuditionStopWaiting(_)
+        | Action::AuditionStopAll
+        | Action::ToggleAudition) => audition::apply(a, show, engine, st),
         Action::Timeline(a) => timeline::apply(a, show, engine, st),
         Action::Stage(e) => stage_edit::apply(e, show, engine, st),
         Action::PutScreen(screen, at) => {
@@ -15252,6 +15325,10 @@ mod fine_tune_tests;
 #[cfg(test)]
 #[path = "ui/follow_timecode_tests.rs"]
 mod follow_timecode_tests;
+
+#[cfg(test)]
+#[path = "ui/audition_tests.rs"]
+mod audition_tests;
 
 #[cfg(test)]
 #[path = "ui/projection_tests.rs"]

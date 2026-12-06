@@ -103,3 +103,10 @@ is a piece of a longer entry that covered several areas.
   sockets, handlers tested as functions and over loopback). `/api/timeline/<ref>/<verb>[/<place>]`
   (`timeline_command_for`) and the state's `timelines` (`timelines_json`: ref, state, clock, length,
   next pause, markers), drawn as a card each by the page's `renderTimelines`.
+
+## Audition: nothing is sent
+
+  `Outbox::dry()` (no thread, `start_timecode` makes no clock) is the audition engine's; its
+  send and timecode cues say what they would have sent (`Engine::take_would_send`, words from
+  `output::describe`), shown in the Audition window. `Engine::record_sends` (tests) swaps in a
+  recording outbox so `net_sent` proves nothing reached it.

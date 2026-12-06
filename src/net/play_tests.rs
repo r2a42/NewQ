@@ -33,6 +33,8 @@ enum Act {
     FireScreen,
     /// Pause (or go on with) the whole show.
     Paused(bool),
+    /// Audition the trial cue and the send cue on the primary (`World::audition`).
+    Audition,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -171,6 +173,11 @@ struct World {
     /// Per computer, at each tick once its screen has moved: the shared time
     /// it ticked to and the screen's x there.
     screen_log: Vec<Vec<(f64, f32)>>,
+    // ---- Audition (`crate::audition`) ----
+    /// The primary's audition, beside its engine.
+    audition: crate::audition::Audition,
+    /// Commands put on the wire to any computer, in all.
+    commands: usize,
 }
 
 fn frame(t: f64) -> i64 {
@@ -236,6 +243,8 @@ impl World {
             uncompared: vec![0; followers + 1],
             screen: None,
             screen_log: vec![Vec::new(); followers + 1],
+            audition: Default::default(),
+            commands: 0,
         }
     }
 
@@ -261,6 +270,7 @@ impl World {
             d += self.rng.range(0.0, self.state_delay);
         }
         if let Wire::Command(_) = &w {
+            self.commands += 1;
             if self
                 .lose_commands
                 .is_some_and(|(who, a, b)| who == to && now >= a && now < b)
@@ -427,6 +437,12 @@ impl World {
                         }
                     }
                     Act::Paused(p) => e.set_paused(p),
+                    Act::Audition => {
+                        self.audition.cue(show, e, None, self.ts.cue);
+                        if let Some(c) = send {
+                            self.audition.cue(show, e, None, c);
+                        }
+                    }
                 }
             }
             Ev::Restart(i) => {
@@ -1782,4 +1798,44 @@ fn a_move_that_stands_stands_alike_everywhere_and_nothing_is_put_right() {
     let (xs, fixed) = screen_everywhere(&w);
     assert_eq!(all_at(&xs, "on and there"), 4.0);
     assert_eq!(fixed, 0);
+}
+
+/// An audition on the primary (the trial cue and a send cue) puts nothing on
+/// the wire: no follower plays it or is told of it, the primary's engine and
+/// heartbeats know nothing of it, and the send cue sends nowhere (R21: it
+/// never changes what the followers follow).
+#[test]
+fn an_audition_on_the_primary_sends_nothing_to_the_followers() {
+    use crate::audition::Audition;
+    use crate::media::audio::AudioOut;
+    use crate::show::CueType;
+    let mut w = World::new(2, Network::wired(), 21);
+    let s =
+        w.ts.show
+            .make_cue(CueType::Send, None, w.ts.show.cues.len());
+    w.send_cue = Some(s.id);
+    w.ts.show.cues.push(s);
+    w.audition = Audition::with_engine(Engine::for_audition(None, AudioOut::disabled()), None);
+    w.run(5.0);
+    assert!(w.locked(5.0), "the followers didn't lock");
+    let before = w.commands;
+    w.acts(&[(5.5, Act::Audition)]);
+    w.run(9.0);
+    assert_eq!(w.commands, before, "an audition went over the network");
+    assert!(
+        w.audition.rows().iter().any(|r| r.cue == w.ts.cue),
+        "it plays in the audition"
+    );
+    assert!(w.audition.said().any(|s| s.words.starts_with("would send")));
+    for (k, n) in w.nodes.iter().enumerate() {
+        assert!(!n.engine.is_active(), "computer {k} plays an audition");
+        let state = n.engine.net_state(9.0);
+        assert!(state.cues.is_empty(), "computer {k}'s state has it");
+    }
+    assert_eq!(sent(&w), 0, "the send cue auditioned was sent");
+    // (The wire works: the show's own fire goes over it, and every computer plays it.)
+    w.acts(&[(9.5, Act::Fire)]);
+    w.run(11.0);
+    assert!(w.commands > before);
+    assert!(all_have(&w, 11.0, true, None));
 }

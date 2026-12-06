@@ -211,7 +211,8 @@ impl Engine {
 
     /// A follower: send cues and timecode stay on the primary.
     pub(super) fn sends_here(&self) -> bool {
-        self.net.mode != NetMode::Follower
+        // (The audition's engine never sends: `Engine::for_audition`.)
+        !self.audition && self.net.mode != NetMode::Follower
     }
 
     /// A follower plays a camera cue only if the device is on this computer
@@ -954,6 +955,12 @@ impl Engine {
     /// How many messages its send cues have sent (a test outbox records them).
     pub fn net_sent(&self) -> usize {
         self.outbox.sent().len()
+    }
+
+    /// Its sends recorded from here on (`net_sent` counts them), whatever
+    /// outbox it was made with: an audition's dry one too.
+    pub fn record_sends(&mut self) {
+        self.outbox = crate::output::Outbox::recording();
     }
 }
 
