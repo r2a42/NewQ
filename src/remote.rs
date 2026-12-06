@@ -156,6 +156,7 @@ pub enum TimelineDo {
 // ----- OSC ------------------------------------------------------------------
 
 /// Read a NUL-terminated OSC string padded to a multiple of four bytes.
+#[cfg(test)]
 fn osc_string(data: &[u8]) -> Option<(&str, &[u8])> {
     let end = data.iter().position(|&b| b == 0)?;
     let s = std::str::from_utf8(&data[..end]).ok()?;
@@ -165,12 +166,14 @@ fn osc_string(data: &[u8]) -> Option<(&str, &[u8])> {
 
 /// Commands in an OSC packet: one message, or a bundle of them. Arguments
 /// are ignored; the address says everything.
+#[cfg(test)]
 pub fn parse_osc(packet: &[u8]) -> Vec<Command> {
     let mut out = Vec::new();
     parse_osc_into(packet, &mut out, 0);
     out
 }
 
+#[cfg(test)]
 fn parse_osc_into(packet: &[u8], out: &mut Vec<Command>, depth: u32) {
     if packet.starts_with(b"#bundle\0") {
         if depth > 4 {
@@ -218,6 +221,7 @@ impl OscValue {
 /// The first argument of an OSC message, if it has one: what follows the
 /// address is a type tag string (`,if`) and then the arguments. Ints, floats,
 /// doubles, 64-bit ints, true and false (as 1 and 0) and strings count.
+#[cfg(test)]
 fn osc_first_arg(rest: &[u8]) -> Option<OscValue> {
     let (tags, mut data) = osc_string(rest)?;
     let tags = tags.strip_prefix(',')?;

@@ -79,6 +79,10 @@ impl Glides {
         });
     }
 
+    pub(super) fn is_empty(&self) -> bool {
+        self.by.is_empty()
+    }
+
     fn get(&self, instance: u64, axis: Axis) -> Option<f32> {
         self.by.get(&(instance, axis)).map(Glide::value)
     }

@@ -80,7 +80,13 @@ pub fn set(
         .bounded(base + value)
         .ok_or("the value is not a number")?;
     let mut stored = false;
-    if may_edit && let Some(m) = show.cue_mut(cue).and_then(|c| c.kind.media_mut()) {
+    if may_edit
+        && let Some(m) = show
+            .cues
+            .iter_mut()
+            .find(|c| c.id == cue)
+            .and_then(|c| c.kind.media_mut())
+    {
         // Only a change marks the show unsaved and makes a step to undo.
         if target.stored(m) != value
             || (target == ValueTarget::Scale && m.transform.scale_y != value)
