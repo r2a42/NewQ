@@ -665,7 +665,7 @@ pub(super) fn warning(ui: &mut Ui, text: &str) {
 }
 
 /// Saves this computer's settings (`prefs.json` in the log folder).
-fn save_prefs(st: &UiState) {
+pub(super) fn save_prefs(st: &UiState) {
     if let Some(dir) = &st.layout_dir
         && let Err(e) = st.prefs.save(dir)
     {
