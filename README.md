@@ -122,12 +122,18 @@ stays on the computer until you send it yourself.
     silent and why (as it does when the channels are past the device's). The same
     device as a house output is fine on channels the house doesn't play on
     (headphones on 3–4 of a four-out interface); on channels the show's cues, buses,
-    speakers or LTC use there, nothing is auditioned and the window and the settings
-    say so in red (the system's default device and its name count as one card). Such
+    speakers or LTC use there (armed cues only), nothing is auditioned and the window
+    and the settings say so in red; an audition playing when a house cue is routed onto
+    its channels is stopped, and says why. One card is known by the name the devices
+    opened call themselves (the system's default and its name are one card), so aliases
+    of one card that call themselves differently (ALSA's default, pipewire and
+    sysdefault, a Mac's aggregate device) can't be told apart. A refused output is
+    never opened. Such
     a device is opened a second time: most systems mix the two, but one that a
     single program must have alone (an ASIO driver, a raw ALSA device) refuses, and
     the window says so. The show's channels are folded at a level that keeps a wide
-    cue as loud as a stereo one (each side divided by the channels that sound on it).
+    cue as loud as a stereo one (each cue divided by how many of its own channels land
+    on each side, by its routing, so a second cue changes nothing of the first).
   - Send, MIDI Show Control and timecode cues are run in the audition but send
     nothing: the window says, in words, what each would have sent ("would send OSC
     10.0.0.5:53000 /cue/1/go"), so an audition never fires a console. Control cues
@@ -136,14 +142,18 @@ stays on the computer until you send it yourself.
     auditioned, since the house may be using the device.
   - The picture is the display of the last picture auditioned, drawn at preview size
     and paced like the other previews: it gives way to the displays. With the window
-    closed, its picture off, or the previews paused or off, no picture is decoded at
-    all: a film plays its sound alone, and a still or title keeps its time silently
-    (a film already playing keeps its picture until it ends).
+    closed or its picture or the previews turned off, no picture is decoded at all: a
+    film plays its sound alone, and a still or title keeps its time silently (a film
+    already playing keeps its picture until it ends). When the previews give way under
+    load, the picture is drawn less often but still decoded, so a film that starts
+    then has its picture.
   - Auditioning from a cue's right-click menu leaves the playhead and the selection
     where they were (the right click selects the cue while its menu is open, as
     always; *Audition* puts them back, unless a GO moved the playhead meanwhile).
-    Esc and *STOP ALL* stop every audition too, in both interfaces and from a
-    display's window. On a follower of a show network, Ctrl+Shift+A and the menu's
+    Every way of stopping the house stops every audition too: Esc and *STOP ALL* in
+    both interfaces and a display's window, OSC */stop*, MIDI Show Control STOP, the
+    web remote's STOP ALL and a presenter remote's last Back. On a follower, whose
+    STOP ALL is the primary's, Esc and the Audition window's *Stop all* stop its own. On a follower of a show network, Ctrl+Shift+A and the menu's
     *Audition* still work, here only.
   - The audition audio output is opened when it is chosen (and when NewQ starts),
     not at the first audition.

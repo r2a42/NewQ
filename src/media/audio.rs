@@ -292,6 +292,8 @@ struct Device {
     channels: u16,
     /// The channels its stream has.
     heard: u16,
+    /// No sound card: `Device::silent`'s thread mixes it.
+    silent: bool,
     /// What the device calls itself.
     name: String,
     error: Option<String>,
@@ -493,6 +495,7 @@ impl Device {
                         channels
                     },
                     heard: channels,
+                    silent: false,
                     name: device,
                     error: None,
                     voices_tx,
@@ -512,6 +515,7 @@ impl Device {
                     sample_rate: 48_000,
                     channels: 2,
                     heard: 2,
+                    silent: false,
                     name: name.unwrap_or("default").to_string(),
                     error: Some(format!("{e:#}")),
                     voices_tx,
@@ -525,7 +529,65 @@ impl Device {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: the next silent mixer started on this thread fails to start.
+    pub static FAIL_SILENT_MIXER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl Device {
+    /// No sound card at all (`AudioOut::silent`): its voices are mixed at the
+    /// clock's pace by a thread of its own and thrown away. One whose thread
+    /// can't start, or dies, is not open and says why; `retry_failed` starts
+    /// another such (never a real device in its place).
+    fn silent() -> Device {
+        let (mut good, mut mixer) = Device::for_test(2);
+        good.silent = true;
+        let lost = good.lost.clone();
+        #[cfg(test)]
+        let fail = FAIL_SILENT_MIXER.with(|f| f.replace(false));
+        #[cfg(not(test))]
+        let fail = false;
+        let spawned = if fail {
+            Err(std::io::Error::other("told to fail (a test)"))
+        } else {
+            std::thread::Builder::new()
+                .name("silent-mixer".into())
+                .spawn(move || {
+                    // Its voices are over if it dies: said, not waited for.
+                    let _said = crate::crash::OnPanic(move || {
+                        lost.set("the silent mixer stopped (a report was saved)".into());
+                    });
+                    let frames = 480;
+                    let mut mix = vec![0.0f32; frames * 2];
+                    // Kept to the clock over the long run, however the sleeps fall.
+                    let began = std::time::Instant::now();
+                    let mut done: u64 = 0;
+                    loop {
+                        if mixer.unplugged() {
+                            return;
+                        }
+                        let due = (began.elapsed().as_secs_f64() * 48_000.0 / frames as f64) as u64;
+                        // (After a long stall, not a burst of catching up.)
+                        done = done.max(due.saturating_sub(10));
+                        while done < due {
+                            mix.fill(0.0);
+                            mixer.mix(&mut mix, frames, 2);
+                            done += 1;
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                })
+                .map(|_| ())
+        };
+        if let Err(e) = spawned {
+            log::error!("the silent mixer could not be started: {e}");
+            good.open = false;
+            good.error = Some(format!("the silent mixer could not be started: {e}"));
+        }
+        good
+    }
+
     /// A device with no stream behind it, whose voices are mixed by whoever
     /// holds the receiver (a test, or `AudioOut::silent`'s thread).
     fn for_test(channels: u16) -> (Device, Mixer) {
@@ -546,6 +608,7 @@ impl Device {
                 channels
             },
             heard: channels,
+            silent: false,
             name: "no device (played in silence)".into(),
             error: None,
             voices_tx,
@@ -929,42 +992,8 @@ impl AudioOut {
     /// computer with no sound device (a build server), where sound cues could
     /// otherwise not be tried at all. The thread ends with the `AudioOut`.
     pub fn silent() -> AudioOut {
-        let (mut good, mut mixer) = Device::for_test(2);
-        let lost = good.lost.clone();
-        let spawned = std::thread::Builder::new()
-            .name("silent-mixer".into())
-            .spawn(move || {
-                // Its voices are over if it dies: said, not waited for.
-                let _said = crate::crash::OnPanic(move || {
-                    lost.set("the silent mixer stopped (a report was saved)".into());
-                });
-                let frames = 480;
-                let mut mix = vec![0.0f32; frames * 2];
-                // Kept to the clock over the long run, however the sleeps fall.
-                let began = std::time::Instant::now();
-                let mut done: u64 = 0;
-                loop {
-                    if mixer.unplugged() {
-                        return;
-                    }
-                    let due = (began.elapsed().as_secs_f64() * 48_000.0 / frames as f64) as u64;
-                    // (After a long stall, not a burst of catching up.)
-                    done = done.max(due.saturating_sub(10));
-                    while done < due {
-                        mix.fill(0.0);
-                        mixer.mix(&mut mix, frames, 2);
-                        done += 1;
-                    }
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-            });
-        if let Err(e) = spawned {
-            log::error!("the silent mixer could not be started: {e}");
-            good.open = false;
-            good.error = Some(format!("the silent mixer could not be started: {e}"));
-        }
         let mut out = AudioOut::new();
-        out.devices.insert(None, good);
+        out.devices.insert(None, Device::silent());
         out
     }
 
@@ -1197,6 +1226,15 @@ impl AudioOut {
                 Some(name) => present.contains(name),
                 None => !present.is_empty(),
             };
+            // A silent mixer that failed is started again, whatever is
+            // connected: never the system's default in its place.
+            if d.silent {
+                if d.error.is_some() || d.lost.is_set() {
+                    *d = Device::silent();
+                    self.mixing_stale = true;
+                }
+                continue;
+            }
             if could_open && (d.error.is_some() || d.lost.is_set()) {
                 let recording = d.tap.0.lock().take();
                 *d = Device::open_again(k.as_deref(), d.error.as_deref(), self.fold);

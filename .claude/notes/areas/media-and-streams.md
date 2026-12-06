@@ -496,3 +496,10 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   isn't 12 dB louder (`fold_tests`). `AudioOut::device_key(output)` is the key a house output is
   opened by here. `AudioOut::silent`'s thread sets its device lost on a panic (`crash::OnPanic`) and
   a spawn failure leaves the device not open, with the reason.
+  After the second review the fold's gains come from the routing, not the signal (`fold_targets`:
+  each show channel at one over how many of its voice's channels land on that side, the
+  quieter where two share it; a channel no voice routes holds its gain), start at their target
+  when first routed and glide by at most `FOLD_GLIDE` a sample (`fold_tests`: no hot first block,
+  no burst after silence, no pumping by a second cue, no step at 32-frame blocks). Silent devices
+  (`Device::silent`, `silent: true`) are started again by `retry_failed`, never replaced by a real
+  device (`FAIL_SILENT_MIXER` makes one fail in a test).

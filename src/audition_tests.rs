@@ -448,22 +448,39 @@ fn a_picture_is_decoded_no_larger_than_a_preview() {
 
 #[test]
 fn the_audition_output_is_refused_only_on_the_channels_the_house_plays_on_of_its_card() {
-    let house = vec![(None, vec![0, 1]), (Some("Desk".into()), vec![0, 1, 2, 3])];
+    let card = |key: Option<&str>, name: &str, channels: Vec<u16>| HouseCard {
+        key: key.map(str::to_string),
+        name: Some(name.into()),
+        channels,
+    };
+    // The house: the system's default (which opened as "Built-in") on 1-2,
+    // and a desk on 1-4.
+    let house = vec![
+        card(None, "Built-in", vec![0, 1]),
+        card(Some("Desk"), "Desk", vec![0, 1, 2, 3]),
+    ];
     let on = |device: Option<&str>, first: u16| AuditionOutput {
         device: device.map(str::to_string),
         first,
         channels: 2,
     };
     // The system's default, where the house plays on 1-2: refused.
-    let why = clash(&house, &on(None, 0), None).expect("refused");
+    let why = clash(&house, &on(None, 0), Some("Built-in")).expect("refused");
     assert!(why.contains("channel 1 and 2"), "{why}");
     // Its 3-4 (headphones on a four-out interface): fine.
-    assert_eq!(clash(&house, &on(None, 2), None), None);
-    // The default device named: the same card.
+    assert_eq!(clash(&house, &on(None, 2), Some("Built-in")), None);
+    // The default device named: the same card, by the name it opened as.
     assert!(clash(&house, &on(Some("Built-in"), 0), Some("Built-in")).is_some());
-    assert_eq!(clash(&house, &on(Some("Built-in"), 0), Some("Other")), None);
+    // The system's default changed since: the house opened another card.
+    let moved = vec![card(None, "USB Speakers", vec![0, 1])];
+    assert_eq!(
+        clash(&moved, &on(Some("Built-in"), 0), Some("Built-in")),
+        None
+    );
+    // Before the first scan the default's name isn't known: by the key alone.
+    assert!(clash(&house, &on(None, 0), None).is_some());
     // The desk: all four are the house's.
-    assert!(clash(&house, &on(Some("Desk"), 2), None).is_some());
+    assert!(clash(&house, &on(Some("Desk"), 2), Some("Desk")).is_some());
     // A one-channel audition on 2 of the default card.
     let mono = AuditionOutput {
         device: None,
@@ -473,7 +490,7 @@ fn the_audition_output_is_refused_only_on_the_channels_the_house_plays_on_of_its
     assert!(clash(&house, &mono, None).is_some());
     // Another device: fine.
     assert_eq!(
-        clash(&house, &on(Some("Headphones"), 0), Some("Built-in")),
+        clash(&house, &on(Some("Headphones"), 0), Some("Headphones")),
         None
     );
 }
@@ -504,8 +521,11 @@ fn the_houses_channels_are_its_cues_routes_matrices_and_ltc() {
     let house = Engine::for_tests();
     let mut used = house_channels(&show, &house);
     assert_eq!(used.len(), 1, "one card: {used:?}");
-    used[0].1.sort_unstable();
-    assert_eq!(used[0], (None, vec![4, 5, 9, 12]));
+    used[0].channels.sort_unstable();
+    assert_eq!(
+        (used[0].key.clone(), used[0].channels.clone()),
+        (None, vec![4, 5, 9, 12])
+    );
 }
 
 #[test]
@@ -704,4 +724,125 @@ fn channels_past_the_audition_devices_are_said_to_be_silent() {
         why.contains("has 2 channels") && why.contains("channels 3–4"),
         "{why}"
     );
+}
+
+#[test]
+fn an_audition_is_stopped_when_a_house_cue_is_routed_onto_its_channels() {
+    let (mut show, [a_, ..]) = chain();
+    show.add_audio_output();
+    let mut tone = show.make_cue(CueType::Audio, Some("tone.wav".into()), 4);
+    let tone_id = tone.id;
+    if let Some(m) = tone.kind.media_mut() {
+        m.audio_channel = 0;
+    }
+    show.cues.push(tone);
+    let house = Engine::for_tests();
+    // Channels 3-4 of the system's default: the house is on 1-2.
+    let out = AuditionOutput {
+        first: 2,
+        ..AuditionOutput::default()
+    };
+    let mut a = Audition::with_engine(
+        Engine::for_audition(None, AudioOut::disabled()),
+        Some(out.clone()),
+    );
+    a.cue(&show, &house, Some(&out), a_);
+    a.tick(&show, &house, 1, 0, 0.01);
+    a.tend(&show, &house, Some(&out), None, true);
+    assert!(a.is_active() && a.refused().is_none());
+    // The tone is routed onto 3-4 mid-audition.
+    let i = show.cue_index(tone_id).unwrap();
+    show.cues[i].kind.media_mut().unwrap().audio_channel = 2;
+    a.tick(&show, &house, 1, 1, 0.01);
+    a.tend(&show, &house, Some(&out), None, true);
+    assert!(!a.is_active(), "it plays on, onto the house's channels");
+    assert!(a.stopped().is_some_and(|w| w.contains("channel 3 and 4")));
+}
+
+#[test]
+fn a_refused_audition_output_is_never_opened() {
+    let (mut show, [a_, ..]) = chain();
+    show.add_audio_output();
+    let mut tone = show.make_cue(CueType::Audio, Some("tone.wav".into()), 4);
+    if let Some(m) = tone.kind.media_mut() {
+        m.audio_channel = 0;
+    }
+    show.cues.push(tone);
+    let house = Engine::for_tests();
+    let mains = AuditionOutput::default();
+    let mut a = Audition::default();
+    a.cue(&show, &house, Some(&mains), a_);
+    assert!(a.refused().is_some());
+    let e = a.engine().expect("made");
+    assert_eq!(e.audio.device_status(None), None, "the device was opened");
+}
+
+#[test]
+fn the_same_card_is_told_by_the_name_the_house_opened_not_the_last_scanned_default() {
+    let (mut show, _) = chain();
+    show.add_audio_output();
+    let mut tone = show.make_cue(CueType::Audio, Some("tone.wav".into()), 4);
+    if let Some(m) = tone.kind.media_mut() {
+        m.audio_channel = 0;
+    }
+    show.cues.push(tone);
+    // The house's default opened a card that calls itself this.
+    let mut house = Engine::for_tests();
+    let (audio, _card) = AudioOut::with_manual_device();
+    house.audio = audio;
+    house.audio.sync(&show.audio_outputs);
+    let opened = house.audio.device_status(None).unwrap().name;
+    let out = AuditionOutput {
+        device: Some(opened.clone()),
+        first: 0,
+        channels: 2,
+    };
+    let mut a = Audition::with_engine(
+        Engine::for_audition(None, AudioOut::disabled()),
+        Some(out.clone()),
+    );
+    // The last scan said another card was the default (the system's default
+    // has changed since, or no scan yet): still the house's card.
+    a.tend(&show, &house, Some(&out), Some("Another card"), true);
+    assert!(a.refused().is_some(), "{opened} is the house's card");
+}
+
+#[test]
+fn a_silent_mixer_that_failed_is_said_and_started_again_never_a_real_device() {
+    let (show, [a_, ..]) = chain();
+    crate::media::audio::FAIL_SILENT_MIXER.with(|f| f.set(true));
+    let audio = AudioOut::silent();
+    let mut a = Audition::with_engine(Engine::for_audition(None, audio), None);
+    let house = Engine::for_tests();
+    a.cue(&show, &house, None, a_);
+    let why = a.silent_because(None, "there").expect("said");
+    assert!(why.contains("silent mixer could not be started"), "{why}");
+    // Tried again (even with no device connected): a silent mixer again,
+    // not the system's default.
+    a.retry_failed(&[]);
+    let status = a.engine().unwrap().audio.device_status(None).unwrap();
+    assert_eq!(status.error, None);
+    assert_eq!(status.name, "no device (played in silence)");
+    a.retry_failed(&["Speakers".to_string()]);
+    let status = a.engine().unwrap().audio.device_status(None).unwrap();
+    assert_eq!(status.name, "no device (played in silence)");
+}
+
+#[test]
+fn disarmed_cues_and_buses_nothing_plays_on_claim_no_channel() {
+    let mut show = Show::default();
+    show.add_audio_output();
+    let mut off = show.make_cue(CueType::Audio, Some("a.wav".into()), 0);
+    off.armed = false;
+    show.cues.push(off);
+    // A bus with its own channels, and no cue on it.
+    let _bus = show.add_bus();
+    let house = Engine::for_tests();
+    assert_eq!(house_channels(&show, &house), Vec::new());
+    // A cue on the bus: its channels are.
+    let mut on = show.make_cue(CueType::Audio, Some("b.wav".into()), 1);
+    let bus = show.audio_buses[0].id;
+    on.kind.media_mut().unwrap().audio_bus = Some(bus);
+    show.cues.push(on);
+    assert!(!house_channels(&show, &house).is_empty());
 }

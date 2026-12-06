@@ -613,7 +613,10 @@ fn an_edit_during_an_audition_is_picked_up_and_no_copy_is_made_while_nothing_cha
     // An edit (as the inspector makes one): copied once, and heard.
     show.cues[0].name = "Walk-in, louder".into();
     st.json_stale = true;
-    w.settle(&mut show, &mut st);
+    // (Within a quarter of a second: copies are made no more often.)
+    for _ in 0..20 {
+        w.frame(&mut show, &mut st, vec![]);
+    }
     assert_eq!(st.audition.copies(), made + 1);
     assert_eq!(
         st.audition.rows()[0].name,
@@ -771,4 +774,137 @@ fn a_send_cue_auditioned_by_hand_is_not_armed_for_a_later_audition_from_here() {
         "its pre-wait is waited: {:?}",
         st.audition.rows()
     );
+}
+
+#[test]
+fn a_slider_dragged_during_an_audition_copies_the_show_a_few_times_a_second_not_every_frame() {
+    let (mut show, a, _) = two_cues();
+    let mut st = UiState::default();
+    st.audition = quiet_audition();
+    let mut w = Win::new(&mut show, &mut st);
+    apply(Action::AuditionCue(a), &mut show, &mut w.e, &mut st);
+    let made = st.audition.copies();
+    // A second of frames, each with an edit (a level dragged).
+    for k in 0..60 {
+        if let CueKind::Wait(x) = &mut show.cues[1].kind {
+            x.duration = 30.0 + f64::from(k);
+        }
+        st.json_stale = true;
+        w.frame(&mut show, &mut st, vec![]);
+    }
+    let copies = st.audition.copies() - made;
+    assert!((2..=6).contains(&copies), "{copies} copies in a second");
+}
+
+#[test]
+fn a_followers_synced_show_reaches_a_running_audition() {
+    let (mut show, a, _) = two_cues();
+    let mut st = UiState::default();
+    st.audition = quiet_audition();
+    let mut e = Engine::for_tests();
+    apply(Action::AuditionCue(a), &mut show, &mut e, &mut st);
+    // The primary's show arrives (no frame of this window drawn meanwhile).
+    show.cues[0].name = "Walk-in (the primary's)".into();
+    st.took_synced_show(&show, &mut e);
+    for _ in 0..30 {
+        let (epoch, revision) = (st.show_epoch(), st.show_revision());
+        st.audition.tick(&show, &e, epoch, revision, 1.0 / 60.0);
+    }
+    assert_eq!(st.audition.rows()[0].name, "Walk-in (the primary's)");
+}
+
+#[test]
+fn every_way_of_stopping_the_house_stops_the_auditions() {
+    use crate::remote::Command;
+    let start = |show: &mut Show, e: &mut Engine, st: &mut UiState| {
+        let a = show.cues[0].id;
+        apply(Action::AuditionCue(a), show, e, st);
+        assert_eq!(auditioning(st).len(), 1);
+    };
+    // OSC /stop, MSC STOP, the web remote's STOP ALL.
+    let (mut show, _, _) = two_cues();
+    let mut st = UiState::default();
+    st.audition = quiet_audition();
+    let mut e = Engine::for_tests();
+    start(&mut show, &mut e, &mut st);
+    run_remote(Command::StopAll, &mut show, &mut e, &mut st);
+    assert!(auditioning(&st).is_empty(), "Command::StopAll");
+    // The remote's Panic.
+    start(&mut show, &mut e, &mut st);
+    run_remote(Command::Panic, &mut show, &mut e, &mut st);
+    assert!(auditioning(&st).is_empty(), "Command::Panic");
+    // A presenter remote's Back, Back: pause, then fade out and stop.
+    let b = show.cues[1].id;
+    e.fire(&show, b);
+    start(&mut show, &mut e, &mut st);
+    remote_button(Button::Back, &mut show, &mut e, &mut st);
+    assert!(e.paused);
+    st.clicker_paused_at = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(3));
+    remote_button(Button::Back, &mut show, &mut e, &mut st);
+    assert!(auditioning(&st).is_empty(), "the remote's Back, Back");
+}
+
+#[test]
+fn on_a_follower_esc_and_the_windows_stop_all_stop_its_auditions_and_leave_the_house_alone() {
+    for modern in [false, true] {
+        for by_key in [false, true] {
+            let (mut show, a, _) = two_cues();
+            let mut st = UiState::default();
+            st.prefs.new_layout = modern;
+            st.audition = quiet_audition();
+            follower(&mut st);
+            let mut w = Win::new(&mut show, &mut st);
+            w.e.net_set_mode(NetMode::Follower);
+            apply(Action::AuditionCue(a), &mut show, &mut w.e, &mut st);
+            w.settle(&mut show, &mut st);
+            assert_eq!(auditioning(&st), vec![a]);
+            // The house's playhead, as the primary has it.
+            let playing = w.e.playhead;
+            // (Its STOP ALL is greyed with the rest of a follower's window:
+            // the house is the primary's. The Audition window's is not.)
+            if by_key {
+                w.chord(&mut show, &mut st, Key::Escape, Default::default());
+            } else {
+                let all = audition::noted(&w.ctx, "audition_stop_all");
+                w.click(&mut show, &mut st, all, "the Audition window's Stop all");
+            }
+            let case = format!("modern {modern}, by key {by_key}");
+            assert!(auditioning(&st).is_empty(), "{case}");
+            assert!(w.e.net_take().is_empty(), "{case}");
+            assert_eq!(w.e.playhead, playing, "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_still_auditioned_without_its_picture_holds_with_no_length_shown() {
+    let mut show = Show::default();
+    let still = show.make_cue(CueType::Image, Some("still.png".into()), 0);
+    let id = still.id;
+    show.cues.push(still);
+    let mut st = UiState::default();
+    st.audition = quiet_audition();
+    st.prefs.audition_picture_off = true;
+    let mut e = Engine::for_tests();
+    apply(Action::AuditionCue(id), &mut show, &mut e, &mut st);
+    let rows = st.audition.rows();
+    assert_eq!(rows.len(), 1, "it keeps its time");
+    assert_eq!(
+        rows[0].duration, None,
+        "not a wait of {:?} s",
+        rows[0].duration
+    );
+}
+
+#[test]
+fn the_audition_wants_pictures_by_its_window_and_settings_alone() {
+    let mut st = UiState::default();
+    assert!(!audition::pictures_wanted(&st), "window closed");
+    st.show_audition = true;
+    assert!(audition::pictures_wanted(&st));
+    st.prefs.audition_picture_off = true;
+    assert!(!audition::pictures_wanted(&st));
+    st.prefs.audition_picture_off = false;
+    st.prefs.previews_off = true;
+    assert!(!audition::pictures_wanted(&st));
 }

@@ -4391,13 +4391,16 @@ impl App {
             _ => 0.0,
         };
         self.audition_last = Some(now);
+        // An edit made while the window wasn't drawn reaches a running
+        // audition too.
+        if self.ui.audition.is_active() {
+            self.ui.refresh_json(&self.show);
+        }
         let epoch = self.ui.show_epoch();
         let revision = self.ui.show_revision();
         let output = self.ui.prefs.audition_output.clone();
         // Its picture is a preview: none is decoded unless one is to be shown.
-        let pictures = self.ui.show_audition
-            && !self.ui.prefs.audition_picture_off
-            && self.preview_level() != crate::preview_pace::Level::Paused;
+        let pictures = ui::audition_pictures_wanted(&self.ui);
         let default = self.ui.default_audio_device.clone();
         self.ui.audition.tend(
             &self.show,

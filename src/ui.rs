@@ -4,6 +4,7 @@ pub(crate) mod align_place;
 pub(crate) mod align_ui;
 mod audio_buses;
 mod audition;
+pub use audition::pictures_wanted as audition_pictures_wanted;
 mod canvas_layout;
 mod keys;
 mod leave;
@@ -659,6 +660,24 @@ impl UiState {
         self.show_revision
     }
 
+    /// The show as last serialised: every assignment comes here, so a change
+    /// counts as an edit (`show_revision`), whoever made it.
+    pub fn set_json(&mut self, json: Option<String>) {
+        if json != self.json {
+            self.show_revision = self.show_revision.wrapping_add(1);
+        }
+        self.json = json;
+    }
+
+    /// The show serialised again now if something changed it while the window
+    /// wasn't drawn (`json_stale`): the app, for a running audition.
+    pub fn refresh_json(&mut self, show: &Show) {
+        if self.json_stale {
+            self.set_json(serde_json::to_string(show).ok());
+            self.json_stale = false;
+        }
+    }
+
     /// The cues picked, in the order of the show (the one selected alone if
     /// there is no multiple selection; empty if none).
     pub fn selection(&self, show: &Show) -> Vec<CueId> {
@@ -800,7 +819,7 @@ impl UiState {
         self.show_path = stash.show_path;
         self.dirty = stash.dirty;
         self.saved_json = stash.saved_json;
-        self.json = stash.json;
+        self.set_json(stash.json);
         self.history = stash.history;
         self.show_mode = stash.show_mode;
         self.cue_filter = stash.cue_filter;
@@ -1479,9 +1498,17 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
     if !locked {
         keyboard(ui.ctx(), show, st, &mut actions);
         leave::keys_behind(st, &mut actions);
-    } else if ui.ctx().input_mut(|i| fresh_key(i, AUDITION_KEYS, Key::A)) {
-        // A follower's one key: an audition, heard here alone.
-        actions.push(Action::AuditionSelected);
+    } else {
+        // A follower's keys: an audition, heard here alone, and Esc, which
+        // stops its auditions.
+        ui.ctx().input_mut(|i| {
+            if fresh_key(i, AUDITION_KEYS, Key::A) {
+                actions.push(Action::AuditionSelected);
+            }
+            if fresh_key(i, egui::Modifiers::NONE, Key::Escape) {
+                actions.push(Action::AuditionStopAll);
+            }
+        });
     }
     timeline::next_pass(st);
 
@@ -1577,9 +1604,17 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
         actions.push(Action::NewPreview);
     }
     // A follower does nothing but what the network asks of it, and auditions
-    // (heard here alone, never sent).
+    // (heard here alone, never sent). Its Esc and STOP ALL stop its auditions
+    // (the house is the primary's to stop).
     if locked {
-        actions.retain(|a| matches!(a, Action::Net(_)) || a.is_audition());
+        actions = actions
+            .into_iter()
+            .filter_map(|a| match a {
+                Action::Panic => Some(Action::AuditionStopAll),
+                a if matches!(a, Action::Net(_)) || a.is_audition() => Some(a),
+                _ => None,
+            })
+            .collect();
     }
     // Actions change state after this frame was laid out; show the result now
     // rather than on the next mouse move.
@@ -1600,11 +1635,7 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
         input,
         now - st.json_at,
     ) {
-        let json = serde_json::to_string(show).ok();
-        if json != st.json {
-            st.show_revision = st.show_revision.wrapping_add(1);
-        }
-        st.json = json;
+        st.set_json(serde_json::to_string(show).ok());
         st.json_at = now;
         st.json_stale = false;
     }
@@ -1617,7 +1648,7 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
         && let Ok(back) = serde_json::from_str::<Show>(&saved)
     {
         *show = back;
-        st.json = Some(saved);
+        st.set_json(Some(saved));
     }
     st.dirty = st.json != st.saved_json;
     if let Some(json) = st.json.take() {
@@ -13810,9 +13841,28 @@ pub fn remote_button(button: Button, show: &mut Show, engine: &mut Engine, st: &
         }
         // Esc's way: it lets go of the pause, fades everything out and
         // stops, and a second press stops at once.
-        Do::FadeOut => engine.panic(show),
+        Do::FadeOut => stop_everything(show, engine, st, HouseStop::Panic),
         Do::Nothing => {}
     }
+}
+
+/// How the house stops (`stop_everything`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HouseStop {
+    /// Esc, STOP ALL, a presenter remote's last Back: fade out (again: at once).
+    Panic,
+    /// OSC /stop, MSC STOP, the web remote's STOP ALL: at once.
+    Now,
+}
+
+/// Every stop-all and panic of the house: it stops every audition too, so no
+/// way of stopping the show leaves one playing.
+pub fn stop_everything(show: &Show, engine: &mut Engine, st: &mut UiState, how: HouseStop) {
+    match how {
+        HouseStop::Panic => engine.panic(show),
+        HouseStop::Now => engine.stop_all(0.0),
+    }
+    st.audition.stop_all();
 }
 
 pub fn run_remote(cmd: Command, show: &mut Show, engine: &mut Engine, st: &mut UiState) {
@@ -13834,7 +13884,7 @@ pub fn run_remote(cmd: Command, show: &mut Show, engine: &mut Engine, st: &mut U
         }
         Command::Clicker(button) => remote_button(button, show, engine, st),
         Command::Panic => apply(Action::Panic, show, engine, st),
-        Command::StopAll => engine.stop_all(0.0),
+        Command::StopAll => stop_everything(show, engine, st, HouseStop::Now),
         Command::Pause => engine.set_paused(true),
         Command::Resume => engine.set_paused(false),
         Command::PlayheadNext | Command::PlayheadPrevious => {
@@ -14179,11 +14229,7 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
         }
         Action::Space(hovered) => space_key(hovered, show, engine, st),
         Action::Remote(button) => remote_button(button, show, engine, st),
-        // Esc and STOP ALL: the house fades out, and every audition stops.
-        Action::Panic => {
-            engine.panic(show);
-            st.audition.stop_all();
-        }
+        Action::Panic => stop_everything(show, engine, st, HouseStop::Panic),
         Action::TogglePause => {
             let p = !engine.paused;
             engine.set_paused(p);
