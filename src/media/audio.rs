@@ -29,8 +29,8 @@ mod mixer;
 pub mod pan;
 #[cfg(test)]
 mod room_tests;
-pub use mixer::StripShared;
 use mixer::{Dest, Garbage, Mixer, Strip, StripKey};
+pub use mixer::{FOLD_WIDTH, Fold, StripShared};
 
 /// Seconds of decoded audio buffered ahead of playback.
 const BUFFER_SECONDS: usize = 2;
@@ -287,7 +287,11 @@ struct Device {
     /// Voices can be played on it (its stream is running).
     open: bool,
     sample_rate: u32,
+    /// The channels voices and buses are routed over: the device's own, or
+    /// `mixer::FOLD_WIDTH` on the audition output (folded onto `heard`'s).
     channels: u16,
+    /// The channels its stream has.
+    heard: u16,
     /// What the device calls itself.
     name: String,
     error: Option<String>,
@@ -462,19 +466,20 @@ fn error_text(name: &str, e: &str, n: u32, frames: u32, rate: u32, work: f64, ga
 impl Device {
     /// Open the named device, or the system's default. A device that can't
     /// be opened is kept, with its error, so it can be shown and retried.
-    fn open(name: Option<&str>) -> Device {
-        Device::open_again(name, None)
+    fn open(name: Option<&str>, fold: Option<Fold>) -> Device {
+        Device::open_again(name, None, fold)
     }
 
     /// Open a device that failed before with `earlier`: the same failure again
     /// isn't logged, so a missing device doesn't fill the log every few seconds.
-    fn open_again(name: Option<&str>, earlier: Option<&str>) -> Device {
+    /// `fold`: the audition output's (`AudioOut::fold`).
+    fn open_again(name: Option<&str>, earlier: Option<&str>, fold: Option<Fold>) -> Device {
         let (voices_tx, voices_rx) = unbounded();
         let (strips_tx, strips_rx) = unbounded();
         let lost = Arc::new(Lost::default());
         let stats = Arc::new(Stats::default());
         let tap = TapSlot::default();
-        let mixer = Mixer::new(voices_rx, strips_rx, true);
+        let mixer = Mixer::new(voices_rx, strips_rx, true).folded(fold);
         match open_stream(name, mixer, lost.clone(), stats.clone(), tap.clone()) {
             Ok((stream, sample_rate, channels, device)) => {
                 log::info!("audio output opened: {device}, {sample_rate} Hz, {channels} channels");
@@ -482,7 +487,12 @@ impl Device {
                     _stream: Some(stream),
                     open: true,
                     sample_rate,
-                    channels,
+                    channels: if fold.is_some() {
+                        FOLD_WIDTH as u16
+                    } else {
+                        channels
+                    },
+                    heard: channels,
                     name: device,
                     error: None,
                     voices_tx,
@@ -501,6 +511,7 @@ impl Device {
                     open: false,
                     sample_rate: 48_000,
                     channels: 2,
+                    heard: 2,
                     name: name.unwrap_or("default").to_string(),
                     error: Some(format!("{e:#}")),
                     voices_tx,
@@ -518,13 +529,23 @@ impl Device {
     /// A device with no stream behind it, whose voices are mixed by whoever
     /// holds the receiver (a test, or `AudioOut::silent`'s thread).
     fn for_test(channels: u16) -> (Device, Mixer) {
+        Device::for_test_folded(channels, None)
+    }
+
+    /// `for_test`, its sound folded as the audition output's is.
+    fn for_test_folded(channels: u16, fold: Option<Fold>) -> (Device, Mixer) {
         let (voices_tx, voices_rx) = unbounded();
         let (strips_tx, strips_rx) = unbounded();
         let device = Device {
             _stream: None,
             open: true,
             sample_rate: 48_000,
-            channels,
+            channels: if fold.is_some() {
+                FOLD_WIDTH as u16
+            } else {
+                channels
+            },
+            heard: channels,
             name: "no device (played in silence)".into(),
             error: None,
             voices_tx,
@@ -533,7 +554,7 @@ impl Device {
             stats: Arc::new(Stats::default()),
             tap: TapSlot::default(),
         };
-        (device, Mixer::new(voices_rx, strips_rx, false))
+        (device, Mixer::new(voices_rx, strips_rx, false).folded(fold))
     }
 }
 
@@ -708,6 +729,9 @@ pub struct AudioOut {
     bus_outputs: HashMap<BusId, Option<AudioOutputId>>,
     /// The buses placed in the room (with speakers to pan over).
     placed: HashSet<BusId>,
+    /// The audition output's (`crate::audition`): every device it opens has
+    /// the show's sound folded onto these channels. None for the house.
+    fold: Option<Fold>,
 }
 
 /// The buses and speaker processing a show asks the mixer for: only what is
@@ -814,7 +838,41 @@ impl AudioOut {
             out_shared: HashMap::new(),
             bus_outputs: HashMap::new(),
             placed: HashSet::new(),
+            fold: None,
         }
+    }
+
+    /// The audition output's: nothing is open until `sync_placed`, and every
+    /// device it opens then has all the show's sound, whatever channel it is
+    /// routed to, folded onto `fold`'s channels (`mixer::Fold`).
+    pub fn folded(fold: Fold) -> AudioOut {
+        AudioOut {
+            fold: Some(fold),
+            ..AudioOut::new()
+        }
+    }
+
+    /// `with_manual_device_of`, folded as the audition output's is: the
+    /// voices are routed `FOLD_WIDTH` wide and heard on `fold`'s channels of
+    /// a card of `channels`, which stands for the device named `device`.
+    #[cfg(test)]
+    pub fn with_manual_folded(
+        channels: u16,
+        fold: Fold,
+        device: Option<String>,
+    ) -> (AudioOut, ManualMix) {
+        let (good, mixer) = Device::for_test_folded(channels, Some(fold));
+        let mut out = AudioOut::folded(fold);
+        out.devices.insert(device, good);
+        (
+            out,
+            ManualMix {
+                mixer,
+                mix: Vec::new(),
+                channels: usize::from(channels),
+                frames: 0,
+            },
+        )
     }
 
     /// An output with no device: voices can't be created (used by tests).
@@ -948,7 +1006,7 @@ impl AudioOut {
         for k in wanted {
             self.devices
                 .entry(k.clone())
-                .or_insert_with(|| Device::open(k.as_deref()));
+                .or_insert_with(|| Device::open(k.as_deref(), self.fold));
         }
         self.routes = here().collect();
         self.synced = Some(outputs.to_vec());
@@ -1115,7 +1173,7 @@ impl AudioOut {
             };
             if could_open && (d.error.is_some() || d.lost.is_set()) {
                 let recording = d.tap.0.lock().take();
-                *d = Device::open_again(k.as_deref(), d.error.as_deref());
+                *d = Device::open_again(k.as_deref(), d.error.as_deref(), self.fold);
                 self.mixing_stale = true;
                 // A recording that was running keeps its sound, if the device
                 // comes back as it was.
@@ -1154,7 +1212,7 @@ impl AudioOut {
                 .stats
                 .peaks
                 .iter()
-                .take(usize::from(d.channels))
+                .take(usize::from(d.heard))
                 .map(|p| f32::from_bits(p.load(Ordering::Relaxed)))
                 .collect(),
             _ => Vec::new(),
@@ -1173,7 +1231,7 @@ impl AudioOut {
         let id = NEXT_TAP.fetch_add(1, Ordering::Relaxed);
         *d.tap.0.lock() = Some(TapIn {
             producer,
-            first: usize::from(first).min(usize::from(d.channels.saturating_sub(1))),
+            first: usize::from(first).min(usize::from(d.heard.saturating_sub(1))),
             id,
             rate: d.sample_rate,
         });
@@ -1189,7 +1247,7 @@ impl AudioOut {
         self.device_for(output).map(|d| DeviceStatus {
             name: d.name.clone(),
             sample_rate: d.sample_rate,
-            channels: d.channels,
+            channels: d.heard,
             error: d.error.clone().or_else(|| d.lost.why()),
             load_permille: d.stats.load.load(Ordering::Relaxed),
             stream_errors: d.stats.errors.load(Ordering::Relaxed),

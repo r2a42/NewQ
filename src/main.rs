@@ -4,6 +4,7 @@
 mod adapters;
 mod align;
 mod app;
+mod audition;
 mod autostart;
 mod awake;
 mod bench;

@@ -553,6 +553,18 @@ impl Outbox {
         }
     }
 
+    /// An outbox that sends nothing at all, and starts no thread and no
+    /// clock: the audition's (`crate::audition`), whose engine says in words
+    /// what it would have sent instead.
+    pub fn dry() -> Outbox {
+        let (_, errors) = unbounded();
+        Outbox {
+            jobs: None,
+            errors,
+            recorded: None,
+        }
+    }
+
     /// An outbox that sends nothing and remembers what it was given.
     #[cfg(test)]
     pub fn recording() -> Outbox {
@@ -581,6 +593,8 @@ impl Outbox {
             });
             return None;
         }
+        // A dry outbox makes no clock.
+        self.jobs.as_ref()?;
         Some(MtcRunner::start(port, start, rate, drop))
     }
 

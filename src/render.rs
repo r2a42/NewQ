@@ -2159,7 +2159,7 @@ mod late_tests {
 }
 
 #[cfg(test)]
-mod pace_tests {
+pub(crate) mod pace_tests {
     use super::*;
     use crate::fx::VideoFx;
 
@@ -2196,7 +2196,7 @@ mod pace_tests {
         gpu
     }
 
-    const SIZE: (u32, u32) = (64, 36);
+    pub(crate) const SIZE: (u32, u32) = (64, 36);
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
     fn solid(gpu: &Gpu, px: [u8; 4]) -> Arc<LayerTexture> {
@@ -2371,12 +2371,18 @@ mod pace_tests {
         [px[i], px[i + 1], px[i + 2], px[i + 3]]
     }
 
-    /// What an output window of `SIZE` shows of `groups`, the whole picture.
-    fn output_frame(gpu: &Gpu, groups: &[OutputGroup]) -> Vec<u8> {
+    /// What an output window of `SIZE` shows of `groups`, the whole picture
+    /// (RGBA, row by row). The audition's picture test uses it too.
+    pub(crate) fn output_frame(gpu: &Gpu, groups: &[OutputGroup]) -> Vec<u8> {
+        frame_in(gpu, groups, Slot::Window(0))
+    }
+
+    /// `output_frame`, drawn through `slot` (a preview's).
+    pub(crate) fn frame_in(gpu: &Gpu, groups: &[OutputGroup], slot: Slot) -> Vec<u8> {
         let (tex, view) = target(gpu);
         let pipeline = gpu.compositor.pipeline(&gpu.device, FORMAT);
         let draw: Vec<DrawGroup> = groups.iter().map(OutputGroup::draw).collect();
-        let cmd = gpu.composite(&pipeline, Slot::Window(0), &view, &draw, None);
+        let cmd = gpu.composite(&pipeline, slot, &view, &draw, None);
         gpu.submit([cmd]);
         read(gpu, encoder(gpu), &tex)
     }

@@ -54,6 +54,11 @@ const FIRE_TIMES_PER_CUE: u32 = 3;
 /// already ends any circle, and a chain that starts each cue once or twice
 /// never reaches this.
 const FIRE_TOTAL_MIN: usize = 10_000;
+
+/// The audition's engine numbers its instances from here (`Engine::for_audition`),
+/// so none is ever the same number as one of the show's: a picture's texture,
+/// kept by instance, can't be taken for another's.
+pub const AUDITION_INSTANCES: u64 = 1 << 48;
 const MAX_PRELOAD: usize = 4;
 /// Children of a group about to start that are preloaded with it, over and
 /// above `MAX_PRELOAD`: a group of layers starts all of them at once.
@@ -1366,6 +1371,13 @@ pub struct Engine {
     buses: buses::BusLevels,
     /// The speakers of the buses placed in the room (`engine/place.rs`).
     rooms: place::Rooms,
+    /// The audition's engine (`crate::audition`): it sends nothing (no send
+    /// cue, no timecode, no LTC) and opens no live input; `would_send` says
+    /// in words what it would have done instead.
+    audition: bool,
+    /// What the audition's cues would have sent, or why one wasn't played,
+    /// by cue (taken by `take_would_send`).
+    would_send: Vec<(CueId, String)>,
 }
 
 /// Where the shared clock was at the last `Engine::tick_shared`.
@@ -1374,6 +1386,47 @@ pub struct Engine {
 struct SharedTime {
     /// The shared time of this tick (while it runs) or of the last one.
     now: f64,
+}
+
+/// Why the audition doesn't play a cue of this kind, if it doesn't: a live
+/// input or camera the house may be using is never opened a second time.
+fn audition_refuses(kind: &CueKind) -> Option<&'static str> {
+    match kind {
+        CueKind::Camera(_) => {
+            Some("not auditioned: a camera cue would open the camera, which the house may be using")
+        }
+        CueKind::LiveAudio(_) => Some(
+            "not auditioned: a live sound cue would open the audio input, which the house may \
+             be using",
+        ),
+        _ => None,
+    }
+}
+
+/// What a timecode cue would send, in words (the audition's).
+fn timecode_words(t: &crate::show::TimecodeCue) -> String {
+    let mut what = Vec::new();
+    if t.sends.mtc() {
+        what.push(format!(
+            "MIDI Time Code from {} at {} on {}",
+            t.start,
+            t.rate.label_drop(t.drop_frame),
+            t.port.as_deref().unwrap_or("(no MIDI output)")
+        ));
+    }
+    if t.sends.ltc() {
+        what.push(format!(
+            "LTC from {} at {} on channel {} of its audio output",
+            t.start,
+            t.rate.label_drop(t.drop_frame),
+            u32::from(t.ltc_channel) + 1
+        ));
+    }
+    if what.is_empty() {
+        "would send no timecode".to_string()
+    } else {
+        format!("would send {}", what.join(" and "))
+    }
 }
 
 /// A change to the show asked for by a control cue.
@@ -1437,6 +1490,8 @@ impl Engine {
             screens: screens::Screens::default(),
             buses: buses::BusLevels::default(),
             rooms: place::Rooms::default(),
+            audition: false,
+            would_send: Vec::new(),
         }
     }
 
@@ -1449,9 +1504,24 @@ impl Engine {
             }
             None => log::error!("ffmpeg not found"),
         }
+        Engine::with_parts(ff, AudioOut::new(), Outbox::new())
+    }
+
+    /// The audition's engine (`crate::audition`): its sound on `audio` (the
+    /// audition output, or a silent one), an outbox that sends nothing, its
+    /// instances numbered apart from the show's (`AUDITION_INSTANCES`), and
+    /// it never sends, plays timecode or opens a live input.
+    pub fn for_audition(ff: Option<Ffmpeg>, audio: AudioOut) -> Engine {
+        let mut e = Engine::with_parts(ff, audio, Outbox::dry());
+        e.audition = true;
+        e.next_instance = AUDITION_INSTANCES;
+        e
+    }
+
+    fn with_parts(ff: Option<Ffmpeg>, audio: AudioOut, outbox: Outbox) -> Engine {
         Engine {
             ff,
-            audio: AudioOut::new(),
+            audio,
             active: Vec::new(),
             pending: Vec::new(),
             playhead: None,
@@ -1484,7 +1554,7 @@ impl Engine {
             timecode: Follower::default(),
             incoming: Default::default(),
             clock: ClockFollower::default(),
-            outbox: Outbox::new(),
+            outbox,
             fire_queue: VecDeque::new(),
             firing: false,
             loads: HashSet::new(),
@@ -1499,6 +1569,8 @@ impl Engine {
             screens: screens::Screens::default(),
             buses: buses::BusLevels::default(),
             rooms: place::Rooms::default(),
+            audition: false,
+            would_send: Vec::new(),
         }
     }
 
@@ -1700,6 +1772,18 @@ impl Engine {
 
     pub fn is_active(&self) -> bool {
         !self.active.is_empty() || !self.pending.is_empty() || self.timeline_busy()
+    }
+
+    /// Whether this is the audition's engine (`Engine::for_audition`).
+    #[cfg(test)]
+    pub fn is_audition(&self) -> bool {
+        self.audition
+    }
+
+    /// What the audition's cues would have sent (or why one wasn't played)
+    /// since the last call, by cue. Always empty for the show's engine.
+    pub fn take_would_send(&mut self) -> Vec<(CueId, String)> {
+        std::mem::take(&mut self.would_send)
     }
 
     pub fn probe_state(&mut self, path: &Path) -> &ProbeState {
@@ -3377,6 +3461,17 @@ impl Engine {
         if self.camera_missing(original) {
             return;
         }
+        // An audition opens no camera or live input (the house may hold the
+        // device): said, and what it leads to goes on.
+        if self.audition
+            && let Some(why) = audition_refuses(&original.kind)
+        {
+            self.would_send.push((id, why.to_string()));
+            if original.continue_mode != ContinueMode::DoNotContinue && !at.part_way() {
+                self.fire_next(show, id);
+            }
+            return;
+        }
         // A timeline's clip: whether its clock keeps its end, and where that is;
         // one that is to loop until the clock ends it is played as a loop.
         let clip = at.run.map(|_| self.timeline_clip(show, original, at.lead));
@@ -3927,7 +4022,12 @@ impl Engine {
             }
             CueKind::Timecode(t) => {
                 active.duration = (t.duration > 0.0).then_some(t.duration);
-                // In a show network the primary alone makes timecode (R8).
+                // In a show network the primary alone makes timecode (R8);
+                // an audition makes none, and says what it would have.
+                if self.audition {
+                    let words = timecode_words(t);
+                    self.would_send.push((id, words));
+                }
                 let here = self.sends_here();
                 let mtc = (here && t.sends.mtc())
                     .then(|| {
@@ -3954,8 +4054,12 @@ impl Engine {
             }
             CueKind::Send(s) => {
                 ok = false; // instantaneous; nothing stays active
-                // In a show network the primary alone sends (ruling R8).
-                if self.sends_here() {
+                // In a show network the primary alone sends (ruling R8); an
+                // audition never does, and says what it would have.
+                if self.audition {
+                    let words = format!("would send {}", crate::output::describe(s));
+                    self.would_send.push((id, words));
+                } else if self.sends_here() {
                     self.outbox.send(Outgoing::from_cue(s));
                 }
             }

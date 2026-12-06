@@ -453,3 +453,11 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
   moving it, each part arriving on its own time, and puts a cue moved here back at its own place
   when the primary has no entry for it (as buses go back). Each computer pans its own sound by the show's speakers (R21: nothing waits for the
   primary).
+
+## Audition is local (R21)
+
+  The audition (`crate::audition`) is an engine of its own with its net gate off: nothing it does
+  is caught by the primary's gate, sent, or put in the heartbeat, and a follower plays it here
+  (`ui::draw` lets `Action::is_audition` through on a locked follower). Tests:
+  `net/play_tests.rs` `an_audition_on_the_primary_sends_nothing_to_the_followers` (`World::audition`,
+  `World::commands`), `ui/audition_tests.rs` (primary's `net_take` empty; follower).

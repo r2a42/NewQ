@@ -373,6 +373,16 @@ pub struct App {
     closing: Vec<(Arc<Window>, JoinHandle<()>)>,
     /// GPU textures for playing layers, with the serial of the uploaded frame.
     textures: HashMap<u64, (Arc<LayerTexture>, u64)>,
+    /// The audition's (`crate::audition`), kept apart from the show's: its
+    /// instances are another engine's.
+    audition_textures: HashMap<u64, (Arc<LayerTexture>, u64)>,
+    /// When the audition's picture was last uploaded (paced as a preview's).
+    audition_uploaded: Option<Instant>,
+    /// The audition's engine had something playing at the last pass (its
+    /// first tick after a rest is no time, as the show's engine's is).
+    audition_was_active: bool,
+    /// When the audition was last ticked.
+    audition_last: Option<Instant>,
     /// The thread that draws shader cues' pictures, started when one first
     /// plays (none for a show without them), and again on a new device.
     shaders: Option<crate::shader::ShaderRunner>,
@@ -686,6 +696,10 @@ impl App {
             saved_layout: String::new(),
             last_layout_save: Instant::now(),
             textures: HashMap::new(),
+            audition_textures: HashMap::new(),
+            audition_uploaded: None,
+            audition_was_active: false,
+            audition_last: None,
             shaders: None,
             shaders_restarted: None,
             last_sizes: HashMap::new(),
@@ -1459,6 +1473,7 @@ impl App {
     /// uploads thread that was to write them died.
     fn forget_pictures(&mut self) {
         self.textures.clear();
+        self.audition_textures.clear();
         // (It drew on the device that went: a new one is started with the next.)
         self.shaders = None;
         self.patterns.clear();
@@ -4356,6 +4371,90 @@ impl App {
         self.pass_show(event_loop, now, dt);
     }
 
+    /// Run the audition on beside the show (`crate::audition`), by the time
+    /// since the last pass (none after a rest, as the show's engine). Never
+    /// while Test Mode holds the show.
+    fn tick_audition(&mut self, now: Instant) {
+        if self.ui.test_locked && self.ui.audition.is_active() {
+            self.ui.audition.stop_all();
+        }
+        let dt = match self.audition_last {
+            Some(t) if self.audition_was_active => now.saturating_duration_since(t).as_secs_f64(),
+            _ => 0.0,
+        };
+        self.audition_last = Some(now);
+        let epoch = self.ui.show_epoch();
+        self.ui.audition.tick(&self.show, epoch, dt);
+        self.audition_was_active = self.ui.audition.is_active();
+    }
+
+    /// The audition's picture for the Audition window: the display of the last
+    /// visual cue auditioned (else the first with a picture), its layers made
+    /// into textures of the audition's own, uploaded at the previews' pace (it
+    /// is a preview: it gives way to the displays). None when there is none.
+    fn audition_picture(&mut self) {
+        let a = &self.ui.audition;
+        let wanted = a.is_active() && self.ui.show_audition && !self.ui.prefs.audition_picture_off;
+        let (Some(gpu), Some(e), true) = (self.gpu.clone(), a.engine(), wanted) else {
+            self.audition_textures.clear();
+            self.ui.audition_preview = None;
+            return;
+        };
+        let live: HashSet<u64> = e.active.iter().map(|c| c.instance).collect();
+        self.audition_textures.retain(|k, _| live.contains(k));
+        let shown = a.display.filter(|d| !e.layers(*d).is_empty()).or_else(|| {
+            self.show
+                .outputs
+                .iter()
+                .map(|o| o.id)
+                .find(|d| !e.layers(*d).is_empty())
+        });
+        let Some(id) = shown else {
+            self.ui.audition_preview = None;
+            return;
+        };
+        let level = if self.ui.prefs.previews_off || self.ui.preview_governor.held() {
+            crate::preview_pace::Level::Paused
+        } else {
+            crate::preview_pace::effective(
+                self.ui.preview_governor.governed(),
+                self.ui.prefs.preview_cap,
+            )
+        };
+        let now = Instant::now();
+        let layers = if uploads_now(true, level, self.audition_uploaded, now) {
+            self.audition_uploaded = Some(now);
+            let (mut waiting, mut slowest, mut made) = (false, None, false);
+            picture_layers(
+                &mut self.audition_textures,
+                &gpu,
+                self.uploader.as_ref(),
+                self.shaders.as_ref(),
+                e.layers(id),
+                &mut waiting,
+                &mut slowest,
+                &mut made,
+            )
+        } else {
+            held_layers(&self.audition_textures, e.layers(id))
+        };
+        let canvas = self.picture_size(id);
+        let name = self
+            .show
+            .output(id)
+            .map_or_else(|| "a display".to_string(), |o| o.name.clone());
+        self.ui.audition_preview = Some(PreviewOutput {
+            id,
+            name,
+            layers,
+            warp: crate::gpu::IDENTITY,
+            mesh: None,
+            slice: crate::gpu::Geometry::WHOLE,
+            canvas,
+            picture: canvas,
+        });
+    }
+
     /// The displays and the windows on them.
     fn pass_windows(&mut self, event_loop: &ActiveEventLoop, now: Instant) {
         // Output windows go back over their displays first, ahead of the look
@@ -4422,6 +4521,8 @@ impl App {
             app.ui.test = test;
         });
         self.crumbs.lap("test mode");
+        self.part("The audition", |app| app.tick_audition(now));
+        self.crumbs.lap("the audition");
         if self.autostart.is_some_and(|t| now >= t) {
             self.autostart = None;
             log::info!("autostart: GO");
@@ -4474,6 +4575,7 @@ impl App {
             crate::crash::test_panic("outputs");
             app.update_outputs(playing || removed_layer);
         });
+        self.audition_picture();
         self.crumbs
             .lap("making the pictures (textures and uploads)");
         if let Some(gpu) = &self.gpu {
@@ -4519,10 +4621,14 @@ impl App {
         );
 
         let mut next = now + Duration::from_millis(500);
+        // An audition keeps the control window drawing and the loop ticking,
+        // and nothing else: the house's outputs, the governor's reading, Test
+        // Mode and the network read only the show's engine.
+        let auditioning = self.ui.audition.is_active();
         if let Some(ctl) = &mut self.control {
             let previews = !self.ui.previews.is_empty();
             let mut due = ctl.next_repaint.is_some_and(|t| t <= now) || (previews && removed_layer);
-            if playing {
+            if playing || auditioning {
                 let fps = if previews {
                     with_previews
                 } else {
@@ -4555,7 +4661,7 @@ impl App {
                 next = next.min(t);
             }
         }
-        if playing || self.uploads_waiting || self.stage_busy {
+        if playing || auditioning || self.uploads_waiting || self.stage_busy {
             next = next.min(now + TICK_WHILE_PLAYING);
         }
         // The 3D stage's drawing thread started again once it may, or let
@@ -5920,6 +6026,9 @@ pub(crate) fn throw_picture(
 #[cfg(test)]
 #[path = "mpcdi_app_tests.rs"]
 mod mpcdi_app_tests;
+
+#[cfg(test)]
+mod audition_picture_tests;
 
 #[cfg(test)]
 mod tests {

@@ -345,6 +345,51 @@ pub(super) struct Mixer {
     bin: Bin,
     /// Calls `crash::test_panic` in each voice's mixing (a real device's).
     panic_test: bool,
+    /// The audition output's: everything mixed `FOLD_WIDTH` wide as the show
+    /// routes it, then folded onto a few of the device's channels.
+    fold: Option<Folder>,
+}
+
+/// How wide the show's sound is mixed before it is folded (`Mixer::fold`):
+/// any channel a cue, a bus or a matrix can name.
+pub const FOLD_WIDTH: usize = 64;
+/// Frames folded at a time (the scratch is this many frames, made beforehand).
+const FOLD_FRAMES: usize = 256;
+
+/// Where the audition output's sound goes on its device: `count` channels from
+/// `first` (from 0). Each of the show's channels `c` is added onto
+/// `first + c % count`: with two, the show's odd channels on the left and its
+/// even ones on the right, as headphones hear a stereo pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fold {
+    pub first: u16,
+    pub count: u16,
+}
+
+struct Folder {
+    fold: Fold,
+    scratch: Vec<f32>,
+}
+
+/// Add `wide` (`n` frames, `FOLD_WIDTH` wide) onto `out` (`n` frames,
+/// `channels` wide) as `fold` says. A channel past the device's is dropped.
+fn fold_into(wide: &[f32], out: &mut [f32], n: usize, channels: usize, fold: Fold) {
+    let (first, count) = (usize::from(fold.first), usize::from(fold.count.max(1)));
+    for (frame, into) in wide
+        .as_chunks::<FOLD_WIDTH>()
+        .0
+        .iter()
+        .zip(out.chunks_exact_mut(channels.max(1)))
+        .take(n)
+    {
+        for (c, v) in frame.iter().enumerate() {
+            if *v != 0.0
+                && let Some(o) = into.get_mut(first + c % count)
+            {
+                *o += *v;
+            }
+        }
+    }
 }
 
 impl Mixer {
@@ -364,7 +409,18 @@ impl Mixer {
             nowhere,
             bin: Bin::new(),
             panic_test,
+            fold: None,
         }
+    }
+
+    /// The audition output's mixer: the show's sound folded onto `fold`.
+    pub(super) fn folded(mut self, fold: Option<Fold>) -> Mixer {
+        self.fold = fold.map(|fold| {
+            let mut scratch = vec![0.0; FOLD_FRAMES * FOLD_WIDTH];
+            touch(&mut scratch, 0.0);
+            Folder { fold, scratch }
+        });
+        self
     }
 
     /// A voice sent to it, for a test to mix by hand.
@@ -406,6 +462,24 @@ impl Mixer {
 
     /// Mix one buffer of `frames` frames into `mix` (`channels` wide, zeroed).
     pub(super) fn mix(&mut self, mix: &mut [f32], frames: usize, channels: usize) {
+        let Some(mut f) = self.fold.take() else {
+            return self.mix_wide(mix, frames, channels);
+        };
+        let mut done = 0;
+        while done < frames {
+            let n = (frames - done).min(FOLD_FRAMES);
+            let wide = &mut f.scratch[..n * FOLD_WIDTH];
+            wide.fill(0.0);
+            self.mix_wide(wide, n, FOLD_WIDTH);
+            let out = &mut mix[done * channels..(done + n) * channels];
+            fold_into(wide, out, n, channels, f.fold);
+            done += n;
+        }
+        self.fold = Some(f);
+    }
+
+    /// `mix`, at the width the voices and strips are routed for.
+    fn mix_wide(&mut self, mix: &mut [f32], frames: usize, channels: usize) {
         self.bin.retry();
         let _ = self.take_voices();
         while let Ok(mut strips) = self.strips_rx.try_recv() {

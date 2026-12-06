@@ -478,3 +478,15 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   error; `reaper::watch` after the spawn; killed when dropped (or when its reader can't start)
   and waited for 5 s at most on a thread. Tested with the `NewQ test pattern` device only
   (`frames_arrive_from_the_test_pattern_camera`, `a_missing_camera_says_why_in_ffmpegs_words`). See `compositor-and-displays.md`, "Camera alignment".
+
+## The audition output's fold (`mixer::Fold`)
+
+  `AudioOut::folded(Fold { first, count })` (the audition's, `crate::audition`): every device it
+  opens (`Device::open(name, fold)`, `open_again` keeps it) has a mixer `folded`: the voices and
+  strips are mixed `FOLD_WIDTH` (64) wide, as the show routes them, into a scratch made beforehand
+  (`FOLD_FRAMES` 256 frames at a time), and channel `c` is added onto `first + c % count`. Its
+  `Device::channels` is then `FOLD_WIDTH` (what routes are checked against); `heard` is the
+  stream's own (meters, tap, `device_status`). A house `AudioOut` has no fold and is unchanged.
+  The audition device is a stream of its own, also when it is a device the house has open (the
+  OS mixes them, or refuses: ASIO, raw ALSA). Test card: `AudioOut::with_manual_folded(channels,
+  fold, device)`.
