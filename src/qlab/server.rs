@@ -82,12 +82,22 @@ impl Inbox {
         }
     }
 
+    #[cfg(test)]
+    pub fn message_for_test(&self, m: Incoming) -> bool {
+        self.message(m)
+    }
+
     /// A connection's end is never dropped: its client would be kept.
     fn closed(&self, peer: Peer) {
         let _ = self
             .tx
             .send_timeout(Event::Closed(peer), Duration::from_secs(2));
     }
+}
+
+/// What the main thread takes a pass: at most `PER_PASS`, the rest left waiting.
+pub fn take_pass(rx: &Receiver<Event>) -> Vec<Event> {
+    rx.try_iter().take(PER_PASS).collect()
 }
 
 struct Connection {

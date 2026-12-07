@@ -7,7 +7,7 @@
 
 use crate::engine::Engine;
 use crate::qlab::Peer;
-use crate::qlab::server::{Event, Inbox, OscServer, PER_PASS};
+use crate::qlab::server::{Event, Inbox, OscServer, take_pass};
 use crate::show::{CueId, PauseFreeze, RemoteSettings, Show, TIMELINE_STOP_FADE, TimelineKey};
 use crate::timecode::{self, QuarterFrames, Rate, Timecode};
 use crate::timeline::model;
@@ -860,7 +860,7 @@ impl Remote {
             .osc_tx
             .dropped
             .load(std::sync::atomic::Ordering::Relaxed);
-        self.osc_rx.try_iter().take(PER_PASS).collect()
+        take_pass(&self.osc_rx)
     }
 
     /// OSC messages still waiting after a pass took its share.
