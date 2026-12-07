@@ -138,9 +138,16 @@ compositions, watched media folders, PosiStageNet, HTML layer.
 
 | Release | What |
 |---|---|
-| 0.41 | **Look and feel**: one theme (type scale, spacing, colours), ellipsis with the whole text on hover everywhere, a status bar of chips, cue rows with a progress fill, thumbnails and waveforms; the new interface's Editor shows the picture. |
-| 0.41/0.42 | **Audition**: play a cue or the standing-by sequence to an audition audio output and an audition preview, never to the house; MIDI/OSC/timecode sends held back. |
+| 0.41 (released 6 Dec) | **Look and feel**: one theme (type scale, spacing, colours), ellipsis with the whole text on hover everywhere, a status bar of chips, cue rows with a progress fill, thumbnails and waveforms; the new interface's Editor shows the picture. |
+| 0.42 (released 7 Dec) | **Audition**: play a cue or the standing-by sequence to an audition audio output and an audition preview, never to the house; MIDI/OSC/timecode sends held back. |
 | next | **Inspector in tabs** (Basics, Triggers, Time & loops, Levels, Geometry, Effects), cue templates and Paste Properties. |
-| next | **Two-way OSC** (QLab-compatible replies and updates) and **cue values from outside** (OSC/MIDI faders to level, opacity, position). |
+| 0.43 (released 7 Dec) | **Two-way OSC** (QLab-compatible replies and updates) and **cue values from outside** (OSC/MIDI faders to level, opacity, position). |
 | next | **Drag, scale and crop on the preview**, snapping, Shift/Ctrl, zoom to pointer, Frame All. |
 | later | Fonts and rich text; playlist/random groups; blend modes and masks; content variants; the rest of the ranked list. |
+
+Paused after 0.43 at the owner's word (7 Dec). Next, in order: the inspector in tabs with cue
+templates and Paste Properties; drag, scale and crop on the preview; then the "later" row. Left
+from the round: the inspector's cut-off last row (the tabs should end it); thumbnails aren't remade
+when a file changes on disk; the Operator view, Settings and Show mode not yet looked at in the new
+theme; `/cue/x/preview` for Audition over OSC (a TODO in `qlab.rs`). Each review round here found
+real faults; three rounds was usual for anything touching the show network or the house's sound.
