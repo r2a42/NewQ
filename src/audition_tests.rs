@@ -678,13 +678,22 @@ fn with_no_picture_wanted_a_film_plays_its_sound_alone() {
         a.show().unwrap().cue(first).unwrap().kind,
         CueKind::Audio(_)
     ));
-    // Wanted again: the next copy plays pictures.
+    // Wanted again: the next copy (at most every 0.25 s) plays pictures.
     a.set_pictures(true);
-    a.tick(&show, &house, 1, 0, 0.01);
-    assert!(matches!(
-        a.show().unwrap().cue(first).unwrap().kind,
-        CueKind::Video(_)
-    ));
+    let began = Instant::now();
+    loop {
+        a.tick(&show, &house, 1, 0, 0.01);
+        match &a.show().unwrap().cue(first).unwrap().kind {
+            CueKind::Video(_) => break,
+            CueKind::Audio(_) => {}
+            other => panic!("neither the film nor its sound: {other:?}"),
+        }
+        assert!(
+            began.elapsed().as_secs() < 30,
+            "pictures never wanted again"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
