@@ -40,6 +40,10 @@ enum Act {
     /// Set this cue's opacity from outside in Show mode (the cue itself
     /// isn't changed: the playing cue holds it).
     Opacity(CueId, f32),
+    /// Set this cue's position across from outside in Show mode.
+    SetX(CueId, f32),
+    /// Fade this cue out with its own fade-out time.
+    FadeOutCue(CueId),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -65,6 +69,7 @@ enum Wire {
     Command(Timed),
     Ack(u64, u64),
     State(PlayState),
+    Outside(OutsideBeat),
 }
 
 struct Node {
@@ -163,6 +168,8 @@ struct World {
     state_delay: f64,
     /// Nothing at all reaches or leaves this follower in this span (true time).
     silence: Option<(usize, f64, f64)>,
+    /// When the primary sent each heartbeat (true time).
+    beats_sent: Vec<f64>,
     /// Per computer: the cue's time at its last tick (by its own clock), and
     /// the ticks at which it moved by other than the time gone (a jump or a
     /// stall), and how many ticks were looked at.
@@ -242,6 +249,7 @@ impl World {
             state_jitter: 0.0,
             state_delay: 0.0,
             silence: None,
+            beats_sent: Vec::new(),
             last_cue: vec![None; followers + 1],
             jumps: vec![Vec::new(); followers + 1],
             ticks_seen: vec![0; followers + 1],
@@ -372,6 +380,14 @@ impl World {
                     l.ack(id(from), epoch, seq);
                 }
             }
+            Wire::Outside(b) => {
+                if from != self.primary {
+                    return;
+                }
+                if let Some(f) = self.nodes[to].follower.as_mut() {
+                    f.heard_outside(b);
+                }
+            }
             Wire::State(mut s) => {
                 if from != self.primary {
                     return;
@@ -452,6 +468,10 @@ impl World {
                     Act::Opacity(c, v) => {
                         e.set_from_outside(c, crate::show::ValueTarget::Opacity, v, true);
                     }
+                    Act::SetX(c, v) => {
+                        e.set_from_outside(c, crate::show::ValueTarget::X, v, true);
+                    }
+                    Act::FadeOutCue(c) => e.fade_out_cue(show, c),
                 }
             }
             Ev::Restart(i) => {
@@ -547,6 +567,9 @@ impl World {
             if let Some(s) = l.beat(&n.engine, 1, local) {
                 outs.push(Out::State(s));
             }
+            if let Some(b) = l.outside(&n.engine, 1, local) {
+                outs.push(Out::Outside(b));
+            }
         } else if let Some(f) = n.follower.as_mut() {
             let shared = n
                 .est
@@ -604,8 +627,14 @@ impl World {
                     }
                 }
                 Out::State(s) => {
+                    self.beats_sent.push(now);
                     for to in (0..self.nodes.len()).filter(|k| *k != i) {
                         self.send(now, i, to, Wire::State(s.clone()));
+                    }
+                }
+                Out::Outside(b) => {
+                    for to in (0..self.nodes.len()).filter(|k| *k != i) {
+                        self.send(now, i, to, Wire::Outside(b.clone()));
                     }
                 }
             }
@@ -1939,11 +1968,106 @@ fn a_heartbeat_without_values_from_outside_reads_as_before() {
     let show = Show::default();
     let mut f = Engine::for_tests();
     f.net_set_mode(NetMode::Follower);
-    f.outside_follow(&show, &back);
+    f.outside_follow(&show, &back.outside, 0.0);
     assert!(f.active.is_empty());
     // A follower sets nothing from outside itself.
     assert_eq!(
         f.set_from_outside(CueId(3), crate::show::ValueTarget::Opacity, 0.1, true),
         0
     );
+}
+
+impl World {
+    /// Where computer `k` shows the cue across (its newest instance, fading or not).
+    fn x(&self, k: usize, cue: CueId) -> Option<f32> {
+        self.nodes[k]
+            .engine
+            .active
+            .iter()
+            .rev()
+            .find(|a| a.cue_id == cue)
+            .and_then(|a| match &a.kind {
+                ActiveKind::Image(i) => Some(i.transform.x),
+                _ => None,
+            })
+    }
+}
+
+/// A fader swept for two seconds on the primary: the heartbeats keep their
+/// pace (the guards against putting a picture right count them), nothing is
+/// put right on a follower whose heartbeats wobble a little, and the
+/// follower's picture follows the sweep.
+#[test]
+fn a_faders_sweep_keeps_the_heartbeats_pace_and_the_follower_follows_it() {
+    let mut w = World::new(1, Network::wired(), 8);
+    w.state_jitter = 0.004;
+    let text = w.with_text();
+    w.run(4.0);
+    w.acts(&[(4.5, Act::FireCue(text))]);
+    let sweep: Vec<(f64, Act)> = (0..200)
+        .map(|i| {
+            let t = 8.0 + f64::from(i) / 100.0;
+            (t, Act::Opacity(text, 1.0 - i as f32 / 250.0))
+        })
+        .collect();
+    w.acts(&sweep);
+    w.run(7.9);
+    let before = w.nodes[1].follower.as_ref().unwrap().corrections;
+    let mut t = 7.9;
+    let mut apart: f32 = 0.0;
+    while t < 10.2 {
+        t += 1.0 / 120.0;
+        w.run(t);
+        if t > 8.3 && t < 10.0 {
+            let (p, f) = (w.opacity(0, text).unwrap(), w.opacity(1, text).unwrap());
+            apart = apart.max((p - f).abs());
+        }
+    }
+    let beats = w
+        .beats_sent
+        .iter()
+        .filter(|b| **b >= 8.0 && **b < 10.0)
+        .count();
+    assert!(beats <= 10, "{beats} heartbeats in two seconds");
+    assert!(
+        apart < 0.1,
+        "the follower followed the sweep within {apart}"
+    );
+    w.run(11.0);
+    let last = 1.0 - 199.0 / 250.0;
+    assert!((w.opacity(1, text).unwrap() - last).abs() < 1e-4);
+    assert_eq!(w.nodes[1].follower.as_ref().unwrap().corrections, before);
+}
+
+/// A picture held at a position from outside fades out on the primary: the
+/// follower's fades out where it was, never jumping back to the cue's own.
+#[test]
+fn a_held_position_stays_while_its_cue_fades_out_on_a_follower() {
+    let mut w = World::new(1, Network::wired(), 9);
+    let text = w.with_text();
+    if let Some(m) =
+        w.ts.show
+            .cues
+            .iter_mut()
+            .find(|c| c.id == text)
+            .and_then(|c| c.kind.media_mut())
+    {
+        m.fade_out = 1.0;
+    }
+    w.run(4.0);
+    w.acts(&[
+        (4.5, Act::FireCue(text)),
+        (6.0, Act::SetX(text, 0.3)),
+        (8.0, Act::FadeOutCue(text)),
+    ]);
+    w.run(7.9);
+    assert!((w.x(1, text).unwrap() - 0.3).abs() < 1e-4);
+    let mut t = 7.9;
+    while t < 9.5 {
+        t += 1.0 / 240.0;
+        w.run(t);
+        if let Some(x) = w.x(1, text) {
+            assert!((x - 0.3).abs() < 1e-4, "jumped to {x} at {t}");
+        }
+    }
 }

@@ -498,7 +498,7 @@ impl Engine {
             screens: self.screens_now(now),
             buses: self.buses_now(),
             places: self.places_now(),
-            outside: self.outside_now(),
+            outside: self.outside_now(now),
             ..Default::default()
         }
     }

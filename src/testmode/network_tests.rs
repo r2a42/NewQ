@@ -301,6 +301,7 @@ impl Rig {
                     }
                 }
                 Out::State(s) => beats.push(s),
+                Out::Outside(_) => {}
             }
         }
         // Show sync, the test's messages and the followers.

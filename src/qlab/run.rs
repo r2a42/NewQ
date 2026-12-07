@@ -45,32 +45,57 @@ pub fn may_edit(st: &UiState) -> bool {
     !st.show_mode && !st.test_locked
 }
 
-/// Leave out the absolute sets that a later one in `events` replaces (the
-/// same cue and value, by the same client that doesn't ask every reply): a
-/// fader read 100 times a second while the main thread was busy is one set.
-/// A relative one (`/+`) and everything else is kept, in order.
-pub fn coalesce(events: Vec<Event>, clients: &Clients) -> Vec<Event> {
-    let key = |e: &Event| -> Option<(Peer, String, Vec<ValueTarget>)> {
-        let Event::Message(m) = e else { return None };
-        if clients.get(m.peer).is_some_and(|c| c.always_reply) {
-            return None;
-        }
-        match ask(&m.address, &m.args)? {
-            Ask::Set {
-                cue,
-                sets,
-                relative: false,
-            } => Some((m.peer, cue, sets.iter().map(|s| s.0).collect())),
-            _ => None,
-        }
-    };
-    let keys: Vec<_> = events.iter().map(key).collect();
+/// Leave out the absolute sets that a later one in the same run of sets
+/// replaces (the same cues, by `resolve`, and values, from the same client
+/// that doesn't ask every reply): a fader read 100 times a second while the
+/// main thread was busy is one set. Any other message ends a run (a
+/// `/select/next` between two `/cue/selected/...` sets keeps both), and a
+/// relative one (`/+`) and everything else is kept, in order.
+pub fn coalesce(
+    events: Vec<Event>,
+    clients: &Clients,
+    resolve: &dyn Fn(&str) -> Vec<crate::show::CueId>,
+) -> Vec<Event> {
+    type Key = (usize, Peer, Vec<crate::show::CueId>, Vec<ValueTarget>);
+    let mut run = 0;
+    let keys: Vec<Option<Key>> = events
+        .iter()
+        .map(|e| {
+            let Event::Message(m) = e else {
+                run += 1;
+                return None;
+            };
+            match ask(&m.address, &m.args) {
+                Some(Ask::Set {
+                    cue,
+                    sets,
+                    relative,
+                }) => {
+                    let always = clients.get(m.peer).is_some_and(|c| c.always_reply);
+                    (!relative && !always).then(|| {
+                        (
+                            run,
+                            m.peer,
+                            resolve(&cue),
+                            sets.iter().map(|s| s.0).collect(),
+                        )
+                    })
+                }
+                _ => {
+                    run += 1;
+                    None
+                }
+            }
+        })
+        .collect();
     events
         .into_iter()
         .enumerate()
         .filter(|(i, _)| match &keys[*i] {
-            Some(k) => !keys[i + 1..].iter().any(|later| later.as_ref() == Some(k)),
-            None => true,
+            Some(k) if !k.2.is_empty() => {
+                !keys[i + 1..].iter().any(|later| later.as_ref() == Some(k))
+            }
+            _ => true,
         })
         .map(|(_, e)| e)
         .collect()
@@ -112,7 +137,19 @@ impl Qlab {
         now: Instant,
         send: Sender,
     ) {
-        for e in coalesce(events, &self.clients) {
+        let events = {
+            let w = World {
+                show,
+                engine,
+                selected: st.selected,
+                show_mode: st.show_mode,
+                workspace: "",
+                port,
+                reply_port: None,
+            };
+            coalesce(events, &self.clients, &|cue| cues_named(&w, cue))
+        };
+        for e in events {
             match e {
                 Event::Message(m) => self.handle(m, show, engine, st, port, now, send),
                 Event::Closed(peer) => self.closed(peer),
@@ -257,21 +294,31 @@ impl Qlab {
             };
             cues_named(&w, cue)
         };
+        let said = &mut st.outside_said;
         if ids.is_empty() {
             let why = format!("there is no cue {cue}");
-            engine.log(format!("OSC: {why}"));
+            if said.first(crate::outside::Said::missing(cue), false) {
+                engine.log(format!("OSC: {why}"));
+            }
             return Err(why);
         }
-        let edit = may_edit(st);
+        said.first(crate::outside::Said::missing(cue), true);
+        let edit = !st.show_mode && !st.test_locked;
         let mut last = Ok(None);
         for id in ids {
             for (target, v) in sets {
-                match crate::outside::set(show, engine, id, *target, *v, relative, edit) {
+                let r = crate::outside::set(show, engine, id, *target, *v, relative, edit);
+                let first = st
+                    .outside_said
+                    .first(crate::outside::Said::key(id, *target), r.is_ok());
+                match r {
                     Ok(done) => last = Ok(Some(json!(done.value))),
                     Err(e) => {
                         let number = show.cue(id).map(|c| c.number.clone()).unwrap_or_default();
                         let why = format!("cue {number}: {e}");
-                        engine.log(format!("OSC: {why}"));
+                        if first {
+                            engine.log(format!("OSC: {why}"));
+                        }
                         last = Err(why);
                     }
                 }

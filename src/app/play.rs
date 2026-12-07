@@ -301,10 +301,14 @@ impl App {
         if let Some(s) = leader.beat(&self.engine, self.play.hash.unwrap_or(0), now) {
             outs.push(Out::State(s));
         }
+        if let Some(b) = leader.outside(&self.engine, self.play.hash.unwrap_or(0), now) {
+            outs.push(Out::Outside(b));
+        }
         for o in outs {
             match o {
                 Out::Command(to, t) => self.net.tell(to, Msg::Play(Box::new(t)), true),
                 Out::State(s) => self.net.tell(None, Msg::PlayState(Box::new(s)), true),
+                Out::Outside(b) => self.net.tell(None, Msg::PlayOutside(Box::new(b)), true),
             }
         }
     }
@@ -337,6 +341,7 @@ impl App {
                 }
                 self.play.follower.heard(*s)
             }
+            Msg::PlayOutside(b) if primary => self.play.follower.heard_outside(*b),
             Msg::ShowPart(p) if primary => {
                 if let Some((_, hash, json)) = self.play.assembly.take(*p) {
                     self.take_show(hash, json);
@@ -459,6 +464,9 @@ impl App {
             .play
             .seen
             .is_some_and(|(_, at)| now.duration_since(at) >= SETTLE);
+        if self.play.hash != Some(h) {
+            self.engine.outside_delivered(false);
+        }
         if self.play.hash != Some(h) && (settled || self.play.hash.is_none()) {
             self.play.version += 1;
             self.play.hash = Some(h);
@@ -481,6 +489,10 @@ impl App {
             })
             .map(|p| p.id)
             .collect();
+        // Values set from outside that changed the show are told until every
+        // follower has this show (`Engine::outside_delivered`).
+        self.engine
+            .outside_delivered(behind.is_empty() && self.play.hash == Some(h));
         for who in behind {
             if self
                 .play

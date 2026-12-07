@@ -279,6 +279,9 @@ pub enum Msg {
     },
     /// Primary to its computers: what it plays (the heartbeat).
     PlayState(Box<super::play::PlayState>),
+    /// Primary to its computers: values set from outside (OSC, MIDI faders)
+    /// between heartbeats. An older NewQ reads it as `Unknown`.
+    PlayOutside(Box<super::play::OutsideBeat>),
     /// Primary to its computers: a piece of the show.
     ShowPart(Box<super::play::ShowPart>),
     /// Primary to a computer: start NewQ again (a role change that needs it).

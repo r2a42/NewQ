@@ -20,7 +20,7 @@
 //! glide stands where it is, and goes on with the show.
 
 use super::{ActiveCue, ActiveKind, Engine, NetMode, Param};
-use crate::net::play::{OutsideNow, PlayState};
+use crate::net::play::OutsideNow;
 use crate::show::{CueId, Curve, LayerTransform, Show, ValueTarget};
 use std::collections::HashMap;
 
@@ -31,16 +31,23 @@ use std::collections::HashMap;
 /// audio device's buffers and two or three frames of a picture.
 pub const GLIDE: f64 = 0.05;
 
-/// How long a value set from outside without holding (the stored cue was
-/// changed) is still told in the heartbeat after it was set: long enough for
-/// the changed show to reach the followers (it is sent 150 ms after the last
-/// change), so they hold the value until their show says it.
+/// A value set from outside without holding (the stored cue was changed) is
+/// told to the followers until their show has the edit
+/// (`Engine::outside_delivered`), and at least this long: by then the edit is
+/// in the show the primary compares with theirs (it is looked at every
+/// quarter second, and at once after a set).
 pub const LINGER: f64 = 1.0;
 
 /// A follower lets go of a value the primary no longer tells, that its show
-/// doesn't say yet, after this many heartbeats (2 s): the primary's edit was
-/// undone, or its show never came.
-const MISSED_BEATS: u32 = 8;
+/// doesn't say yet, after this long (seconds of shared time): the primary's
+/// edit was undone, or its show never came. Counted in time, not in
+/// messages, which come as often as a fader moves.
+pub const MISSED_FOR: f64 = 2.0;
+
+/// A follower's instance is the primary's when their anchors (the shared
+/// time each one's time was 0) are this close: the commands place them
+/// within a frame or two.
+const SAME_INSTANCE: f64 = 0.1;
 
 /// Which of a playing cue's values: `Scale` is set as both of its axes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -106,13 +113,23 @@ struct Told {
     age: f64,
 }
 
+/// Whether the followers have the show with every edit made so far.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Delivery {
+    /// Alone, or every follower has the primary's show.
+    #[default]
+    Delivered,
+    Waiting,
+}
+
 /// What a follower took from the primary's heartbeat.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Heard {
     to: f32,
     keep: bool,
-    /// Heartbeats since one last told it.
-    missed: u32,
+    /// The shared time it was last missing from what the primary told
+    /// (None: told the last time).
+    missing_since: Option<f64>,
 }
 
 /// The glides of every playing instance, by instance.
@@ -123,6 +140,8 @@ pub struct Glides {
     told: HashMap<(u64, Axis), Told>,
     /// A follower's: what the primary told.
     heard: HashMap<(u64, Axis), Heard>,
+    /// The primary's: whether its followers have its edits yet.
+    delivery: Delivery,
 }
 
 impl Glides {
@@ -134,9 +153,10 @@ impl Glides {
             g.t += dt;
             live.contains(instance) && (g.keep || !g.done())
         });
+        let waiting = self.delivery == Delivery::Waiting;
         self.told.retain(|(instance, _), t| {
             t.age += dt;
-            live.contains(instance) && (t.keep || t.age < LINGER)
+            live.contains(instance) && (t.keep || waiting || t.age < LINGER)
         });
         self.heard
             .retain(|(instance, _), _| live.contains(instance));
@@ -295,12 +315,18 @@ fn put(a: &mut ActiveCue, glides: &mut Glides, axis: Axis, to: f32, keep: bool) 
     true
 }
 
-/// The instances of `cue` a heartbeat counts (its places in `active`), in
-/// the order they started.
+/// The instances of `cue` (its places in `active`), in the order they
+/// started, those fading out included: an instance is named by its anchor
+/// (`OutsideNow::anchor`), which doesn't change as others stop.
 fn instances(active: &[ActiveCue], cue: CueId) -> Vec<usize> {
     (0..active.len())
-        .filter(|i| active[*i].cue_id == cue && !active[*i].stopping)
+        .filter(|i| active[*i].cue_id == cue)
         .collect()
+}
+
+/// The shared time an instance's own time was 0 (as the heartbeat has it).
+fn anchor_of(a: &ActiveCue, now: f64) -> f64 {
+    a.anchor.unwrap_or(now - a.elapsed)
 }
 
 impl Engine {
@@ -350,9 +376,21 @@ impl Engine {
             .map(|t| t.to)
     }
 
-    /// What was set from outside, for the heartbeat: by cue and which of its
-    /// instances (`instances`), sorted, so the same values compare equal.
-    pub(super) fn outside_now(&self) -> Vec<OutsideNow> {
+    /// The followers have the primary's show (`true`), or not yet: a value
+    /// set without holding is told until they have (the app's, each time it
+    /// compares the followers' show with its own).
+    pub fn outside_delivered(&mut self, delivered: bool) {
+        self.outside.delivery = if delivered {
+            Delivery::Delivered
+        } else {
+            Delivery::Waiting
+        };
+    }
+
+    /// What was set from outside, for the followers: by cue and instance (its
+    /// anchor at shared time `now`, and its place among the cue's), sorted, so
+    /// the same values compare equal.
+    pub fn outside_now(&self, now: f64) -> Vec<OutsideNow> {
         let mut v: Vec<(Axis, OutsideNow)> = Vec::new();
         for (&(instance, axis), t) in &self.outside.told {
             let Some(a) = self.active.iter().find(|a| a.instance == instance) else {
@@ -369,6 +407,7 @@ impl Engine {
                 OutsideNow {
                     cue: a.cue_id,
                     nth: nth as u32,
+                    anchor: Some(anchor_of(a, now)).filter(|v| v.is_finite()),
                     target: target_of(axis),
                     to: t.to,
                     keep: t.keep,
@@ -394,28 +433,46 @@ impl Engine {
         h.finish()
     }
 
-    /// A follower: take what the primary's heartbeat `s` says was set from
-    /// outside, each value glided to here by this computer's own clock (R21);
-    /// a computer that joins late has them too. A value the primary no longer
-    /// tells is let go once this computer's show says it too (or after
-    /// `MISSED_BEATS`). Not a correction: nothing differed, so none is counted.
-    pub fn outside_follow(&mut self, show: &Show, s: &PlayState) {
-        if s.outside.is_empty() && self.outside.heard.is_empty() {
+    /// The instance of this computer a value the primary told is for: the
+    /// one whose anchor is the primary's (within `SAME_INSTANCE`), else, from
+    /// a NewQ that sends no anchor, the `nth`.
+    fn told_instance(&self, o: &OutsideNow, now: f64) -> Option<usize> {
+        let mine = instances(&self.active, o.cue);
+        match o.anchor.filter(|a| a.is_finite()) {
+            Some(theirs) => mine
+                .into_iter()
+                .map(|i| (i, (anchor_of(&self.active[i], now) - theirs).abs()))
+                .filter(|(_, d)| *d <= SAME_INSTANCE)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(i, _)| i),
+            None => mine.get(o.nth as usize).copied(),
+        }
+    }
+
+    /// A follower: take the values the primary says were set from outside
+    /// (`values`, all of them, at shared time `now`), each glided to here by
+    /// this computer's own clock (R21); a computer that joins late has them
+    /// too. A value the primary no longer tells is let go once this
+    /// computer's show says it too, or after `MISSED_FOR`; never on an
+    /// instance fading out (its value goes with it). Not a correction:
+    /// nothing differed, so none is counted.
+    pub fn outside_follow(&mut self, show: &Show, values: &[OutsideNow], now: f64) {
+        if values.is_empty() && self.outside.heard.is_empty() {
             return;
         }
         let mut seen = Vec::new();
-        for o in &s.outside {
+        for o in values {
             let [axis] = axes(o.target) else { continue };
             if !o.to.is_finite() {
                 continue;
             }
-            let Some(&i) = instances(&self.active, o.cue).get(o.nth as usize) else {
+            let Some(i) = self.told_instance(o, now) else {
                 continue;
             };
             let key = (self.active[i].instance, *axis);
             seen.push(key);
             if let Some(h) = self.outside.heard.get_mut(&key) {
-                h.missed = 0;
+                h.missing_since = None;
                 if h.to == o.to && h.keep == o.keep {
                     continue;
                 }
@@ -428,7 +485,7 @@ impl Engine {
                 Heard {
                     to: o.to,
                     keep: o.keep,
-                    missed: 0,
+                    missing_since: None,
                 },
             );
         }
@@ -437,16 +494,19 @@ impl Engine {
             if seen.contains(key) {
                 continue;
             }
-            h.missed += 1;
-            let stored = self
-                .active
-                .iter()
-                .find(|a| a.instance == key.0)
-                .and_then(|a| show.cue(a.cue_id))
+            let since = *h.missing_since.get_or_insert(now);
+            let Some(a) = self.active.iter().find(|a| a.instance == key.0) else {
+                continue;
+            };
+            if a.stopping {
+                continue;
+            }
+            let stored = show
+                .cue(a.cue_id)
                 .and_then(|c| c.kind.media())
                 .map(|m| target_of(key.1).stored(m));
             let says_it = stored.is_some_and(|v| (v - h.to).abs() < 1e-4);
-            if h.keep || says_it || h.missed >= MISSED_BEATS {
+            if h.keep || says_it || now - since >= MISSED_FOR {
                 gone.push(*key);
             }
         }

@@ -293,6 +293,31 @@ pub struct PlayState {
     pub outside: Vec<OutsideNow>,
 }
 
+/// Values set from outside between heartbeats (`Leader::outside`): every one
+/// told now, at most `OUTSIDE_EVERY` apart, so a fader's sweep reaches the
+/// followers smoothly without a heartbeat for each move (a heartbeat is
+/// judged, and its guards count heartbeats). An older NewQ reads it as
+/// `Msg::Unknown` and lets it go; the heartbeat carries the same list.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OutsideBeat {
+    pub epoch: u64,
+    /// The last command done on the primary when it said this.
+    pub seq: u64,
+    pub time: f64,
+    /// The primary's show (its hash).
+    pub show: u64,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::show::compat::lenient_vec"
+    )]
+    pub values: Vec<OutsideNow>,
+}
+
+/// Values set from outside go at most this often between heartbeats (30 a
+/// second: a fader read faster is seen as smoothly, each follower gliding).
+pub const OUTSIDE_EVERY: f64 = 1.0 / 30.0;
+
 /// A value set from outside, as the heartbeat has it: on the `nth` instance
 /// of `cue` still playing (in the order they started), `target` at `to`;
 /// `keep`: held (Show mode: the cue itself says another value).
@@ -300,6 +325,11 @@ pub struct PlayState {
 pub struct OutsideNow {
     pub cue: CueId,
     pub nth: u32,
+    /// The instance's anchor (the shared time its own time was 0): what
+    /// names it on every computer, however many of the cue's are fading out
+    /// on each. None from an earlier NewQ: `nth` then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<f64>,
     pub target: crate::show::ValueTarget,
     pub to: f32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -513,9 +543,10 @@ pub struct Leader {
     last_beat: Option<f64>,
     /// A heartbeat is due at once (a command was just done).
     beat_now: bool,
-    /// What the engine told of values set from outside at the last
-    /// heartbeat (`Engine::outside_mark`): a change sends one at once.
+    /// What the engine told of values set from outside last
+    /// (`Engine::outside_mark`), and when (`outside`).
     outside_mark: u64,
+    last_outside: Option<f64>,
 }
 
 /// A message for the computers: to one (`Some`) or all of the network.
@@ -523,6 +554,8 @@ pub struct Leader {
 pub enum Out {
     Command(Option<NodeId>, Timed),
     State(PlayState),
+    /// To all: values set from outside (`Leader::outside`).
+    Outside(OutsideBeat),
 }
 
 impl Leader {
@@ -537,6 +570,7 @@ impl Leader {
             last_beat: None,
             beat_now: false,
             outside_mark: 0,
+            last_outside: None,
         }
     }
 
@@ -655,15 +689,31 @@ impl Leader {
         engine.tick_shared(show, now);
     }
 
+    /// The values set from outside, when they changed and the last went
+    /// `OUTSIDE_EVERY` ago (the latest of a sweep: those between are left
+    /// out). Never a heartbeat: those keep their pace.
+    pub fn outside(&mut self, engine: &Engine, show_hash: u64, now: f64) -> Option<OutsideBeat> {
+        let mark = engine.outside_mark();
+        if mark == self.outside_mark
+            || self
+                .last_outside
+                .is_some_and(|t| now - t < OUTSIDE_EVERY && now >= t)
+        {
+            return None;
+        }
+        self.outside_mark = mark;
+        self.last_outside = Some(now);
+        Some(OutsideBeat {
+            epoch: self.epoch,
+            seq: self.done,
+            time: now,
+            show: show_hash,
+            values: engine.outside_now(now),
+        })
+    }
+
     /// The heartbeat, when one is due.
     pub fn beat(&mut self, engine: &Engine, show_hash: u64, now: f64) -> Option<PlayState> {
-        // A value set from outside goes to the followers at once: a fader's
-        // sweep is one heartbeat a pass, however many moves came in it.
-        let mark = engine.outside_mark();
-        if mark != self.outside_mark {
-            self.outside_mark = mark;
-            self.beat_now = true;
-        }
         if !self.beat_now && self.last_beat.is_some_and(|t| now - t < BEAT) {
             return None;
         }
@@ -714,6 +764,9 @@ pub struct Follower {
     pub doubts: NetCorrection,
     /// The last heartbeat, to be compared at the next step.
     state: Option<PlayState>,
+    /// The last values set from outside (`OutsideBeat`), to be taken at the
+    /// next step when this computer has done what the primary had.
+    outside: Option<OutsideBeat>,
     /// The last heartbeat agreed (nothing was corrected).
     pub in_step: bool,
     /// What the last corrections were (for the log and the tests).
@@ -768,6 +821,16 @@ impl Follower {
     }
 
     /// The primary's heartbeat.
+    /// Values set from outside arrived (the latest is kept).
+    pub fn heard_outside(&mut self, b: OutsideBeat) {
+        if self.epoch.is_some_and(|e| e != b.epoch) {
+            return;
+        }
+        if self.outside.as_ref().is_none_or(|o| o.time <= b.time) {
+            self.outside = Some(b);
+        }
+    }
+
     pub fn heard(&mut self, s: PlayState) {
         self.new_epoch(s.epoch);
         self.saw_start |= s.shows_start();
@@ -857,19 +920,39 @@ impl Follower {
             }
         }
         engine.tick_shared(show, now);
+        // Values set from outside, taken (never judged: no correction, no
+        // doubt) when this computer has done what the primary had.
+        let heard_from = |queue: &[Timed], done: &BTreeSet<u64>, floor: u64, seq: u64| {
+            let behind = queue.iter().any(|t| t.seq <= seq);
+            let ahead = done.iter().any(|d| *d > seq) || floor > seq;
+            !behind && !ahead
+        };
+        if let Some(b) = self.outside.take() {
+            if !other_show
+                && show_hash == Some(b.show)
+                && heard_from(&self.queue, &self.done, self.floor, b.seq)
+            {
+                engine.outside_follow(show, &b.values, now);
+            } else if !other_show {
+                // Not yet: kept for a later step (or a newer one).
+                self.outside = Some(b);
+            }
+        }
         let Some(s) = self.state.take() else {
             return;
         };
-        // Values set from outside are taken whatever else differs: they are
-        // the primary's now, not a correction (`engine/outside.rs`).
-        if !other_show && show_hash == Some(s.show) {
-            engine.outside_follow(show, &s);
-        }
         // Compared only when this computer has done exactly the commands the
         // primary had when it said this: none is waiting that it had done, and
         // none done here that it hadn't.
         let behind = self.queue.iter().any(|t| t.seq <= s.seq);
         let ahead = self.done.iter().any(|d| *d > s.seq) || self.floor > s.seq;
+        if !behind && !ahead && !other_show && show_hash == Some(s.show) {
+            // The full list, for a computer that joined late or lost one.
+            let newer = self.outside.as_ref().is_some_and(|b| b.time > s.time);
+            if !newer {
+                engine.outside_follow(show, &s.outside, now);
+            }
+        }
         if behind || ahead || show_hash != Some(s.show) {
             self.in_step = false;
             return;
