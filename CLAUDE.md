@@ -64,7 +64,7 @@ One line per area: the files, and the area file to read before working there.
 | Previews and UI | `app.rs`, `ui.rs`, `ui/` (menus, keys, settings, modern, preview), `dock.rs`, `preview_pace.rs`, `multiview.rs`, `history.rs`, `export.rs` | `areas/previews-and-ui.md` |
 | Compositor and displays | `gpu.rs`, `render.rs`, `deep.rs`, `upload.rs`, `adapters.rs`, `mesh.rs`, `blend.rs`, `pattern.rs`, `color.rs`, `monitor.rs`, display slots | `areas/compositor-and-displays.md` |
 | Media and streams | `media/` (ffmpeg, video, audio, hap, camera, waveform), `ndi.rs`, `pdf.rs`, `pptx.rs`, `slides_export.rs`, `stream.rs`, `mediamtx.rs`, `streamlink.rs`, `relink.rs`, `recovery.rs` | `areas/media-and-streams.md` |
-| Remote control | `remote.rs`, `feedback.rs`, `timecode.rs`, `ltc.rs`, `output.rs`, `projector.rs` (PJLink), `clock.rs`, `web.rs`, `web_page.html`, `clicker.rs` | `areas/remote.md` |
+| Remote control | `remote.rs`, `feedback.rs`, `timecode.rs`, `ltc.rs`, `output.rs`, `projector.rs` (PJLink), `clock.rs`, `web.rs`, `web_page.html`, `clicker.rs`, `qlab.rs` and `qlab/` (QLab-compatible two-way OSC), `outside.rs` (cue values from outside, MIDI faders) | `areas/remote.md` |
 | Platform | `awake.rs`, `splash.rs`, `macwin.rs`, `freeze.rs`, `power.rs`, `crash.rs`, `reaper.rs`, `logging.rs`, `crumbs.rs`, display loss | `areas/platform.md` |
 | Packaging and CI | `.github/workflows/release.yml`, `scripts/package_release.sh`, signing, the FFmpeg and MediaMTX pins, the logo | `areas/packaging.md` |
 
