@@ -273,13 +273,13 @@ fn a_midi_fader_moves_its_cue_and_learns_its_control() {
         Some("MIDI fader 1 learnt: CC 7 on channel 3")
     );
     // Another controller, or another channel, moves nothing.
-    assert!(midi_cc(&mut show, &mut e, 2, 8, 0, true).is_empty());
-    assert!(midi_cc(&mut show, &mut e, 1, 7, 0, true).is_empty());
+    assert!(midi_cc(&mut show, &mut e, 2, 8, 0, true, &mut Said::default()).is_empty());
+    assert!(midi_cc(&mut show, &mut e, 1, 7, 0, true, &mut Said::default()).is_empty());
     assert_eq!(show.cue(id).unwrap().kind.media().unwrap().opacity, 1.0);
-    assert!(midi_cc(&mut show, &mut e, 2, 7, 0, true).is_empty());
+    assert!(midi_cc(&mut show, &mut e, 2, 7, 0, true, &mut Said::default()).is_empty());
     assert_eq!(show.cue(id).unwrap().kind.media().unwrap().opacity, 0.0);
     show.remote.midi_faders[0].cue = "9".into();
-    let said = midi_cc(&mut show, &mut e, 2, 7, 127, true);
+    let said = midi_cc(&mut show, &mut e, 2, 7, 127, true, &mut Said::default());
     assert!(said[0].contains("no cue numbered 9"), "{said:?}");
     assert_eq!(learn(&mut show, 5, 0, 0), None);
 }
@@ -457,7 +457,7 @@ fn a_fader_with_no_cue_moves_no_unnumbered_cue() {
     show.remote
         .midi_faders
         .push(MidiFader::new(ValueTarget::Opacity));
-    assert!(midi_cc(&mut show, &mut e, 0, 0, 0, true).is_empty());
+    assert!(midi_cc(&mut show, &mut e, 0, 0, 0, true, &mut Said::default()).is_empty());
     assert_eq!(show.cue(bid).unwrap().kind.media().unwrap().opacity, 1.0);
 }
 
@@ -499,4 +499,194 @@ fn a_learn_doesnt_stay_armed() {
         ),
         (9, 4)
     );
+}
+
+#[test]
+fn a_midi_fader_that_cant_set_says_so_once_until_it_can() {
+    let (mut show, mut e, _) = playing();
+    let other = fixtures::text(&mut show, 5.0);
+    let mut f = MidiFader::new(ValueTarget::Opacity);
+    f.cue = other.number.clone();
+    show.cues.push(other);
+    show.remote.midi_faders.push(f);
+    let mut told = Said::default();
+    let mut said = 0;
+    for v in 0..20 {
+        said += midi_cc(&mut show, &mut e, 0, 0, v, false, &mut told).len();
+    }
+    assert_eq!(said, 1, "Show mode, not playing: said once");
+    assert!(midi_cc(&mut show, &mut e, 0, 0, 5, true, &mut told).is_empty());
+    assert_eq!(
+        midi_cc(&mut show, &mut e, 0, 0, 6, false, &mut told).len(),
+        1
+    );
+}
+
+/// Two engines, as a primary and a follower, each with its own copy of a
+/// show of two texts "1" and "2" playing, ticked together by a clock the test
+/// owns; the follower takes what the primary tells at each tick.
+fn pair() -> (Show, Engine, Show, Engine, CueId, CueId) {
+    let (mut show, mut p, a) = playing();
+    let mut c = fixtures::text(&mut show, 60.0);
+    c.number = "2".into();
+    if let Some(m) = c.kind.media_mut() {
+        m.layer = 1;
+    }
+    let b = c.id;
+    show.cues.push(c);
+    let mut f = fixtures::engine(&show);
+    p.fire(&show, b);
+    f.fire(&show, a);
+    f.fire(&show, b);
+    let t0 = Instant::now();
+    while [&p, &f]
+        .iter()
+        .any(|e| e.active.len() < 2 || e.active.iter().any(|x| !x.started))
+    {
+        assert!(t0.elapsed() < Duration::from_secs(10), "never drawn");
+        std::thread::sleep(Duration::from_millis(1));
+        p.tick(&show, 0.0);
+        f.tick(&show, 0.0);
+    }
+    // Both started at the same time by the test's clock.
+    for e in [&mut p, &mut f] {
+        for x in &mut e.active {
+            x.elapsed = 0.0;
+        }
+    }
+    f.net_set_mode(crate::engine::NetMode::Follower);
+    let follower_show = show.clone();
+    (show, p, follower_show, f, a, b)
+}
+
+/// A value set once on one cue, then a three-second sweep of another: the
+/// follower holds the first value throughout (its show has no edit yet), and
+/// lets it go without a jump once its show says it.
+#[test]
+fn a_value_is_told_until_the_followers_have_the_edit_however_long_another_sweep_runs() {
+    let (mut show, mut p, mut fshow, mut f, a, b) = pair();
+    p.outside_delivered(false);
+    set(&mut show, &mut p, a, ValueTarget::Opacity, 0.4, false, true).unwrap();
+    let mut t = 0.0;
+    let mut held = Vec::new();
+    for i in 0..180 {
+        let v = 1.0 - i as f32 / 360.0;
+        set(&mut show, &mut p, b, ValueTarget::Opacity, v, false, true).unwrap();
+        t += 1.0 / 60.0;
+        p.tick(&show, 1.0 / 60.0);
+        let told = p.outside_now(t);
+        f.outside_follow(&fshow, &told, t);
+        f.tick(&fshow, 1.0 / 60.0);
+        held.push(opacity(&f, a));
+    }
+    assert!(
+        held[10..].iter().all(|v| (v - 0.4).abs() < 1e-4),
+        "{held:?}"
+    );
+    // The edited show reaches the follower; the primary then stops telling.
+    fshow = show.clone();
+    p.outside_delivered(true);
+    for _ in 0..120 {
+        t += 1.0 / 60.0;
+        p.tick(&show, 1.0 / 60.0);
+        let told = p.outside_now(t);
+        f.outside_follow(&fshow, &told, t);
+        f.tick(&fshow, 1.0 / 60.0);
+        assert!((opacity(&f, a) - 0.4).abs() < 1e-4);
+    }
+    assert!(
+        p.outside_now(t).iter().all(|o| o.cue != a),
+        "no longer told"
+    );
+}
+
+/// The primary has started the cue again (the first fading out) and set the
+/// new one's opacity; a follower that hasn't yet started it again never
+/// gives the value to its first instance, and gives it to its new one.
+#[test]
+fn a_value_goes_to_the_same_instance_while_one_is_fading_out_on_one_side() {
+    let (mut show, mut p, a) = playing_with(|c| {
+        if let CueKind::Text(t) = &mut c.kind {
+            t.media.transition = crate::show::Transition::Crossfade;
+            t.media.fade_in = 1.0;
+        }
+    });
+    let mut f = fixtures::engine(&show);
+    f.fire(&show, a);
+    let wait = |e: &mut Engine, show: &Show| {
+        let t0 = Instant::now();
+        while e.active.iter().any(|x| !x.started) {
+            assert!(t0.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(1));
+            e.tick(show, 0.0);
+        }
+    };
+    wait(&mut f, &show);
+    for x in p.active.iter_mut().chain(f.active.iter_mut()) {
+        x.elapsed = 0.0;
+    }
+    f.net_set_mode(crate::engine::NetMode::Follower);
+    for _ in 0..120 {
+        p.tick(&show, 1.0 / 60.0);
+        f.tick(&show, 1.0 / 60.0);
+    }
+    // At 2 s the primary goes again: its first fades out under the second.
+    p.fire(&show, a);
+    wait(&mut p, &show);
+    assert_eq!(p.active.len(), 2);
+    p.tick(&show, 0.5);
+    assert!(
+        p.active[0].stopping && !p.active[1].stopping,
+        "the first fades out"
+    );
+    set(
+        &mut show,
+        &mut p,
+        a,
+        ValueTarget::Opacity,
+        0.3,
+        false,
+        false,
+    )
+    .unwrap();
+    let told = p.outside_now(2.5);
+    assert_eq!(told.len(), 1);
+    f.tick(&show, 0.5);
+    let first = f.active[0].instance;
+    f.outside_follow(&show, &told, 2.5);
+    for _ in 0..30 {
+        f.tick(&show, 1.0 / 60.0);
+    }
+    let was = f
+        .active
+        .iter()
+        .find(|x| x.instance == first)
+        .unwrap()
+        .opacity
+        .value;
+    assert!(
+        (was - 1.0).abs() < 1e-4,
+        "the first instance kept its own: {was}"
+    );
+    // Its own GO arrives (placed at 2 s, as the primary's).
+    f.net_set_mode(crate::engine::NetMode::Off);
+    f.fire(&show, a);
+    f.net_set_mode(crate::engine::NetMode::Follower);
+    wait(&mut f, &show);
+    for x in f.active.iter_mut().filter(|x| x.instance != first) {
+        x.elapsed = 0.5 + 30.0 / 60.0;
+    }
+    p.tick(&show, 0.5);
+    f.outside_follow(&show, &p.outside_now(3.0), 3.0);
+    for _ in 0..90 {
+        f.tick(&show, 1.0 / 60.0);
+    }
+    let new = f
+        .active
+        .iter()
+        .find(|x| x.instance != first)
+        .unwrap()
+        .opacity
+        .value;
+    assert!((new - 0.3).abs() < 1e-4, "the new instance has it: {new}");
 }

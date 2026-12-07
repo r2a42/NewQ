@@ -122,6 +122,7 @@ pub fn midi_cc(
     cc: u8,
     value: u8,
     may_edit: bool,
+    told: &mut Said,
 ) -> Vec<String> {
     let mut said = Vec::new();
     let faders: Vec<_> = show
@@ -143,18 +144,51 @@ pub fn midi_cc(
             .find(|c| c.number == f.cue.trim())
             .map(|c| c.id)
         else {
-            said.push(format!(
-                "MIDI fader (CC {cc} on channel {}): there is no cue numbered {}",
-                channel + 1,
-                f.cue
-            ));
+            if told.first(Said::missing(&f.cue), false) {
+                said.push(format!(
+                    "MIDI fader (CC {cc} on channel {}): there is no cue numbered {}",
+                    channel + 1,
+                    f.cue
+                ));
+            }
             continue;
         };
-        if let Err(e) = set(show, engine, id, f.target, v, false, may_edit) {
+        told.first(Said::missing(&f.cue), true);
+        let r = set(show, engine, id, f.target, v, false, may_edit);
+        if told.first(Said::key(id, f.target), r.is_ok())
+            && let Err(e) = r
+        {
             said.push(format!("MIDI fader: cue {}: {e}", f.cue));
         }
     }
     said
+}
+
+/// What was said of values from outside that couldn't be set: said once per
+/// cue and value until one is set (a fader sends dozens a second).
+#[derive(Default, Debug)]
+pub struct Said(std::collections::HashSet<String>);
+
+impl Said {
+    pub fn key(cue: CueId, target: ValueTarget) -> String {
+        format!("{}:{target:?}", cue.0)
+    }
+
+    /// A cue named that isn't in the show.
+    pub fn missing(cue: &str) -> String {
+        format!("missing:{}", cue.trim())
+    }
+
+    /// Whether to say a failure of `key` now (the first since one
+    /// succeeded); `ok` forgets it.
+    pub fn first(&mut self, key: String, ok: bool) -> bool {
+        if ok {
+            self.0.remove(&key);
+            false
+        } else {
+            self.0.insert(key)
+        }
+    }
 }
 
 /// Learn the next control change for fader `index`: give it this channel and
@@ -194,7 +228,7 @@ pub fn midi_command(
         return;
     }
     let edit = crate::qlab::run::may_edit(st);
-    for said in midi_cc(show, engine, channel, cc, value, edit) {
+    for said in midi_cc(show, engine, channel, cc, value, edit, &mut st.outside_said) {
         engine.log(said);
     }
 }

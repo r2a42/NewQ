@@ -191,11 +191,17 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
   `proto::Msg::{Play, PlayAck, PlayState, ShowPart, Restart, StartAtLogin}`; `Hub::tell(to, msg, urgent)`
   (`Session::send_urgent`, written ahead of other frames); `Hub::set_sync(SyncFacts)` fills the
   `StatusReport`'s `clock_locked`, `rtt_ms`, `show_hash`, `in_step`, `standing`, `start_at_login`.
-  `PlayState::outside` (`OutsideNow`, lenient, left out when empty): values set from outside (OSC,
-  MIDI faders) on the primary's playing cues; `Leader::beat` sends a heartbeat at once when they
-  change (`Engine::outside_mark`, one a pass); `Follower::step` gives each heartbeat of its show to
-  `Engine::outside_follow` before the comparison (not a correction), which glides each there by
-  this computer's clock (R21) and holds it; a late joiner has them. `remote.md` has the rest.
+  Values set from outside (OSC, MIDI faders) on the primary's playing cues: `OutsideNow` (cue, its
+  instance by `anchor` (nth from a NewQ without one), target, to, keep). They go in their own
+  `Msg::PlayOutside(OutsideBeat)` (an older NewQ reads `Unknown`), from `Leader::outside` when
+  `Engine::outside_mark` changed, at most `OUTSIDE_EVERY` (1/30 s) apart: never a heartbeat, whose
+  pace the correction guards count (`STEADY_BEATS`, the seen-twice doubts). The 4-a-second
+  heartbeat carries the full list too (`PlayState::outside`, lenient), for a late joiner and a lost
+  message. `Follower::heard_outside` keeps the latest; `Follower::step` gives it (and a heartbeat's
+  list) to `Engine::outside_follow` only when this computer has done what the primary had (not
+  behind or ahead), never to `net_correct`: each glides there by this computer's clock (R21). The
+  app tells the engine whether every follower has its show (`outside_delivered`, in
+  `play_send_show`): a value that changed the show is told until then. `remote.md` has the rest.
   `src/app/play.rs`: `play_tick` replaces `engine.tick` (`mode_of(NetView)`: a primary with no adopted
   computer is Off, so alone it is `tick` as before); `play_send_show` sends the whole show JSON 150 ms
   after a change (`show_parts`, 256 KB pieces; FNV `show_hash`) and again to a computer whose reported

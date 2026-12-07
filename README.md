@@ -1527,11 +1527,14 @@ stays on the computer until you send it yourself.
     then answers with an error, as does one fading out). Against fades: a value
     sent during a fade (a fade-in, a fade cue) makes the fade end where the fader
     is; one sent after a fade cue moves what the fade left; a later fade cue
-    moves the value again. While the show is paused a glide waits with it. In a
-    show network the primary alone listens, and tells the other computers with
-    its heartbeat: each glides to the value by its own clock, and a computer that
-    joins late has it too (in Show mode as well as out of it; out of it the cue's
-    change also arrives as any edit does).
+    moves the value again. While the show is paused a glide waits with it. A
+    value that can't be set is said once in the status bar, not at every move. In
+    a show network the primary alone listens, and tells the other computers up to
+    30 times a second (and in every heartbeat): each glides to the value by its
+    own clock, a computer that joins late has it too, and a fader's sweep never
+    makes a display computer put its pictures "right" (in Show mode as well as
+    out of it; out of it the cue's change also arrives as any edit does, and the
+    value is told until every computer has it).
   - *MIDI faders* (*Settings ▸ MIDI ▸ Faders*, saved in the show): a control
     change on a channel moves a cue's level, opacity, position or scale over a
     range you set (either way round). Press **Add a fader** (or a fader's

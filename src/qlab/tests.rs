@@ -740,7 +740,11 @@ fn a_faders_sweep_in_one_pass_is_one_set_and_other_messages_keep_their_order() {
     events.insert(50, m("/go", vec![]));
     events.push(m("/cue/1/opacity/+", vec![num(0.1)]));
     events.push(m("/cue/2/opacity", vec![num(0.5)]));
-    let out = coalesce(events, &Clients::default());
+    let out = coalesce(events, &Clients::default(), &|c| match c {
+        "1" => vec![CueId(1)],
+        "2" => vec![CueId(2)],
+        _ => vec![],
+    });
     let addrs: Vec<_> = out
         .iter()
         .map(|e| match e {
@@ -751,6 +755,8 @@ fn a_faders_sweep_in_one_pass_is_one_set_and_other_messages_keep_their_order() {
     assert_eq!(
         addrs,
         vec![
+            // A /go ends a run: the last set before it is kept.
+            ("/cue/1/opacity".to_string(), vec![num(0.49)]),
             ("/go".to_string(), vec![]),
             ("/cue/1/opacity".to_string(), vec![num(0.99)]),
             ("/cue/1/opacity/+".to_string(), vec![num(0.1)]),
@@ -980,4 +986,100 @@ fn replies_go_back_to_the_sender_over_udp_and_tcp() {
         closed = closed || server.connections() == 0;
         closed && q.clients.len() == 0
     });
+}
+
+#[test]
+fn sets_of_the_selected_cue_either_side_of_a_select_are_both_kept() {
+    use super::run::coalesce;
+    use crate::show::CueId;
+    let p = Peer::Tcp(3);
+    let m = |a: &str, args: Vec<OscValue>| {
+        Event::Message(Incoming {
+            peer: p,
+            address: a.into(),
+            args,
+        })
+    };
+    let events = vec![
+        m("/cue/selected/opacity", vec![num(0.2)]),
+        m("/select/next", vec![]),
+        m("/cue/selected/opacity", vec![num(0.4)]),
+        // The same cue by its number and by the word: one run, one set.
+        m("/cue/1/opacity", vec![num(0.5)]),
+    ];
+    let resolve = |c: &str| match c {
+        "selected" | "1" => vec![CueId(1)],
+        _ => vec![],
+    };
+    let out = coalesce(events, &Clients::default(), &resolve);
+    let addrs: Vec<String> = out
+        .iter()
+        .map(|e| match e {
+            Event::Message(m) => m.address.clone(),
+            Event::Closed(_) => panic!(),
+        })
+        .collect();
+    assert_eq!(
+        addrs,
+        ["/cue/selected/opacity", "/select/next", "/cue/1/opacity"]
+    );
+}
+
+#[test]
+fn a_set_that_fails_is_said_once_until_one_works() {
+    let mut show = show();
+    let mut e = Engine::for_tests();
+    let mut st = UiState::default();
+    let mut q = Qlab::default();
+    let t = Instant::now();
+    let p = Peer::Tcp(9);
+    let said = |e: &Engine, what: &str| e.messages.iter().filter(|m| m.1.contains(what)).count();
+    for i in 0..10 {
+        drive(
+            &mut q,
+            &mut show,
+            &mut e,
+            &mut st,
+            t,
+            p,
+            &[("/cue/99/opacity", vec![num(f64::from(i) / 10.0)])],
+        );
+    }
+    assert_eq!(said(&e, "there is no cue 99"), 1);
+    // In Show mode a cue not playing takes nothing: said once too.
+    st.show_mode = true;
+    for _ in 0..10 {
+        drive(
+            &mut q,
+            &mut show,
+            &mut e,
+            &mut st,
+            t,
+            p,
+            &[("/cue/1/opacity", vec![num(0.5)])],
+        );
+    }
+    assert_eq!(said(&e, "isn't playing"), 1);
+    // Once one works it is said again the next time.
+    st.show_mode = false;
+    drive(
+        &mut q,
+        &mut show,
+        &mut e,
+        &mut st,
+        t,
+        p,
+        &[("/cue/1/opacity", vec![num(0.5)])],
+    );
+    st.show_mode = true;
+    drive(
+        &mut q,
+        &mut show,
+        &mut e,
+        &mut st,
+        t,
+        p,
+        &[("/cue/1/opacity", vec![num(0.6)])],
+    );
+    assert_eq!(said(&e, "isn't playing"), 2);
 }

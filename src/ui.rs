@@ -494,6 +494,8 @@ pub struct UiState {
     /// next control change (`outside::midi_command`).
     /// With the show's epoch (`show_epoch`) it was asked on: see `outside::learning`.
     pub fader_learn: Option<(usize, u64)>,
+    /// Values from outside that couldn't be set, said once (`outside::Said`).
+    pub outside_said: crate::outside::Said,
     /// A problem with the OSC feedback address (set by the app).
     pub feedback_error: Option<String>,
     pub dirty: bool,

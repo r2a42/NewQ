@@ -53,12 +53,17 @@ is a piece of a longer entry that covered several areas.
   `Glides` glide, `GLIDE` 50 ms, applied in the tick where level, opacity and geometry are copied
   from the cue; one that `keep`s (stored unchanged) holds until the instance ends. A fade cue
   `let_go`s what it takes (after reading where the picture is, outside values included). Paused:
-  glides wait. Network: `told` (kept ones, and the rest for `LINGER` 1 s, until the edited show
-  has arrived) goes in the heartbeat's `PlayState::outside` (`OutsideNow`: cue, nth instance,
-  target, to, keep; lenient); `Leader::beat` sends one at once when `outside_mark` changes (one a
-  pass); a follower's `Follower::step` calls `outside_follow` with every heartbeat of its show
-  (not a correction), holding each value until the primary stops telling it and its show says it
-  (or `MISSED_BEATS`); `set_from_outside` does nothing on a follower. MIDI: `Command::Fader` (any
+  glides wait. Network (`network.md`): `told` (kept ones until the instance ends; the rest at
+  least `LINGER` 1 s and until `outside_delivered(true)`: every follower has the edited show) goes
+  in `Msg::PlayOutside` (`Leader::outside`, at most 30 a second) and in each heartbeat; an instance
+  is named by its anchor (`told_instance`, `SAME_INSTANCE` 0.1 s), fading ones included, so the
+  same instance is meant on both sides whichever are fading out; a follower takes them only when
+  not behind or ahead, holds each until the primary stops telling it and its show says it (or
+  `MISSED_FOR` 2 s of shared time), and never lets one go on an instance fading out;
+  `set_from_outside` does nothing on a follower. A failed set is said once per cue and value until
+  one works (`outside::Said`, `UiState::outside_said`), for OSC and MIDI alike. `qlab::run::coalesce`
+  keeps the last absolute set per client, cue (resolved: `selected` is the cue it names then) and
+  value within a run of sets; any other message ends a run. MIDI: `Command::Fader` (any
   channel's CC, before the channel filter) -> `outside::midi_command` (learn via
   `UiState::fader_learn` = (index, `show_epoch`), valid only by `outside::learning`: MIDI
   settings open, same show, `may_edit`; else the show's `RemoteSettings::midi_faders`, a blank
