@@ -1178,28 +1178,26 @@ impl App {
     /// Answer and act on what OSC heard (QLab's way, `qlab::run`), and tell
     /// the clients that asked for updates. Whether anything was heard.
     fn run_osc(&mut self, now: Instant) -> bool {
-        use crate::qlab::server::Event;
         let port = self.remote.status.osc_port.unwrap_or(0);
+        // At most `PER_PASS` a pass; more waiting asks for another pass soon.
         let events = self.remote.drain_osc();
-        let heard = !events.is_empty();
+        let heard = !events.is_empty() || self.remote.osc_waiting();
         let remote = &self.remote;
         let mut send = |peer, packet: &[u8]| remote.send_osc(peer, packet);
-        for e in events {
-            match e {
-                Event::Message(m) => self.qlab.handle(
-                    m,
-                    &mut self.show,
-                    &mut self.engine,
-                    &mut self.ui,
-                    port,
-                    now,
-                    &mut send,
-                ),
-                Event::Closed(peer) => self.qlab.closed(peer),
-            }
-        }
+        self.qlab.run(
+            events,
+            &mut self.show,
+            &mut self.engine,
+            &mut self.ui,
+            port,
+            now,
+            &mut send,
+        );
         self.qlab
             .tick(&self.show, &mut self.engine, &self.ui, port, now, &mut send);
+        for (peer, kept) in self.qlab.take_keeps() {
+            self.remote.keep_osc(peer, kept);
+        }
         heard
     }
 

@@ -347,6 +347,7 @@ fn answer_of(
         show_mode: true,
         workspace: "ws",
         port: 53000,
+        reply_port: Some(53001),
     };
     answer(&a, &mut w).expect("a query")
 }
@@ -385,7 +386,8 @@ fn queries_are_answered_as_qlab_would() {
     assert_eq!(q(&mut e, "/showMode"), Ok(json!(true)));
     assert_eq!(q(&mut e, "/version"), Ok(json!(version_text())));
     assert!(version_text().starts_with("5 (NewQ "));
-    assert_eq!(q(&mut e, "/connect"), Ok(json!("ok")));
+    assert_eq!(q(&mut e, "/connect"), Ok(json!("ok:")));
+    assert_eq!(q(&mut e, "/udpReplyPort"), Ok(json!(53001)));
     assert_eq!(q(&mut e, "/thump"), Ok(json!("thump")));
     assert_eq!(q(&mut e, "/runningCues"), Ok(json!([])));
     assert_eq!(q(&mut e, "/selectedCues").unwrap()[0]["number"], json!("1"));
@@ -460,18 +462,37 @@ fn a_reply_is_qlabs_json_on_reply_and_the_address() {
 }
 
 #[test]
-fn the_workspace_id_stays_while_the_show_is_the_same() {
-    let a = workspace_id(Some(std::path::Path::new("/shows/a.newq")), "A");
-    assert_eq!(
-        a,
-        workspace_id(Some(std::path::Path::new("/shows/a.newq")), "Renamed")
-    );
-    assert_ne!(
-        a,
-        workspace_id(Some(std::path::Path::new("/shows/b.newq")), "A")
-    );
-    assert_eq!(workspace_id(None, "A"), workspace_id(None, "A"));
+fn the_workspace_id_stays_while_the_show_is_open_and_changes_with_another() {
+    // Saving (first time, or as another file) or renaming doesn't open
+    // another show: the epoch, and so the id, stay.
+    let a = workspace_id(3);
+    assert_eq!(a, workspace_id(3));
+    assert_ne!(a, workspace_id(4));
     assert!(a.starts_with("newq-"));
+    // The updates start afresh with another workspace.
+    let mut show = show();
+    let mut e = Engine::for_tests();
+    let mut st = UiState::default();
+    let mut q = Qlab::default();
+    let t0 = Instant::now();
+    let p = Peer::Tcp(1);
+    drive(
+        &mut q,
+        &mut show,
+        &mut e,
+        &mut st,
+        t0,
+        p,
+        &[("/updates", vec![num(1.0)])],
+    );
+    tick(&mut q, &show, &mut e, &st, t0);
+    st.show_epoch += 1;
+    show.cues[0].name = "Other".into();
+    st.json_stale = true;
+    assert!(
+        tick(&mut q, &show, &mut e, &st, t0 + UPDATE_EVERY).is_empty(),
+        "another show: its first look tells nothing"
+    );
 }
 
 fn addresses(packets: &[Vec<u8>]) -> Vec<String> {
@@ -564,13 +585,15 @@ fn updates_go_to_those_who_ask_and_stop_after_a_silent_minute() {
     let id = show.cues[0].id;
     e.playhead = Some(id);
     show.cues[0].name = "Renamed".into();
+    st.json_stale = true;
     let t1 = t0 + UPDATE_EVERY;
     let sent = tick(&mut q, &show, &mut e, &st, t1);
     assert!(
         sent.iter().all(|(p, _)| *p == a),
         "only to the client that asked"
     );
-    let ws = workspace_id(None, &show.name);
+    st.json_stale = false;
+    let ws = workspace_id(st.show_epoch);
     let told = addresses(&sent.into_iter().map(|s| s.1).collect::<Vec<_>>());
     assert_eq!(
         told,
@@ -639,19 +662,156 @@ fn updates_go_to_those_who_ask_and_stop_after_a_silent_minute() {
 fn a_tcp_client_is_never_dropped_for_silence_and_the_list_is_bounded() {
     let mut c = Clients::default();
     let t0 = Instant::now();
-    c.heard(Peer::Tcp(1), t0);
+    assert!(c.ask_for(Peer::Tcp(1), t0, Some(true), None));
     assert!(c.drop_silent(t0 + SILENCE * 10).is_empty());
     for i in 0..(MAX_CLIENTS as u16 + 5) {
-        c.heard(
+        let at = t0 + Duration::from_secs(1 + u64::from(i));
+        c.ask_for(
             Peer::Udp(([127, 0, 0, 1], 1000 + i).into()),
-            t0 + Duration::from_secs(1 + u64::from(i)),
+            at,
+            None,
+            Some(true),
         );
     }
     assert_eq!(c.len(), MAX_CLIENTS);
     assert!(
-        c.get(Peer::Tcp(1)).is_none(),
-        "heard from longest ago: made room"
+        c.get(Peer::Tcp(1)).is_some(),
+        "an open TCP connection is never made room by"
     );
+    assert!(
+        c.get(Peer::Udp(([127, 0, 0, 1], 1000).into())).is_none(),
+        "the oldest UDP one is"
+    );
+    // A client that asks for nothing more is forgotten.
+    assert!(!c.ask_for(Peer::Tcp(1), t0, Some(false), None));
+    assert!(c.get(Peer::Tcp(1)).is_none());
+}
+
+#[test]
+fn forty_one_shot_senders_leave_a_subscribed_client_its_updates() {
+    let mut show = show();
+    let mut e = Engine::for_tests();
+    let mut st = UiState::default();
+    let mut q = Qlab::default();
+    let t0 = Instant::now();
+    let sub = Peer::Udp("127.0.0.1:53001".parse().unwrap());
+    drive(
+        &mut q,
+        &mut show,
+        &mut e,
+        &mut st,
+        t0,
+        sub,
+        &[("/updates", vec![num(1.0)])],
+    );
+    tick(&mut q, &show, &mut e, &st, t0);
+    for i in 0..40u16 {
+        let p = Peer::Udp(([10, 0, 0, 1], 2000 + i).into());
+        drive(
+            &mut q,
+            &mut show,
+            &mut e,
+            &mut st,
+            t0,
+            p,
+            &[("/version", vec![]), ("/stop", vec![])],
+        );
+    }
+    assert_eq!(q.clients.len(), 1, "one-shot senders aren't remembered");
+    e.playhead = show.cues.first().map(|c| c.id);
+    let sent = tick(&mut q, &show, &mut e, &st, t0 + UPDATE_EVERY);
+    assert!(!sent.is_empty() && sent.iter().all(|(p, _)| *p == sub));
+}
+
+#[test]
+fn a_faders_sweep_in_one_pass_is_one_set_and_other_messages_keep_their_order() {
+    use super::run::coalesce;
+    let p = Peer::Tcp(3);
+    let m = |a: &str, args: Vec<OscValue>| {
+        Event::Message(Incoming {
+            peer: p,
+            address: a.into(),
+            args,
+        })
+    };
+    let mut events: Vec<Event> = (0..100)
+        .map(|i| m("/cue/1/opacity", vec![num(f64::from(i) / 100.0)]))
+        .collect();
+    events.insert(50, m("/go", vec![]));
+    events.push(m("/cue/1/opacity/+", vec![num(0.1)]));
+    events.push(m("/cue/2/opacity", vec![num(0.5)]));
+    let out = coalesce(events, &Clients::default());
+    let addrs: Vec<_> = out
+        .iter()
+        .map(|e| match e {
+            Event::Message(m) => (m.address.clone(), m.args.clone()),
+            Event::Closed(_) => panic!(),
+        })
+        .collect();
+    assert_eq!(
+        addrs,
+        vec![
+            ("/go".to_string(), vec![]),
+            ("/cue/1/opacity".to_string(), vec![num(0.99)]),
+            ("/cue/1/opacity/+".to_string(), vec![num(0.1)]),
+            ("/cue/2/opacity".to_string(), vec![num(0.5)]),
+        ]
+    );
+}
+
+#[test]
+fn a_pass_takes_at_most_its_share_and_the_rest_wait() {
+    use crate::remote::Remote;
+    let mut remote = Remote::new(|| {});
+    remote.sync(&crate::show::RemoteSettings {
+        osc: true,
+        osc_port: 0,
+        ..Default::default()
+    });
+    let port = remote.status.osc_port.unwrap();
+    let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let n = super::server::PER_PASS + 10;
+    for _ in 0..n {
+        client
+            .send_to(&osc_message("/thump", &[]), ("127.0.0.1", port))
+            .unwrap();
+    }
+    let t0 = Instant::now();
+    let mut got = 0;
+    let mut passes = 0;
+    while got < n {
+        assert!(t0.elapsed() < Duration::from_secs(10), "only {got} came");
+        let pass = remote.drain_osc().len();
+        assert!(pass <= super::server::PER_PASS);
+        if pass > 0 {
+            passes += 1;
+        }
+        got += pass;
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(passes >= 2);
+}
+
+#[test]
+fn the_cues_are_looked_at_again_only_when_the_show_changed() {
+    let show = show();
+    let mut e = Engine::for_tests();
+    let mut w = World {
+        show: &show,
+        engine: &mut e,
+        selected: None,
+        show_mode: false,
+        workspace: "ws",
+        port: 0,
+        reply_port: None,
+    };
+    let first = watch(&w, None, true);
+    let mut other = show.clone();
+    other.cues[0].name = "Other".into();
+    w.show = &other;
+    // Not known to have changed: the last look's settings are kept.
+    assert_eq!(watch(&w, Some(&first), false), first);
+    assert_ne!(watch(&w, Some(&first), true), first);
 }
 
 #[test]
@@ -774,8 +934,8 @@ fn serve_until(
 
 #[test]
 fn replies_go_back_to_the_sender_over_udp_and_tcp() {
-    let (tx, rx) = crossbeam_channel::unbounded();
-    let server = OscServer::start(0, tx, Arc::new(|| {})).unwrap();
+    let (inbox, rx) = super::server::Inbox::new();
+    let server = OscServer::start(0, inbox, Arc::new(|| {})).unwrap();
     let mut show = show();
     let mut q = Qlab::default();
 
@@ -807,7 +967,8 @@ fn replies_go_back_to_the_sender_over_udp_and_tcp() {
     stream
         .set_read_timeout(Some(Duration::from_millis(20)))
         .unwrap();
-    let mut out = slip(&osc_message("/connect", &[]));
+    let mut out = slip(&osc_message("/updates", &[OscArg::Int(1)]));
+    out.extend(slip(&osc_message("/connect", &[])));
     out.extend(slip(&osc_message("/cueLists", &[])));
     stream.write_all(&out).unwrap();
     let mut unslip = Unslip::default();
@@ -816,14 +977,15 @@ fn replies_go_back_to_the_sender_over_udp_and_tcp() {
         if let Ok(n) = stream.read(&mut buf) {
             frames.extend(unslip.push(&buf[..n]));
         }
-        frames.len() >= 2
+        frames.len() >= 3
     });
-    let (a, body) = read_reply(&frames[0]);
+    assert_eq!(q.clients.len(), 1, "it asked for updates");
+    let (a, body) = read_reply(&frames[1]);
     assert_eq!(
         (a.as_str(), &body["data"]),
-        ("/reply/connect", &json!("ok"))
+        ("/reply/connect", &json!("ok:"))
     );
-    let (a, body) = read_reply(&frames[1]);
+    let (a, body) = read_reply(&frames[2]);
     assert_eq!(a, "/reply/cueLists");
     assert_eq!(body["data"][1]["name"], json!("Act 2"));
     assert_eq!(server.connections(), 1);
@@ -832,6 +994,6 @@ fn replies_go_back_to_the_sender_over_udp_and_tcp() {
     let mut closed = false;
     serve_until(&server, &rx, &mut q, &mut show, |q| {
         closed = closed || server.connections() == 0;
-        closed && q.clients.len() == 1
+        closed && q.clients.len() == 0
     });
 }

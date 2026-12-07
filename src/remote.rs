@@ -7,7 +7,7 @@
 
 use crate::engine::Engine;
 use crate::qlab::Peer;
-use crate::qlab::server::{Event, OscServer};
+use crate::qlab::server::{Event, Inbox, OscServer, PER_PASS};
 use crate::show::{CueId, PauseFreeze, RemoteSettings, Show, TIMELINE_STOP_FADE, TimelineKey};
 use crate::timecode::{self, QuarterFrames, Rate, Timecode};
 use crate::timeline::model;
@@ -663,6 +663,8 @@ pub struct RemoteStatus {
     pub osc_error: Option<String>,
     /// The TCP port OSC is listening on too (QLab's way, SLIP framed), or why not.
     pub osc_tcp: Option<Result<u16, String>>,
+    /// OSC messages dropped because more came than the show could take.
+    pub osc_dropped: u64,
     /// The MIDI input that is connected.
     pub midi_port: Option<String>,
     pub midi_error: Option<String>,
@@ -678,7 +680,7 @@ pub struct Remote {
     wake: Arc<dyn Fn() + Send + Sync>,
     osc: Option<OscServer>,
     /// What the OSC sockets heard, for `qlab::run` on the main thread.
-    osc_tx: Sender<Event>,
+    osc_tx: Inbox,
     osc_rx: Receiver<Event>,
     midi: Option<midir::MidiInputConnection<()>>,
     web: Option<WebServer>,
@@ -693,7 +695,7 @@ impl Remote {
     /// `wake` is called (from a listener thread) when commands are waiting.
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Remote {
         let (tx, rx) = unbounded();
-        let (osc_tx, osc_rx) = unbounded();
+        let (osc_tx, osc_rx) = Inbox::new();
         Remote {
             tx,
             rx,
@@ -852,8 +854,25 @@ impl Remote {
     }
 
     /// OSC messages (and TCP clients gone) since the last call.
-    pub fn drain_osc(&self) -> Vec<Event> {
-        self.osc_rx.try_iter().collect()
+    /// At most `PER_PASS`: the rest wait for the next pass (`osc_waiting`).
+    pub fn drain_osc(&mut self) -> Vec<Event> {
+        self.status.osc_dropped = self
+            .osc_tx
+            .dropped
+            .load(std::sync::atomic::Ordering::Relaxed);
+        self.osc_rx.try_iter().take(PER_PASS).collect()
+    }
+
+    /// OSC messages still waiting after a pass took its share.
+    pub fn osc_waiting(&self) -> bool {
+        !self.osc_rx.is_empty()
+    }
+
+    /// A TCP client asked for updates (or no longer): not closed for silence.
+    pub fn keep_osc(&self, peer: Peer, kept: bool) {
+        if let Some(s) = &self.osc {
+            s.keep(peer, kept);
+        }
     }
 
     /// Send an OSC packet back to a client (`qlab::run`).

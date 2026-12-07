@@ -1476,7 +1476,10 @@ stays on the computer until you send it yourself.
     came from, or its TCP connection) on `/reply/<the address asked>` with QLab's
     JSON: `{"workspace_id", "address", "status": "ok" | "error", "data"}`. The open
     show is the one workspace; its id stays the same while the show is the same
-    file.
+    file. (QLab 5's documentation says `/connect` answers `ok`; NewQ answers `ok:`,
+    which Companion's module takes as connected and which still starts with
+    `ok`. `/udpReplyPort` and `/workspaces`' `udpReplyPort` say the port this
+    client's replies go to: the one it sent from, where Companion listens, 53001.)
 
     | Address | Answer (`data`) |
     |---|---|
@@ -1501,7 +1504,11 @@ stays on the computer until you send it yourself.
     moved), and `/update/workspace/<id>/dashboard` (paused, the selection, Show
     mode). A UDP client that sends nothing for 61 seconds is forgotten (send
     `/thump` now and then); a TCP client is told until it closes. At most 32
-    clients are remembered and 16 TCP connections served at once. `/cue_id/L<list>/go`
+    clients that asked for updates or every reply are remembered (a sender of
+    one-off commands isn't), and 16 TCP connections served at once; a TCP
+    connection silent for five minutes that didn't ask for updates is closed.
+    When more arrives at once than the show can take, the rest is dropped and
+    the OSC page says how many. `/cue_id/L<list>/go`
     works that cue list, and `/togglePause` pauses or goes on. (Tried against
     loopback sockets and the Companion QLab module's source, not a running
     Companion or Stream Deck.)
@@ -1516,16 +1523,23 @@ stays on the computer until you send it yourself.
     (saved with the show, and a burst of moves is one step to undo), and every
     playing instance of it glides there in 50 ms, so a fader moved in steps makes
     no zipper noise and no jumps. In Show mode the cue is left as it was and the
-    playing cue alone takes the value, until it ends. In a show network, the
-    primary alone listens; outside Show mode the change reaches the other
-    computers as any edit does, but in Show mode a value from outside changes the
-    primary's own pictures and sound only.
+    playing cue alone takes the value, until it ends (a cue that isn't playing
+    then answers with an error, as does one fading out). Against fades: a value
+    sent during a fade (a fade-in, a fade cue) makes the fade end where the fader
+    is; one sent after a fade cue moves what the fade left; a later fade cue
+    moves the value again. While the show is paused a glide waits with it. In a
+    show network the primary alone listens, and tells the other computers with
+    its heartbeat: each glides to the value by its own clock, and a computer that
+    joins late has it too (in Show mode as well as out of it; out of it the cue's
+    change also arrives as any edit does).
   - *MIDI faders* (*Settings ▸ MIDI ▸ Faders*, saved in the show): a control
     change on a channel moves a cue's level, opacity, position or scale over a
     range you set (either way round). Press **Add a fader** (or a fader's
     **Learn**), move the fader on the controller, and type the cue's number. The
-    same rules as OSC's values apply. (Tried with the parser and a simulated
-    engine, not a real MIDI controller.)
+    same rules as OSC's values apply. A fader with no cue number moves nothing.
+    Learn listens only while the MIDI settings are open, on this show and not in
+    Show mode. (Tried with the parser and a simulated engine, not a real MIDI
+    controller.)
   - *Timelines over OSC*: `/timeline/<timeline>/…`, where the timeline is a
     timeline list's name (case doesn't count, and `_` stands for a space), a
     timeline group's cue number, or a reference that can't be mistaken:

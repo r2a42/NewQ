@@ -354,7 +354,7 @@ pub struct UiState {
     clipboard_epoch: u64,
     clipboard_cut: bool,
     /// Counts the shows opened (and test shows): cue numbers mean other cues in another.
-    show_epoch: u64,
+    pub show_epoch: u64,
     pub show_path: Option<PathBuf>,
     /// The show's file was saved by a newer NewQ: kept from a plain Save.
     pub newer_file: Option<newer_file::NewerFile>,
@@ -492,7 +492,8 @@ pub struct UiState {
     pub remote_status: RemoteStatus,
     /// The MIDI fader (by its place in the show's list) waiting to learn the
     /// next control change (`outside::midi_command`).
-    pub fader_learn: Option<usize>,
+    /// With the show's epoch (`show_epoch`) it was asked on: see `outside::learning`.
+    pub fader_learn: Option<(usize, u64)>,
     /// A problem with the OSC feedback address (set by the app).
     pub feedback_error: Option<String>,
     pub dirty: bool,
@@ -571,7 +572,7 @@ pub struct UiState {
     /// changed it, not every frame: serialising a big show is over a
     /// millisecond.
     json: Option<String>,
-    json_at: f64,
+    pub json_at: f64,
     /// Something outside `draw` (a remote command) changed the show.
     pub json_stale: bool,
     /// The media files that aren't there, checked once a second on a thread of

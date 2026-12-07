@@ -280,6 +280,30 @@ pub struct PlayState {
         deserialize_with = "crate::show::compat::lenient_vec"
     )]
     pub places: Vec<PlaceNow>,
+    /// Each value set from outside (OSC, a MIDI fader) that a playing cue
+    /// holds or that is still on its way to the followers
+    /// (`engine/outside.rs`): each follower glides there by its own clock,
+    /// and one that joins late has it. Left out when none is; read leniently
+    /// (an older NewQ neither sends nor reads it).
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::show::compat::lenient_vec"
+    )]
+    pub outside: Vec<OutsideNow>,
+}
+
+/// A value set from outside, as the heartbeat has it: on the `nth` instance
+/// of `cue` still playing (in the order they started), `target` at `to`;
+/// `keep`: held (Show mode: the cue itself says another value).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OutsideNow {
+    pub cue: CueId,
+    pub nth: u32,
+    pub target: crate::show::ValueTarget,
+    pub to: f32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep: bool,
 }
 
 /// A moved sound, as the heartbeat has it: where it is at the heartbeat's
@@ -489,6 +513,9 @@ pub struct Leader {
     last_beat: Option<f64>,
     /// A heartbeat is due at once (a command was just done).
     beat_now: bool,
+    /// What the engine told of values set from outside at the last
+    /// heartbeat (`Engine::outside_mark`): a change sends one at once.
+    outside_mark: u64,
 }
 
 /// A message for the computers: to one (`Some`) or all of the network.
@@ -509,6 +536,7 @@ impl Leader {
             done: 0,
             last_beat: None,
             beat_now: false,
+            outside_mark: 0,
         }
     }
 
@@ -629,6 +657,13 @@ impl Leader {
 
     /// The heartbeat, when one is due.
     pub fn beat(&mut self, engine: &Engine, show_hash: u64, now: f64) -> Option<PlayState> {
+        // A value set from outside goes to the followers at once: a fader's
+        // sweep is one heartbeat a pass, however many moves came in it.
+        let mark = engine.outside_mark();
+        if mark != self.outside_mark {
+            self.outside_mark = mark;
+            self.beat_now = true;
+        }
         if !self.beat_now && self.last_beat.is_some_and(|t| now - t < BEAT) {
             return None;
         }
@@ -825,6 +860,11 @@ impl Follower {
         let Some(s) = self.state.take() else {
             return;
         };
+        // Values set from outside are taken whatever else differs: they are
+        // the primary's now, not a correction (`engine/outside.rs`).
+        if !other_show && show_hash == Some(s.show) {
+            engine.outside_follow(show, &s);
+        }
         // Compared only when this computer has done exactly the commands the
         // primary had when it said this: none is waiting that it had done, and
         // none done here that it hadn't.
