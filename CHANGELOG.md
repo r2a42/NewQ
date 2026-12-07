@@ -6,6 +6,8 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+## 0.42.0
+
 - A display computer whose video arrives while its cue is already playing now brings the picture in
   in step with the cue: the "Media transferring" card stays until the video is ready at the right
   moment, instead of the video coming in late and running fast to catch up.
