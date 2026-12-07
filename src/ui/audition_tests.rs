@@ -24,6 +24,8 @@ struct Win {
     t: f64,
     /// Each text drawn in the last frame and its middle.
     spots: Vec<(String, Pos2)>,
+    /// Each text drawn in the last frame and its font's family.
+    families: Vec<(String, egui::FontFamily)>,
 }
 
 impl Win {
@@ -33,6 +35,7 @@ impl Win {
             e: Engine::for_tests(),
             t: 1.0,
             spots: Vec::new(),
+            families: Vec::new(),
         };
         w.settle(show, st);
         w
@@ -66,8 +69,30 @@ impl Win {
                 _ => None,
             })
             .collect();
-        // The app's pass: the audition runs on beside the show.
+        self.families = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some((
+                    t.galley.text().to_string(),
+                    t.galley.job.sections.first()?.format.font_id.family.clone(),
+                )),
+                _ => None,
+            })
+            .collect();
+        // The app's pass: the audition looked after, and run on beside the show.
         let (epoch, revision) = (st.show_epoch(), st.show_revision());
+        let output = st.prefs.audition_output.clone();
+        let default = st.default_audio_device.clone();
+        let pictures = audition::pictures_wanted(st);
+        st.audition.tend(
+            show,
+            &self.e,
+            revision,
+            output.as_ref(),
+            default.as_deref(),
+            pictures,
+        );
         st.audition.tick(show, &self.e, epoch, revision, 1.0 / 60.0);
     }
 
@@ -651,6 +676,7 @@ fn an_audition_output_on_the_houses_channels_is_refused_in_red_in_the_window_and
     st.audition.tend(
         &show,
         &w.e,
+        st.show_revision(),
         st.prefs.audition_output.as_ref(),
         default.as_deref(),
         true,
@@ -934,4 +960,74 @@ fn a_refused_audition_is_a_chip_of_its_own_in_the_status_bar() {
     assert_eq!(chips(&st, &e, &show), 0);
     apply(Action::AuditionCue(a), &mut show, &mut e, &mut st);
     assert_eq!(chips(&st, &e, &show), 1);
+}
+
+/// The chips the status bar drew in the last frame, by their short words.
+fn chips_drawn(w: &Win) -> Vec<String> {
+    w.ctx
+        .data(|d| d.get_temp::<Vec<(String, Rect)>>(egui::Id::new("status_chips")))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| c.0)
+        .collect()
+}
+
+#[test]
+fn the_audition_chip_shows_only_for_an_audition_refused_and_goes_when_put_right() {
+    let (mut show, a, _) = two_cues();
+    show.add_audio_output();
+    let mut tone = show.make_cue(CueType::Audio, Some("tone.wav".into()), 2);
+    let tone_id = tone.id;
+    tone.kind.media_mut().unwrap().audio_channel = 0;
+    show.cues.push(tone);
+    let mut st = UiState::default();
+    // The system's default, channels 1-2: where the tone plays.
+    let mains = AuditionOutput::default();
+    st.prefs.audition_output = Some(mains.clone());
+    st.audition = Audition::with_engine(
+        Engine::for_audition(None, AudioOut::disabled()),
+        Some(mains),
+    );
+    let mut w = Win::new(&mut show, &mut st);
+    let chip = "Audition refused".to_string();
+    assert!(!chips_drawn(&w).contains(&chip), "nothing was auditioned");
+    apply(Action::AuditionCue(a), &mut show, &mut w.e, &mut st);
+    w.settle(&mut show, &mut st);
+    assert!(chips_drawn(&w).contains(&chip), "{:?}", chips_drawn(&w));
+    // The tone moved off the audition's channels: the chip goes.
+    let i = show.cue_index(tone_id).unwrap();
+    show.cues[i].kind.media_mut().unwrap().audio_channel = 4;
+    st.json_stale = true;
+    w.settle(&mut show, &mut st);
+    w.settle(&mut show, &mut st);
+    assert!(!chips_drawn(&w).contains(&chip), "{:?}", chips_drawn(&w));
+}
+
+#[test]
+fn the_audition_windows_times_are_in_the_themes_font_not_monospace() {
+    let (mut show, a, _) = two_cues();
+    let mut st = UiState::default();
+    st.audition = quiet_audition();
+    let mut w = Win::new(&mut show, &mut st);
+    apply(Action::AuditionCue(a), &mut show, &mut w.e, &mut st);
+    w.settle(&mut show, &mut st);
+    let time = w
+        .families
+        .iter()
+        .find(|(t, _)| t.ends_with(&format!(" / {}", fmt_time(30.0))))
+        .unwrap_or_else(|| panic!("{:?}", w.families.iter().map(|f| &f.0).collect::<Vec<_>>()));
+    assert_ne!(time.1, egui::FontFamily::Monospace, "{:?}", time.0);
+}
+
+#[test]
+fn a_reset_from_a_remote_stops_the_auditions() {
+    use crate::remote::Command;
+    let (mut show, a, _) = two_cues();
+    let mut st = UiState::default();
+    st.audition = quiet_audition();
+    let mut e = Engine::for_tests();
+    apply(Action::AuditionCue(a), &mut show, &mut e, &mut st);
+    assert_eq!(auditioning(&st), vec![a]);
+    run_remote(Command::Reset, &mut show, &mut e, &mut st);
+    assert!(auditioning(&st).is_empty());
 }

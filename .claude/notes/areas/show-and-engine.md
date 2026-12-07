@@ -252,3 +252,12 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   - `ui::stop_everything(show, engine, st, HouseStop)` is every house stop-all and panic
     (`Action::Panic`, the presenter remote's fade, `Command::StopAll`); it stops the auditions. A
     locked follower: Esc is `AuditionStopAll`, a `Panic` that reaches the filter becomes one.
+
+### Audition, after the third read
+
+  - `tend(show, house, revision, ...)`: the revision is given (a refusal isn't a pass late); another
+    audition output chosen while one plays stops it (its clash is no longer looked at). `ready`
+    works the clash out again once its device is open, before anything fires (`audio_for_test`
+    makes the engine's output in tests). `house_channels` counts the house's playing cues too,
+    armed or not. `trouble()` is the status bar's: stopped, or refused when one was asked for
+    (`asked_refused`); both go when the clash is put right. `Command::Reset` stops the auditions.

@@ -173,7 +173,11 @@ fn body(ui: &mut Ui, show: &Show, st: &mut UiState, actions: &mut Vec<Action>) {
                         None => fmt_time(r.elapsed),
                     }
                 };
-                ui.label(RichText::new(time).monospace());
+                // (As the Active panel: the theme's font, quiet.)
+                let t = ui.label(RichText::new(time).color(theme::TEXT_WEAK));
+                #[cfg(test)]
+                note(ui, &format!("audition_time_{i}"), t.rect);
+                let _ = t;
                 let b = ui.small_button("⏹ Stop");
                 #[cfg(test)]
                 note(ui, &format!("audition_stop_{i}"), b.rect);

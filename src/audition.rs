@@ -157,6 +157,12 @@ pub struct Audition {
     /// What stopped the audition, if a refusal did (said in the window until
     /// the next audition).
     stopped: Option<String>,
+    /// An audition was asked for and refused (the status bar says so until
+    /// the clash is put right).
+    asked_refused: bool,
+    /// Tests: the audio output an audition's engine is made with.
+    #[cfg(test)]
+    pub audio_for_test: Option<fn() -> AudioOut>,
     /// Seconds since the copy was last made (copies are made at most every
     /// `RECOPY_MOST`).
     since_copy: f64,
@@ -260,6 +266,15 @@ impl Audition {
         self.stopped.as_deref()
     }
 
+    /// What the status bar says of the audition, if anything: one stopped,
+    /// or refused when it was asked for (not an output that merely overlaps
+    /// the house while nothing is auditioned). Gone once the clash is.
+    pub fn trouble(&self) -> Option<&str> {
+        self.stopped
+            .as_deref()
+            .or(self.refused.as_deref().filter(|_| self.asked_refused))
+    }
+
     /// The name the audition's device is known by, for telling it is the
     /// house's card: the one it opened calls itself, else the one chosen, else
     /// (the system's default) the default's as last found.
@@ -292,16 +307,24 @@ impl Audition {
     /// an audition's GO; not while one plays), whether pictures are wanted,
     /// and whether the output is the house's (worked out again only when the
     /// show, the output or the default device changed).
+    #[allow(clippy::too_many_arguments)]
     pub fn tend(
         &mut self,
         show: &Show,
         house: &Engine,
+        revision: u64,
         output: Option<&AuditionOutput>,
         default_device: Option<&str>,
         pictures: bool,
     ) {
+        self.revision = revision;
         self.default_device = default_device.map(str::to_string);
         self.no_pictures = !pictures;
+        // Another audition output chosen while one plays: what plays stops
+        // (it was the old output's, whose clash is no longer looked at).
+        if self.is_active() && self.made_for.as_ref() != Some(&output.cloned()) {
+            self.stop_all();
+        }
         let key = (self.revision, output.cloned(), self.default_device.clone());
         if self.clash_for.as_ref() != Some(&key) {
             self.refused = output.and_then(|o| self.clash_now(show, house, o));
@@ -313,6 +336,11 @@ impl Audition {
             {
                 self.stop_all();
                 self.stopped = Some(format!("The audition was stopped. {why}"));
+            }
+            // The clash put right: nothing more to say of it.
+            if self.refused.is_none() {
+                self.stopped = None;
+                self.asked_refused = false;
             }
         }
         let wanted = output.cloned();
@@ -356,6 +384,8 @@ impl Audition {
         self.ready(show, house, output);
         if self.refused.is_none() {
             self.fire(id);
+        } else {
+            self.asked_refused = true;
         }
     }
 
@@ -375,6 +405,8 @@ impl Audition {
         self.ready(show, house, output);
         if self.refused.is_none() {
             self.fire(id);
+        } else {
+            self.asked_refused = true;
         }
         true
     }
@@ -412,10 +444,15 @@ impl Audition {
         }
         self.stopped = None;
         self.refused = wanted.as_ref().and_then(|o| self.clash_now(show, house, o));
+        #[cfg(test)]
+        let made = self.audio_for_test;
+        #[cfg(not(test))]
+        let made: Option<fn() -> AudioOut> = None;
         self.engine.get_or_insert_with(|| {
-            let audio = match &wanted {
-                Some(o) => AudioOut::folded(o.fold()),
-                None => AudioOut::silent(),
+            let audio = match (&wanted, made) {
+                (_, Some(make)) => make(),
+                (Some(o), None) => AudioOut::folded(o.fold()),
+                (None, None) => AudioOut::silent(),
             };
             Engine::for_audition(house.ff.clone(), audio)
         });
@@ -437,6 +474,11 @@ impl Audition {
             .iter()
             .map(|(id, size)| (*id, preview_size(*size)))
             .collect();
+        // Opened now: by the name its device calls itself, it may be the
+        // house's card after all.
+        if self.refused.is_none() {
+            self.refused = wanted.as_ref().and_then(|o| self.clash_now(show, house, o));
+        }
     }
 
     /// Run it on by `dt` seconds (each pass of the app, beside the show's
@@ -709,7 +751,9 @@ pub fn house_channels(show: &Show, house: &Engine) -> Vec<HouseCard> {
     let mut used: Vec<(Option<crate::show::AudioOutputId>, u16)> = Vec::new();
     let mut buses: Vec<crate::show::BusId> = Vec::new();
     for (i, c) in show.cues.iter().enumerate() {
-        if !show.is_armed(i) {
+        // Armed, or sounding now (disarmed while it plays, by hand or by a
+        // control cue: it is still heard in the house).
+        if !show.is_armed(i) && !house.active.iter().any(|a| a.cue_id == c.id) {
             continue;
         }
         if let CueKind::Timecode(t) = &c.kind {

@@ -2390,7 +2390,7 @@ fn status_chips(show: &Show, engine: &Engine, st: &UiState) -> (Vec<StatusChip>,
     }
     // The audition's own trouble, while its window may be closed: a chip of
     // its own, never mixed with the house's sound device.
-    if let Some(why) = st.audition.stopped().or(st.audition.refused()) {
+    if let Some(why) = st.audition.trouble() {
         news.push(
             StatusChip::new(Level::Warning, "🎧", "Audition refused", why)
                 .noted("audition_refused"),
@@ -13933,6 +13933,7 @@ pub fn run_remote(cmd: Command, show: &mut Show, engine: &mut Engine, st: &mut U
         }
         Command::Reset => {
             engine.reset_all(show);
+            st.audition.stop_all();
             st.selected = engine.playhead;
             st.scroll_to_selected = true;
         }

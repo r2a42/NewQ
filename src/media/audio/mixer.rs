@@ -450,6 +450,23 @@ fn fold_into(
             }
         }
     }
+    // A channel no voice routes that was silent all this block has no tail
+    // to hold: the next voice on it starts at its own level (an 8-channel
+    // cue after a stereo one isn't hot on the stereo one's channels). One
+    // that still sounds (a bus's echo) keeps its gain.
+    for (c, g) in gains.iter_mut().enumerate() {
+        if targets[c].is_nan() && frames.iter().all(|f| f[c] == 0.0) {
+            *g = f32::NAN;
+        }
+    }
+}
+
+/// The device channels a crosspoint grid sends to, a bit each: only those
+/// it sends something to (a silent crosspoint routes nothing).
+fn matrix_bits(m: &[(usize, usize, f32)]) -> u64 {
+    m.iter()
+        .filter(|(_, to, g)| *g != 0.0 && *to < FOLD_WIDTH)
+        .fold(0, |bits, (_, to, _)| bits | (1u64 << to))
 }
 
 /// The device channels `v` plays on, a bit each (`fold_targets`).
@@ -459,16 +476,13 @@ fn routed(v: &MixVoice, strips: &[Strip]) -> u64 {
         if v.matrix.is_empty() {
             bit(v.first_channel) | bit(v.first_channel + 1)
         } else {
-            v.matrix.iter().fold(0, |m, (_, to, _)| m | bit(*to))
+            matrix_bits(&v.matrix)
         }
     };
     match route(v, strips) {
         Route::Device => own(),
         Route::Strip(i) => match strips[i].key {
-            StripKey::Bus(_) => strips[i]
-                .matrix
-                .iter()
-                .fold(0, |m, (_, to, _)| m | bit(*to)),
+            StripKey::Bus(_) => matrix_bits(&strips[i].matrix),
             StripKey::Output(_) => own(),
         },
         Route::Nowhere => 0,
@@ -511,6 +525,36 @@ mod fold_tests {
 
     fn fresh() -> [f32; FOLD_WIDTH] {
         [f32::NAN; FOLD_WIDTH]
+    }
+
+    #[test]
+    fn a_wide_cue_after_a_stereo_one_is_not_hot_on_its_channels() {
+        let mut g = fresh();
+        let _ = run(&mut g, &[0b11], 0b11, 0.5, 64, 3);
+        // The stereo cue ends (a silent block, nothing routed), then an
+        // eight-channel cue: at its own level from its first sample.
+        let _ = run(&mut g, &[], 0, 0.5, 64, 1);
+        let eight = run(&mut g, &[0xFF], 0xFF, 0.5, 64, 1);
+        let first = &eight[0][..4];
+        assert!((first[2] - 0.5).abs() < 1e-6, "{first:?}");
+    }
+
+    #[test]
+    fn a_tail_still_sounding_keeps_its_gain() {
+        let mut g = fresh();
+        let _ = run(&mut g, &[0xFF], 0xFF, 0.5, 64, 2);
+        // Nothing routed, but still sounding (a bus's echo): held at a quarter.
+        let tail = run(&mut g, &[], 0xFF, 0.5, 64, 1);
+        assert!((tail[0][2] - 0.5).abs() < 1e-6, "{:?}", &tail[0][..4]);
+    }
+
+    #[test]
+    fn a_silent_crosspoint_routes_nothing() {
+        assert_eq!(
+            matrix_bits(&[(0, 0, 1.0), (1, 1, 0.0), (0, 3, 0.5)]),
+            0b1001
+        );
+        assert_eq!(matrix_bits(&[(0, 70, 1.0)]), 0);
     }
 
     #[test]
