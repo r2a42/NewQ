@@ -1968,7 +1968,7 @@ fn a_heartbeat_without_values_from_outside_reads_as_before() {
     let show = Show::default();
     let mut f = Engine::for_tests();
     f.net_set_mode(NetMode::Follower);
-    f.outside_follow(&show, &back.outside, 0.0);
+    f.outside_follow(&show, &back.outside, 0.0, 0.0);
     assert!(f.active.is_empty());
     // A follower sets nothing from outside itself.
     assert_eq!(
@@ -2070,4 +2070,124 @@ fn a_held_position_stays_while_its_cue_fades_out_on_a_follower() {
             assert!((x - 0.3).abs() < 1e-4, "jumped to {x} at {t}");
         }
     }
+}
+
+/// A follower with one text playing (`Off` to start it, then following).
+fn follower_playing() -> (Show, Engine, Follower, CueId) {
+    let mut show = Show::default();
+    let c = crate::remote::fixtures::text(&mut show, 60.0);
+    let id = c.id;
+    show.cues.push(c);
+    let mut e = Engine::for_tests();
+    e.output_sizes.insert(show.outputs[0].id, (64, 36));
+    e.fire(&show, id);
+    let t0 = std::time::Instant::now();
+    while e.active.iter().any(|a| !a.started) || e.active.is_empty() {
+        assert!(t0.elapsed() < std::time::Duration::from_secs(10));
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        e.tick(&show, 0.0);
+    }
+    e.net_set_mode(NetMode::Follower);
+    (show, e, Follower::default(), id)
+}
+
+fn told(cue: CueId, to: f32) -> Vec<OutsideNow> {
+    vec![OutsideNow {
+        cue,
+        nth: 0,
+        anchor: None,
+        target: crate::show::ValueTarget::Opacity,
+        to,
+        keep: true,
+    }]
+}
+
+/// A heartbeat and a newer message of values arrive in one step: the newer
+/// value is the one taken.
+#[test]
+fn a_heartbeat_older_than_the_values_taken_never_overrides_them() {
+    let (show, mut e, mut f, id) = follower_playing();
+    f.heard(PlayState {
+        epoch: 1,
+        time: 10.0,
+        show: 1,
+        outside: told(id, 0.2),
+        ..Default::default()
+    });
+    f.heard_outside(OutsideBeat {
+        epoch: 1,
+        seq: 0,
+        time: 10.5,
+        show: 1,
+        values: told(id, 0.5),
+    });
+    f.step(&mut e, &show, Some(10.6), 0.0, Some(1));
+    for k in 0..10 {
+        f.step(
+            &mut e,
+            &show,
+            Some(10.7 + f64::from(k) * 0.02),
+            0.02,
+            Some(1),
+        );
+    }
+    let v = e.active[0].opacity.value;
+    assert!((v - 0.5).abs() < 1e-4, "{v}");
+}
+
+/// A show that never has a value set from outside sends no message of them.
+#[test]
+fn a_primary_that_never_sets_a_value_sends_none() {
+    let mut e = Engine::for_tests();
+    e.net_set_mode(NetMode::Primary);
+    let mut l = Leader::new(3);
+    for k in 0..100 {
+        e.tick(&Show::default(), 0.1);
+        assert!(l.outside(&e, 1, f64::from(k) * 0.1).is_none());
+    }
+}
+
+/// A primary starts again (a new epoch) with its clock set back: the values
+/// it sends are taken, not compared with an earlier run's times.
+#[test]
+fn values_from_a_primary_started_again_with_its_clock_set_back_are_taken() {
+    let (_show, _e, mut f, id) = follower_playing();
+    f.heard(PlayState {
+        epoch: 1,
+        time: 100.0,
+        show: 1,
+        ..Default::default()
+    });
+    f.heard_outside(OutsideBeat {
+        epoch: 1,
+        seq: 5,
+        time: 100.0,
+        show: 1,
+        values: told(id, 0.2),
+    });
+    // The new run's first word is a heartbeat, then its values.
+    f.heard(PlayState {
+        epoch: 2,
+        time: 5.0,
+        show: 1,
+        ..Default::default()
+    });
+    assert!(f.outside.is_none(), "the old run's values are let go");
+    f.heard_outside(OutsideBeat {
+        epoch: 2,
+        seq: 0,
+        time: 6.0,
+        show: 1,
+        values: told(id, 0.7),
+    });
+    assert_eq!(f.outside.as_ref().map(|b| b.time), Some(6.0));
+    // A late one of the old run is dropped.
+    f.heard_outside(OutsideBeat {
+        epoch: 1,
+        seq: 6,
+        time: 101.0,
+        show: 1,
+        values: told(id, 0.1),
+    });
+    assert_eq!(f.outside.as_ref().map(|b| b.epoch), Some(2));
 }

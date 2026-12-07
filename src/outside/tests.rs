@@ -575,7 +575,7 @@ fn a_value_is_told_until_the_followers_have_the_edit_however_long_another_sweep_
         t += 1.0 / 60.0;
         p.tick(&show, 1.0 / 60.0);
         let told = p.outside_now(t);
-        f.outside_follow(&fshow, &told, t);
+        f.outside_follow(&fshow, &told, t, t);
         f.tick(&fshow, 1.0 / 60.0);
         held.push(opacity(&f, a));
     }
@@ -590,7 +590,7 @@ fn a_value_is_told_until_the_followers_have_the_edit_however_long_another_sweep_
         t += 1.0 / 60.0;
         p.tick(&show, 1.0 / 60.0);
         let told = p.outside_now(t);
-        f.outside_follow(&fshow, &told, t);
+        f.outside_follow(&fshow, &told, t, t);
         f.tick(&fshow, 1.0 / 60.0);
         assert!((opacity(&f, a) - 0.4).abs() < 1e-4);
     }
@@ -653,7 +653,7 @@ fn a_value_goes_to_the_same_instance_while_one_is_fading_out_on_one_side() {
     assert_eq!(told.len(), 1);
     f.tick(&show, 0.5);
     let first = f.active[0].instance;
-    f.outside_follow(&show, &told, 2.5);
+    f.outside_follow(&show, &told, 2.5, 2.5);
     for _ in 0..30 {
         f.tick(&show, 1.0 / 60.0);
     }
@@ -677,7 +677,7 @@ fn a_value_goes_to_the_same_instance_while_one_is_fading_out_on_one_side() {
         x.elapsed = 0.5 + 30.0 / 60.0;
     }
     p.tick(&show, 0.5);
-    f.outside_follow(&show, &p.outside_now(3.0), 3.0);
+    f.outside_follow(&show, &p.outside_now(3.0), 3.0, 3.0);
     for _ in 0..90 {
         f.tick(&show, 1.0 / 60.0);
     }
@@ -689,4 +689,78 @@ fn a_value_goes_to_the_same_instance_while_one_is_fading_out_on_one_side() {
         .opacity
         .value;
     assert!((new - 0.3).abs() < 1e-4, "the new instance has it: {new}");
+}
+
+/// The show paused, a value set on the primary reaches a follower late: it
+/// is still taken by the same (paused) instance, whose anchor moved on with
+/// the pause; and a held one missing from a message is kept a while.
+#[test]
+fn a_late_value_in_a_paused_show_is_taken_and_a_held_one_isnt_let_go_at_once() {
+    let (mut show, mut p, fshow, mut f, a, _) = pair();
+    for _ in 0..60 {
+        p.tick(&show, 1.0 / 60.0);
+        f.tick(&fshow, 1.0 / 60.0);
+    }
+    let pause = |e: &mut Engine, on: bool| {
+        e.net_set_mode(crate::engine::NetMode::Off);
+        e.set_paused(on);
+        e.net_set_mode(crate::engine::NetMode::Follower);
+    };
+    p.set_paused(true);
+    pause(&mut f, true);
+    for _ in 0..30 {
+        p.tick(&show, 1.0 / 60.0);
+        f.tick(&fshow, 1.0 / 60.0);
+    }
+    // At 1.5 s the primary is told; the follower hears it at 2.0 s.
+    set(
+        &mut show,
+        &mut p,
+        a,
+        ValueTarget::Opacity,
+        0.3,
+        false,
+        false,
+    )
+    .unwrap();
+    let told = p.outside_now(1.5);
+    for _ in 0..30 {
+        f.tick(&fshow, 1.0 / 60.0);
+    }
+    f.outside_follow(&fshow, &told, 2.0, 1.5);
+    pause(&mut f, false);
+    for _ in 0..10 {
+        f.tick(&fshow, 1.0 / 60.0);
+    }
+    assert!((opacity(&f, a) - 0.3).abs() < 1e-4, "{}", opacity(&f, a));
+    // A message without it (one that crossed the set) doesn't let it go.
+    f.outside_follow(&fshow, &[], 2.2, 2.2);
+    for _ in 0..10 {
+        f.tick(&fshow, 1.0 / 60.0);
+    }
+    assert!((opacity(&f, a) - 0.3).abs() < 1e-4, "held");
+    // Missing for `MISSED_FOR`: let go.
+    // (`MISSED_FOR` is 2 s.)
+    f.outside_follow(&fshow, &[], 4.2, 4.2);
+    for _ in 0..10 {
+        f.tick(&fshow, 1.0 / 60.0);
+    }
+    assert!((opacity(&f, a) - 1.0).abs() < 1e-4);
+}
+
+#[test]
+fn what_was_said_is_forgotten_with_the_show_and_kept_to_a_few_hundred() {
+    let mut said = Said::default();
+    said.for_show(1);
+    for i in 0..(MOST_SAID + 50) {
+        assert!(said.first(format!("{i}"), false));
+    }
+    assert!(said.len() <= MOST_SAID);
+    assert!(
+        !said.first(format!("{}", MOST_SAID + 49), false),
+        "the latest are kept"
+    );
+    said.for_show(2);
+    assert_eq!(said.len(), 0, "another show");
+    assert!(said.first("0".into(), false));
 }
