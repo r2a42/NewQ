@@ -1847,6 +1847,8 @@ fn an_audition_on_the_primary_sends_nothing_to_the_followers() {
     w.run(11.0);
     assert!(w.commands > before);
     assert!(all_have(&w, 11.0, true, None));
+}
+
 // ---- Values set from outside reach the followers ----
 
 impl World {
