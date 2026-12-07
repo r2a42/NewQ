@@ -6,6 +6,8 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+## 0.43.0
+
 - **Companion and Stream Deck can see the show, not just fire it.** NewQ now answers OSC as QLab
   does: Bitfocus Companion's QLab module (and other tools made for QLab) can ask for the cue
   lists, what is playing and each cue's name, colour and progress, and is told when the playhead
