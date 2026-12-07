@@ -748,13 +748,13 @@ fn an_audition_is_stopped_when_a_house_cue_is_routed_onto_its_channels() {
     );
     a.cue(&show, &house, Some(&out), a_);
     a.tick(&show, &house, 1, 0, 0.01);
-    a.tend(&show, &house, Some(&out), None, true);
+    a.tend(&show, &house, 0, Some(&out), None, true);
     assert!(a.is_active() && a.refused().is_none());
-    // The tone is routed onto 3-4 mid-audition.
+    // The tone is routed onto 3-4 mid-audition: the next pass's `tend`
+    // (before its tick) stops it.
     let i = show.cue_index(tone_id).unwrap();
     show.cues[i].kind.media_mut().unwrap().audio_channel = 2;
-    a.tick(&show, &house, 1, 1, 0.01);
-    a.tend(&show, &house, Some(&out), None, true);
+    a.tend(&show, &house, 1, Some(&out), None, true);
     assert!(!a.is_active(), "it plays on, onto the house's channels");
     assert!(a.stopped().is_some_and(|w| w.contains("channel 3 and 4")));
 }
@@ -803,7 +803,7 @@ fn the_same_card_is_told_by_the_name_the_house_opened_not_the_last_scanned_defau
     );
     // The last scan said another card was the default (the system's default
     // has changed since, or no scan yet): still the house's card.
-    a.tend(&show, &house, Some(&out), Some("Another card"), true);
+    a.tend(&show, &house, 0, Some(&out), Some("Another card"), true);
     assert!(a.refused().is_some(), "{opened} is the house's card");
 }
 
@@ -845,4 +845,76 @@ fn disarmed_cues_and_buses_nothing_plays_on_claim_no_channel() {
     on.kind.media_mut().unwrap().audio_bus = Some(bus);
     show.cues.push(on);
     assert!(!house_channels(&show, &house).is_empty());
+}
+
+#[test]
+fn another_audition_output_chosen_while_one_plays_stops_it() {
+    let (show, [a_, ..]) = chain();
+    let house = Engine::for_tests();
+    let x = AuditionOutput {
+        first: 2,
+        ..AuditionOutput::default()
+    };
+    let y = AuditionOutput {
+        first: 4,
+        ..AuditionOutput::default()
+    };
+    let mut a = Audition::with_engine(
+        Engine::for_audition(None, AudioOut::disabled()),
+        Some(x.clone()),
+    );
+    a.cue(&show, &house, Some(&x), a_);
+    a.tend(&show, &house, 0, Some(&x), None, true);
+    assert!(a.is_active());
+    a.tend(&show, &house, 0, Some(&y), None, true);
+    assert!(!a.is_active(), "it plays on the old output, unchecked");
+    assert_eq!(a.stopped(), None, "not a refusal");
+}
+
+#[test]
+fn a_house_cue_disarmed_while_it_sounds_still_claims_its_channels() {
+    let Some((mut show, ff, house_cue, _)) = two_tones() else {
+        return;
+    };
+    let (mut e, _card) = house_ready(&show, ff, house_cue);
+    e.fire(&show, house_cue);
+    e.tick(&show, 0.0);
+    assert!(e.active.iter().any(|c| c.cue_id == house_cue));
+    let i = show.cue_index(house_cue).unwrap();
+    show.cues[i].armed = false;
+    let cards = house_channels(&show, &e);
+    assert!(
+        cards
+            .iter()
+            .any(|c| c.channels.contains(&0) && c.channels.contains(&1)),
+        "{cards:?}"
+    );
+}
+
+#[test]
+fn the_audition_device_is_checked_again_once_open_before_anything_plays() {
+    use crate::media::audio::Fold;
+    let (mut show, [a_, ..]) = chain();
+    show.add_audio_output();
+    show.audio_outputs[0].device = Some("Desk".into());
+    let mut tone = show.make_cue(CueType::Audio, Some("tone.wav".into()), 4);
+    tone.kind.media_mut().unwrap().audio_channel = 0;
+    show.cues.push(tone);
+    // The house: the desk, which calls itself as the test card does.
+    let mut house = Engine::for_tests();
+    house.audio =
+        AudioOut::with_manual_folded(2, Fold { first: 0, count: 2 }, Some("Desk".into())).0;
+    house.audio.sync(&show.audio_outputs);
+    // The audition: the system's default, which turns out (once opened) to
+    // be the same card by its name.
+    let mut a = Audition {
+        audio_for_test: Some(|| {
+            AudioOut::with_manual_folded(4, Fold { first: 0, count: 2 }, None).0
+        }),
+        ..Audition::default()
+    };
+    let mains = AuditionOutput::default();
+    a.cue(&show, &house, Some(&mains), a_);
+    assert!(a.refused().is_some(), "not looked at once open");
+    assert!(!a.is_active(), "it played on the house's card");
 }

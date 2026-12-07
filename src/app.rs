@@ -4405,6 +4405,7 @@ impl App {
         self.ui.audition.tend(
             &self.show,
             &self.engine,
+            revision,
             output.as_ref(),
             default.as_deref(),
             pictures,

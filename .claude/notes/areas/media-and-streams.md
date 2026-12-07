@@ -503,3 +503,6 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   no burst after silence, no pumping by a second cue, no step at 32-frame blocks). Silent devices
   (`Device::silent`, `silent: true`) are started again by `retry_failed`, never replaced by a real
   device (`FAIL_SILENT_MIXER` makes one fail in a test).
+  A channel no voice routes and silent for a whole block forgets its gain (NaN), so the next voice
+  on it starts at its own level; one still sounding (a bus's echo) holds it. `matrix_bits` counts
+  only crosspoints that send something.
