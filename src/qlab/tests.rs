@@ -761,35 +761,19 @@ fn a_faders_sweep_in_one_pass_is_one_set_and_other_messages_keep_their_order() {
 
 #[test]
 fn a_pass_takes_at_most_its_share_and_the_rest_wait() {
-    use crate::remote::Remote;
-    let mut remote = Remote::new(|| {});
-    remote.sync(&crate::show::RemoteSettings {
-        osc: true,
-        osc_port: 0,
-        ..Default::default()
-    });
-    let port = remote.status.osc_port.unwrap();
-    let client = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let n = super::server::PER_PASS + 10;
+    use super::server::{Inbox, PER_PASS, take_pass};
+    let (inbox, rx) = Inbox::new();
+    let n = PER_PASS + 10;
     for _ in 0..n {
-        client
-            .send_to(&osc_message("/thump", &[]), ("127.0.0.1", port))
-            .unwrap();
+        inbox.message_for_test(Incoming {
+            peer: Peer::Tcp(1),
+            address: "/thump".into(),
+            args: Vec::new(),
+        });
     }
-    let t0 = Instant::now();
-    let mut got = 0;
-    let mut passes = 0;
-    while got < n {
-        assert!(t0.elapsed() < Duration::from_secs(10), "only {got} came");
-        let pass = remote.drain_osc().len();
-        assert!(pass <= super::server::PER_PASS);
-        if pass > 0 {
-            passes += 1;
-        }
-        got += pass;
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert!(passes >= 2);
+    assert_eq!(take_pass(&rx).len(), PER_PASS);
+    assert_eq!(take_pass(&rx).len(), 10, "the rest the next pass");
+    assert!(take_pass(&rx).is_empty());
 }
 
 #[test]
