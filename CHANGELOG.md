@@ -17,7 +17,9 @@ release page, and a release is refused if it has none.
   `/cue/3/opacity 0.5`, `/cue/3/translation 0.1 0`, `/cue/3/scale 1.2` (and `/+` or `/-` after
   them for a dial) change the cue's level, opacity, position or scale; the playing cue glides
   there in 50 ms, so there's no zipper noise or jump. The cue itself changes, as in QLab, and a
-  burst of moves is one step to undo; in Show mode only the playing cue takes it.
+  burst of moves is one step to undo; in Show mode only the playing cue takes it. A fader moved
+  during a fade makes the fade end where the fader is. In a show network every display computer
+  glides to the value with the primary, and one that joins late has it too.
 - **MIDI faders.** *Settings ▸ MIDI ▸ Faders*: give a fader or knob on a MIDI controller a cue
   and a value (level, opacity, position or scale) with a range; press Learn and move it. (Tried
   in simulation, not with a real MIDI controller.)

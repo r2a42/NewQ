@@ -20,29 +20,53 @@ is a piece of a longer entry that covered several areas.
   `Children`/`PlayheadId` queries, `Set` values from outside with `/+` `/-`, the session's
   `Updates`/`Thump`/`Connect`/`AlwaysReply`, `Setting` for the workspace settings Companion polls),
   `answer` (queries to JSON from a `World`), `reply` (`/reply<address>` + QLab's JSON),
-  `Clients` (bounded `MAX_CLIENTS`; UDP forgotten after `SILENCE` 61 s by a passed-in `now`, TCP
-  kept while open), `watch`/`updates` (playbackPosition per list, cue_id per changed cue (its JSON
-  and running/paused hashed), cue_id L<list> when a list's cues change, dashboard), SLIP
-  `slip`/`Unslip`. Ids: a cue's is its `CueId`, a list's `L<id>`, the workspace's
-  `workspace_id` (FNV of the show's path, else its name). Types and colours map to names
-  Companion's module keeps (`type_name`, `color_name`); `/version` says `5 (NewQ x)` so it talks
-  QLab 5. `server.rs`: `OscServer` (UDP + TCP on the same port, `MAX_CONNECTIONS` 16, a writer
-  queue of `QUEUE` per connection; full: closed); `Event::{Message, Closed}` to
-  `Remote::drain_osc`, replies by `Remote::send_osc`. `run.rs`: `Qlab::handle` (on the main thread,
-  `App::run_osc`; actions through `ui::run_remote`; queries always answered, actions and sets
-  only after `/alwaysReply 1`, as QLab) and `Qlab::tick` (updates every `UPDATE_EVERY`). A
-  follower listens to nothing (R8), as before. `/cue/x/preview` waits for Audition (TODO in the tests).
+  `Clients` (only clients with state, `ask_for`: updates or alwaysReply; bounded `MAX_CLIENTS`,
+  the oldest UDP one makes room, an open TCP one never; UDP forgotten after `SILENCE` 61 s by a
+  passed-in `now`, TCP kept while open), `watch`/`updates` (playbackPosition per list, cue_id per
+  changed cue (its JSON hash, taken again only when the show changed: `json_stale`/`json_at`, and
+  running/paused), cue_id L<list> when a list's cues change, the workspace alone past
+  `MANY_CHANGED`, dashboard), SLIP `slip`/`Unslip`. Ids: a cue's is its `CueId`, a list's
+  `L<id>`, the workspace's `workspace_id(show_epoch)` (with a per-run random: a save or Save As
+  keeps it; the updates start afresh when it changes). Types and colours map to names Companion's
+  module keeps (`type_name`, `color_name`); `/version` says `5 (NewQ x)` (the module
+  `parseInt`s it: QLab 5); `/connect` says `ok:` (the module's test; QLab's docs say `ok`);
+  replies go to the UDP source port, where the module listens (53001), and `udpReplyPort` says
+  that port; playbackPosition with no playhead has no argument (the module reads `none`).
+  Checked against companion-module-figure53-qlab-advance's `qlabfb.js`. `server.rs`: `OscServer`
+  (UDP + TCP on the same port, or any port with port 0 when that one is taken; an `Inbox` of
+  `INBOX` messages, `try_send`, `dropped` counted into `RemoteStatus::osc_dropped`; `PER_PASS`
+  taken a pass; `MAX_CONNECTIONS` 16, ids from a static counter, a writer queue bounded at
+  `QUEUED_BYTES`, full: closed; a connection silent `IDLE` 5 min not `keep`-ed (updates) closed);
+  `Event::{Message, Closed}` to `Remote::drain_osc`, replies by `Remote::send_osc`. `run.rs`:
+  `Qlab::run` (`coalesce`: the last absolute set per client, cue and value in a pass) and
+  `handle` (on the main thread, `App::run_osc`; actions through `ui::run_remote`, logged at info,
+  queries at debug, sets at trace; queries always answered, actions and sets only after
+  `/alwaysReply 1`, as QLab) and `Qlab::tick` (updates every `UPDATE_EVERY`). A follower listens
+  to nothing (R8), as before. `/cue/x/preview` waits for Audition (TODO in the tests).
 - `src/outside.rs` (tests `outside/tests.rs`): cue values from outside (`show::faders::ValueTarget`:
   level dB, opacity, x, y, scale). `set` changes the stored cue (an edit: `History` folds a burst)
   unless `may_edit` is false (Show mode, a test's copy: `qlab::run::may_edit`), and calls
-  `Engine::set_from_outside`: `engine/outside.rs` `Glides` per instance, `GLIDE` 50 ms, applied in
-  the tick where level, opacity and geometry are copied from the cue; one that `keep`s (stored
-  unchanged) holds until the instance ends. MIDI: `Command::Fader` (any channel's CC, before the
-  channel filter) -> `outside::midi_command` (learn via `UiState::fader_learn`, else the show's
-  `RemoteSettings::midi_faders`, `MidiFader::value_at` interpolates its range either way).
-  Settings: `settings::COMPANION`, `settings::FADERS`. In Show mode on a network's primary a live
-  value doesn't reach followers (said in README). Only tried with loopback sockets and simulated
-  engines: no real Companion or MIDI controller.
+  `Engine::set_from_outside`: `engine/outside.rs` `put` per instance: under a ramp (fade-in,
+  fade cue) the ramp is retargeted (from where it is, in the time it had left: it ends where the
+  fader is); after a fade cue (faded, or `live_transform`) the fade's own value moves; fading
+  out: nothing, and `set` answers an error (as for a cue not playing in Show mode); else a
+  `Glides` glide, `GLIDE` 50 ms, applied in the tick where level, opacity and geometry are copied
+  from the cue; one that `keep`s (stored unchanged) holds until the instance ends. A fade cue
+  `let_go`s what it takes (after reading where the picture is, outside values included). Paused:
+  glides wait. Network: `told` (kept ones, and the rest for `LINGER` 1 s, until the edited show
+  has arrived) goes in the heartbeat's `PlayState::outside` (`OutsideNow`: cue, nth instance,
+  target, to, keep; lenient); `Leader::beat` sends one at once when `outside_mark` changes (one a
+  pass); a follower's `Follower::step` calls `outside_follow` with every heartbeat of its show
+  (not a correction), holding each value until the primary stops telling it and its show says it
+  (or `MISSED_BEATS`); `set_from_outside` does nothing on a follower. MIDI: `Command::Fader` (any
+  channel's CC, before the channel filter) -> `outside::midi_command` (learn via
+  `UiState::fader_learn` = (index, `show_epoch`), valid only by `outside::learning`: MIDI
+  settings open, same show, `may_edit`; else the show's `RemoteSettings::midi_faders`, a blank
+  cue skipped, `MidiFader::value_at` interpolates its range either way). Settings:
+  `settings::COMPANION`, `settings::FADERS`. Tests: `outside/tests.rs`, `qlab/tests.rs`,
+  `qlab/server.rs`, `net/play_tests.rs` (`a_value_from_outside_reaches_the_followers_and_a_late_joiner`
+  on the World's clock). Only tried with loopback sockets and simulated engines: no real
+  Companion or MIDI controller.
 
 - `src/clicker.rs`: presenter remote. `decide` is the pure GO/Back logic (Back pauses, Back again
   fades out and stops, GO resumes; `BACK_GUARD` ignores a double press); `Shared` is the learned keys

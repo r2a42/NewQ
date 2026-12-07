@@ -10,9 +10,15 @@ use std::time::{Duration, Instant};
 
 /// A show with one text cue numbered "1", playing (its picture drawn).
 fn playing() -> (Show, Engine, CueId) {
+    playing_with(|_| {})
+}
+
+/// The same, with the text cue made as `f` says first.
+fn playing_with(f: impl FnOnce(&mut crate::show::Cue)) -> (Show, Engine, CueId) {
     let mut show = Show::default();
     let mut c = fixtures::text(&mut show, 60.0);
     c.number = "1".into();
+    f(&mut c);
     let id = c.id;
     show.cues.push(c);
     let mut e = fixtures::engine(&show);
@@ -276,4 +282,221 @@ fn a_midi_fader_moves_its_cue_and_learns_its_control() {
     let said = midi_cc(&mut show, &mut e, 2, 7, 127, true);
     assert!(said[0].contains("no cue numbered 9"), "{said:?}");
     assert_eq!(learn(&mut show, 5, 0, 0), None);
+}
+
+/// A fade cue on `target`, made as `f` says, fired.
+fn fade(show: &mut Show, e: &mut Engine, target: CueId, f: impl FnOnce(&mut crate::show::FadeCue)) {
+    let mut c = show.make_cue(CueType::Fade, None, show.cues.len());
+    if let CueKind::Fade(fc) = &mut c.kind {
+        fc.target = Some(target);
+        fc.opacity = None;
+        fc.volume_db = None;
+        fc.stop_target = false;
+        f(fc);
+    }
+    let id = c.id;
+    show.cues.push(c);
+    e.fire(show, id);
+}
+
+#[test]
+fn a_fader_moved_during_a_fade_in_lands_where_the_fader_is_without_a_jump() {
+    let (mut show, mut e, id) = playing_with(|c| {
+        if let CueKind::Text(t) = &mut c.kind {
+            t.media.transition = crate::show::Transition::FadeIn;
+            t.media.fade_in = 1.0;
+        }
+    });
+    let early = ticks(&show, &mut e, 30, |e| opacity(e, id));
+    assert!(early[29] > 0.1 && early[29] < 0.5, "{early:?}");
+    // Show mode: the cue keeps its opacity of 1.
+    let done = set(
+        &mut show,
+        &mut e,
+        id,
+        ValueTarget::Opacity,
+        0.5,
+        false,
+        false,
+    )
+    .unwrap();
+    assert_eq!(done.live, 1);
+    let seen = ticks(&show, &mut e, 200, |e| opacity(e, id));
+    let mut last = early[29];
+    for v in &seen {
+        assert!(
+            (v - last).abs() < 0.05,
+            "jumped from {last} to {v}: {seen:?}"
+        );
+        last = *v;
+    }
+    assert!(
+        seen[80..].iter().all(|v| (v - 0.5).abs() < 1e-4),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn a_fade_cue_after_a_value_from_outside_moves_it() {
+    let (mut show, mut e, id) = playing();
+    set(&mut show, &mut e, id, ValueTarget::X, 0.3, false, false).unwrap();
+    ticks(&show, &mut e, 10, |e| x(e, id));
+    assert!((x(&e, id) - 0.3).abs() < 1e-5);
+    fade(&mut show, &mut e, id, |f| {
+        f.geometry.x = Some(-0.2);
+        f.duration = 0.1;
+    });
+    let seen = ticks(&show, &mut e, 30, |e| x(e, id));
+    assert!(
+        (seen[29] + 0.2).abs() < 1e-4,
+        "the fade's move is seen: {seen:?}"
+    );
+    // A value from outside on what the fade took retargets the fade's own.
+    set(&mut show, &mut e, id, ValueTarget::X, 0.0, false, false).unwrap();
+    let seen = ticks(&show, &mut e, 30, |e| x(e, id));
+    assert!(seen[0] < 0.0 && seen[0] > -0.2, "glides: {seen:?}");
+    assert!(seen[29].abs() < 1e-4, "{seen:?}");
+}
+
+#[test]
+fn a_value_from_outside_after_a_fade_cue_is_shown_and_during_one_it_ends_there() {
+    let (mut show, mut e, id) = playing();
+    fade(&mut show, &mut e, id, |f| {
+        f.opacity = Some(0.2);
+        f.duration = 0.1;
+    });
+    ticks(&show, &mut e, 20, |e| opacity(e, id));
+    assert!((opacity(&e, id) - 0.2).abs() < 1e-4);
+    set(
+        &mut show,
+        &mut e,
+        id,
+        ValueTarget::Opacity,
+        0.8,
+        false,
+        true,
+    )
+    .unwrap();
+    let seen = ticks(&show, &mut e, 30, |e| opacity(e, id));
+    assert!(
+        (seen[29] - 0.8).abs() < 1e-4,
+        "shown, though the cue is faded: {seen:?}"
+    );
+    // During a fade: the fade ends where the fader is.
+    fade(&mut show, &mut e, id, |f| {
+        f.opacity = Some(0.0);
+        f.duration = 1.0;
+    });
+    ticks(&show, &mut e, 50, |e| opacity(e, id));
+    set(
+        &mut show,
+        &mut e,
+        id,
+        ValueTarget::Opacity,
+        0.6,
+        false,
+        true,
+    )
+    .unwrap();
+    let seen = ticks(&show, &mut e, 100, |e| opacity(e, id));
+    assert!((seen[99] - 0.6).abs() < 1e-4, "{seen:?}");
+}
+
+#[test]
+fn a_cue_fading_out_or_not_playing_takes_no_value_in_show_mode_and_says_so() {
+    let (mut show, mut e, id) = playing();
+    e.fade_out_cue(&show, id);
+    let err = set(
+        &mut show,
+        &mut e,
+        id,
+        ValueTarget::Opacity,
+        0.5,
+        false,
+        false,
+    )
+    .unwrap_err();
+    assert!(err.contains("isn't playing"), "{err}");
+    let other = fixtures::text(&mut show, 5.0);
+    let oid = other.id;
+    show.cues.push(other);
+    assert!(
+        set(
+            &mut show,
+            &mut e,
+            oid,
+            ValueTarget::Opacity,
+            0.5,
+            false,
+            false
+        )
+        .is_err()
+    );
+    // Not in Show mode the cue itself changes, for its next GO: ok.
+    assert!(
+        set(
+            &mut show,
+            &mut e,
+            oid,
+            ValueTarget::Opacity,
+            0.5,
+            false,
+            true
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn a_fader_with_no_cue_moves_no_unnumbered_cue() {
+    let (mut show, mut e, _) = playing();
+    let mut blank = fixtures::text(&mut show, 5.0);
+    blank.number = String::new();
+    let bid = blank.id;
+    show.cues.push(blank);
+    show.remote
+        .midi_faders
+        .push(MidiFader::new(ValueTarget::Opacity));
+    assert!(midi_cc(&mut show, &mut e, 0, 0, 0, true).is_empty());
+    assert_eq!(show.cue(bid).unwrap().kind.media().unwrap().opacity, 1.0);
+}
+
+#[test]
+fn a_learn_doesnt_stay_armed() {
+    use crate::ui::{SettingsPage, UiState};
+    let (mut show, mut e, _) = playing();
+    show.remote
+        .midi_faders
+        .push(MidiFader::new(ValueTarget::Opacity));
+    let mut st = UiState::default();
+    let arm = |st: &mut UiState| st.fader_learn = Some((0, st.show_epoch));
+    // Settings closed: nothing is learnt, and the learn is let go.
+    arm(&mut st);
+    assert_eq!(learning(&st, 1), None);
+    midi_command(&mut show, &mut e, &mut st, 4, 9, 0);
+    assert_eq!((show.remote.midi_faders[0].cc, st.fader_learn), (0, None));
+    // Open on the MIDI page: learnt.
+    st.layout.open(crate::dock::Pane::Settings);
+    st.settings_page = SettingsPage::Midi;
+    arm(&mut st);
+    assert_eq!(learning(&st, 1), Some(0));
+    // Another show opened, Show mode, or the fader gone: stale.
+    st.show_epoch += 1;
+    assert_eq!(learning(&st, 1), None);
+    arm(&mut st);
+    st.show_mode = true;
+    assert_eq!(learning(&st, 1), None);
+    midi_command(&mut show, &mut e, &mut st, 4, 9, 0);
+    assert_eq!(show.remote.midi_faders[0].cc, 0, "refused in Show mode");
+    st.show_mode = false;
+    arm(&mut st);
+    assert_eq!(learning(&st, 0), None);
+    midi_command(&mut show, &mut e, &mut st, 4, 9, 0);
+    assert_eq!(
+        (
+            show.remote.midi_faders[0].cc,
+            show.remote.midi_faders[0].channel
+        ),
+        (9, 4)
+    );
 }

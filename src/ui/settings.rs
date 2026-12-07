@@ -1483,6 +1483,15 @@ fn osc_page(ui: &mut Ui, show: &mut Show, st: &UiState) {
                 }),
                 Some("Starting…"),
             );
+            if status.osc_dropped > 0 {
+                warning(
+                    ui,
+                    &format!(
+                        "{} messages were dropped: more came at once than the show could take.",
+                        status.osc_dropped
+                    ),
+                );
+            }
             if let Some(Err(e)) = &status.osc_tcp {
                 warning(ui, &format!("TCP isn't heard ({e}): UDP still is."));
             }
@@ -1644,12 +1653,13 @@ fn faders_section(ui: &mut Ui, r: &mut RemoteSettings, st: &mut UiState) {
             warning(ui, "Faders come in on the MIDI input: turn it on above.");
         }
         let mut remove = None;
+        let learn_now = crate::outside::learning(st, r.midi_faders.len());
         egui::Grid::new("midi_faders")
             .num_columns(6)
             .spacing([8.0, 6.0])
             .show(ui, |ui| {
                 for (i, f) in r.midi_faders.iter_mut().enumerate() {
-                    let learning = st.fader_learn == Some(i);
+                    let learning = learn_now == Some(i);
                     let words = if learning {
                         "Move it now…".to_string()
                     } else {
@@ -1660,7 +1670,7 @@ fn faders_section(ui: &mut Ui, r: &mut RemoteSettings, st: &mut UiState) {
                         .on_hover_text("Press, then move the fader or knob")
                         .clicked()
                     {
-                        st.fader_learn = if learning { None } else { Some(i) };
+                        st.fader_learn = (!learning).then_some((i, st.show_epoch));
                     }
                     ui.label("Cue");
                     ui.add(egui::TextEdit::singleline(&mut f.cue).desired_width(50.0));
@@ -1694,7 +1704,7 @@ fn faders_section(ui: &mut Ui, r: &mut RemoteSettings, st: &mut UiState) {
         }
         if ui.button("Add a fader").clicked() {
             r.midi_faders.push(MidiFader::new(ValueTarget::Level));
-            st.fader_learn = Some(r.midi_faders.len() - 1);
+            st.fader_learn = Some((r.midi_faders.len() - 1, st.show_epoch));
         }
     });
 }

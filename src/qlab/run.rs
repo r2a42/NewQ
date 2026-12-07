@@ -2,14 +2,19 @@
 //! (`qlab::ask`), done or answered, and the reply sent back to whoever sent
 //! it; the clients that asked for updates are told of changes at most every
 //! `UPDATE_EVERY`, and a UDP client quiet for `SILENCE` is forgotten.
+//!
+//! The work a pass does is bounded: at most `server::PER_PASS` messages
+//! (the rest wait for the next pass), and of the values a fader sends in one
+//! pass only the last of each cue and value is set (`coalesce`).
 
+use super::server::Event;
 use super::{
     Ask, Clients, Incoming, Peer, UPDATE_EVERY, Watch, World, always_answered, answer, ask,
     cues_named, reply, updates, watch, workspace_id,
 };
 use crate::engine::Engine;
 use crate::remote::Command;
-use crate::show::Show;
+use crate::show::{Show, ValueTarget};
 use crate::ui::UiState;
 use serde_json::json;
 use std::collections::HashSet;
@@ -24,13 +29,51 @@ pub struct Qlab {
     pub clients: Clients,
     watch: Option<Watch>,
     last: Option<Instant>,
+    /// The workspace the last updates were of: another (a show opened) starts afresh.
+    workspace: String,
+    /// When the show was last looked at for changes (`UiState::json_at`).
+    json_at: f64,
     /// Clients a send failed to, said once each.
     warned: HashSet<Peer>,
+    /// TCP clients that asked for updates, or no longer: for the server,
+    /// which closes a silent connection unless kept (`take_keeps`).
+    keeps: Vec<(Peer, bool)>,
 }
 
 /// Whether the stored show may change here: not in Show mode, nor in a test's copy.
 pub fn may_edit(st: &UiState) -> bool {
     !st.show_mode && !st.test_locked
+}
+
+/// Leave out the absolute sets that a later one in `events` replaces (the
+/// same cue and value, by the same client that doesn't ask every reply): a
+/// fader read 100 times a second while the main thread was busy is one set.
+/// A relative one (`/+`) and everything else is kept, in order.
+pub fn coalesce(events: Vec<Event>, clients: &Clients) -> Vec<Event> {
+    let key = |e: &Event| -> Option<(Peer, String, Vec<ValueTarget>)> {
+        let Event::Message(m) = e else { return None };
+        if clients.get(m.peer).is_some_and(|c| c.always_reply) {
+            return None;
+        }
+        match ask(&m.address, &m.args)? {
+            Ask::Set {
+                cue,
+                sets,
+                relative: false,
+            } => Some((m.peer, cue, sets.iter().map(|s| s.0).collect())),
+            _ => None,
+        }
+    };
+    let keys: Vec<_> = events.iter().map(key).collect();
+    events
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| match &keys[*i] {
+            Some(k) => !keys[i + 1..].iter().any(|later| later.as_ref() == Some(k)),
+            None => true,
+        })
+        .map(|(_, e)| e)
+        .collect()
 }
 
 impl Qlab {
@@ -46,10 +89,35 @@ impl Qlab {
         }
     }
 
+    /// The TCP clients whose updates were asked for or stopped since.
+    pub fn take_keeps(&mut self) -> Vec<(Peer, bool)> {
+        std::mem::take(&mut self.keeps)
+    }
+
     /// A TCP client went away.
     pub fn closed(&mut self, peer: Peer) {
         self.clients.forget(peer);
         self.warned.remove(&peer);
+    }
+
+    /// Act on what the sockets handed over this pass (`coalesce`d).
+    #[allow(clippy::too_many_arguments)]
+    pub fn run(
+        &mut self,
+        events: Vec<Event>,
+        show: &mut Show,
+        engine: &mut Engine,
+        st: &mut UiState,
+        port: u16,
+        now: Instant,
+        send: Sender,
+    ) {
+        for e in coalesce(events, &self.clients) {
+            match e {
+                Event::Message(m) => self.handle(m, show, engine, st, port, now, send),
+                Event::Closed(peer) => self.closed(peer),
+            }
+        }
     }
 
     /// Act on one message and answer it.
@@ -64,10 +132,11 @@ impl Qlab {
         now: Instant,
         send: Sender,
     ) {
-        let client = self.clients.heard(m.peer, now);
-        let ws = workspace_id(st.show_path.as_deref(), &show.name);
+        self.clients.heard(m.peer, now);
+        let always = |q: &Qlab| q.clients.get(m.peer).is_some_and(|c| c.always_reply);
+        let ws = workspace_id(st.show_epoch);
         let Some(a) = ask(&m.address, &m.args) else {
-            if client.always_reply {
+            if always(self) {
                 let r = reply(
                     &ws,
                     &m.address,
@@ -79,20 +148,27 @@ impl Qlab {
             }
             return;
         };
-        if matches!(a, Ask::Set { .. }) {
-            log::trace!("OSC: {} {:?}", m.address, m.args);
-        } else {
-            log::info!("OSC: {} {:?}", m.address, m.args);
+        match &a {
+            Ask::Set { .. } => log::trace!("OSC: {} {:?}", m.address, m.args),
+            Ask::Do(_) | Ask::ListGo(_) | Ask::TogglePause => {
+                log::info!("OSC: {} {:?}", m.address, m.args)
+            }
+            _ => log::debug!("OSC: {} {:?}", m.address, m.args),
         }
         let mut answered = always_answered(&a);
         let result = match &a {
             Ask::Updates(Some(on)) => {
-                client.updates = *on;
+                self.clients.ask_for(m.peer, now, Some(*on), None);
+                if matches!(m.peer, Peer::Tcp(_)) {
+                    self.keeps.push((m.peer, *on));
+                }
                 Ok(None)
             }
-            Ask::Updates(None) => Ok(Some(json!(client.updates))),
+            Ask::Updates(None) => Ok(Some(json!(
+                self.clients.get(m.peer).is_some_and(|c| c.updates)
+            ))),
             Ask::AlwaysReply(on) => {
-                client.always_reply = *on;
+                self.clients.ask_for(m.peer, now, None, Some(*on));
                 answered = *on;
                 Ok(None)
             }
@@ -134,6 +210,10 @@ impl Qlab {
                     show_mode: st.show_mode,
                     workspace: &ws,
                     port,
+                    reply_port: match m.peer {
+                        Peer::Udp(a) => Some(a.port()),
+                        Peer::Tcp(_) => None,
+                    },
                 };
                 match answer(&a, &mut w) {
                     Some(r) => r.map(Some),
@@ -141,8 +221,7 @@ impl Qlab {
                 }
             }
         };
-        let always = self.clients.get(m.peer).is_some_and(|c| c.always_reply);
-        if answered || always {
+        if answered || always(self) {
             let packet = reply(&ws, &m.address, result);
             if !self.send(send, m.peer, &packet) && matches!(m.peer, Peer::Udp(_)) {
                 // Most likely too big for a datagram (a long `/cueLists`).
@@ -163,7 +242,7 @@ impl Qlab {
         engine: &mut Engine,
         st: &mut UiState,
         cue: &str,
-        sets: &[(crate::show::ValueTarget, f32)],
+        sets: &[(ValueTarget, f32)],
         relative: bool,
     ) -> Result<Option<serde_json::Value>, String> {
         let ids = {
@@ -174,6 +253,7 @@ impl Qlab {
                 show_mode: st.show_mode,
                 workspace: "",
                 port: 0,
+                reply_port: None,
             };
             cues_named(&w, cue)
         };
@@ -227,7 +307,16 @@ impl Qlab {
             return;
         }
         self.last = Some(now);
-        let ws = workspace_id(st.show_path.as_deref(), &show.name);
+        let ws = workspace_id(st.show_epoch);
+        if ws != self.workspace {
+            self.workspace = ws.clone();
+            self.watch = None;
+        }
+        // The cues' settings are looked at again only when the show may have
+        // changed: it was serialised since (`json_at`), or is known to have
+        // changed and not yet been (`json_stale`).
+        let changed = st.json_stale || st.json_at != self.json_at;
+        self.json_at = st.json_at;
         let w = World {
             show,
             engine,
@@ -235,8 +324,9 @@ impl Qlab {
             show_mode: st.show_mode,
             workspace: &ws,
             port,
+            reply_port: None,
         };
-        let seen = watch(&w);
+        let seen = watch(&w, self.watch.as_ref(), changed);
         let out = updates(&ws, self.watch.as_ref(), &seen);
         self.watch = Some(seen);
         for peer in to {

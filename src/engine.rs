@@ -3953,10 +3953,13 @@ impl Engine {
                     if !f.geometry.is_empty()
                         && let Some(m) = show.cue(t.cue_id).and_then(|c| c.kind.media())
                     {
-                        // From where the picture is now.
+                        // From where the picture is now (a value from outside included).
                         let now = match &t.live_transform {
                             Some(lt) => lt.apply(&m.transform),
-                            None => m.motion.transform_at(&m.transform, t.key_time()),
+                            None => self.outside.geometry(
+                                t.instance,
+                                m.motion.transform_at(&m.transform, t.key_time()),
+                            ),
                         };
                         let lt = t
                             .live_transform
@@ -3974,6 +3977,25 @@ impl Engine {
                                 param.follow(clock);
                             }
                         }
+                    }
+                    // What was set from outside lets go of what the fade takes.
+                    {
+                        use crate::show::ValueTarget as V;
+                        let g = f.geometry;
+                        let taken = [
+                            (f.opacity.is_some(), V::Opacity),
+                            (f.volume_db.is_some(), V::Level),
+                            (g.x.is_some(), V::X),
+                            (g.y.is_some(), V::Y),
+                            (g.scale_x.is_some(), V::ScaleX),
+                            (g.scale_y.is_some(), V::ScaleY),
+                        ];
+                        let taken: Vec<V> = taken
+                            .iter()
+                            .filter(|(on, _)| *on)
+                            .map(|(_, v)| *v)
+                            .collect();
+                        self.outside.let_go(t.instance, &taken);
                     }
                     // Its sound moved in the room (`engine/place.rs`).
                     if !f.place.is_empty()

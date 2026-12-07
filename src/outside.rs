@@ -96,6 +96,14 @@ pub fn set(
         stored = true;
     }
     let live = engine.set_from_outside(cue, target, value, !stored);
+    if !stored && live == 0 {
+        // Nothing changed and nothing shows it: not an "ok".
+        return Err(if may_edit {
+            "it can't be changed here".into()
+        } else {
+            "it isn't playing (in Show mode only a playing cue takes a value)".into()
+        });
+    }
     Ok(Done {
         value,
         live,
@@ -124,6 +132,10 @@ pub fn midi_cc(
         .cloned()
         .collect();
     for f in faders {
+        // A fader not yet given a cue moves nothing (never an unnumbered cue).
+        if f.cue.trim().is_empty() {
+            continue;
+        }
         let Some(v) = f.value_at(value) else { continue };
         let Some(id) = show
             .cues
@@ -170,7 +182,12 @@ pub fn midi_command(
     cc: u8,
     value: u8,
 ) {
-    if let Some(i) = st.fader_learn.take() {
+    // A learn gone stale (another show, Settings closed, Show mode) is let
+    // go, and the control change moves the faders as any other.
+    let wanted = learning(st, show.remote.midi_faders.len());
+    if st.fader_learn.take().is_some()
+        && let Some(i) = wanted
+    {
         if let Some(said) = learn(show, i, channel, cc) {
             engine.log(said);
         }
@@ -180,6 +197,16 @@ pub fn midi_command(
     for said in midi_cc(show, engine, channel, cc, value, edit) {
         engine.log(said);
     }
+}
+
+/// The fader waiting to learn, if it still may: asked for on this show
+/// (`UiState::show_epoch`), with the MIDI settings open, where the show may be
+/// edited (not Show mode). Settings draws its button by this too, so a learn
+/// that went stale is never shown armed.
+pub fn learning(st: &crate::ui::UiState, faders: usize) -> Option<usize> {
+    let (i, epoch) = st.fader_learn?;
+    let open = st.settings_open() && st.settings_page == crate::ui::SettingsPage::Midi;
+    (epoch == st.show_epoch && open && crate::qlab::run::may_edit(st) && i < faders).then_some(i)
 }
 
 #[cfg(test)]

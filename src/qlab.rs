@@ -45,6 +45,8 @@ mod tests;
 pub const SILENCE: Duration = Duration::from_secs(61);
 /// The most clients remembered at once; the one heard from longest ago makes room.
 pub const MAX_CLIENTS: usize = 32;
+/// More cues changed than this at one look is told as the workspace changed.
+pub const MANY_CHANGED: usize = 20;
 /// Updates are worked out and sent at most this often.
 pub const UPDATE_EVERY: Duration = Duration::from_millis(250);
 /// What `/version` says: the dialect of QLab's OSC NewQ speaks first (a
@@ -196,6 +198,8 @@ pub enum Ask {
         relative: bool,
     },
     Workspaces,
+    /// Where replies to this client go.
+    UdpReplyPort,
     Version,
     Connect,
     Disconnect,
@@ -326,6 +330,7 @@ pub fn ask(address: &str, args: &[OscValue]) -> Option<Ask> {
     let flag = || args.first().and_then(number).map(|n| n != 0.0);
     match words.as_slice() {
         ["workspaces"] => return Some(Ask::Workspaces),
+        ["udpreplyport"] if args.is_empty() => return Some(Ask::UdpReplyPort),
         ["version"] => return Some(Ask::Version),
         ["connect"] => return Some(Ask::Connect),
         ["disconnect"] => return Some(Ask::Disconnect),
@@ -495,17 +500,20 @@ pub struct World<'a> {
     pub workspace: &'a str,
     /// The UDP port OSC is heard on.
     pub port: u16,
+    /// Where replies go to the client asking: its UDP source port (None over
+    /// TCP).
+    pub reply_port: Option<u16>,
 }
 
-/// The open show's id as a QLab workspace: the same for as long as the show
-/// is the same file (or, unsaved, has the same name), so a client keeps it
-/// across a restart of NewQ.
-pub fn workspace_id(path: Option<&std::path::Path>, name: &str) -> String {
+/// The open show's id as a QLab workspace: the same while the show is open
+/// (a first save, a Save As or a new name don't change it), another for each
+/// show opened (`UiState::show_epoch`) and each run of NewQ. A client asks
+/// `/workspaces` again when it reconnects.
+pub fn workspace_id(epoch: u64) -> String {
+    static RUN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let run = *RUN.get_or_init(crate::net::node::random_u64);
     let mut h = Fnv::default();
-    match path {
-        Some(p) => p.to_string_lossy().hash(&mut h),
-        None => name.hash(&mut h),
-    }
+    (run, epoch).hash(&mut h);
     format!("newq-{:016x}", h.finish())
 }
 
@@ -780,10 +788,19 @@ pub fn answer(ask: &Ask, w: &mut World) -> Option<Result<Value, String>> {
             "hasPasscode": false,
             "version": version_text(),
             "port": w.port,
-            "udpReplyPort": 53001,
+            // Where replies to this client go: the port it sends from (where
+            // Companion's QLab module listens, 53001, as QLab's default).
+            "udpReplyPort": w.reply_port,
         }])),
+        Ask::UdpReplyPort => match w.reply_port {
+            Some(p) => Ok(json!(p)),
+            None => Err("replies go back over this TCP connection".into()),
+        },
         Ask::Version => Ok(json!(version_text())),
-        Ask::Connect => Ok(json!("ok")),
+        // QLab's documentation says `ok`; Companion's QLab module takes
+        // exactly `ok:` (QLab 5's, with no permissions to name) as
+        // connected, and goes on either way. `ok:` starts with `ok`.
+        Ask::Connect => Ok(json!("ok:")),
         Ask::Thump => Ok(json!("thump")),
         Ask::CueLists => {
             let lists = w.show.list_ids();
@@ -932,25 +949,66 @@ pub struct Clients {
 }
 
 impl Clients {
-    /// Note that `peer` was heard from `now`; a new one makes room by
-    /// forgetting the one heard from longest ago.
-    pub fn heard(&mut self, peer: Peer, now: Instant) -> &mut Client {
-        if let Some(i) = self.list.iter().position(|c| c.peer == peer) {
-            self.list[i].heard = now;
-            return &mut self.list[i];
+    /// Note that `peer` was heard from `now`, if it is remembered (only a
+    /// client that asked for something kept: updates or every reply).
+    pub fn heard(&mut self, peer: Peer, now: Instant) {
+        if let Some(c) = self.list.iter_mut().find(|c| c.peer == peer) {
+            c.heard = now;
         }
-        if self.list.len() >= MAX_CLIENTS
-            && let Some(i) = (0..self.list.len()).min_by_key(|&i| self.list[i].heard)
-        {
+    }
+
+    /// Set what `peer` asked for, remembering it (or forgetting it once it
+    /// asks for nothing). A new one makes room by forgetting the UDP client
+    /// heard from longest ago; an open TCP connection is never forgotten so
+    /// (there are at most `server::MAX_CONNECTIONS`), and with no room among
+    /// UDP clients a new UDP one isn't remembered. Whether it is.
+    pub fn ask_for(
+        &mut self,
+        peer: Peer,
+        now: Instant,
+        updates: Option<bool>,
+        always_reply: Option<bool>,
+    ) -> bool {
+        let i = match self.list.iter().position(|c| c.peer == peer) {
+            Some(i) => i,
+            None => {
+                if updates != Some(true) && always_reply != Some(true) {
+                    return false;
+                }
+                if self.list.len() >= MAX_CLIENTS {
+                    let oldest = (0..self.list.len())
+                        .filter(|&i| matches!(self.list[i].peer, Peer::Udp(_)))
+                        .min_by_key(|&i| self.list[i].heard);
+                    match oldest {
+                        Some(i) => {
+                            self.list.remove(i);
+                        }
+                        None if matches!(peer, Peer::Tcp(_)) => {}
+                        None => return false,
+                    }
+                }
+                self.list.push(Client {
+                    peer,
+                    heard: now,
+                    updates: false,
+                    always_reply: false,
+                });
+                self.list.len() - 1
+            }
+        };
+        let c = &mut self.list[i];
+        c.heard = now;
+        if let Some(u) = updates {
+            c.updates = u;
+        }
+        if let Some(a) = always_reply {
+            c.always_reply = a;
+        }
+        if !c.updates && !c.always_reply {
             self.list.remove(i);
+            return false;
         }
-        self.list.push(Client {
-            peer,
-            heard: now,
-            updates: false,
-            always_reply: false,
-        });
-        self.list.last_mut().expect("just pushed")
+        true
     }
 
     pub fn get(&self, peer: Peer) -> Option<&Client> {
@@ -999,12 +1057,16 @@ impl Clients {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Watch {
     playheads: BTreeMap<u32, Option<CueId>>,
-    cues: HashMap<CueId, u64>,
+    /// Each cue's settings (its JSON, hashed) and whether it plays and stands paused.
+    cues: HashMap<CueId, (u64, (bool, bool))>,
     lists: BTreeMap<u32, u64>,
     dashboard: (bool, Option<CueId>, bool),
 }
 
-pub fn watch(w: &World) -> Watch {
+/// What is to be told, from `w`. `before`: the last look, whose cues'
+/// settings are taken again when the show hasn't changed since
+/// (`show_changed` false), so a big show isn't serialised four times a second.
+pub fn watch(w: &World, before: Option<&Watch>, show_changed: bool) -> Watch {
     let mut playheads = BTreeMap::new();
     let mut lists = BTreeMap::new();
     for l in w.show.list_ids() {
@@ -1017,10 +1079,16 @@ pub fn watch(w: &World) -> Watch {
     }
     let mut cues = HashMap::new();
     for c in &w.show.cues {
-        let mut h = Fnv::default();
-        serde_json::to_string(c).unwrap_or_default().hash(&mut h);
-        running(w, c.id).hash(&mut h);
-        cues.insert(c.id, h.finish());
+        let settings = before
+            .filter(|_| !show_changed)
+            .and_then(|b| b.cues.get(&c.id))
+            .map(|v| v.0)
+            .unwrap_or_else(|| {
+                let mut h = Fnv::default();
+                serde_json::to_string(c).unwrap_or_default().hash(&mut h);
+                h.finish()
+            });
+        cues.insert(c.id, (settings, running(w, c.id)));
     }
     Watch {
         playheads,
@@ -1063,22 +1131,29 @@ pub fn updates(workspace: &str, old: Option<&Watch>, now: &Watch) -> Vec<Vec<u8>
         )
         .collect();
     changed.sort();
-    for id in changed {
-        out.push(osc_message(
-            &format!("{base}/cue_id/{}", unique_id(id)),
-            &[],
-        ));
-    }
-    for (list, h) in &now.lists {
-        if old.lists.get(list) != Some(h) {
+    let lists: Vec<u32> = now
+        .lists
+        .iter()
+        .filter(|(l, h)| old.lists.get(l) != Some(h))
+        .map(|(l, _)| *l)
+        .collect();
+    if changed.len() > MANY_CHANGED || old.lists.keys().ne(now.lists.keys()) {
+        // Many at once (a list renumbered, a show opened): the workspace as a
+        // whole, which a client reads again, rather than a flood.
+        out.push(osc_message(&base, &[]));
+    } else {
+        for id in changed {
             out.push(osc_message(
-                &format!("{base}/cue_id/{}", list_unique_id(*list)),
+                &format!("{base}/cue_id/{}", unique_id(id)),
                 &[],
             ));
         }
-    }
-    if old.lists.keys().ne(now.lists.keys()) {
-        out.push(osc_message(&base, &[]));
+        for list in lists {
+            out.push(osc_message(
+                &format!("{base}/cue_id/{}", list_unique_id(list)),
+                &[],
+            ));
+        }
     }
     if old.dashboard != now.dashboard {
         out.push(osc_message(&format!("{base}/dashboard"), &[]));

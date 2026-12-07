@@ -35,6 +35,11 @@ enum Act {
     Paused(bool),
     /// Audition the trial cue and the send cue on the primary (`World::audition`).
     Audition,
+    /// Fire this cue.
+    FireCue(CueId),
+    /// Set this cue's opacity from outside in Show mode (the cue itself
+    /// isn't changed: the playing cue holds it).
+    Opacity(CueId, f32),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -442,6 +447,10 @@ impl World {
                         if let Some(c) = send {
                             self.audition.cue(show, e, None, c);
                         }
+                    }
+                    Act::FireCue(c) => e.fire(show, c),
+                    Act::Opacity(c, v) => {
+                        e.set_from_outside(c, crate::show::ValueTarget::Opacity, v, true);
                     }
                 }
             }
@@ -1838,4 +1847,101 @@ fn an_audition_on_the_primary_sends_nothing_to_the_followers() {
     w.run(11.0);
     assert!(w.commands > before);
     assert!(all_have(&w, 11.0, true, None));
+// ---- Values set from outside reach the followers ----
+
+impl World {
+    /// A text cue (its picture drawn on a thread here as on a computer).
+    fn with_text(&mut self) -> CueId {
+        let show = &mut self.ts.show;
+        let c = crate::remote::fixtures::text(show, 60.0);
+        let id = c.id;
+        show.cues.push(c);
+        id
+    }
+
+    fn opacity(&self, k: usize, cue: CueId) -> Option<f32> {
+        self.nodes[k]
+            .engine
+            .active
+            .iter()
+            .find(|a| a.cue_id == cue && !a.stopping)
+            .map(|a| a.opacity.value)
+    }
+}
+
+/// The primary sets a playing picture's opacity from outside in Show mode:
+/// each follower glides there by its own clock (no jump), holds it, and a
+/// computer that joins late has it too.
+#[test]
+fn a_value_from_outside_reaches_the_followers_and_a_late_joiner() {
+    let mut w = World::new(2, Network::wired(), 5);
+    let text = w.with_text();
+    w.run(4.0);
+    w.acts(&[(4.5, Act::FireCue(text)), (8.0, Act::Opacity(text, 0.3))]);
+    w.run(7.9);
+    for k in 0..3 {
+        assert_eq!(w.opacity(k, text), Some(1.0), "computer {k} plays it");
+    }
+    // Every computer's opacity at 1/240 s steps: from 1 to 0.3, never a jump.
+    let mut seen: Vec<Vec<f32>> = vec![Vec::new(); 3];
+    let mut t = 7.9;
+    while t < 9.5 {
+        t += 1.0 / 240.0;
+        w.run(t);
+        for (k, s) in seen.iter_mut().enumerate() {
+            s.push(w.opacity(k, text).unwrap());
+        }
+    }
+    for (k, s) in seen.iter().enumerate() {
+        let steps: Vec<f32> = s.windows(2).map(|p| (p[1] - p[0]).abs()).collect();
+        let most = steps.iter().copied().fold(0.0, f32::max);
+        assert!(most < 0.35, "computer {k} jumped by {most}: {s:?}");
+        assert!((s[s.len() - 1] - 0.3).abs() < 1e-4, "computer {k}: {s:?}");
+    }
+    // Held, and nothing was "put right" for it.
+    w.run(12.0);
+    for k in 1..3 {
+        assert_eq!(w.opacity(k, text), Some(0.3));
+        assert_eq!(w.nodes[k].follower.as_ref().unwrap().corrections, 0);
+    }
+    // A computer started again from nothing has it too, once it plays the cue.
+    w.q.push(12.0, Ev::Restart(2));
+    w.run(30.0);
+    assert_eq!(w.opacity(2, text), Some(0.3), "the late joiner");
+}
+
+/// A heartbeat from a NewQ before values from outside (no `outside`) is read
+/// as none; one with a value of a kind this NewQ doesn't know keeps the rest.
+#[test]
+fn a_heartbeat_without_values_from_outside_reads_as_before() {
+    let mut e = Engine::for_tests();
+    e.net_set_mode(NetMode::Primary);
+    let s = e.net_state(1.0);
+    let json = serde_json::to_string(&s).unwrap();
+    assert!(!json.contains("outside"), "not written when there are none");
+    let back: PlayState = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, s);
+    let newer = json.replacen(
+        '{',
+        r#"{"outside":[{"cue":3,"nth":0,"target":{"Hue":1},"to":0.5},{"cue":3,"nth":0,"target":"Opacity","to":0.5,"keep":true},{"bad":1}],"#,
+        1,
+    );
+    let back: PlayState = serde_json::from_str(&newer).unwrap();
+    assert_eq!(
+        back.outside.len(),
+        2,
+        "the one that can't be read is left out"
+    );
+    assert!(back.outside[1].keep);
+    // A follower applies only what it knows, and nothing for a cue it doesn't play.
+    let show = Show::default();
+    let mut f = Engine::for_tests();
+    f.net_set_mode(NetMode::Follower);
+    f.outside_follow(&show, &back);
+    assert!(f.active.is_empty());
+    // A follower sets nothing from outside itself.
+    assert_eq!(
+        f.set_from_outside(CueId(3), crate::show::ValueTarget::Opacity, 0.1, true),
+        0
+    );
 }

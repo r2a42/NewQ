@@ -6,9 +6,22 @@
 //! A glide that `keeps` (the stored cue was not changed: Show mode) holds its
 //! value until the instance ends; one that doesn't is let go when it gets
 //! there, since the stored cue then says the same.
+//!
+//! Against fades (`put`): a value under a ramp (its fade-in, a fade cue) has
+//! the ramp retargeted, so it ends where the fader is; one a fade cue left
+//! (faded, or its geometry taken over) moves the fade's own value; one fading
+//! out takes nothing (and says so). A fade cue that takes a value lets go of
+//! what was set from outside (`Glides::let_go`), so its move is seen.
+//!
+//! In a show network the primary tells its followers (`outside_now`, the
+//! heartbeat's `outside`), and each glides there by its own clock
+//! (`outside_follow`, R21); a computer that joins late has them too. A
+//! follower sets nothing from outside itself. While the show is paused a
+//! glide stands where it is, and goes on with the show.
 
-use super::{ActiveKind, Engine};
-use crate::show::{CueId, LayerTransform, ValueTarget};
+use super::{ActiveCue, ActiveKind, Engine, NetMode, Param};
+use crate::net::play::{OutsideNow, PlayState};
+use crate::show::{CueId, Curve, LayerTransform, Show, ValueTarget};
 use std::collections::HashMap;
 
 /// How long a playing cue takes to get to a value set from outside. 50 ms is
@@ -18,8 +31,19 @@ use std::collections::HashMap;
 /// audio device's buffers and two or three frames of a picture.
 pub const GLIDE: f64 = 0.05;
 
+/// How long a value set from outside without holding (the stored cue was
+/// changed) is still told in the heartbeat after it was set: long enough for
+/// the changed show to reach the followers (it is sent 150 ms after the last
+/// change), so they hold the value until their show says it.
+pub const LINGER: f64 = 1.0;
+
+/// A follower lets go of a value the primary no longer tells, that its show
+/// doesn't say yet, after this many heartbeats (2 s): the primary's edit was
+/// undone, or its show never came.
+const MISSED_BEATS: u32 = 8;
+
 /// Which of a playing cue's values: `Scale` is set as both of its axes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Axis {
     Level,
     Opacity,
@@ -39,6 +63,17 @@ fn axes(t: ValueTarget) -> &'static [Axis] {
         ValueTarget::ScaleX => &[Axis::ScaleX],
         ValueTarget::ScaleY => &[Axis::ScaleY],
         ValueTarget::Other(_) => &[],
+    }
+}
+
+fn target_of(axis: Axis) -> ValueTarget {
+    match axis {
+        Axis::Level => ValueTarget::Level,
+        Axis::Opacity => ValueTarget::Opacity,
+        Axis::X => ValueTarget::X,
+        Axis::Y => ValueTarget::Y,
+        Axis::ScaleX => ValueTarget::ScaleX,
+        Axis::ScaleY => ValueTarget::ScaleY,
     }
 }
 
@@ -62,10 +97,32 @@ impl Glide {
     }
 }
 
+/// What was set from outside on an instance, for the heartbeat.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Told {
+    to: f32,
+    keep: bool,
+    /// Seconds since it was set.
+    age: f64,
+}
+
+/// What a follower took from the primary's heartbeat.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Heard {
+    to: f32,
+    keep: bool,
+    /// Heartbeats since one last told it.
+    missed: u32,
+}
+
 /// The glides of every playing instance, by instance.
 #[derive(Default)]
 pub struct Glides {
     by: HashMap<(u64, Axis), Glide>,
+    /// The primary's (or a computer alone): what to tell the followers.
+    told: HashMap<(u64, Axis), Told>,
+    /// A follower's: what the primary told.
+    heard: HashMap<(u64, Axis), Heard>,
 }
 
 impl Glides {
@@ -77,10 +134,16 @@ impl Glides {
             g.t += dt;
             live.contains(instance) && (g.keep || !g.done())
         });
+        self.told.retain(|(instance, _), t| {
+            t.age += dt;
+            live.contains(instance) && (t.keep || t.age < LINGER)
+        });
+        self.heard
+            .retain(|(instance, _), _| live.contains(instance));
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.by.is_empty()
+        self.by.is_empty() && self.told.is_empty() && self.heard.is_empty()
     }
 
     fn get(&self, instance: u64, axis: Axis) -> Option<f32> {
@@ -110,6 +173,18 @@ impl Glides {
         }
     }
 
+    /// A fade cue took these values of `instance` over: what was set from
+    /// outside lets go of them, so the fade (and a later one) moves them.
+    pub(super) fn let_go(&mut self, instance: u64, targets: &[ValueTarget]) {
+        for t in targets {
+            for axis in axes(*t) {
+                self.by.remove(&(instance, *axis));
+                self.told.remove(&(instance, *axis));
+                self.heard.remove(&(instance, *axis));
+            }
+        }
+    }
+
     /// Whether any is still on its way. (The main loop needs no telling: a
     /// glide is on a playing cue, which keeps it ticking.)
     #[cfg(test)]
@@ -118,10 +193,121 @@ impl Glides {
     }
 }
 
+/// Retarget a ramp under way to end at `to`, from where it is now, in the
+/// time it had left (at least `GLIDE`): a fader moved during a fade lands
+/// where the fader is when the fade ends, and nothing jumps.
+fn retarget(p: &mut Param, to: f32) {
+    let left = p.left().max(GLIDE);
+    let now = p.value;
+    if let Some(r) = &mut p.ramp {
+        r.from = now;
+        r.to = to;
+        r.duration = left;
+        r.t = 0.0;
+    }
+}
+
+/// Move one value of one playing instance to `to`. Where a fade has it (a
+/// ramp under way: its fade-in, a fade cue), the ramp is retargeted; where a
+/// fade cue left it (faded, or its geometry taken over), the fade's own
+/// value moves, and keeps there; else it glides (`GLIDE`), held with `keep`.
+/// False for an instance fading out, or a value it hasn't: never seen.
+fn put(a: &mut ActiveCue, glides: &mut Glides, axis: Axis, to: f32, keep: bool) -> bool {
+    if a.stopping || a.auto_faded {
+        return false;
+    }
+    let key = (a.instance, axis);
+    let shown = match &a.kind {
+        ActiveKind::Video(v) => Some(v.transform),
+        ActiveKind::Image(i) => Some(i.transform),
+        _ => None,
+    };
+    let from = match axis {
+        Axis::Level | Axis::Opacity => {
+            let faded = a.faded;
+            let p = if axis == Axis::Level {
+                &mut a.volume
+            } else {
+                &mut a.opacity
+            };
+            if p.ramping() {
+                retarget(p, to);
+                // Once the ramp is over the cue's own value is shown again,
+                // unless held: it says another.
+                if keep && !faded {
+                    glides.by.insert(
+                        key,
+                        Glide {
+                            from: to,
+                            to,
+                            t: GLIDE,
+                            keep,
+                        },
+                    );
+                } else {
+                    glides.by.remove(&key);
+                }
+                return true;
+            }
+            if faded {
+                glides.by.remove(&key);
+                p.ramp_to(to, GLIDE, Curve::Linear);
+                return true;
+            }
+            p.value
+        }
+        Axis::X | Axis::Y | Axis::ScaleX | Axis::ScaleY => {
+            if let Some(lt) = &mut a.live_transform {
+                let p = match axis {
+                    Axis::X => &mut lt.x,
+                    Axis::Y => &mut lt.y,
+                    Axis::ScaleX => &mut lt.scale_x,
+                    _ => &mut lt.scale_y,
+                };
+                if p.ramping() {
+                    retarget(p, to);
+                } else {
+                    p.ramp_to(to, GLIDE, Curve::Linear);
+                }
+                glides.by.remove(&key);
+                return true;
+            }
+            let Some(t) = shown else { return false };
+            match axis {
+                Axis::X => t.x,
+                Axis::Y => t.y,
+                Axis::ScaleX => t.scale_x,
+                _ => t.scale_y,
+            }
+        }
+    };
+    let from = glides.get(a.instance, axis).unwrap_or(from);
+    let from = if from.is_finite() { from } else { to };
+    glides.by.insert(
+        key,
+        Glide {
+            from,
+            to,
+            t: 0.0,
+            keep,
+        },
+    );
+    true
+}
+
+/// The instances of `cue` a heartbeat counts (its places in `active`), in
+/// the order they started.
+fn instances(active: &[ActiveCue], cue: CueId) -> Vec<usize> {
+    (0..active.len())
+        .filter(|i| active[*i].cue_id == cue && !active[*i].stopping)
+        .collect()
+}
+
 impl Engine {
-    /// Glide every playing instance of `cue` to `to` (`GLIDE`), from where it
-    /// is now. `keep`: hold it there until the instance ends, as the stored
-    /// cue was not changed. How many instances it reached.
+    /// Move every playing instance of `cue` to `to` (see `put`). `keep`:
+    /// hold it there until the instance ends, as the stored cue was not
+    /// changed. How many instances show it. A follower's are moved only by
+    /// the primary's heartbeat (`outside_follow`), so here nothing.
     pub fn set_from_outside(
         &mut self,
         cue: CueId,
@@ -129,40 +315,21 @@ impl Engine {
         to: f32,
         keep: bool,
     ) -> usize {
+        if self.net.mode == NetMode::Follower || !to.is_finite() {
+            return 0;
+        }
         let mut reached = 0;
-        for a in self
-            .active
-            .iter()
-            .filter(|a| a.cue_id == cue && !a.stopping)
-        {
-            reached += 1;
-            let shown = match &a.kind {
-                ActiveKind::Video(v) => Some(v.transform),
-                ActiveKind::Image(i) => Some(i.transform),
-                _ => None,
-            };
+        for a in self.active.iter_mut().filter(|a| a.cue_id == cue) {
+            let mut shown = false;
             for &axis in axes(target) {
-                let now = self.outside.get(a.instance, axis).or(match axis {
-                    Axis::Level => Some(a.volume.value),
-                    Axis::Opacity => Some(a.opacity.value),
-                    Axis::X => shown.map(|t| t.x),
-                    Axis::Y => shown.map(|t| t.y),
-                    Axis::ScaleX => shown.map(|t| t.scale_x),
-                    Axis::ScaleY => shown.map(|t| t.scale_y),
-                });
-                let Some(from) = now.filter(|v| v.is_finite()) else {
-                    continue;
-                };
-                self.outside.by.insert(
-                    (a.instance, axis),
-                    Glide {
-                        from,
-                        to,
-                        t: 0.0,
-                        keep,
-                    },
-                );
+                if put(a, &mut self.outside, axis, to, keep) {
+                    shown = true;
+                    self.outside
+                        .told
+                        .insert((a.instance, axis), Told { to, keep, age: 0.0 });
+                }
             }
+            reached += usize::from(shown);
         }
         reached
     }
@@ -174,8 +341,121 @@ impl Engine {
         self.active
             .iter()
             .filter(|a| a.cue_id == cue)
-            .find_map(|a| self.outside.by.get(&(a.instance, axis)).filter(|g| g.keep))
-            .map(|g| g.to)
+            .find_map(|a| {
+                self.outside
+                    .told
+                    .get(&(a.instance, axis))
+                    .filter(|t| t.keep)
+            })
+            .map(|t| t.to)
+    }
+
+    /// What was set from outside, for the heartbeat: by cue and which of its
+    /// instances (`instances`), sorted, so the same values compare equal.
+    pub(super) fn outside_now(&self) -> Vec<OutsideNow> {
+        let mut v: Vec<(Axis, OutsideNow)> = Vec::new();
+        for (&(instance, axis), t) in &self.outside.told {
+            let Some(a) = self.active.iter().find(|a| a.instance == instance) else {
+                continue;
+            };
+            let Some(nth) = instances(&self.active, a.cue_id)
+                .iter()
+                .position(|i| self.active[*i].instance == instance)
+            else {
+                continue;
+            };
+            v.push((
+                axis,
+                OutsideNow {
+                    cue: a.cue_id,
+                    nth: nth as u32,
+                    target: target_of(axis),
+                    to: t.to,
+                    keep: t.keep,
+                },
+            ));
+        }
+        v.sort_by_key(|(axis, o)| (o.cue, o.nth, *axis));
+        v.into_iter().map(|(_, o)| o).collect()
+    }
+
+    /// A summary of what is told, to send a heartbeat as soon as it changes.
+    pub fn outside_mark(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut told: Vec<_> = self
+            .outside
+            .told
+            .iter()
+            .map(|(k, t)| (*k, t.to.to_bits(), t.keep))
+            .collect();
+        told.sort();
+        told.hash(&mut h);
+        h.finish()
+    }
+
+    /// A follower: take what the primary's heartbeat `s` says was set from
+    /// outside, each value glided to here by this computer's own clock (R21);
+    /// a computer that joins late has them too. A value the primary no longer
+    /// tells is let go once this computer's show says it too (or after
+    /// `MISSED_BEATS`). Not a correction: nothing differed, so none is counted.
+    pub fn outside_follow(&mut self, show: &Show, s: &PlayState) {
+        if s.outside.is_empty() && self.outside.heard.is_empty() {
+            return;
+        }
+        let mut seen = Vec::new();
+        for o in &s.outside {
+            let [axis] = axes(o.target) else { continue };
+            if !o.to.is_finite() {
+                continue;
+            }
+            let Some(&i) = instances(&self.active, o.cue).get(o.nth as usize) else {
+                continue;
+            };
+            let key = (self.active[i].instance, *axis);
+            seen.push(key);
+            if let Some(h) = self.outside.heard.get_mut(&key) {
+                h.missed = 0;
+                if h.to == o.to && h.keep == o.keep {
+                    continue;
+                }
+            }
+            // Held here whatever the primary does: this computer's show may
+            // not have the changed cue yet.
+            put(&mut self.active[i], &mut self.outside, *axis, o.to, true);
+            self.outside.heard.insert(
+                key,
+                Heard {
+                    to: o.to,
+                    keep: o.keep,
+                    missed: 0,
+                },
+            );
+        }
+        let mut gone = Vec::new();
+        for (key, h) in &mut self.outside.heard {
+            if seen.contains(key) {
+                continue;
+            }
+            h.missed += 1;
+            let stored = self
+                .active
+                .iter()
+                .find(|a| a.instance == key.0)
+                .and_then(|a| show.cue(a.cue_id))
+                .and_then(|c| c.kind.media())
+                .map(|m| target_of(key.1).stored(m));
+            let says_it = stored.is_some_and(|v| (v - h.to).abs() < 1e-4);
+            if h.keep || says_it || h.missed >= MISSED_BEATS {
+                gone.push(*key);
+            }
+        }
+        for key in gone {
+            self.outside.heard.remove(&key);
+            if let Some(g) = self.outside.by.get_mut(&key) {
+                g.keep = false;
+            }
+        }
     }
 }
 
@@ -253,5 +533,32 @@ mod tests {
         g.step(f64::NAN, &[1]);
         g.step(-1.0, &[1]);
         assert_eq!(g.geometry(1, LayerTransform::default()).x, 0.0);
+    }
+
+    #[test]
+    fn a_value_set_without_holding_is_told_for_a_while_and_a_held_one_until_its_cue_ends() {
+        let mut g = Glides::default();
+        g.told.insert(
+            (1, Axis::Opacity),
+            Told {
+                to: 0.5,
+                keep: false,
+                age: 0.0,
+            },
+        );
+        g.told.insert(
+            (1, Axis::X),
+            Told {
+                to: 0.1,
+                keep: true,
+                age: 0.0,
+            },
+        );
+        g.step(LINGER / 2.0, &[1]);
+        assert_eq!(g.told.len(), 2);
+        g.step(LINGER, &[1]);
+        assert_eq!(g.told.len(), 1, "the edit reached the followers by now");
+        g.step(0.1, &[]);
+        assert!(g.is_empty());
     }
 }
