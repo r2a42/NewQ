@@ -767,6 +767,9 @@ pub struct Follower {
     /// The last values set from outside (`OutsideBeat`), to be taken at the
     /// next step when this computer has done what the primary had.
     outside: Option<OutsideBeat>,
+    /// The primary's time of the last values taken (a message's or a
+    /// heartbeat's): an older list is never taken after it.
+    outside_at: Option<f64>,
     /// The last heartbeat agreed (nothing was corrected).
     pub in_step: bool,
     /// What the last corrections were (for the log and the tests).
@@ -790,6 +793,9 @@ impl Follower {
             self.floor = 0;
             self.done.clear();
             self.queue.clear();
+            // Another primary's (or a restart's) clock: its times aren't these.
+            self.outside = None;
+            self.outside_at = None;
         }
     }
 
@@ -826,7 +832,12 @@ impl Follower {
         if self.epoch.is_some_and(|e| e != b.epoch) {
             return;
         }
-        if self.outside.as_ref().is_none_or(|o| o.time <= b.time) {
+        // The epoch first: one kept from another run is no measure of time.
+        let replaces = self
+            .outside
+            .as_ref()
+            .is_none_or(|o| o.epoch != b.epoch || o.time <= b.time);
+        if replaces {
             self.outside = Some(b);
         }
     }
@@ -927,12 +938,16 @@ impl Follower {
             let ahead = done.iter().any(|d| *d > seq) || floor > seq;
             !behind && !ahead
         };
-        if let Some(b) = self.outside.take() {
+        if let Some(b) = self.outside.take()
+            && Some(b.epoch) == self.epoch
+            && self.outside_at.is_none_or(|t| t <= b.time)
+        {
             if !other_show
                 && show_hash == Some(b.show)
                 && heard_from(&self.queue, &self.done, self.floor, b.seq)
             {
-                engine.outside_follow(show, &b.values, now);
+                engine.outside_follow(show, &b.values, now, b.time);
+                self.outside_at = Some(b.time);
             } else if !other_show {
                 // Not yet: kept for a later step (or a newer one).
                 self.outside = Some(b);
@@ -947,10 +962,13 @@ impl Follower {
         let behind = self.queue.iter().any(|t| t.seq <= s.seq);
         let ahead = self.done.iter().any(|d| *d > s.seq) || self.floor > s.seq;
         if !behind && !ahead && !other_show && show_hash == Some(s.show) {
-            // The full list, for a computer that joined late or lost one.
-            let newer = self.outside.as_ref().is_some_and(|b| b.time > s.time);
+            // The full list, for a computer that joined late or lost one;
+            // never over a newer one taken.
+            let newer = self.outside.as_ref().is_some_and(|b| b.time > s.time)
+                || self.outside_at.is_some_and(|t| t > s.time);
             if !newer {
-                engine.outside_follow(show, &s.outside, now);
+                engine.outside_follow(show, &s.outside, now, s.time);
+                self.outside_at = Some(s.time);
             }
         }
         if behind || ahead || show_hash != Some(s.show) {

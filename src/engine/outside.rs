@@ -419,8 +419,12 @@ impl Engine {
     }
 
     /// A summary of what is told, to send a heartbeat as soon as it changes.
+    /// 0 when nothing is told: a primary that never had a value set sends none.
     pub fn outside_mark(&self) -> u64 {
         use std::hash::{Hash, Hasher};
+        if self.outside.told.is_empty() {
+            return 0;
+        }
         let mut h = std::collections::hash_map::DefaultHasher::new();
         let mut told: Vec<_> = self
             .outside
@@ -436,12 +440,28 @@ impl Engine {
     /// The instance of this computer a value the primary told is for: the
     /// one whose anchor is the primary's (within `SAME_INSTANCE`), else, from
     /// a NewQ that sends no anchor, the `nth`.
-    fn told_instance(&self, o: &OutsideNow, now: f64) -> Option<usize> {
+    /// `sent`: the shared time the primary told it. A paused instance's
+    /// anchor moves on with the time it stands, here as there, so the
+    /// primary's is moved on by the time since it told.
+    fn told_instance(&self, o: &OutsideNow, now: f64, sent: f64) -> Option<usize> {
         let mine = instances(&self.active, o.cue);
+        let since = if sent.is_finite() {
+            (now - sent).max(0.0)
+        } else {
+            0.0
+        };
         match o.anchor.filter(|a| a.is_finite()) {
             Some(theirs) => mine
                 .into_iter()
-                .map(|i| (i, (anchor_of(&self.active[i], now) - theirs).abs()))
+                .map(|i| {
+                    let a = &self.active[i];
+                    let theirs = if self.paused || a.hold {
+                        theirs + since
+                    } else {
+                        theirs
+                    };
+                    (i, (anchor_of(a, now) - theirs).abs())
+                })
                 .filter(|(_, d)| *d <= SAME_INSTANCE)
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(i, _)| i),
@@ -456,7 +476,7 @@ impl Engine {
     /// computer's show says it too, or after `MISSED_FOR`; never on an
     /// instance fading out (its value goes with it). Not a correction:
     /// nothing differed, so none is counted.
-    pub fn outside_follow(&mut self, show: &Show, values: &[OutsideNow], now: f64) {
+    pub fn outside_follow(&mut self, show: &Show, values: &[OutsideNow], now: f64, sent: f64) {
         if values.is_empty() && self.outside.heard.is_empty() {
             return;
         }
@@ -466,7 +486,7 @@ impl Engine {
             if !o.to.is_finite() {
                 continue;
             }
-            let Some(i) = self.told_instance(o, now) else {
+            let Some(i) = self.told_instance(o, now, sent) else {
                 continue;
             };
             let key = (self.active[i].instance, *axis);
@@ -506,7 +526,9 @@ impl Engine {
                 .and_then(|c| c.kind.media())
                 .map(|m| target_of(key.1).stored(m));
             let says_it = stored.is_some_and(|v| (v - h.to).abs() < 1e-4);
-            if h.keep || says_it || now - since >= MISSED_FOR {
+            // A held one goes only once it has been missing a while (a
+            // message can come late, or a paused instance not be matched).
+            if (!h.keep && says_it) || now - since >= MISSED_FOR {
                 gone.push(*key);
             }
         }

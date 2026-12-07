@@ -1000,28 +1000,52 @@ fn sets_of_the_selected_cue_either_side_of_a_select_are_both_kept() {
             args,
         })
     };
+    // "selected" is resolved before the pass runs: cue 1 then, cue 2 once
+    // `/select/next` has run. A word is never taken for a number's cue.
+    let resolve = |c: &str| match c {
+        "selected" | "1" => vec![CueId(1)],
+        "2" => vec![CueId(2)],
+        _ => vec![],
+    };
+    let addrs = |events: Vec<Event>| -> Vec<(String, Vec<OscValue>)> {
+        coalesce(events, &Clients::default(), &resolve)
+            .iter()
+            .map(|e| match e {
+                Event::Message(m) => (m.address.clone(), m.args.clone()),
+                Event::Closed(_) => panic!(),
+            })
+            .collect()
+    };
     let events = vec![
         m("/cue/selected/opacity", vec![num(0.2)]),
         m("/select/next", vec![]),
         m("/cue/selected/opacity", vec![num(0.4)]),
-        // The same cue by its number and by the word: one run, one set.
         m("/cue/1/opacity", vec![num(0.5)]),
     ];
-    let resolve = |c: &str| match c {
-        "selected" | "1" => vec![CueId(1)],
-        _ => vec![],
-    };
-    let out = coalesce(events, &Clients::default(), &resolve);
-    let addrs: Vec<String> = out
-        .iter()
-        .map(|e| match e {
-            Event::Message(m) => m.address.clone(),
-            Event::Closed(_) => panic!(),
-        })
-        .collect();
+    assert_eq!(addrs(events.clone()).len(), 4, "nothing is lost");
+    let events = vec![
+        m("/select/next", vec![]),
+        m("/cue/selected/opacity", vec![num(0.4)]),
+        m("/cue/1/opacity", vec![num(0.5)]),
+    ];
     assert_eq!(
-        addrs,
-        ["/cue/selected/opacity", "/select/next", "/cue/1/opacity"]
+        addrs(events.clone()).len(),
+        3,
+        "the selected cue's set is kept"
+    );
+    // The same word twice in a run is one set, the last.
+    let events = vec![
+        m("/cue/selected/opacity", vec![num(0.4)]),
+        m("/cue/selected/opacity", vec![num(0.6)]),
+        m("/cue/2/opacity", vec![num(0.1)]),
+        m("/cue/2/opacity", vec![num(0.3)]),
+    ];
+    assert_eq!(
+        addrs(events),
+        vec![
+            ("/cue/selected/opacity".to_string(), vec![num(0.6)]),
+            ("/cue/2/opacity".to_string(), vec![num(0.3)]),
+        ]
     );
 }
 

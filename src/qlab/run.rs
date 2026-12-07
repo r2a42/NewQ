@@ -56,7 +56,15 @@ pub fn coalesce(
     clients: &Clients,
     resolve: &dyn Fn(&str) -> Vec<crate::show::CueId>,
 ) -> Vec<Event> {
-    type Key = (usize, Peer, Vec<crate::show::CueId>, Vec<ValueTarget>);
+    // A cue by its number is its id; `selected`, `playhead` and `active`
+    // are the word itself (what they name can change within the pass), never
+    // the same as a number.
+    type Key = (
+        usize,
+        Peer,
+        Result<Vec<crate::show::CueId>, String>,
+        Vec<ValueTarget>,
+    );
     let mut run = 0;
     let keys: Vec<Option<Key>> = events
         .iter()
@@ -72,14 +80,12 @@ pub fn coalesce(
                     relative,
                 }) => {
                     let always = clients.get(m.peer).is_some_and(|c| c.always_reply);
-                    (!relative && !always).then(|| {
-                        (
-                            run,
-                            m.peer,
-                            resolve(&cue),
-                            sets.iter().map(|s| s.0).collect(),
-                        )
-                    })
+                    let which = match cue.as_str() {
+                        "selected" | "playhead" | "active" => Err(cue.clone()),
+                        _ => Ok(resolve(&cue)),
+                    };
+                    (!relative && !always)
+                        .then(|| (run, m.peer, which, sets.iter().map(|s| s.0).collect()))
                 }
                 _ => {
                     run += 1;
@@ -92,7 +98,7 @@ pub fn coalesce(
         .into_iter()
         .enumerate()
         .filter(|(i, _)| match &keys[*i] {
-            Some(k) if !k.2.is_empty() => {
+            Some(k) if !k.2.as_ref().is_ok_and(|ids| ids.is_empty()) => {
                 !keys[i + 1..].iter().any(|later| later.as_ref() == Some(k))
             }
             _ => true,
@@ -294,6 +300,7 @@ impl Qlab {
             };
             cues_named(&w, cue)
         };
+        st.outside_said.for_show(st.show_epoch);
         let said = &mut st.outside_said;
         if ids.is_empty() {
             let why = format!("there is no cue {cue}");

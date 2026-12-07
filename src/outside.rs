@@ -167,9 +167,26 @@ pub fn midi_cc(
 /// What was said of values from outside that couldn't be set: said once per
 /// cue and value until one is set (a fader sends dozens a second).
 #[derive(Default, Debug)]
-pub struct Said(std::collections::HashSet<String>);
+pub struct Said(std::collections::HashSet<String>, u64);
+
+/// The most failures remembered as said; past it, all are forgotten (and
+/// said again once each).
+pub const MOST_SAID: usize = 256;
 
 impl Said {
+    /// Forget what was said of another show (`UiState::show_epoch`).
+    pub fn for_show(&mut self, epoch: u64) {
+        if self.1 != epoch {
+            self.1 = epoch;
+            self.0.clear();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
     pub fn key(cue: CueId, target: ValueTarget) -> String {
         format!("{}:{target:?}", cue.0)
     }
@@ -186,6 +203,9 @@ impl Said {
             self.0.remove(&key);
             false
         } else {
+            if self.0.len() >= MOST_SAID && !self.0.contains(&key) {
+                self.0.clear();
+            }
             self.0.insert(key)
         }
     }
@@ -228,6 +248,7 @@ pub fn midi_command(
         return;
     }
     let edit = crate::qlab::run::may_edit(st);
+    st.outside_said.for_show(st.show_epoch);
     for said in midi_cc(show, engine, channel, cc, value, edit, &mut st.outside_said) {
         engine.log(said);
     }
