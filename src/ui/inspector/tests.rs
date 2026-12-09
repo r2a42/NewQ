@@ -1,9 +1,9 @@
 //! The inspector in tabs: no control lost, the chosen tab remembered.
 
+use super::super::apply as ui_apply;
 use super::*;
 use crate::engine::Engine;
 use crate::show::props::parts_of;
-use super::super::apply as ui_apply;
 use crate::show::{
     Animated, ColorAdjust, ControlAction, Effect, EffectKind, GroupMode, MotionTrack, SlideShow,
 };
@@ -88,7 +88,10 @@ pub(super) fn fixtures() -> Vec<(&'static str, Show, CueId)> {
     }
     for (name, device) in [
         ("camera, sound from an input", "/dev/video0"),
-        ("camera, sound with the picture", crate::show::TEST_PATTERN_DEVICE),
+        (
+            "camera, sound with the picture",
+            crate::show::TEST_PATTERN_DEVICE,
+        ),
         ("camera, no sound to take", ""),
     ] {
         let (mut show, _, _) = base();
@@ -275,8 +278,10 @@ fn baseline() -> BTreeMap<String, BTreeSet<String>> {
 fn all_tabs(show: &mut Show, id: CueId) -> BTreeSet<String> {
     let ctx = egui::Context::default();
     let mut e = Engine::for_tests();
-    let mut st = UiState::default();
-    st.selected = Some(id);
+    let mut st = UiState {
+        selected: Some(id),
+        ..Default::default()
+    };
     let mut t = 1.0;
     let mut all = BTreeSet::new();
     let ty = show.cue(id).unwrap().kind.cue_type();
@@ -296,8 +301,7 @@ fn all_tabs(show: &mut Show, id: CueId) -> BTreeSet<String> {
 /// fixture: a shader has no sound, and its page never offered one).
 fn said_otherwise(fixture: &str, text: &str) -> bool {
     let header = text.ends_with(" cue") && !text.starts_with(|c: char| c.is_alphanumeric());
-    let shader_matrix = fixture == "shader"
-        && ["2", "In 1", "In 2", "·"].contains(&text)
+    let shader_matrix = fixture == "shader" && ["2", "In 1", "In 2", "·"].contains(&text)
         || text.starts_with("Audio matrix") && fixture == "shader";
     header || shader_matrix
 }
@@ -339,7 +343,11 @@ fn every_control_drawn_before_the_tabs_is_in_some_tab() {
             }
         }
     }
-    assert!(missing.is_empty(), "not in any tab:\n{}", missing.join("\n"));
+    assert!(
+        missing.is_empty(),
+        "not in any tab:\n{}",
+        missing.join("\n")
+    );
 }
 
 /// A window drawn whole (`ui::draw`), frame after frame, on a clock of its own.
@@ -490,8 +498,10 @@ fn a_tab_the_kind_has_not_falls_back_to_basics() {
 #[test]
 fn ctrl_and_a_digit_picks_a_tab_while_the_inspector_has_the_focus() {
     let (mut show, video, audio, _) = three_cues();
-    let mut st = UiState::default();
-    st.selected = Some(video);
+    let mut st = UiState {
+        selected: Some(video),
+        ..Default::default()
+    };
     let mut w = Win::new(vec2(1280.0, 760.0));
     w.settle(&mut show, &mut st);
     let key = |key| egui::Event::Key {
@@ -502,7 +512,12 @@ fn ctrl_and_a_digit_picks_a_tab_while_the_inspector_has_the_focus() {
         modifiers: egui::Modifiers::COMMAND,
     };
     // Not clicked in yet: the keys are left alone.
-    w.frame_with(&mut show, &mut st, vec![key(Key::Num2)], egui::Modifiers::COMMAND);
+    w.frame_with(
+        &mut show,
+        &mut st,
+        vec![key(Key::Num2)],
+        egui::Modifiers::COMMAND,
+    );
     w.settle(&mut show, &mut st);
     assert_eq!(st.inspector.tab(CueType::Video), Part::Basics);
     // A click in the inspector (on its Basics tab) gives it the focus.
@@ -519,12 +534,22 @@ fn ctrl_and_a_digit_picks_a_tab_while_the_inspector_has_the_focus() {
     // A sound's fifth tab is Effects (it has no Geometry).
     st.selected = Some(audio);
     w.settle(&mut show, &mut st);
-    w.frame_with(&mut show, &mut st, vec![key(Key::Num5)], egui::Modifiers::COMMAND);
+    w.frame_with(
+        &mut show,
+        &mut st,
+        vec![key(Key::Num5)],
+        egui::Modifiers::COMMAND,
+    );
     w.settle(&mut show, &mut st);
     assert_eq!(st.inspector.tab(CueType::Audio), Part::Effects);
     // A click elsewhere (the cue list, far left) takes the focus away.
     w.click(&mut show, &mut st, pos2(5.0, 300.0));
-    w.frame_with(&mut show, &mut st, vec![key(Key::Num1)], egui::Modifiers::COMMAND);
+    w.frame_with(
+        &mut show,
+        &mut st,
+        vec![key(Key::Num1)],
+        egui::Modifiers::COMMAND,
+    );
     w.settle(&mut show, &mut st);
     assert_eq!(st.inspector.tab(CueType::Audio), Part::Effects);
 }
@@ -605,7 +630,7 @@ fn ctrl_alt_c_and_v_copy_and_paste_properties_and_plain_ones_cues() {
     // (egui sends Ctrl+Alt+C as a copy, with the keys held in the modifiers.)
     assert!(matches!(
         run(vec![egui::Event::Copy], alt)[..],
-        [Action::Inspector(Do::CopyProperties)]
+        [Action::Inspector(Do::CopyProperties(None))]
     ));
     assert!(matches!(
         run(vec![egui::Event::Paste("x".into())], alt)[..],
@@ -616,7 +641,10 @@ fn ctrl_alt_c_and_v_copy_and_paste_properties_and_plain_ones_cues() {
         [Action::Copy]
     ));
     assert!(matches!(
-        run(vec![egui::Event::Paste("x".into())], egui::Modifiers::COMMAND)[..],
+        run(
+            vec![egui::Event::Paste("x".into())],
+            egui::Modifiers::COMMAND
+        )[..],
         [Action::Paste]
     ));
     assert!(run(vec![egui::Event::Cut], alt).is_empty());
@@ -644,7 +672,7 @@ fn paste_properties_asks_which_and_is_one_undo_step() {
     st.selected = Some(video);
     w.settle(&mut show, &mut st);
     ui_apply(
-        Action::Inspector(Do::CopyProperties),
+        Action::Inspector(Do::CopyProperties(None)),
         &mut show,
         &mut w.e,
         &mut st,
@@ -669,7 +697,11 @@ fn paste_properties_asks_which_and_is_one_undo_step() {
     };
     let offered: Vec<PropGroup> = boxes(&w).iter().map(|b| b.0).collect();
     // A picture and a sound: Levels for the one, Geometry for the other.
-    assert_eq!(offered, PropGroup::ALL, "every group applies to one of them");
+    assert_eq!(
+        offered,
+        PropGroup::ALL,
+        "every group applies to one of them"
+    );
     // Untick all but Geometry and Notes, then Paste.
     for g in PropGroup::ALL {
         if ![PropGroup::Geometry, PropGroup::Notes].contains(&g) {
@@ -750,7 +782,9 @@ fn a_template_hides_what_is_a_cues_own() {
     for gone in ["Number", "Name", "File", "Browse…", "Hotkey", "MIDI note"] {
         assert!(!seen.contains(gone), "{gone} isn't a template's");
     }
-    for kept in ["Layer", "Fade out", "Volume", "Pre-wait", "Effects", "Notes"] {
+    for kept in [
+        "Layer", "Fade out", "Volume", "Pre-wait", "Effects", "Notes",
+    ] {
         assert!(seen.contains(kept), "{kept} is");
     }
     let _ = video;

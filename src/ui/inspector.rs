@@ -19,7 +19,14 @@ pub(super) const SIDE_BY_SIDE: f32 = 720.0;
 const END_ROOM: f32 = 40.0;
 
 /// The digit keys that pick the tabs, in order.
-const TAB_KEYS: [Key; 6] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6];
+const TAB_KEYS: [Key; 6] = [
+    Key::Num1,
+    Key::Num2,
+    Key::Num3,
+    Key::Num4,
+    Key::Num5,
+    Key::Num6,
+];
 
 /// The inspector's state for the session (nothing of it is saved).
 #[derive(Default)]
@@ -64,8 +71,8 @@ impl State {
 /// What the inspector's menus and keys ask for (`Action::Inspector`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
-    /// Copy the selected cue's properties.
-    CopyProperties,
+    /// Copy a cue's properties (None: the selected cue's).
+    CopyProperties(Option<CueId>),
     /// Open the Paste properties dialog for the selected cues.
     AskPasteProperties,
     /// Paste these groups of the copied properties onto the selected cues.
@@ -82,15 +89,15 @@ pub enum Do {
 
 impl Do {
     pub fn edits_the_show(&self) -> bool {
-        !matches!(self, Do::CopyProperties | Do::CancelPaste)
+        !matches!(self, Do::CopyProperties(_) | Do::CancelPaste)
     }
 }
 
 /// What `Do` does.
 pub(super) fn apply(d: Do, show: &mut Show, engine: &mut Engine, st: &mut UiState) {
     match d {
-        Do::CopyProperties => {
-            if let Some(c) = st.selected.and_then(|id| show.cue(id)) {
+        Do::CopyProperties(id) => {
+            if let Some(c) = id.or(st.selected).and_then(|id| show.cue(id)) {
                 st.inspector.copied = Some((c.clone(), st.show_epoch));
                 engine.log(format!("Copied the properties of {}", cue_label(c)));
             }
@@ -185,6 +192,8 @@ pub(super) fn panel(
     }
     let Some(cue) = st.selected.and_then(|id| show.cue(id)) else {
         ui.label(RichText::new("Select a cue to edit it.").weak());
+        // The pane keeps its size (a panel shrinks to what it holds).
+        ui.allocate_space(ui.available_size());
         return;
     };
     let ty = cue.kind.cue_type();
@@ -263,7 +272,16 @@ fn header(ui: &mut Ui, cue: &Cue, actions: &mut Vec<Action>) {
                 };
                 let kind = format!("{} cue", ty.label());
                 // The kind keeps its place; the title gives way, cut with "…".
-                let room = (ui.available_width() - kind.len() as f32 * 7.0 - 12.0).max(40.0);
+                let kind_w = ui
+                    .painter()
+                    .layout_no_wrap(
+                        kind.clone(),
+                        egui::FontId::proportional(theme::size::CAPTION),
+                        theme::TEXT_WEAK,
+                    )
+                    .size()
+                    .x;
+                let room = (ui.available_width() - kind_w - theme::space::L).max(40.0);
                 ui.scope(|ui| {
                     ui.set_max_width(room);
                     ui.add(
@@ -288,6 +306,7 @@ fn tab_bar(ui: &mut Ui, parts: &[Part], tab: &mut Part) {
     let line_y = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = theme::space::XS;
+            ui.spacing_mut().button_padding = Vec2::new(theme::space::L, theme::space::S);
             for (n, p) in parts.iter().enumerate() {
                 let chosen = *p == *tab;
                 let text = RichText::new(p.label()).color(if chosen {
@@ -342,7 +361,12 @@ fn tab_bar(ui: &mut Ui, parts: &[Part], tab: &mut Part) {
 
 /// The paste dialog, when it is open: the groups that apply, ticked as last
 /// time (all of them the first time).
-pub(super) fn window(ctx: &egui::Context, show: &Show, st: &mut UiState, actions: &mut Vec<Action>) {
+pub(super) fn window(
+    ctx: &egui::Context,
+    show: &Show,
+    st: &mut UiState,
+    actions: &mut Vec<Action>,
+) {
     if !st.inspector.pasting {
         return;
     }
@@ -410,8 +434,11 @@ pub(super) fn window(ctx: &egui::Context, show: &Show, st: &mut UiState, actions
             }
             ui.add_space(theme::space::M);
             ui.horizontal(|ui| {
-                let chosen: Vec<PropGroup> =
-                    groups.iter().copied().filter(|g| ticked.contains(g)).collect();
+                let chosen: Vec<PropGroup> = groups
+                    .iter()
+                    .copied()
+                    .filter(|g| ticked.contains(g))
+                    .collect();
                 let paste = ui.add_enabled(!chosen.is_empty(), egui::Button::new("Paste"));
                 #[cfg(test)]
                 ui.data_mut(|d| d.insert_temp(egui::Id::new("paste_button"), paste.rect));
@@ -459,7 +486,11 @@ pub(super) fn templates_section(
                 .selected_text(format!("{} {}", kind.icon(), kind.label()))
                 .show_ui(ui, |ui| {
                     for k in TEMPLATE_KINDS {
-                        let set = if show.template(k).is_some() { "  •" } else { "" };
+                        let set = if show.template(k).is_some() {
+                            "  •"
+                        } else {
+                            ""
+                        };
                         let r = ui.selectable_label(
                             k == kind,
                             format!("{} {}{set}", k.icon(), k.label()),

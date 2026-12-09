@@ -300,8 +300,8 @@ fn editor(
 ) {
     egui::Panel::bottom("modern_inspector")
         .resizable(true)
-        .default_size(250.0)
-        .min_size(90.0)
+        .default_size(320.0)
+        .min_size(120.0)
         .show(ui, |ui| {
             // (Its header names the cue, and its tabs scroll themselves.)
             let locked = st.show_mode;

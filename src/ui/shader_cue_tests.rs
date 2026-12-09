@@ -264,9 +264,10 @@ fn a_fade_cue_offers_a_shader_cues_parameters_to_move() {
         let mut st = UiState::default();
         st.prefs.new_layout = modern;
         st.selected = Some(fade_id);
+        // (A shader's numbers are on a fade's Effects tab.)
+        st.inspector
+            .set_tab(CueType::Fade, crate::show::props::Part::Effects);
         let mut w = Win::new(&mut show, &mut st);
-        // Down the page, past the fade's other targets.
-        w.wheel(&mut show, &mut st, "Scale X", -800.0);
         w.until(&mut show, &mut st, "the shader's parameters", |w| {
             w.has("Shader parameters")
         });
@@ -295,7 +296,7 @@ fn deinterlace_and_a_cameras_sound_are_set_on_their_pages_by_mouse() {
         st.selected = Some(vid);
         let mut w = Win::new(&mut show, &mut st);
         if !w.has("Deinterlace") {
-            w.wheel(&mut show, &mut st, "Layer", -300.0);
+            w.wheel(&mut show, &mut st, "Armed", -300.0);
         }
         assert!(w.has("Deinterlace"), "modern {modern}: {:?}", w.spots);
         w.click(&mut show, &mut st, "Automatic");
@@ -313,6 +314,9 @@ fn deinterlace_and_a_cameras_sound_are_set_on_their_pages_by_mouse() {
         let cid = c.id;
         show.cues.push(c);
         st.selected = Some(cid);
+        // (Its sound is on the Levels tab.)
+        st.inspector
+            .set_tab(CueType::Camera, crate::show::props::Part::Levels);
         let mut w = Win::new(&mut show, &mut st);
         assert!(
             w.has("Play its sound") && !w.has("Volume"),

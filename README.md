@@ -301,14 +301,14 @@ stays on the computer until you send it yourself.
   file's slice, and Devamp still ends it at the end of the pass (*Devamp plays on*
   isn't used with keyframed speed).
 - **Animated position, scale, rotation and opacity.** The *Animate* section of a
-  picture cue's inspector puts any of the six on keyframes over the cue's own time
+  picture cue's *Geometry* tab puts any of the six on keyframes over the cue's own time
   (the same lane as speed and effects); an animated track replaces the static value
   while the cue plays. A **Fade cue** can also move a playing picture to a position,
   scale or rotation over its duration (from wherever it is then), and can fade the
   target's audio **crosspoints** (the ones its matrix already has) to new levels
   live. A seek or a restart of the cue goes back to the cue's own settings. Speed
   can be keyframed but not faded by a fade cue.
-- **Effects with keyframes:** the *Effects* section of a cue's inspector takes
+- **Effects with keyframes:** the *Effects* tab of a cue's inspector takes
   any number of effects. **Picture:** *Blur* (a disc blur, up to 100 px),
   *Sharpen*, *Vignette*, *Pixelate* and *Negative*, drawn by the graphics card in
   the same pass as the picture. **Sound:** a *3-band EQ*, a *high/low-pass
@@ -1225,6 +1225,35 @@ stays on the computer until you send it yourself.
   height; a star has 3 to 12 points. It plays like an image cue, with the same
   display, layer, transition, fades, hold time and geometry (move and scale it
   there), and the edges are smooth.
+- **The inspector, in tabs.** A cue's settings are in tabs, as QLab has them: *Basics*
+  (number, name, armed, colour, notes, and what the cue plays or aims at, with its file's
+  facts), *Triggers* (pre-wait, continue, on the cart, hotkey, MIDI note, timecode and
+  time of day), *Time & loops* (transition, fades, in and out or how long, loops, speed),
+  *Levels* (volume, audio output, bus, channels, matrix), *Geometry* (display, layer,
+  fit, opacity, position, scale, rotation, crop, animation) and *Effects* (the picture's
+  and the sound's, colour and key). A kind shows only the tabs it has: a sound has no
+  Geometry, a picture no Levels, a wait only Basics and Triggers. Above the tabs the
+  cue's icon, number · name and its *Fire*, *Audition*, *Fade out* and *Stop* stay in
+  sight. The tab you pick is kept for that kind of cue while NewQ runs (a kind without
+  it shows Basics), and a tab longer than the pane scrolls, with its bar in sight. After
+  a click in the inspector, Ctrl+1 to Ctrl+6 (Cmd on a Mac) pick its tabs. The same in
+  both interfaces.
+- **Cue templates:** *Settings ▸ Show ▸ Cue templates* (saved in the show). Pick a
+  kind, press *Make a template* and set what new cues of that kind should start with,
+  in the same tabs (fades, layer, display, levels, geometry, effects, pre-wait,
+  continue, colour, notes…); *Reset to NewQ's defaults* forgets it. Or right-click a
+  cue ▸ *Make this cue the template for its kind*. A new cue keeps its own number,
+  name, file, target, device and words (a clock and a timer stay a clock and a timer
+  with a text template's look), and never takes a hotkey, MIDI note or time from it.
+  A display, audio output or bus that is gone since is left as the new cue had it.
+- **Copy and Paste properties:** right-click a cue ▸ *Copy properties* (or
+  Ctrl+Alt+C, Cmd+Option+C on a Mac, or the *Edit* menu), select one or more cues,
+  then *Paste properties…* (Ctrl+Alt+V). A small dialog lists what can be pasted onto
+  them — *Triggers*, *Time & loops*, *Levels*, *Geometry*, *Effects*, *Colour* and
+  *Notes* — ticked as you left them last time. Each cue takes what makes sense for it:
+  a video's geometry goes onto a picture but not onto a sound, its sound effects onto a
+  sound but not onto a picture, an out point only onto the same kind of cue. Hotkeys,
+  MIDI notes and times are never pasted. One paste is one step to undo.
 - **Editing several cues at once:** pick cues (Ctrl-click or Shift-click) and
   change a setting in the inspector: it is changed in all of them, whatever it
   is (duration, pre-wait, fades, layer, transition, volume, effects, arm…). A
@@ -1445,7 +1474,7 @@ stays on the computer until you send it yourself.
   live while the cue plays, and work on video, images, text and cameras.
   Adjustments are made in the same gamma space as the fades, like a hardware
   mixer, not in linear light.
-- **Per-cue geometry:** under *Geometry* in a visual cue's inspector, move,
+- **Per-cue geometry:** on the *Geometry* tab of a visual cue's inspector, move,
   scale (or mirror, with a negative scale), rotate and crop the picture on its
   display. Position is a share of the display's size, rotation is clockwise about
   the middle of the picture, and edits apply live while the cue plays. Parts

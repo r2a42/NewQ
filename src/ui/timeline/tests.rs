@@ -491,7 +491,9 @@ fn clicking_a_clip_selects_it_and_the_inspector_follows() {
     // The editor still shows the group (C is on it).
     m.frame(&mut f.show, &mut f.st, vec![]);
     assert_eq!(m.rects().unwrap().clips.len(), 4);
-    // The inspector is C's.
+    // The inspector is C's (a clip's run-out is on its Time & loops tab).
+    f.st.inspector
+        .set_tab(CueType::Image, crate::show::props::Part::Time);
     m.draw = Draw::Inspector;
     m.frame(&mut f.show, &mut f.st, vec![]);
     assert!(m.rows().contains(&"run_out"), "{:?}", m.rows());
@@ -829,6 +831,8 @@ fn a_clip_on_a_timeline_offers_end_loop_or_hold_and_the_fade_only_for_end() {
     );
     let mut f = fixture();
     f.st.selected = Some(f.a);
+    f.st.inspector
+        .set_tab(CueType::Image, crate::show::props::Part::Time);
     let mut m = Mouse::new();
     m.draw = Draw::Inspector;
     m.frame(&mut f.show, &mut f.st, vec![]);

@@ -628,10 +628,13 @@ fn edit_menu(ui: &mut Ui, st: &UiState, actions: &mut Vec<Action>) {
         actions.push(Action::Paste);
         ui.close();
     }
-    let r = item_enabled(ui, has_cue, E, "Copy properties", Some("Ctrl+Alt+C"))
-        .on_hover_text("The selected cue's fades, levels, geometry, effects…, to paste onto others");
+    let r = item_enabled(ui, has_cue, E, "Copy properties", Some("Ctrl+Alt+C")).on_hover_text(
+        "The selected cue's fades, levels, geometry, effects…, to paste onto others",
+    );
     if r.clicked() {
-        actions.push(Action::Inspector(super::inspector::Do::CopyProperties));
+        actions.push(Action::Inspector(super::inspector::Do::CopyProperties(
+            None,
+        )));
         // (So that Ctrl+Alt+V arrives: see the cue menu's.)
         ui.ctx().copy_text("NewQ cue properties".to_string());
         ui.close();

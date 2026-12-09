@@ -391,3 +391,39 @@ mixer's load, `media-and-streams.md`'s area).
   step with a pause mid-drag, corner keeps aspect / Shift / Alt crops, snap and Ctrl, Show mode,
   ghost then up, click selects, wheel zoom, F, arrows, a playing picture follows live, Space-drag
   pans only over a zoomed preview, a popped-out preview's drag and arrows undo as steps).
+## The inspector in tabs, cue templates, Paste properties (`src/ui/inspector.rs`, `show/props.rs`)
+
+  The table of which tabs a kind has is `show::props::parts_of(CueType) -> &[Part]` (`Part`:
+  Basics, Triggers, Time, Levels, Geometry, Effects); the tab bar, Paste properties' groups and the
+  templates page all read it. `ui::inspector` (`use super::*`) holds the session state
+  (`UiState::inspector: inspector::State`: the tab per kind, keyed by `CueType::label`, falling back
+  to Basics; `focused` = the last click was in the inspector's area; the copied cue with its
+  `show_epoch`; the dialog; the ticked groups; the templates page's kind) and draws `panel` (the
+  "N cues selected" line, `header`: icon, number · name cut with "…", the kind as a caption, Fire /
+  Audition / Fade out / Stop; `tab_bar`; then the tab in its own `ScrollArea`, bar always visible,
+  `END_ROOM` under the last row). **The hosts don't wrap the inspector in a scroll area** any more
+  (`pane_ui`'s Inspector, `modern::editor`), or the header would scroll away and the last row be cut.
+  Ctrl+1…6 (`TAB_KEYS`, COMMAND) are consumed in `panel` only while `focused`. In `ui.rs`:
+  `inspector` (spreads a multi-selection's edit, `spread_edit`, as before) → `inspector::panel` →
+  `inspector_one(…, tab)`, which builds `FormCx` (everything the form picks from, owned, worked out
+  from the show first, so the same form draws a template that isn't in `show.cues`; `template`
+  hides Number, Name, File/Browse/Convert to Hap, the image sequence, targets, Hotkey, MIDI note,
+  Timecode, Clock, a group's timeline settings) and calls `cue_form` (Basics: `identity_rows`
+  beside `kind_form` from `SIDE_BY_SIDE` 720 px, else stacked; Triggers: `trigger_rows`; others:
+  `kind_form`) and, outside the cue's borrow, `timeline::inspector_rows` (a control cue's on Basics,
+  a clip's on Time) and the group's `timeline_panel` (Basics). `kind_form` gates each kind's part by
+  tab (`fade_form` for fades); `media_inspector(…, tab)` gates its rows: Basics file + facts,
+  Deinterlace; Geometry display, also on, layer, fit, opacity, `geometry_inspector`, Animate;
+  Levels volume … channels, matrix; Time transition, fades, hold / in-out, waveform, loop, speed;
+  Effects effects, Colour and key. Sections inside a tab are `inspector::section` headings, not
+  collapsing headers. Test `every_control_drawn_before_the_tabs_is_in_some_tab` compares every
+  text each fixture's tabs draw with `inspector/before_tabs.txt`, written from the one long form
+  before the split (`NEWQ_WRITE_INSPECTOR_BASELINE`); a text changed on purpose goes in
+  `said_otherwise`. Templates page: `templates_section`, at the end of Settings ▸ Show
+  (`settings::TEMPLATES`). Paste dialog: `inspector::window` (drawn beside `keys::window`).
+  Actions: `Action::Inspector(inspector::Do)`, applied by `inspector::apply`; every `Do` but
+  CopyProperties and CancelPaste edits the show (refused in show mode by `apply`). Keys: egui-winit
+  sends Ctrl+Alt+C/V as `Event::Copy`/`Paste` with Alt only in the modifiers, so `keyboard` turns
+  them into Copy/Paste properties by `i.modifiers.alt`; a Paste arrives only while the system
+  clipboard holds text, so the menus' *Copy properties* put some there. Tests in
+  `ui/inspector/tests.rs` (both interfaces drawn whole).
