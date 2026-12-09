@@ -53,6 +53,14 @@ pub(super) const KEYS: [(&str, &str); 34] = [
     ("Ctrl+D / Del", "Duplicate / delete cue (all selected)"),
     ("Ctrl+C / Ctrl+X / Ctrl+V", "Copy / cut / paste cues"),
     (
+        "Ctrl+Alt+C / Ctrl+Alt+V",
+        "Copy the selected cue's properties / paste some of them onto the selected cues (a dialog asks which)",
+    ),
+    (
+        "Ctrl+1 … Ctrl+6 (inspector)",
+        "Show the inspector's first … sixth tab (Basics, Triggers, Time & loops…), after a click in it",
+    ),
+    (
         "Ctrl-click / Shift-click",
         "Add to the selection / select a run of cues",
     ),

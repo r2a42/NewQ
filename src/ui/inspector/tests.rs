@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::engine::Engine;
+use crate::show::props::parts_of;
+use super::super::apply as ui_apply;
 use crate::show::{
     Animated, ColorAdjust, ControlAction, Effect, EffectKind, GroupMode, MotionTrack, SlideShow,
 };
@@ -277,14 +279,27 @@ fn all_tabs(show: &mut Show, id: CueId) -> BTreeSet<String> {
     st.selected = Some(id);
     let mut t = 1.0;
     let mut all = BTreeSet::new();
-    let draw_one = |show: &mut Show, e: &mut Engine, st: &mut UiState, ui: &mut Ui| {
-        let mut actions = Vec::new();
-        inspector(ui, show, e, st, &mut actions);
-    };
-    all.extend(frame_texts(&ctx, &mut t, &mut |ui| {
-        draw_one(show, &mut e, &mut st, ui)
-    }));
+    let ty = show.cue(id).unwrap().kind.cue_type();
+    for tab in parts_of(ty) {
+        st.inspector.set_tab(ty, *tab);
+        all.extend(frame_texts(&ctx, &mut t, &mut |ui| {
+            let mut actions = Vec::new();
+            inspector(ui, show, &mut e, &mut st, &mut actions);
+        }));
+    }
     all
+}
+
+/// Texts the tabs say otherwise on purpose: the header's "🎬 Video cue" is
+/// now its icon, then the cue's number and name, then "Video cue".
+/// And a shader cue no longer shows an audio matrix it was given (by the
+/// fixture: a shader has no sound, and its page never offered one).
+fn said_otherwise(fixture: &str, text: &str) -> bool {
+    let header = text.ends_with(" cue") && !text.starts_with(|c: char| c.is_alphanumeric());
+    let shader_matrix = fixture == "shader"
+        && ["2", "In 1", "In 2", "·"].contains(&text)
+        || text.starts_with("Audio matrix") && fixture == "shader";
+    header || shader_matrix
 }
 
 /// Writes the baseline (run once, before the inspector was split, with
@@ -319,10 +334,424 @@ fn every_control_drawn_before_the_tabs_is_in_some_tab() {
         };
         let have = all_tabs(&mut show, id);
         for w in want {
-            if !have.contains(w) {
+            if !have.contains(w) && !said_otherwise(name, w) {
                 missing.push(format!("{name}: {w}"));
             }
         }
     }
     assert!(missing.is_empty(), "not in any tab:\n{}", missing.join("\n"));
+}
+
+/// A window drawn whole (`ui::draw`), frame after frame, on a clock of its own.
+struct Win {
+    ctx: egui::Context,
+    e: Engine,
+    t: f64,
+    size: egui::Vec2,
+}
+
+impl Win {
+    fn new(size: egui::Vec2) -> Win {
+        Win {
+            ctx: egui::Context::default(),
+            e: Engine::for_tests(),
+            t: 1.0,
+            size,
+        }
+    }
+
+    fn frame_with(
+        &mut self,
+        show: &mut Show,
+        st: &mut UiState,
+        events: Vec<egui::Event>,
+        modifiers: egui::Modifiers,
+    ) {
+        self.t += 1.0 / 60.0;
+        self.ctx.data_mut(|d| {
+            d.remove::<Vec<(Part, Rect)>>(egui::Id::new("inspector_tabs"));
+            d.remove::<Vec<(PropGroup, Rect)>>(egui::Id::new("paste_boxes"));
+            d.remove::<Rect>(egui::Id::new("template_make"));
+            d.remove::<Rect>(egui::Id::new("template_reset"));
+        });
+        // (Held keys reach egui as an event of their own, as egui-winit sends it.)
+        let events = std::iter::once(egui::Event::ModifiersChanged(modifiers))
+            .chain(events)
+            .collect();
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+            time: Some(self.t),
+            events,
+            ..Default::default()
+        };
+        let e = &mut self.e;
+        let mut out = self.ctx.run_ui(input, |ui| draw(ui, show, e, st));
+        out.textures_delta.clear();
+    }
+
+    fn frame(&mut self, show: &mut Show, st: &mut UiState, events: Vec<egui::Event>) {
+        self.frame_with(show, st, events, egui::Modifiers::NONE);
+    }
+
+    fn settle(&mut self, show: &mut Show, st: &mut UiState) {
+        for _ in 0..3 {
+            self.frame(show, st, vec![]);
+        }
+    }
+
+    fn click(&mut self, show: &mut Show, st: &mut UiState, p: Pos2) {
+        let b = |pressed| egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        self.frame(show, st, vec![egui::Event::PointerMoved(p)]);
+        self.frame(show, st, vec![b(true)]);
+        self.frame(show, st, vec![b(false)]);
+        self.settle(show, st);
+    }
+
+    fn tabs(&self) -> Vec<(Part, Rect)> {
+        self.ctx
+            .data(|d| d.get_temp::<Vec<(Part, Rect)>>(egui::Id::new("inspector_tabs")))
+            .unwrap_or_default()
+    }
+
+    fn tab_rect(&self, p: Part) -> Rect {
+        self.tabs()
+            .into_iter()
+            .find(|t| t.0 == p)
+            .unwrap_or_else(|| panic!("no {p:?} tab"))
+            .1
+    }
+
+    fn rect(&self, name: &str) -> Rect {
+        self.ctx
+            .data(|d| d.get_temp::<Rect>(egui::Id::new(name)))
+            .unwrap_or_else(|| panic!("no {name}"))
+    }
+}
+
+fn three_cues() -> (Show, CueId, CueId, CueId) {
+    let mut show = Show::default();
+    let mut ids = Vec::new();
+    for ty in [CueType::Video, CueType::Audio, CueType::Video] {
+        let c = show.make_cue(ty, None, show.cues.len());
+        ids.push(c.id);
+        show.cues.push(c);
+    }
+    (show, ids[0], ids[1], ids[2])
+}
+
+#[test]
+fn each_kind_has_its_tabs_and_the_chosen_one_is_kept_per_kind() {
+    for modern in [false, true] {
+        let (mut show, video, audio, video2) = three_cues();
+        let mut st = UiState::default();
+        st.prefs.new_layout = modern;
+        st.selected = Some(video);
+        let mut w = Win::new(vec2(1280.0, 760.0));
+        w.settle(&mut show, &mut st);
+        let names: Vec<Part> = w.tabs().iter().map(|t| t.0).collect();
+        assert_eq!(names, parts_of(CueType::Video), "modern {modern}");
+        // Geometry, by a click.
+        w.click(&mut show, &mut st, w.tab_rect(Part::Geometry).center());
+        assert_eq!(st.inspector.tab(CueType::Video), Part::Geometry);
+        // A sound has no Geometry: Basics.
+        st.selected = Some(audio);
+        w.settle(&mut show, &mut st);
+        let names: Vec<Part> = w.tabs().iter().map(|t| t.0).collect();
+        assert_eq!(names, parts_of(CueType::Audio), "modern {modern}");
+        assert!(!names.contains(&Part::Geometry));
+        assert_eq!(st.inspector.tab(CueType::Audio), Part::Basics);
+        w.click(&mut show, &mut st, w.tab_rect(Part::Levels).center());
+        assert_eq!(st.inspector.tab(CueType::Audio), Part::Levels);
+        // Back on a video (another one): Geometry still.
+        st.selected = Some(video2);
+        w.settle(&mut show, &mut st);
+        assert_eq!(st.inspector.tab(CueType::Video), Part::Geometry);
+        st.selected = Some(audio);
+        w.settle(&mut show, &mut st);
+        assert_eq!(st.inspector.tab(CueType::Audio), Part::Levels);
+    }
+}
+
+#[test]
+fn a_tab_the_kind_has_not_falls_back_to_basics() {
+    let mut s = State::default();
+    s.set_tab(CueType::Wait, Part::Geometry);
+    assert_eq!(s.tab(CueType::Wait), Part::Basics);
+    s.set_tab(CueType::Video, Part::Effects);
+    assert_eq!(s.tab(CueType::Video), Part::Effects);
+    assert_eq!(s.tab(CueType::Image), Part::Basics, "per kind");
+}
+
+#[test]
+fn ctrl_and_a_digit_picks_a_tab_while_the_inspector_has_the_focus() {
+    let (mut show, video, audio, _) = three_cues();
+    let mut st = UiState::default();
+    st.selected = Some(video);
+    let mut w = Win::new(vec2(1280.0, 760.0));
+    w.settle(&mut show, &mut st);
+    let key = |key| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    };
+    // Not clicked in yet: the keys are left alone.
+    w.frame_with(&mut show, &mut st, vec![key(Key::Num2)], egui::Modifiers::COMMAND);
+    w.settle(&mut show, &mut st);
+    assert_eq!(st.inspector.tab(CueType::Video), Part::Basics);
+    // A click in the inspector (on its Basics tab) gives it the focus.
+    w.click(&mut show, &mut st, w.tab_rect(Part::Basics).center());
+    for (k, want) in [
+        (Key::Num2, Part::Triggers),
+        (Key::Num6, Part::Effects),
+        (Key::Num4, Part::Levels),
+    ] {
+        w.frame_with(&mut show, &mut st, vec![key(k)], egui::Modifiers::COMMAND);
+        w.settle(&mut show, &mut st);
+        assert_eq!(st.inspector.tab(CueType::Video), want);
+    }
+    // A sound's fifth tab is Effects (it has no Geometry).
+    st.selected = Some(audio);
+    w.settle(&mut show, &mut st);
+    w.frame_with(&mut show, &mut st, vec![key(Key::Num5)], egui::Modifiers::COMMAND);
+    w.settle(&mut show, &mut st);
+    assert_eq!(st.inspector.tab(CueType::Audio), Part::Effects);
+    // A click elsewhere (the cue list, far left) takes the focus away.
+    w.click(&mut show, &mut st, pos2(5.0, 300.0));
+    w.frame_with(&mut show, &mut st, vec![key(Key::Num1)], egui::Modifiers::COMMAND);
+    w.settle(&mut show, &mut st);
+    assert_eq!(st.inspector.tab(CueType::Audio), Part::Effects);
+}
+
+#[test]
+fn a_long_tab_scrolls_and_its_last_row_is_never_cut() {
+    for modern in [false, true] {
+        let mut show = Show::default();
+        show.add_display();
+        let mut c = show.make_cue(CueType::Video, None, 0);
+        c.kind.media_mut().unwrap().effects = vec![
+            Effect::new(EffectKind::VIDEO[0]),
+            Effect::new(EffectKind::VIDEO[1]),
+            Effect::new(EffectKind::AUDIO[0]),
+        ];
+        let id = c.id;
+        show.cues.push(c);
+        let mut st = UiState::default();
+        st.prefs.new_layout = modern;
+        st.selected = Some(id);
+        st.inspector.set_tab(CueType::Video, Part::Effects);
+        let mut w = Win::new(vec2(1280.0, 760.0));
+        w.settle(&mut show, &mut st);
+        let end = |w: &Win| {
+            w.ctx
+                .data(|d| d.get_temp::<(f32, Rect)>(egui::Id::new("inspector_end")))
+                .unwrap()
+        };
+        let (bottom, clip) = end(&w);
+        assert!(
+            bottom > clip.bottom(),
+            "modern {modern}: the tab is longer than the pane"
+        );
+        // Scrolled to its end: the whole of it is in sight, with room under the last row.
+        let at = clip.center();
+        for _ in 0..40 {
+            w.frame(&mut show, &mut st, vec![egui::Event::PointerMoved(at)]);
+            w.frame(
+                &mut show,
+                &mut st,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -200.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Default::default(),
+                }],
+            );
+        }
+        w.settle(&mut show, &mut st);
+        let (bottom, clip) = end(&w);
+        assert!(
+            bottom <= clip.bottom() + 1.0,
+            "modern {modern}: {bottom} under {clip:?}"
+        );
+    }
+}
+
+#[test]
+fn ctrl_alt_c_and_v_copy_and_paste_properties_and_plain_ones_cues() {
+    let show = Show::default();
+    let st = UiState::default();
+    let run = |events: Vec<egui::Event>, modifiers: egui::Modifiers| {
+        let ctx = egui::Context::default();
+        let events = std::iter::once(egui::Event::ModifiersChanged(modifiers))
+            .chain(events)
+            .collect();
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+            events,
+            ..Default::default()
+        };
+        let mut actions = Vec::new();
+        let mut out = ctx.run_ui(input, |ui| keyboard(ui.ctx(), &show, &st, &mut actions));
+        out.textures_delta.clear();
+        actions
+    };
+    let alt = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+    // (egui sends Ctrl+Alt+C as a copy, with the keys held in the modifiers.)
+    assert!(matches!(
+        run(vec![egui::Event::Copy], alt)[..],
+        [Action::Inspector(Do::CopyProperties)]
+    ));
+    assert!(matches!(
+        run(vec![egui::Event::Paste("x".into())], alt)[..],
+        [Action::Inspector(Do::AskPasteProperties)]
+    ));
+    assert!(matches!(
+        run(vec![egui::Event::Copy], egui::Modifiers::COMMAND)[..],
+        [Action::Copy]
+    ));
+    assert!(matches!(
+        run(vec![egui::Event::Paste("x".into())], egui::Modifiers::COMMAND)[..],
+        [Action::Paste]
+    ));
+    assert!(run(vec![egui::Event::Cut], alt).is_empty());
+}
+
+#[test]
+fn paste_properties_asks_which_and_is_one_undo_step() {
+    let mut show = Show::default();
+    let mut ids = Vec::new();
+    for ty in [CueType::Video, CueType::Image, CueType::Audio] {
+        let c = show.make_cue(ty, None, show.cues.len());
+        ids.push(c.id);
+        show.cues.push(c);
+    }
+    let (video, image, audio) = (ids[0], ids[1], ids[2]);
+    {
+        let c = show.cues.iter_mut().find(|c| c.id == video).unwrap();
+        c.notes = "pasted".into();
+        let m = c.kind.media_mut().unwrap();
+        m.layer = 5;
+        m.fade_in = 3.0;
+    }
+    let mut st = UiState::default();
+    let mut w = Win::new(vec2(1280.0, 760.0));
+    st.selected = Some(video);
+    w.settle(&mut show, &mut st);
+    ui_apply(
+        Action::Inspector(Do::CopyProperties),
+        &mut show,
+        &mut w.e,
+        &mut st,
+    );
+    st.select_many(vec![image, audio], audio);
+    // Long enough for the history to have taken the show as it is.
+    for _ in 0..60 {
+        w.frame(&mut show, &mut st, vec![]);
+    }
+    let before = serde_json::to_string(&show).unwrap();
+    ui_apply(
+        Action::Inspector(Do::AskPasteProperties),
+        &mut show,
+        &mut w.e,
+        &mut st,
+    );
+    w.settle(&mut show, &mut st);
+    let boxes = |w: &Win| {
+        w.ctx
+            .data(|d| d.get_temp::<Vec<(PropGroup, Rect)>>(egui::Id::new("paste_boxes")))
+            .unwrap_or_default()
+    };
+    let offered: Vec<PropGroup> = boxes(&w).iter().map(|b| b.0).collect();
+    // A picture and a sound: Levels for the one, Geometry for the other.
+    assert_eq!(offered, PropGroup::ALL, "every group applies to one of them");
+    // Untick all but Geometry and Notes, then Paste.
+    for g in PropGroup::ALL {
+        if ![PropGroup::Geometry, PropGroup::Notes].contains(&g) {
+            let r = boxes(&w).into_iter().find(|b| b.0 == g).unwrap().1;
+            w.click(&mut show, &mut st, r.center());
+        }
+    }
+    let paste = w.rect("paste_button");
+    w.click(&mut show, &mut st, paste.center());
+    assert!(!st.inspector.pasting, "the dialog is closed");
+    let m = |show: &Show, id| show.cue(id).unwrap().kind.media().unwrap().clone();
+    assert_eq!(m(&show, image).layer, 5, "geometry onto the picture");
+    assert_eq!(m(&show, audio).layer, 0, "not onto the sound");
+    assert_eq!(m(&show, image).fade_in, 1.0, "Time wasn't ticked");
+    assert_eq!(show.cue(audio).unwrap().notes, "pasted");
+    // Remembered for next time.
+    let mut ticked = st.inspector.ticked.clone().unwrap();
+    ticked.sort();
+    assert_eq!(ticked, [PropGroup::Geometry, PropGroup::Notes]);
+    // One undo puts all of it back.
+    for _ in 0..60 {
+        w.frame(&mut show, &mut st, vec![]);
+    }
+    ui_apply(Action::Undo, &mut show, &mut w.e, &mut st);
+    assert_eq!(serde_json::to_string(&show).unwrap(), before);
+}
+
+#[test]
+fn the_templates_page_makes_edits_and_resets_a_kinds_template() {
+    for modern in [false, true] {
+        let (mut show, video, _, _) = three_cues();
+        let mut st = UiState::default();
+        st.prefs.new_layout = modern;
+        st.layout.open(crate::dock::Pane::Settings);
+        st.settings_page = SettingsPage::Show;
+        // Tall enough for the whole of the Show page.
+        let mut w = Win::new(vec2(1280.0, 2400.0));
+        w.settle(&mut show, &mut st);
+        assert!(show.templates.is_empty());
+        let make = w.rect("template_make");
+        w.click(&mut show, &mut st, make.center());
+        assert!(show.template(CueType::Video).is_some(), "modern {modern}");
+        w.settle(&mut show, &mut st);
+        // Its tabs are drawn.
+        let names: Vec<Part> = w.tabs().iter().map(|t| t.0).collect();
+        assert_eq!(names, parts_of(CueType::Video));
+        // A cue made the template from its menu replaces it; Reset forgets it.
+        ui_apply(
+            Action::Inspector(Do::MakeTemplate(video)),
+            &mut show,
+            &mut w.e,
+            &mut st,
+        );
+        assert_eq!(show.templates.len(), 1);
+        w.settle(&mut show, &mut st);
+        let reset = w.rect("template_reset");
+        w.click(&mut show, &mut st, reset.center());
+        assert!(show.templates.is_empty(), "modern {modern}");
+    }
+}
+
+#[test]
+fn a_template_hides_what_is_a_cues_own() {
+    let (mut show, video, _, _) = three_cues();
+    show.new_template(CueType::Video);
+    let mut e = Engine::for_tests();
+    let mut st = UiState::default();
+    let ctx = egui::Context::default();
+    let mut t = 1.0;
+    let mut seen = BTreeSet::new();
+    for tab in parts_of(CueType::Video) {
+        st.inspector.set_tab(CueType::Video, *tab);
+        seen.extend(frame_texts(&ctx, &mut t, &mut |ui| {
+            let mut actions = Vec::new();
+            templates_section(ui, &mut show, &mut e, &mut st, &mut actions);
+        }));
+    }
+    for gone in ["Number", "Name", "File", "Browse…", "Hotkey", "MIDI note"] {
+        assert!(!seen.contains(gone), "{gone} isn't a template's");
+    }
+    for kept in ["Layer", "Fade out", "Volume", "Pre-wait", "Effects", "Notes"] {
+        assert!(seen.contains(kept), "{kept} is");
+    }
+    let _ = video;
 }
