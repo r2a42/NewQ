@@ -55,8 +55,8 @@ use crate::recovery;
 use crate::relink;
 use crate::remote::{Command, RemoteStatus};
 use crate::render::{OutputGroup, OutputLayer, OutputPreview};
-use crate::show::*;
 use crate::show::props::Part;
+use crate::show::*;
 use egui::{Align, Color32, CornerRadius, Key, Layout, RichText, Sense, Stroke, Ui, Vec2, pos2};
 pub use settings::SettingsPage;
 pub(crate) use settings::{
@@ -1876,7 +1876,7 @@ fn keyboard(ctx: &egui::Context, show: &Show, st: &UiState, actions: &mut Vec<Ac
         let props = i.modifiers.alt;
         if copy {
             actions.push(if props {
-                Action::Inspector(inspector::Do::CopyProperties)
+                Action::Inspector(inspector::Do::CopyProperties(None))
             } else {
                 Action::Copy
             });
@@ -5472,12 +5472,11 @@ fn cue_context_menu(
         actions.push(Action::Copy);
         ui.close();
     }
-    let r = ui
-        .button("Copy properties")
-        .on_hover_text("Its fades, levels, geometry, effects… to paste onto other cues (Ctrl+Alt+C)");
+    let r = ui.button("Copy properties").on_hover_text(
+        "Its fades, levels, geometry, effects… to paste onto other cues (Ctrl+Alt+C)",
+    );
     if r.clicked() {
-        actions.push(Action::Select(c.id));
-        actions.push(Action::Inspector(inspector::Do::CopyProperties));
+        actions.push(Action::Inspector(inspector::Do::CopyProperties(Some(c.id))));
         // (So that Ctrl+Alt+V arrives: the window system sends a paste only
         // when the clipboard holds some text.)
         ui.ctx().copy_text("NewQ cue properties".to_string());
@@ -5493,11 +5492,13 @@ fn cue_context_menu(
         ui.close();
     }
     if c.kind.is_known() {
-        let r = ui.button("Make this cue the template for its kind").on_hover_text(format!(
-            "New {} cues start with its settings ({})",
-            c.kind.cue_type().label().to_lowercase(),
-            settings::TEMPLATES.path()
-        ));
+        let r = ui
+            .button("Make this cue the template for its kind")
+            .on_hover_text(format!(
+                "New {} cues start with its settings ({})",
+                c.kind.cue_type().label().to_lowercase(),
+                settings::TEMPLATES.path()
+            ));
         #[cfg(test)]
         ui.data_mut(|d| d.insert_temp(egui::Id::new("menu_make_template"), r.rect));
         if r.clicked() {
@@ -10565,7 +10566,10 @@ struct FormCx {
     media_cues: Vec<(CueId, String)>,
     /// A fade cue whose target is a shader cue: that shader's parameters (as
     /// last read) and the values the cue gives them, to fade them.
-    fade_shader: Option<(Vec<crate::show::shader::ParamDecl>, std::collections::BTreeMap<String, ParamValue>)>,
+    fade_shader: Option<(
+        Vec<crate::show::shader::ParamDecl>,
+        std::collections::BTreeMap<String, ParamValue>,
+    )>,
     outputs: Vec<(OutputId, String)>,
     mapped_outputs: Vec<(OutputId, String)>,
     screen_choices: screen_cue::Choices,
@@ -10597,16 +10601,17 @@ impl FormCx {
     ) -> FormCx {
         let template = idx.is_none();
         let fade_shader = match &cue.kind {
-            CueKind::Fade(f) if !template => f
-                .target
-                .and_then(|t| show.cue(t))
-                .and_then(|t| match &t.kind {
-                    CueKind::Shader(s) => Some((
-                        st.shader_looks.decls(&s.media.file, ui.ctx()),
-                        s.params.clone(),
-                    )),
-                    _ => None,
-                }),
+            CueKind::Fade(f) if !template => {
+                f.target
+                    .and_then(|t| show.cue(t))
+                    .and_then(|t| match &t.kind {
+                        CueKind::Shader(s) => Some((
+                            st.shader_looks.decls(&s.media.file, ui.ctx()),
+                            s.params.clone(),
+                        )),
+                        _ => None,
+                    })
+            }
             _ => None,
         };
         // Displays first (canvases among them), then sub displays with the
@@ -11012,7 +11017,16 @@ fn kind_form(
     }
     // A kind's own part (on Basics), then its playback settings for the tab.
     let media = |ui: &mut Ui, m: &mut MediaCue, engine: &mut Engine, actions: &mut Vec<Action>| {
-        media_inspector(ui, cue_id, cue_type, m, cx.choices(false), engine, actions, tab)
+        media_inspector(
+            ui,
+            cue_id,
+            cue_type,
+            m,
+            cx.choices(false),
+            engine,
+            actions,
+            tab,
+        )
     };
     match &mut cue.kind {
         CueKind::Video(m) | CueKind::Image(m) | CueKind::Audio(m) => {
@@ -11104,7 +11118,13 @@ fn kind_form(
                 .show(ui, |ui| {
                     if !cx.template {
                         ui.label("Target");
-                        cue_picker(ui, "stop_target", &cx.media_cues, &mut s.target, "Everything");
+                        cue_picker(
+                            ui,
+                            "stop_target",
+                            &cx.media_cues,
+                            &mut s.target,
+                            "Everything",
+                        );
                         ui.end_row();
                     }
                     ui.label("Fade out");
@@ -11225,9 +11245,8 @@ fn kind_form(
                         });
                         if b.clicked() {
                             // (A Timeline pane behind another tab comes to the front.)
-                            actions.push(Action::Timeline(timeline::TimelineAction::Open(Some(
-                                key,
-                            ))));
+                            actions
+                                .push(Action::Timeline(timeline::TimelineAction::Open(Some(key))));
                         }
                     });
                     #[cfg(test)]
@@ -11504,6 +11523,7 @@ pub const DEINTERLACE_WORDS: &str = "An interlaced picture (1080i, 576i from a b
      interlaced one. On always does, Off never. One picture a frame, at the frame rate. \
      (Not for Hap files, which go to the graphics card as they are.)";
 
+#[allow(clippy::too_many_arguments)]
 fn media_inspector(
     ui: &mut Ui,
     cue_id: CueId,
@@ -11957,7 +11977,9 @@ fn media_inspector(
         audio_matrix(ui, m, rows, cols);
     }
     if visual && geometry {
-        inspector::section(ui, "Geometry", |ui| geometry_inspector(ui, &mut m.transform));
+        inspector::section(ui, "Geometry", |ui| {
+            geometry_inspector(ui, &mut m.transform)
+        });
         motion_inspector(ui, cue_id, m, engine);
     }
     if matches!(ty, CueType::Video | CueType::Audio | CueType::Shader) && time {
@@ -11989,27 +12011,27 @@ fn motion_inspector(ui: &mut Ui, cue_id: CueId, m: &mut MediaCue, engine: &Engin
         _ => None,
     };
     inspector::section(ui, "Animate", |ui| {
-            for t in MotionTrack::ALL {
-                let spec = t.spec();
-                let start = match t {
-                    MotionTrack::X => m.transform.x,
-                    MotionTrack::Y => m.transform.y,
-                    MotionTrack::ScaleX => m.transform.scale_x,
-                    MotionTrack::ScaleY => m.transform.scale_y,
-                    MotionTrack::Rotation => m.transform.rotation,
-                    MotionTrack::Opacity => m.opacity,
-                };
-                let slot = m.motion.track_mut(t);
-                let mut on = slot.is_some();
-                if ui.checkbox(&mut on, spec.name).changed() {
-                    *slot = on.then(|| Animated::new(start));
-                }
-                if let Some(a) = slot {
-                    let id = egui::Id::new(("motion_track", cue_id.0, spec.name));
-                    effect_param(ui, id, a, &spec, length, playhead);
-                }
+        for t in MotionTrack::ALL {
+            let spec = t.spec();
+            let start = match t {
+                MotionTrack::X => m.transform.x,
+                MotionTrack::Y => m.transform.y,
+                MotionTrack::ScaleX => m.transform.scale_x,
+                MotionTrack::ScaleY => m.transform.scale_y,
+                MotionTrack::Rotation => m.transform.rotation,
+                MotionTrack::Opacity => m.opacity,
+            };
+            let slot = m.motion.track_mut(t);
+            let mut on = slot.is_some();
+            if ui.checkbox(&mut on, spec.name).changed() {
+                *slot = on.then(|| Animated::new(start));
             }
-        });
+            if let Some(a) = slot {
+                let id = egui::Id::new(("motion_track", cue_id.0, spec.name));
+                effect_param(ui, id, a, &spec, length, playhead);
+            }
+        }
+    });
 }
 
 /// The effects on a cue: the picture's and the sound's, each with numbers
@@ -12055,107 +12077,106 @@ fn effects_inspector(ui: &mut Ui, cue_id: CueId, ty: CueType, m: &mut MediaCue, 
         _ => None,
     };
     inspector::section(ui, "Effects", |ui| {
-            ui.horizontal(|ui| {
-                ui.menu_button("+ Add effect", |ui| {
-                    let mut add = None;
-                    for (heading, kinds, allowed) in [
-                        ("Picture", &EffectKind::VIDEO, picture),
-                        ("Sound", &EffectKind::AUDIO, sound),
-                    ] {
-                        if !allowed {
-                            continue;
-                        }
-                        ui.label(RichText::new(heading).weak().small());
-                        for k in kinds {
-                            if ui
-                                .button(k.label())
-                                .on_hover_text(k.description())
-                                .clicked()
-                            {
-                                add = Some(*k);
-                            }
+        ui.horizontal(|ui| {
+            ui.menu_button("+ Add effect", |ui| {
+                let mut add = None;
+                for (heading, kinds, allowed) in [
+                    ("Picture", &EffectKind::VIDEO, picture),
+                    ("Sound", &EffectKind::AUDIO, sound),
+                ] {
+                    if !allowed {
+                        continue;
+                    }
+                    ui.label(RichText::new(heading).weak().small());
+                    for k in kinds {
+                        if ui
+                            .button(k.label())
+                            .on_hover_text(k.description())
+                            .clicked()
+                        {
+                            add = Some(*k);
                         }
                     }
-                    if let Some(k) = add {
-                        m.effects.push(Effect::new(k));
-                        ui.close();
-                    }
-                });
-                let reads =
-                    crate::fx::VideoFx::at(&m.effects, playhead.unwrap_or(0.0)).taps_per_pixel();
-                if reads > 1 {
-                    let note =
-                        RichText::new(format!("the picture is read {reads}× a pixel")).small();
-                    ui.label(if reads > 40 {
-                        note.color(PREWAIT)
-                    } else {
-                        note.weak()
-                    })
-                    .on_hover_text(
-                        "A rough measure of what the picture effects ask of the graphics \
-                             card: 1 is a plain picture. A wide blur on a big picture is the \
-                             costly one; NewQ warns in the status bar if frames run late.",
-                    );
+                }
+                if let Some(k) = add {
+                    m.effects.push(Effect::new(k));
+                    ui.close();
                 }
             });
-            if m.effects.is_empty() {
-                ui.label(
-                    RichText::new(
-                        "Blur, sharpen, vignette and more for the picture; EQ, filter, \
-                         compressor, echo and reverb for the sound. Any number can be used, \
-                         and each number can change over the cue with keyframes.",
-                    )
-                    .weak()
-                    .small(),
-                );
-            }
-            let (mut remove, mut up) = (None, None);
-            for (i, e) in m.effects.iter_mut().enumerate() {
-                ui.group(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut e.enabled, "")
-                            .on_hover_text("Switch the effect on or off, even while it plays");
-                        ui.label(RichText::new(e.kind.label()).strong())
-                            .on_hover_text(e.kind.description());
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Remove").clicked() {
-                                remove = Some(i);
-                            }
-                            if ui
-                                .add_enabled(i > 0, egui::Button::new("Up").small())
-                                .on_hover_text("Earlier in the chain")
-                                .clicked()
-                            {
-                                up = Some(i);
-                            }
-                        });
-                    });
-                    for (j, spec) in e.kind.params().iter().enumerate() {
-                        if e.p.len() <= j {
-                            e.p.push(Animated::new(spec.default));
-                        }
-                        let id = ui.id().with(("fx", cue_id.0, i, j));
-                        effect_param(ui, id, &mut e.p[j], spec, length, playhead);
-                    }
-                });
-            }
-            if let Some(i) = remove {
-                m.effects.remove(i);
-            } else if let Some(i) = up {
-                m.effects.swap(i, i - 1);
-            }
-            if m.effects.iter().any(|e| e.kind.is_sound()) {
-                ui.label(
-                    RichText::new(
-                        "Sound effects are set up when the cue starts: adding or removing one \
-                         applies the next time it plays; their numbers and on/off apply at once. \
-                         An echo or reverb tail stops when the sound does.",
-                    )
-                    .weak()
-                    .small(),
+            let reads =
+                crate::fx::VideoFx::at(&m.effects, playhead.unwrap_or(0.0)).taps_per_pixel();
+            if reads > 1 {
+                let note = RichText::new(format!("the picture is read {reads}× a pixel")).small();
+                ui.label(if reads > 40 {
+                    note.color(PREWAIT)
+                } else {
+                    note.weak()
+                })
+                .on_hover_text(
+                    "A rough measure of what the picture effects ask of the graphics \
+                             card: 1 is a plain picture. A wide blur on a big picture is the \
+                             costly one; NewQ warns in the status bar if frames run late.",
                 );
             }
         });
+        if m.effects.is_empty() {
+            ui.label(
+                RichText::new(
+                    "Blur, sharpen, vignette and more for the picture; EQ, filter, \
+                         compressor, echo and reverb for the sound. Any number can be used, \
+                         and each number can change over the cue with keyframes.",
+                )
+                .weak()
+                .small(),
+            );
+        }
+        let (mut remove, mut up) = (None, None);
+        for (i, e) in m.effects.iter_mut().enumerate() {
+            ui.group(|ui| {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut e.enabled, "")
+                        .on_hover_text("Switch the effect on or off, even while it plays");
+                    ui.label(RichText::new(e.kind.label()).strong())
+                        .on_hover_text(e.kind.description());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.small_button("Remove").clicked() {
+                            remove = Some(i);
+                        }
+                        if ui
+                            .add_enabled(i > 0, egui::Button::new("Up").small())
+                            .on_hover_text("Earlier in the chain")
+                            .clicked()
+                        {
+                            up = Some(i);
+                        }
+                    });
+                });
+                for (j, spec) in e.kind.params().iter().enumerate() {
+                    if e.p.len() <= j {
+                        e.p.push(Animated::new(spec.default));
+                    }
+                    let id = ui.id().with(("fx", cue_id.0, i, j));
+                    effect_param(ui, id, &mut e.p[j], spec, length, playhead);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            m.effects.remove(i);
+        } else if let Some(i) = up {
+            m.effects.swap(i, i - 1);
+        }
+        if m.effects.iter().any(|e| e.kind.is_sound()) {
+            ui.label(
+                RichText::new(
+                    "Sound effects are set up when the cue starts: adding or removing one \
+                         applies the next time it plays; their numbers and on/off apply at once. \
+                         An echo or reverb tail stops when the sound does.",
+                )
+                .weak()
+                .small(),
+            );
+        }
+    });
 }
 
 /// One number of an effect: its value, a switch to animate it, and when it is

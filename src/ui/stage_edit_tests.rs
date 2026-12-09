@@ -965,6 +965,10 @@ fn a_canvas_is_added_a_screen_shows_it_and_a_mapped_projector_reads_as_one_every
         // The cue inspector's Display menu.
         st.layout.close(super::super::Pane::Settings);
         st.selected = Some(cue_id);
+        st.inspector.set_tab(
+            crate::show::CueType::Video,
+            crate::show::props::Part::Geometry,
+        );
         if modern {
             st.modern_view = super::super::modern::View::Editor;
         }

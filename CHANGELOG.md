@@ -6,6 +6,21 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+- **The inspector is in tabs.** A cue's settings are no longer one long form that ran off the
+  bottom: *Basics*, *Triggers*, *Time & loops*, *Levels*, *Geometry* and *Effects*, only the ones
+  the cue has (a sound has no Geometry, a wait only Basics and Triggers). The cue's name and its
+  Fire, Audition, Fade out and Stop buttons stay above the tabs; the tab you pick is kept for
+  that kind of cue, a long tab scrolls with its bar in sight and its last row is never cut.
+  Ctrl+1 to Ctrl+6 pick a tab after a click in the inspector. In both interfaces.
+- **Cue templates.** *Settings ▸ Show ▸ Cue templates*: set what new video, sound, fade… cues
+  start with (fades, layer, display, levels, effects, pre-wait, colour…), or right-click a cue ▸
+  *Make this cue the template for its kind*. New cues keep their own name, number and file.
+  Saved in the show; an older NewQ ignores the templates.
+- **Copy and Paste properties.** Copy a cue's properties (right-click, the Edit menu or
+  Ctrl+Alt+C), select other cues and *Paste properties…* (Ctrl+Alt+V): tick which of Triggers,
+  Time & loops, Levels, Geometry, Effects, Colour and Notes to paste. Each cue takes only what it
+  has (a video's geometry onto a picture, not onto a sound), and one paste is one undo.
+
 ## 0.44.1
 
 - 0.44.0 was never published: its Windows download failed to build (GitHub's Windows build

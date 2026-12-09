@@ -305,10 +305,7 @@ fn paste_group(from: &Cue, to: &mut Cue, group: PropGroup, known: &Known) -> boo
                 // Only the effects the cue can have: the picture's on a
                 // picture, the sound's on what has sound.
                 let picture = visual(to_ty);
-                let sound = matches!(
-                    to_ty,
-                    CueType::Video | CueType::Audio | CueType::LiveAudio
-                );
+                let sound = matches!(to_ty, CueType::Video | CueType::Audio | CueType::LiveAudio);
                 b.effects = a
                     .effects
                     .iter()
@@ -316,7 +313,7 @@ fn paste_group(from: &Cue, to: &mut Cue, group: PropGroup, known: &Known) -> boo
                     .cloned()
                     .collect();
                 if visual(from_ty) && picture {
-                    b.color = a.color.clone();
+                    b.color = a.color;
                 }
             }
         },
@@ -455,7 +452,7 @@ impl Show {
         match (&cue.kind, &mut new.kind) {
             (CueKind::Text(old), CueKind::Text(t)) => {
                 t.text = old.text.clone();
-                t.source = old.source.clone();
+                t.source = old.source;
             }
             (CueKind::Camera(old), CueKind::Camera(t)) => {
                 t.device = old.device.clone();
@@ -518,13 +515,13 @@ pub const TEMPLATE_KINDS: [CueType; 16] = [
 #[cfg(test)]
 pub(super) fn media_field_parts(m: &MediaCue) -> usize {
     let MediaCue {
-        file: _,         // Basics: the cue's own
-        sequence: _,     // Basics: goes with the file
-        deinterlace: _,  // Basics: how the file is read
-        slide_fade: _,   // a slide's own (set by its slide show)
+        file: _,        // Basics: the cue's own
+        sequence: _,    // Basics: goes with the file
+        deinterlace: _, // Basics: how the file is read
+        slide_fade: _,  // a slide's own (set by its slide show)
         slide_duration: _,
-        crossfade: _,    // legacy, read once
-        transition: _,   // Time
+        crossfade: _,  // legacy, read once
+        transition: _, // Time
         fade_in: _,
         fade_out: _,
         curve: _,
@@ -538,20 +535,20 @@ pub(super) fn media_field_parts(m: &MediaCue) -> usize {
         run_out: _,
         run_out_fade: _,
         runs_unseen: _,
-        volume_db: _,    // Levels
+        volume_db: _, // Levels
         audio_output: _,
         audio_bus: _,
         place: _,
         audio_channel: _,
         matrix: _,
-        output: _,       // Geometry
+        output: _, // Geometry
         also_on: _,
         layer: _,
         fit: _,
         opacity: _,
         transform: _,
         motion: _,
-        effects: _,      // Effects
+        effects: _, // Effects
         color: _,
     } = m;
     35

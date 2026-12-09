@@ -261,3 +261,23 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
     makes the engine's output in tests). `house_channels` counts the house's playing cues too,
     armed or not. `trouble()` is the status bar's: stopped, or refused when one was asked for
     (`asked_refused`); both go when the clash is put right. `Command::Reset` stops the auditions.
+
+## Cue templates and Paste properties (`src/show/props.rs`)
+
+  `Show::templates: Vec<Cue>` (serde default, unwritten while empty, `compat::lenient_vec`: an
+  unreadable one is left out; one of a later kind reads as `CueKind::Unknown`, is kept and written
+  back and never used). `make_cue` = `plain_cue` (NewQ's own) + `apply_template`: the template's
+  clone with the new cue's id, number, name, parent, list, hotkey, MIDI note, timecode and clock,
+  its file, sequence and slide times, a fade's / stop's / control's target (a bus fade keeps the
+  template's bus), a camera's device and mode, a live-audio device, a screen cue's screen, a group's
+  timeline, a text's words and source (a Clock or Timer is made as a Text and keeps being one); a
+  display, audio output or bus the show lacks falls back to the cue's own (`Known`). A control cue
+  still named for its action takes the template's action's name. `set_template` strips what is a
+  cue's own; `new_template` starts from `plain_cue`; `reset_template`. Load sanitizes templates'
+  numbers and counts their ids in `next_id`. Paste: `PropGroup` (Triggers, Time, Levels, Geometry,
+  Effects, Colour, Notes); `applies` = both kinds have the tab (`parts_of`) and both are media or
+  both fades; `Show::paste_properties` copies typed fields per group (Time's in/out only onto the
+  same `CueType`; speed only between Video/Audio/Shader; effects filtered to what the target can
+  have; ids it names checked against the show, as from another show). Never pasted: hotkey, MIDI
+  note, timecode, clock. `media_field_parts` (test) destructures every `MediaCue` field, so a new
+  field must be given a part. Tests: `show/props_tests.rs`.

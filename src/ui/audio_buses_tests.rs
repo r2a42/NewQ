@@ -209,6 +209,9 @@ fn a_cue_is_sent_to_a_bus_and_a_fade_cue_fades_a_bus_with_an_equal_power_curve()
         let mut st = UiState::default();
         st.prefs.new_layout = modern;
         st.selected = Some(sid);
+        // (The bus is on the inspector's Levels tab.)
+        st.inspector
+            .set_tab(CueType::Audio, crate::show::props::Part::Levels);
         let mut w = Win::new();
         w.settle(&mut show, &mut st);
         w.press(&mut show, &mut st, "Cue ▸ Bus");
@@ -224,6 +227,9 @@ fn a_cue_is_sent_to_a_bus_and_a_fade_cue_fades_a_bus_with_an_equal_power_curve()
         w.press(&mut show, &mut st, "Fade ▸ A bus");
         w.press(&mut show, &mut st, "fade_curve");
         w.press(&mut show, &mut st, "fade_curve ▸ Equal power");
+        st.inspector
+            .set_tab(CueType::Fade, crate::show::props::Part::Levels);
+        w.settle(&mut show, &mut st);
         w.drag(&mut show, &mut st, "Fade ▸ Bus level", -40.0);
         let CueKind::Fade(f) = &show.cue(fid).unwrap().kind else {
             panic!("a fade cue")
@@ -235,7 +241,10 @@ fn a_cue_is_sent_to_a_bus_and_a_fade_cue_fades_a_bus_with_an_equal_power_curve()
             "modern {modern}: {f:?}"
         );
         assert!(!f.stop_target && f.opacity.is_none());
-        // And back to fading a cue.
+        // And back to fading a cue (on Basics).
+        st.inspector
+            .set_tab(CueType::Fade, crate::show::props::Part::Basics);
+        w.settle(&mut show, &mut st);
         w.press(&mut show, &mut st, "Fade ▸ A cue");
         let CueKind::Fade(f) = &show.cue(fid).unwrap().kind else {
             panic!("a fade cue")

@@ -68,7 +68,12 @@ fn templates_are_saved_and_read_back_and_a_later_kind_is_kept_unused() {
     let back: Show = serde_json::from_value(v).unwrap();
     assert_eq!(back.templates.len(), 2, "the unreadable one is left out");
     assert_eq!(
-        back.template(CueType::Video).unwrap().kind.media().unwrap().fade_in,
+        back.template(CueType::Video)
+            .unwrap()
+            .kind
+            .media()
+            .unwrap()
+            .fade_in,
         2.5
     );
     let json = serde_json::to_string(&back).unwrap();
@@ -149,15 +154,26 @@ fn a_fade_keeps_its_target_and_a_clock_its_words() {
     let f = show.make_cue(CueType::Fade, None, 1);
     let CueKind::Fade(f) = &f.kind else { panic!() };
     assert_eq!(f.duration, 7.0);
-    assert_eq!(f.target, Some(ids[0]), "the sound before it, as without a template");
+    assert_eq!(
+        f.target,
+        Some(ids[0]),
+        "the sound before it, as without a template"
+    );
 
     let clock = show.make_cue(CueType::Clock, None, 3);
-    let CueKind::Text(t) = &clock.kind else { panic!() };
+    let CueKind::Text(t) = &clock.kind else {
+        panic!()
+    };
     assert_eq!(t.size, 99.0, "the text template's look");
-    assert!(matches!(t.source, TextSource::Clock { .. }), "still a clock");
+    assert!(
+        matches!(t.source, TextSource::Clock { .. }),
+        "still a clock"
+    );
     assert_eq!(t.text, crate::live_text::PLACEHOLDER);
     let plain = show.make_cue(CueType::Text, None, 3);
-    let CueKind::Text(t) = &plain.kind else { panic!() };
+    let CueKind::Text(t) = &plain.kind else {
+        panic!()
+    };
     assert_eq!(t.text, TextCue::new(None).text, "its own words");
 }
 
@@ -210,7 +226,10 @@ fn paste_properties_by_group_onto_mixed_kinds() {
     }
     let all = [image, audio, wait, video2];
     // Geometry: onto the picture and the other video, never the sound or the wait.
-    assert_eq!(show.paste_properties(&from, &all, &[PropGroup::Geometry]), 2);
+    assert_eq!(
+        show.paste_properties(&from, &all, &[PropGroup::Geometry]),
+        2
+    );
     assert_eq!(media(&show, image).layer, 7);
     assert_eq!(media(&show, image).output, Some(second));
     assert_eq!(media(&show, image).transform.x, 0.25);
@@ -226,7 +245,11 @@ fn paste_properties_by_group_onto_mixed_kinds() {
     assert_eq!(media(&show, image).fade_in, 4.0);
     assert_eq!(media(&show, audio).fade_in, 4.0);
     assert_eq!(media(&show, video2).end, Some(12.0));
-    assert_eq!(media(&show, image).end, None, "a picture's hold isn't an out point");
+    assert_eq!(
+        media(&show, image).end,
+        None,
+        "a picture's hold isn't an out point"
+    );
     assert_eq!(media(&show, audio).end, None);
     // Effects: each takes the ones it can have.
     show.paste_properties(&from, &all, &[PropGroup::Effects]);

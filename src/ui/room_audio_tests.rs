@@ -220,6 +220,11 @@ fn a_cues_place_is_dragged_and_a_fade_cue_moves_it_by_mouse() {
         let mut st = UiState::default();
         st.prefs.new_layout = modern;
         st.selected = Some(sid);
+        // (Where the sound is: on the inspector's Levels tab, a cue's and a fade's.)
+        st.inspector
+            .set_tab(CueType::Audio, crate::show::props::Part::Levels);
+        st.inspector
+            .set_tab(CueType::Fade, crate::show::props::Part::Levels);
         let mut w = Win::new();
         w.settle(&mut show, &mut st);
         // Not placed yet: at 0, 0, 0; dragged to the right.
@@ -306,6 +311,8 @@ fn viewing_a_fade_cue_that_moves_only_x_leaves_the_show_as_it_was() {
         let mut st = UiState::default();
         st.prefs.new_layout = modern;
         st.selected = Some(fid);
+        st.inspector
+            .set_tab(CueType::Fade, crate::show::props::Part::Levels);
         let mut w = Win::new();
         w.settle(&mut show, &mut st);
         w.settle(&mut show, &mut st);

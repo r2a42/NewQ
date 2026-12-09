@@ -657,6 +657,9 @@ fn three_displays() -> (Show, UiState, Win, CueId, [OutputId; 3]) {
     let mut st = UiState::default();
     st.prefs.new_layout = true;
     st.selected = Some(id);
+    // (The display and Also on are on the Geometry tab.)
+    st.inspector
+        .set_tab(CueType::Image, crate::show::props::Part::Geometry);
     let mut w = Win::new();
     w.size = vec2(1300.0, 2400.0);
     (show, st, w, id, [d1, d2, d3])
