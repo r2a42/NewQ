@@ -22,6 +22,7 @@ pub mod shader;
 pub use shader::{ParamValue, ShaderCue};
 pub mod buses;
 pub mod faders;
+pub mod props;
 pub use faders::{MidiFader, ValueTarget};
 pub mod room;
 pub use room::{Panning, PartMove, Place, PlaceTarget, Placed, Speaker};
@@ -152,6 +153,16 @@ pub struct Show {
         deserialize_with = "crate::multiview::lenient"
     )]
     pub multiview: Option<crate::multiview::Layout>,
+    /// Cue templates (`show::props`): for each kind that has one, the cue
+    /// whose settings new cues of that kind start with. None at first, and
+    /// then nothing is written. (A template of a kind a later NewQ made is
+    /// kept and never used; one that can't be read at all is left out.)
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "compat::lenient_vec"
+    )]
+    pub templates: Vec<Cue>,
     /// The show's fields that a newer NewQ wrote and this one doesn't know,
     /// kept as they were and written back (`show::compat`). Empty for a show
     /// this NewQ wrote, and then nothing is written.
@@ -450,6 +461,7 @@ impl Default for Show {
             wait_cards: WaitCards::UntilReady,
             stage3d: Default::default(),
             multiview: None,
+            templates: Vec::new(),
             saved_with: None,
             extra: serde_json::Map::new(),
         };
@@ -4952,8 +4964,16 @@ impl Show {
     }
 
     /// Build a new cue of the given type, inserting sensible defaults
-    /// based on the cue that precedes `insert_at`.
+    /// based on the cue that precedes `insert_at`, with the settings of its
+    /// kind's template if the show has one (`show::props`).
     pub fn make_cue(&mut self, ty: CueType, file: Option<PathBuf>, insert_at: usize) -> Cue {
+        let mut cue = self.plain_cue(ty, file, insert_at);
+        self.apply_template(&mut cue);
+        cue
+    }
+
+    /// A new cue as NewQ makes it, without the show's template.
+    pub fn plain_cue(&mut self, ty: CueType, file: Option<PathBuf>, insert_at: usize) -> Cue {
         let id = CueId(self.alloc_id());
         let number = self.next_cue_number();
         let default_output = self.outputs.first().map(|o| o.id);
@@ -5144,6 +5164,16 @@ impl Show {
                 m.motion.sanitize();
             }
         }
+        // A template's numbers, as a cue's (it has no file).
+        for t in &mut show.templates {
+            if let Some(m) = t.kind.media_mut() {
+                for e in &mut m.effects {
+                    e.sanitize();
+                }
+                m.rate.sanitize(1.0);
+                m.motion.sanitize();
+            }
+        }
         if let Some(v) = &mut show.stage3d.venue
             && v.path.is_relative()
             && !v.path.as_os_str().is_empty()
@@ -5179,6 +5209,7 @@ impl Show {
         let max_id = show
             .cues
             .iter()
+            .chain(&show.templates)
             .map(|c| c.id.0)
             .chain(show.outputs.iter().map(|o| o.id.0))
             .chain(show.audio_outputs.iter().map(|o| o.id.0))

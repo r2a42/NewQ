@@ -3525,6 +3525,8 @@ night is about 3,000 rows.
 | Wheel / F (preview) | Zoom the preview about the pointer / fit the display again |
 | Ctrl+D / Del          | Duplicate / delete cue (all selected)           |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy / cut / paste cues                    |
+| Ctrl+Alt+C / Ctrl+Alt+V | Copy the selected cue's properties / paste some of them onto the selected cues (a dialog asks which) |
+| Ctrl+1 … Ctrl+6 (inspector) | Show the inspector's first … sixth tab (Basics, Triggers, Time & loops…), after a click in it |
 | Ctrl-click / Shift-click | Add to the selection / select a run of cues  |
 | Ctrl+Z / Ctrl+Y       | Undo / redo (Ctrl+Shift+Z also redoes)          |
 | Ctrl+N / Ctrl+O / Ctrl+S | New / open / save show                       |

@@ -56,6 +56,7 @@ use crate::relink;
 use crate::remote::{Command, RemoteStatus};
 use crate::render::{OutputGroup, OutputLayer, OutputPreview};
 use crate::show::*;
+use crate::show::props::Part;
 use egui::{Align, Color32, CornerRadius, Key, Layout, RichText, Sense, Stroke, Ui, Vec2, pos2};
 pub use settings::SettingsPage;
 pub(crate) use settings::{
@@ -309,6 +310,8 @@ pub use crate::mediamtx::Status as HostingStatus;
 
 #[derive(Default)]
 pub struct UiState {
+    /// The inspector's tabs, copied properties and templates page (`inspector`).
+    pub inspector: inspector::State,
     /// Shader files as last read and checked on a thread (`shader_cue`).
     pub shader_looks: shader_cue::Looks,
     /// The show network as its thread last published it (set by the app each pass).
@@ -1020,6 +1023,8 @@ const CHILD_INDENT: f32 = 14.0;
 const FOLD_W: f32 = 18.0;
 
 enum Action {
+    /// Copy and paste properties, cue templates (`inspector`).
+    Inspector(inspector::Do),
     /// Asked of the show network (Settings ▸ Show network); the app passes it on.
     Net(crate::net::hub::NetAction),
     /// A media manager's message to one computer (its versions setting, a check).
@@ -1296,6 +1301,9 @@ impl Action {
 
     /// Whether this changes the show (or replaces it), and so is refused in show mode.
     fn edits_the_show(&self) -> bool {
+        if let Action::Inspector(d) = self {
+            return d.edits_the_show();
+        }
         if let Action::Stage(e) = self {
             return e.edits_the_show();
         }
@@ -1597,6 +1605,7 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
     align_ui::window(ui.ctx(), show, engine, st, &mut actions);
     about_window(ui.ctx(), st);
     keys::window(ui.ctx(), st);
+    inspector::window(ui.ctx(), show, st, &mut actions);
     crate::testmode::gui::window(ui.ctx(), engine, st);
     crate::testmode::gui::stats_window(ui.ctx(), st);
     audition::window(ui.ctx(), show, st, &mut actions);
@@ -1862,14 +1871,25 @@ fn keyboard(ctx: &egui::Context, show: &Show, st: &UiState, actions: &mut Vec<Ac
             _ => true,
         });
         put_on_clipboard = copy || cut;
+        // With Alt (Option on a Mac): a cue's properties, not the cue. (egui
+        // sends Ctrl+Alt+C and V as a copy and a paste; Alt is in the modifiers.)
+        let props = i.modifiers.alt;
         if copy {
-            actions.push(Action::Copy);
+            actions.push(if props {
+                Action::Inspector(inspector::Do::CopyProperties)
+            } else {
+                Action::Copy
+            });
         }
-        if cut {
+        if cut && !props {
             actions.push(Action::Cut);
         }
         if paste {
-            actions.push(Action::Paste);
+            actions.push(if props {
+                Action::Inspector(inspector::Do::AskPasteProperties)
+            } else {
+                Action::Paste
+            });
         }
         if nudging {
             // The arrow keys move the selected corner: 1 px, or 5 px with Shift.
@@ -2033,11 +2053,10 @@ fn pane_ui(
     };
     match pane {
         Pane::Cues => cue_list(ui, show, engine, st, actions),
+        // (The inspector scrolls its tabs itself, under its header.)
         Pane::Inspector => {
             let locked = st.show_mode;
-            ui.add_enabled_ui(!locked, |ui| {
-                scrolled(ui, &mut |ui| inspector(ui, show, engine, st, actions))
-            });
+            ui.add_enabled_ui(!locked, |ui| inspector(ui, show, engine, st, actions));
         }
         Pane::Cart => scrolled(ui, &mut |ui| cart(ui, show, engine, actions)),
         Pane::Preview(n) => scrolled(ui, &mut |ui| output_previews(ui, show, st, true, n)),
@@ -5452,6 +5471,39 @@ fn cue_context_menu(
     if ui.button("Copy").clicked() {
         actions.push(Action::Copy);
         ui.close();
+    }
+    let r = ui
+        .button("Copy properties")
+        .on_hover_text("Its fades, levels, geometry, effects… to paste onto other cues (Ctrl+Alt+C)");
+    if r.clicked() {
+        actions.push(Action::Select(c.id));
+        actions.push(Action::Inspector(inspector::Do::CopyProperties));
+        // (So that Ctrl+Alt+V arrives: the window system sends a paste only
+        // when the clipboard holds some text.)
+        ui.ctx().copy_text("NewQ cue properties".to_string());
+        ui.close();
+    }
+    let r = ui.button("Paste properties…").on_hover_text(
+        "Choose which of the copied cue's properties to make in the selected cues (Ctrl+Alt+V)",
+    );
+    #[cfg(test)]
+    ui.data_mut(|d| d.insert_temp(egui::Id::new("menu_paste_properties"), r.rect));
+    if r.clicked() {
+        actions.push(Action::Inspector(inspector::Do::AskPasteProperties));
+        ui.close();
+    }
+    if c.kind.is_known() {
+        let r = ui.button("Make this cue the template for its kind").on_hover_text(format!(
+            "New {} cues start with its settings ({})",
+            c.kind.cue_type().label().to_lowercase(),
+            settings::TEMPLATES.path()
+        ));
+        #[cfg(test)]
+        ui.data_mut(|d| d.insert_temp(egui::Id::new("menu_make_template"), r.rect));
+        if r.clicked() {
+            actions.push(Action::Inspector(inspector::Do::MakeTemplate(c.id)));
+            ui.close();
+        }
     }
     if ui.button("Paste after this").clicked() {
         actions.push(Action::Select(c.id));
@@ -10438,8 +10490,9 @@ fn cue_picker(
         });
 }
 
-/// The inspector of the selected cue. With several cues picked, whatever is
-/// changed in it is made in the others too (`bulk_edit`).
+/// The inspector of the selected cue, in tabs (`inspector::panel`). With
+/// several cues picked, whatever is changed in it is made in the others too
+/// (`bulk_edit`).
 fn inspector(
     ui: &mut Ui,
     show: &mut Show,
@@ -10453,17 +10506,7 @@ fn inspector(
         .and_then(|id| show.cue(id))
         .filter(|_| picked.len() > 1)
         .cloned();
-    if primary.is_some() {
-        ui.label(
-            RichText::new(format!(
-                "{} cues selected: a change here is made in all of them (their names, files and \
-                 text stay as they are).",
-                picked.len()
-            ))
-            .color(Color32::from_rgb(230, 160, 40)),
-        );
-    }
-    inspector_one(ui, show, engine, st, actions);
+    inspector::panel(ui, show, engine, st, actions, picked.len());
     if let Some(before) = primary
         && user_touched(ui)
     {
@@ -10512,95 +10555,101 @@ fn spread_edit(show: &mut Show, before: &Cue, picked: &[CueId]) {
     }
 }
 
-fn inspector_one(
-    ui: &mut Ui,
-    show: &mut Show,
-    engine: &mut Engine,
-    st: &mut UiState,
-    actions: &mut Vec<Action>,
-) {
-    let Some(idx) = st.selected.and_then(|id| show.cue_index(id)) else {
-        ui.label(RichText::new("Select a cue to edit it.").weak());
-        return;
-    };
-    // The timeline whose tracks are on screen (a group's "Open" button is moot there).
-    let open_on = timeline::workspace::showing(show, engine, st);
-    let ws_chosen = timeline::workspace::chosen(st);
-    let media_cues: Vec<(CueId, String)> = show
-        .cues
-        .iter()
-        .filter(|c| c.kind.media().is_some() || matches!(c.kind, CueKind::Group(_)))
-        .map(|c| (c.id, cue_label(c)))
-        .collect();
-    // A fade cue whose target is a shader cue: that shader's parameters (as
-    // last read) and the values the cue gives them, to fade them.
-    let fade_shader = match &show.cues[idx].kind {
-        CueKind::Fade(f) => f
-            .target
-            .and_then(|t| show.cue(t))
-            .and_then(|t| match &t.kind {
-                CueKind::Shader(s) => Some((
-                    st.shader_looks.decls(&s.media.file, ui.ctx()),
-                    s.params.clone(),
-                )),
-                _ => None,
-            }),
-        _ => None,
-    };
-    // Displays first (canvases among them), then sub displays with the
-    // display they are part of, then mapped projectors' displays, which take
-    // no cues (offered greyed, so a cue already sent to one can be seen).
-    let unmapped = |o: &&OutputConfig| show.mapped_projector(o.id).is_none();
-    let outputs: Vec<(OutputId, String)> = show
-        .outputs
-        .iter()
-        .filter(|o| !o.is_sub_display() && show.part_of(o.id).is_none())
-        .filter(unmapped)
-        .chain(show.outputs.iter().filter(|o| o.is_sub_display()))
-        .map(|o| (o.id, display_label(show, o.id)))
-        .collect();
-    let mapped_outputs: Vec<(OutputId, String)> = show
-        .outputs
-        .iter()
-        .filter(|o| show.mapped_projector(o.id).is_some())
-        .map(|o| (o.id, display_label(show, o.id)))
-        .collect();
-    // The screens a screen cue can move, and where each is (mapping plan 4.2).
-    let screen_choices = screen_cue::Choices::of(show, engine, st.selected);
-    let audio_outputs: Vec<(AudioOutputId, String)> = show
-        .audio_outputs
-        .iter()
-        .map(|o| (o.id, o.name.clone()))
-        .collect();
-    let show_buses: Vec<(BusId, String, usize)> = show
-        .audio_buses
-        .iter()
-        .map(|b| (b.id, b.name.clone(), b.width()))
-        .collect();
-    // The buses placed in the room, with their speakers; where the selected
-    // cue's sound is now; and a fade cue's target's speakers and own place.
-    let cue_rooms: Vec<(BusId, Vec<crate::show::Speaker>)> = show
-        .audio_buses
-        .iter()
-        .filter_map(|b| {
-            show.room_of(b.id)
-                .map(|(_, sp)| (b.id, sp.into_iter().cloned().collect()))
-        })
-        .collect();
-    // (Asked as often as the preview governor lets the plan draw anew.)
-    let placed = show.cues[idx]
-        .kind
-        .media()
-        .and_then(|m| m.audio_bus)
-        .is_some_and(|b| cue_rooms.iter().any(|r| r.0 == b));
-    let place_now = if placed {
-        let id = show.cues[idx].id;
-        room_audio::live_place(ui, st, id, || engine.place_now(show, id))
-    } else {
-        None
-    };
-    let fade_room: Option<(Vec<crate::show::Speaker>, crate::show::Place)> =
-        match &show.cues[idx].kind {
+/// What the inspector's form picks from, worked out from the show before the
+/// cue is taken out of it, so that the same form draws a template (which
+/// isn't in the cue list).
+struct FormCx {
+    /// The timeline whose tracks are on screen (a group's "Open" button is moot there).
+    open_on: Option<crate::timeline::TimelineKey>,
+    ws_chosen: bool,
+    media_cues: Vec<(CueId, String)>,
+    /// A fade cue whose target is a shader cue: that shader's parameters (as
+    /// last read) and the values the cue gives them, to fade them.
+    fade_shader: Option<(Vec<crate::show::shader::ParamDecl>, std::collections::BTreeMap<String, ParamValue>)>,
+    outputs: Vec<(OutputId, String)>,
+    mapped_outputs: Vec<(OutputId, String)>,
+    screen_choices: screen_cue::Choices,
+    audio_outputs: Vec<(AudioOutputId, String)>,
+    show_buses: Vec<(BusId, String, usize)>,
+    cue_rooms: Vec<(BusId, Vec<crate::show::Speaker>)>,
+    place_now: Option<crate::show::Place>,
+    fade_room: Option<(Vec<crate::show::Speaker>, crate::show::Place)>,
+    /// Only a control cue picks from the other cues.
+    show_cues: Vec<(CueId, String)>,
+    slide_rows: Option<SlideRows>,
+    in_slides: bool,
+    /// Drawing a cue template (Settings ▸ Show ▸ Cue templates): what is a
+    /// cue's own (its number, file, target and the triggers that fire it
+    /// alone) isn't shown, nor what acts on a cue in the list.
+    template: bool,
+}
+
+impl FormCx {
+    /// For the cue at `idx` of the show (None: a template of `cue`'s kind,
+    /// which no cue is).
+    fn of(
+        ui: &Ui,
+        show: &Show,
+        engine: &mut Engine,
+        st: &mut UiState,
+        cue: &Cue,
+        idx: Option<usize>,
+    ) -> FormCx {
+        let template = idx.is_none();
+        let fade_shader = match &cue.kind {
+            CueKind::Fade(f) if !template => f
+                .target
+                .and_then(|t| show.cue(t))
+                .and_then(|t| match &t.kind {
+                    CueKind::Shader(s) => Some((
+                        st.shader_looks.decls(&s.media.file, ui.ctx()),
+                        s.params.clone(),
+                    )),
+                    _ => None,
+                }),
+            _ => None,
+        };
+        // Displays first (canvases among them), then sub displays with the
+        // display they are part of, then mapped projectors' displays, which take
+        // no cues (offered greyed, so a cue already sent to one can be seen).
+        let unmapped = |o: &&OutputConfig| show.mapped_projector(o.id).is_none();
+        let outputs: Vec<(OutputId, String)> = show
+            .outputs
+            .iter()
+            .filter(|o| !o.is_sub_display() && show.part_of(o.id).is_none())
+            .filter(unmapped)
+            .chain(show.outputs.iter().filter(|o| o.is_sub_display()))
+            .map(|o| (o.id, display_label(show, o.id)))
+            .collect();
+        let mapped_outputs: Vec<(OutputId, String)> = show
+            .outputs
+            .iter()
+            .filter(|o| show.mapped_projector(o.id).is_some())
+            .map(|o| (o.id, display_label(show, o.id)))
+            .collect();
+        // The buses placed in the room, with their speakers; where the selected
+        // cue's sound is now; and a fade cue's target's speakers and own place.
+        let cue_rooms: Vec<(BusId, Vec<crate::show::Speaker>)> = show
+            .audio_buses
+            .iter()
+            .filter_map(|b| {
+                show.room_of(b.id)
+                    .map(|(_, sp)| (b.id, sp.into_iter().cloned().collect()))
+            })
+            .collect();
+        // (Asked as often as the preview governor lets the plan draw anew.)
+        let placed = cue
+            .kind
+            .media()
+            .and_then(|m| m.audio_bus)
+            .is_some_and(|b| cue_rooms.iter().any(|r| r.0 == b));
+        let place_now = if placed && !template {
+            let id = cue.id;
+            room_audio::live_place(ui, st, id, || engine.place_now(show, id))
+        } else {
+            None
+        };
+        let fade_room = match &cue.kind {
             CueKind::Fade(f) if f.bus.is_none() => f
                 .target
                 .and_then(|t| show.cue(t))
@@ -10611,760 +10660,816 @@ fn inspector_one(
                 }),
             _ => None,
         };
-    // Only a control cue picks from the other cues.
-    let show_cues: Vec<(CueId, String)> = if matches!(show.cues[idx].kind, CueKind::Control(_)) {
-        show.cues.iter().map(|c| (c.id, cue_label(c))).collect()
-    } else {
-        Vec::new()
+        let cue_list = |keep: &dyn Fn(&Cue) -> bool| -> Vec<(CueId, String)> {
+            if template {
+                return Vec::new();
+            }
+            show.cues
+                .iter()
+                .filter(|c| keep(c))
+                .map(|c| (c.id, cue_label(c)))
+                .collect()
+        };
+        FormCx {
+            open_on: timeline::workspace::showing(show, engine, st),
+            ws_chosen: timeline::workspace::chosen(st),
+            media_cues: cue_list(&|c| {
+                c.kind.media().is_some() || matches!(c.kind, CueKind::Group(_))
+            }),
+            fade_shader,
+            outputs,
+            mapped_outputs,
+            // The screens a screen cue can move, and where each is (mapping plan 4.2).
+            screen_choices: screen_cue::Choices::of(
+                show,
+                engine,
+                if template { None } else { Some(cue.id) },
+            ),
+            audio_outputs: show
+                .audio_outputs
+                .iter()
+                .map(|o| (o.id, o.name.clone()))
+                .collect(),
+            show_buses: show
+                .audio_buses
+                .iter()
+                .map(|b| (b.id, b.name.clone(), b.width()))
+                .collect(),
+            cue_rooms,
+            place_now,
+            fade_room,
+            show_cues: if matches!(cue.kind, CueKind::Control(_)) {
+                cue_list(&|_| true)
+            } else {
+                Vec::new()
+            },
+            slide_rows: idx.and_then(|i| slide_rows(show, i)),
+            in_slides: cue
+                .parent
+                .and_then(|p| show.cue(p))
+                .is_some_and(|g| matches!(&g.kind, CueKind::Group(g) if g.slides.is_some())),
+            template,
+        }
+    }
+
+    /// The outputs a media cue's form offers.
+    fn choices(&self, live_sound: bool) -> OutputChoices<'_> {
+        OutputChoices {
+            video: &self.outputs,
+            mapped: &self.mapped_outputs,
+            audio: &self.audio_outputs,
+            live_sound,
+            buses: &self.show_buses,
+            rooms: &self.cue_rooms,
+            place_now: self.place_now,
+            template: self.template,
+        }
+    }
+}
+
+/// The selected cue's controls on tab `tab` (`inspector::panel` draws the
+/// header and the tabs).
+fn inspector_one(
+    ui: &mut Ui,
+    show: &mut Show,
+    engine: &mut Engine,
+    st: &mut UiState,
+    actions: &mut Vec<Action>,
+    tab: Part,
+) {
+    let Some(idx) = st.selected.and_then(|id| show.cue_index(id)) else {
+        ui.label(RichText::new("Select a cue to edit it.").weak());
+        return;
     };
-    let slide_rows = slide_rows(show, idx);
-    let timeline = timeline_rows(show, idx, engine);
+    let cx = {
+        let show: &Show = show;
+        FormCx::of(ui, show, engine, st, &show.cues[idx], Some(idx))
+    };
+    let timeline = if tab == Part::Basics {
+        timeline_rows(show, idx, engine)
+    } else {
+        None
+    };
     let selected_id = show.cues[idx].id;
-    let in_slides = show.cues[idx]
-        .parent
-        .and_then(|p| show.cue(p))
-        .is_some_and(|g| matches!(&g.kind, CueKind::Group(g) if g.slides.is_some()));
-    let cue = &mut show.cues[idx];
-
-    ui.horizontal(|ui| {
-        ui.heading(format!(
-            "{} {} cue",
-            cue.kind.cue_type().icon(),
-            cue.kind.cue_type().label()
-        ));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button("⏹ Stop").clicked() {
-                actions.push(Action::StopSelected);
-            }
-            if ui
-                .button("Fade out")
-                .on_hover_text("Fade this cue out with its own fade-out time")
-                .clicked()
-            {
-                actions.push(Action::FadeOutSelected);
-            }
-            if ui
-                .button("🎧 Audition")
-                .on_hover_text(
-                    "Hear and see this cue here alone, never in the house (Ctrl+Shift+A)",
-                )
-                .clicked()
-            {
-                actions.push(Action::AuditionCue(selected_id));
-            }
-            if ui
-                .button("▶ Fire")
-                .on_hover_text("Play this cue now without moving the playhead")
-                .clicked()
-            {
-                actions.push(Action::FireSelected);
-            }
-        });
-    });
-    ui.separator();
-
-    ui.columns(2, |cols| {
-        // (Taken here, so that the show is free again for the timeline rows at the end.)
-        let cue = &mut show.cues[idx];
-        let ui = &mut cols[0];
-        egui::Grid::new("basics")
-            .num_columns(2)
-            .spacing([12.0, 6.0])
-            .show(ui, |ui| {
-                ui.label("Number");
-                ui.add(egui::TextEdit::singleline(&mut cue.number).desired_width(80.0));
-                ui.end_row();
-                ui.label("Name");
-                ui.add(egui::TextEdit::singleline(&mut cue.name).desired_width(260.0));
-                ui.end_row();
-                ui.label("Pre-wait");
-                secs(ui, &mut cue.pre_wait);
-                ui.end_row();
-                ui.label("Armed");
-                ui.checkbox(&mut cue.armed, "").on_hover_text(
-                    "A disarmed cue is skipped as if it weren't in the list: GO passes over \
-                     it, continues don't fire it, and its group doesn't start it.",
-                );
-                ui.end_row();
-                ui.label("Hotkey");
-                ui.horizontal(|ui| {
-                    if st.capture_hotkey == Some(cue.id) {
-                        ui.label(RichText::new("Press a key…").color(PLAYHEAD));
-                        if ui.button("Cancel").clicked() {
-                            actions.push(Action::CaptureHotkey(None));
-                        }
-                    } else {
-                        let text = cue.hotkey.clone().unwrap_or_else(|| "none".into());
-                        if ui
-                            .button(text)
-                            .on_hover_text(
-                                "Click, then press a letter, digit or F-key. Pressing it \
-                                 later fires this cue without moving the playhead.",
-                            )
-                            .clicked()
-                        {
-                            actions.push(Action::CaptureHotkey(Some(cue.id)));
-                        }
-                        if cue.hotkey.is_some() && ui.small_button("Clear").clicked() {
-                            actions.push(Action::SetHotkey(cue.id, None));
-                        }
-                    }
-                });
-                ui.end_row();
-                ui.label("MIDI note");
-                ui.horizontal(|ui| {
-                    let mut on = cue.midi_note.is_some();
-                    let mut note = cue.midi_note.unwrap_or(60);
-                    let on_changed = ui
-                        .checkbox(&mut on, "")
-                        .on_hover_text(
-                            "A MIDI note-on with this number fires this cue (needs MIDI \
-                             control on). Otherwise the note number is looked up as a cue number.",
-                        )
-                        .changed();
-                    let note_changed = ui
-                        .add_enabled(on, egui::DragValue::new(&mut note).range(0..=127))
-                        .changed();
-                    if on_changed || note_changed {
-                        actions.push(Action::SetMidiNote(cue.id, on.then_some(note)));
-                    }
-                });
-                ui.end_row();
-                ui.label("On cart");
-                ui.checkbox(&mut cue.cart, "").on_hover_text(format!(
-                    "Show this cue as a button on the cart ({}).",
-                    settings::CART_ITEM.path()
-                ));
-                ui.end_row();
-                ui.label("Timecode");
-                ui.horizontal(|ui| {
-                    let mut on = cue.timecode.is_some();
-                    let mut t = cue.timecode.unwrap_or_default();
-                    ui.checkbox(&mut on, "").on_hover_text(
-                        "Fire this cue when incoming MIDI Time Code reaches this time \
-                         (turn on “Follow MIDI Time Code” under Remote control).",
-                    );
-                    ui.add_enabled_ui(on, |ui| {
-                        let part = |ui: &mut Ui, v: &mut u8, max: u8, sep: bool| {
-                            ui.add(
-                                egui::DragValue::new(v)
-                                    .range(0..=max)
-                                    .custom_formatter(|n, _| format!("{:02}", n as u8)),
-                            );
-                            if sep {
-                                ui.label(":");
-                            }
-                        };
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        part(ui, &mut t.hours, 23, true);
-                        part(ui, &mut t.minutes, 59, true);
-                        part(ui, &mut t.seconds, 59, true);
-                        part(ui, &mut t.frames, 29, false);
-                    });
-                    cue.timecode = on.then_some(t);
-                });
-                ui.end_row();
-                ui.label("Clock");
-                ui.horizontal(|ui| {
-                    let mut on = cue.clock.is_some();
-                    let (mut h, mut m, mut s) = cue.clock.map_or((18, 0, 0), TimeOfDay::hms);
-                    ui.checkbox(&mut on, "").on_hover_text(
-                        "Fire this cue when the time of day reaches this time, to the second. \
-                         It only fires for time that passes while NewQ is running.",
-                    );
-                    ui.add_enabled_ui(on, |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        for (v, max, sep) in
-                            [(&mut h, 23, true), (&mut m, 59, true), (&mut s, 59, false)]
-                        {
-                            ui.add(
-                                egui::DragValue::new(v)
-                                    .range(0..=max)
-                                    .custom_formatter(|n, _| format!("{:02}", n as u32)),
-                            );
-                            if sep {
-                                ui.label(":");
-                            }
-                        }
-                    });
-                    cue.clock = on.then(|| TimeOfDay::new(h, m, s).unwrap_or_default());
-                });
-                ui.end_row();
-                ui.label("Continue");
-                if cue.parent.is_some() {
-                    ui.label(RichText::new("Decided by the group").weak());
-                } else {
-                    egui::ComboBox::from_id_salt("continue")
-                        .selected_text(cue.continue_mode.label())
-                        .show_ui(ui, |ui| {
-                            for m in ContinueMode::ALL {
-                                ui.selectable_value(&mut cue.continue_mode, m, m.label());
-                            }
-                        });
-                }
-                ui.end_row();
-                ui.label("Colour");
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 3.0;
-                    for color in CueColor::ALL {
-                        let [r, g, b] = color.rgb();
-                        let on = cue.color == Some(color);
-                        let swatch = egui::Button::new("")
-                            .fill(Color32::from_rgb(r, g, b))
-                            .stroke(Stroke::new(if on { 2.0 } else { 0.0 }, Color32::WHITE))
-                            .min_size(Vec2::new(18.0, 18.0));
-                        if ui.add(swatch).on_hover_text(color.label()).clicked() {
-                            cue.color = if on { None } else { Some(color) };
-                        }
-                    }
-                });
-                ui.end_row();
-                ui.label("Notes");
-                ui.add(
-                    egui::TextEdit::multiline(&mut cue.notes)
-                        .desired_rows(3)
-                        .desired_width(260.0),
-                );
-                ui.end_row();
-            });
-
-        let ui = &mut cols[1];
-        let cue_type = cue.kind.cue_type();
-        let cue_id = cue.id;
-        let cue_name = cue.name.clone();
-        let mut new_name: Option<String> = None;
-        if in_slides {
-            ui.label(
-                RichText::new(
-                    "A slide: its start, fade and hold are set by the slide show (select the \
-                     slide show to change them). The rest is as for any image.",
-                )
-                .weak(),
-            );
-        }
-        match &mut cue.kind {
-            CueKind::Video(m) | CueKind::Image(m) | CueKind::Audio(m) => {
-                // An image sequence's pattern, frames, rate and gaps.
-                if cue_type == CueType::Video {
-                    sequence_ui::inspector(ui, m, &mut st.seq_scans);
-                }
-                media_inspector(
-                    ui,
-                    cue_id,
-                    cue_type,
-                    m,
-                    OutputChoices {
-                        video: &outputs,
-                        mapped: &mapped_outputs,
-                        audio: &audio_outputs,
-                        live_sound: false,
-                        buses: &show_buses,
-                        rooms: &cue_rooms,
-                        place_now,
-                    },
-                    engine,
-                    actions,
-                )
-            }
-            CueKind::Fade(f) => {
-                let fade_buses: Vec<(BusId, String)> =
-                    show_buses.iter().map(|b| (b.0, b.1.clone())).collect();
-                let candidates: Vec<_> = media_cues
-                    .iter()
-                    .filter(|c| c.0 != cue_id)
-                    .cloned()
-                    .collect();
-                egui::Grid::new("fade")
-                    .num_columns(2)
-                    .spacing([12.0, 6.0])
-                    .show(ui, |ui| {
-                        if !fade_buses.is_empty() || f.bus.is_some() {
-                            ui.label("Fades");
-                            ui.horizontal(|ui| {
-                                let r = ui.selectable_label(f.bus.is_none(), "A cue");
-                                audio_buses::note_control(ui, "Fade ▸ A cue", &r);
-                                if r.clicked() {
-                                    f.bus = None;
-                                }
-                                let r = ui.selectable_label(f.bus.is_some(), "A bus");
-                                audio_buses::note_control(ui, "Fade ▸ A bus", &r);
-                                if r.clicked() && f.bus.is_none() {
-                                    f.bus = fade_buses.first().map(|b| b.0);
-                                    // (An older NewQ, which doesn't know buses,
-                                    // then fades nothing rather than a cue.)
-                                    f.target = None;
-                                    f.opacity = None;
-                                    f.stop_target = false;
-                                    f.volume_db.get_or_insert(-10.0);
-                                }
-                            });
-                            ui.end_row();
-                        }
-                        if let Some(bus) = &mut f.bus {
-                            ui.label("Bus");
-                            let mut chosen = Some(*bus);
-                            audio_buses::cue_bus_combo(ui, &fade_buses, &mut chosen);
-                            if let Some(c) = chosen {
-                                *bus = c;
-                            }
-                            ui.end_row();
-                            ui.label("Duration");
-                            secs(ui, &mut f.duration);
-                            ui.end_row();
-                            ui.label("Curve");
-                            curve_combo(ui, "fade_curve", &mut f.curve);
-                            ui.end_row();
-                            ui.label("Level");
-                            let mut vol = f.volume_db.unwrap_or(0.0);
-                            let r = db_slider(ui, &mut vol);
-                            audio_buses::note_control(ui, "Fade ▸ Bus level", &r);
-                            f.volume_db = Some(vol);
-                            ui.end_row();
-                            ui.label("");
-                            ui.label(
-                                RichText::new(
-                                    "The bus keeps the level it is faded to until another \
-                                     fade moves it.",
-                                )
-                                .weak()
-                                .small(),
-                            );
-                            ui.end_row();
-                            return;
-                        }
-                        ui.label("Target");
-                        cue_picker(ui, "fade_target", &candidates, &mut f.target, "(none)");
-                        ui.end_row();
-                        ui.label("Duration");
-                        secs(ui, &mut f.duration);
-                        ui.end_row();
-                        ui.label("Curve");
-                        curve_combo(ui, "fade_curve", &mut f.curve);
-                        ui.end_row();
-                        let mut set_op = f.opacity.is_some();
-                        ui.checkbox(&mut set_op, "Opacity");
-                        let mut op = f.opacity.unwrap_or(0.0);
-                        ui.add_enabled(set_op, egui::Slider::new(&mut op, 0.0..=1.0));
-                        f.opacity = set_op.then_some(op);
-                        ui.end_row();
-                        let mut set_vol = f.volume_db.is_some();
-                        ui.checkbox(&mut set_vol, "Volume");
-                        let mut vol = f.volume_db.unwrap_or(MIN_DB);
-                        ui.add_enabled_ui(set_vol, |ui| db_slider(ui, &mut vol));
-                        f.volume_db = set_vol.then_some(vol);
-                        ui.end_row();
-                        for (label, field, range, speed) in [
-                            ("Position X", &mut f.geometry.x, -2.0..=2.0, 0.005),
-                            ("Position Y", &mut f.geometry.y, -2.0..=2.0, 0.005),
-                            ("Scale X", &mut f.geometry.scale_x, 0.0..=4.0, 0.01),
-                            ("Scale Y", &mut f.geometry.scale_y, 0.0..=4.0, 0.01),
-                            ("Rotation", &mut f.geometry.rotation, -360.0..=360.0, 0.5),
-                        ] {
-                            let mut set = field.is_some();
-                            ui.checkbox(&mut set, label)
-                                .on_hover_text("Move the target's picture here over the duration");
-                            let mut v = field.unwrap_or(match label {
-                                "Scale X" | "Scale Y" => 1.0,
-                                _ => 0.0,
-                            });
-                            ui.add_enabled(
-                                set,
-                                egui::DragValue::new(&mut v).range(range).speed(speed),
-                            );
-                            *field = set.then_some(v);
-                            ui.end_row();
-                        }
-                        ui.label("Crosspoints")
-                            .on_hover_text("Fade crosspoints the target's matrix already has");
-                        ui.vertical(|ui| {
-                            let mut remove = None;
-                            for (i, c) in f.matrix.iter_mut().enumerate() {
-                                ui.horizontal(|ui| {
-                                    ui.label("in");
-                                    let mut from = u32::from(c.from) + 1;
-                                    ui.add(egui::DragValue::new(&mut from).range(1..=64));
-                                    c.from = (from - 1) as u8;
-                                    ui.label("out");
-                                    let mut to = u32::from(c.to) + 1;
-                                    ui.add(egui::DragValue::new(&mut to).range(1..=256));
-                                    c.to = (to - 1) as u16;
-                                    ui.add(
-                                        egui::DragValue::new(&mut c.db)
-                                            .range(MIN_DB..=12.0)
-                                            .suffix(" dB"),
-                                    );
-                                    if ui.small_button("x").clicked() {
-                                        remove = Some(i);
-                                    }
-                                });
-                            }
-                            if let Some(i) = remove {
-                                f.matrix.remove(i);
-                            }
-                            if ui.small_button("+ crosspoint").clicked() {
-                                f.matrix.push(crate::show::Crosspoint {
-                                    from: 0,
-                                    to: 0,
-                                    db: 0.0,
-                                });
-                            }
-                        });
-                        ui.end_row();
-                        if let Some((speakers, from)) = &fade_room {
-                            ui.label("Place");
-                            ui.vertical(|ui| {
-                                room_audio::fade_place(ui, &mut f.place, speakers, *from)
-                            });
-                            ui.end_row();
-                        }
-                        ui.label("");
-                        ui.checkbox(&mut f.stop_target, "Stop target when done");
-                        ui.end_row();
-                        if let Some((decls, values)) = &fade_shader {
-                            ui.label("");
-                            ui.vertical(|ui| {
-                                shader_cue::fade_targets(ui, decls, values, &mut f.shader)
-                            });
-                            ui.end_row();
-                        }
-                        ui.label("Presets");
-                        ui.horizontal(|ui| {
-                            if ui.button("Fade out & stop").clicked() {
-                                f.opacity = Some(0.0);
-                                f.volume_db = Some(MIN_DB);
-                                f.stop_target = true;
-                            }
-                            if ui.button("Fade to full").clicked() {
-                                f.opacity = Some(1.0);
-                                f.volume_db = Some(0.0);
-                                f.stop_target = false;
-                            }
-                            if ui.button("Dim to 50%").clicked() {
-                                f.opacity = Some(0.5);
-                                f.volume_db = Some(-6.0);
-                                f.stop_target = false;
-                            }
-                        });
-                        ui.end_row();
-                    });
-            }
-            CueKind::Control(c) => {
-                let candidates: Vec<(CueId, String)> = show_cues
-                    .iter()
-                    .filter(|x| x.0 != cue_id)
-                    .cloned()
-                    .collect();
-                let before = c.action;
-                egui::Grid::new("control")
-                    .num_columns(2)
-                    .spacing([12.0, 6.0])
-                    .show(ui, |ui| {
-                        ui.label("Do");
-                        // Two columns, the cue actions and the timeline ones, so
-                        // every action is in sight without scrolling (one column
-                        // was taller than egui lets a combo be, and hid the last).
-                        let combo = egui::ComboBox::from_id_salt("control_action")
-                            .selected_text(c.action.label())
-                            .height(ui.ctx().content_rect().height())
-                            .show_ui(ui, |ui| {
-                                let n = ControlAction::ALL.len() - ControlAction::TIMELINE.len();
-                                let (cues, timelines) = ControlAction::ALL.split_at(n);
-                                ui.horizontal_top(|ui| {
-                                    for (i, (head, actions)) in
-                                        [("On a cue", cues), ("On a timeline", timelines)]
-                                            .into_iter()
-                                            .enumerate()
-                                    {
-                                        if i > 0 {
-                                            ui.separator();
-                                        }
-                                        ui.vertical(|ui| {
-                                            ui.label(RichText::new(head).weak().small());
-                                            for &a in actions {
-                                                let _r = ui
-                                                    .selectable_value(&mut c.action, a, a.label())
-                                                    .on_hover_text(a.description());
-                                                // For the tests: each action's row, and what is seen of the popup.
-                                                #[cfg(test)]
-                                                ui.data_mut(|d| {
-                                                    d.get_temp_mut_or_default::<Vec<(
-                                                            ControlAction,
-                                                            egui::Rect,
-                                                            egui::Rect,
-                                                        )>>(
-                                                            egui::Id::new("control_action_rows")
-                                                        )
-                                                        .push((a, _r.rect, ui.clip_rect()))
-                                                });
-                                            }
-                                        });
-                                    }
-                                });
-                            });
-                        #[cfg(test)]
-                        ui.data_mut(|d| {
-                            d.insert_temp(
-                                egui::Id::new("control_action_combo"),
-                                combo.response.rect,
-                            )
-                        });
-                        let _ = combo;
-                        ui.end_row();
-                        if c.action.needs_target() {
-                            #[cfg(test)]
-                            timeline::note_row(ui, "cue_picker");
-                            ui.label("Cue");
-                            cue_picker(ui, "control_target", &candidates, &mut c.target, "(none)");
-                            ui.end_row();
-                        }
-                    });
-                ui.label(RichText::new(c.description()).weak());
-                // A cue still called what its action was follows it.
-                if before != c.action && cue_name == before.label() {
-                    new_name = Some(c.action.label().to_string());
-                }
-            }
-            CueKind::Stop(s) => {
-                egui::Grid::new("stop")
-                    .num_columns(2)
-                    .spacing([12.0, 6.0])
-                    .show(ui, |ui| {
-                        ui.label("Target");
-                        cue_picker(ui, "stop_target", &media_cues, &mut s.target, "Everything");
-                        ui.end_row();
-                        ui.label("Fade out");
-                        ui.checkbox(&mut s.use_own_fade, "Use each cue's own fade-out");
-                        ui.end_row();
-                        ui.label("");
-                        ui.add_enabled_ui(!s.use_own_fade, |ui| secs(ui, &mut s.fade));
-                        ui.end_row();
-                    });
-            }
-            CueKind::Text(t) => {
-                text_inspector(ui, t);
-                ui.separator();
-                media_inspector(
-                    ui,
-                    cue_id,
-                    cue_type,
-                    &mut t.media,
-                    OutputChoices {
-                        video: &outputs,
-                        mapped: &mapped_outputs,
-                        audio: &audio_outputs,
-                        live_sound: false,
-                        buses: &show_buses,
-                        rooms: &cue_rooms,
-                        place_now,
-                    },
-                    engine,
-                    actions,
-                );
-            }
-            CueKind::Shader(s) => {
-                shader_cue::inspector(ui, cue_id, s, &mut st.shader_looks, actions);
-                ui.separator();
-                media_inspector(
-                    ui,
-                    cue_id,
-                    cue_type,
-                    &mut s.media,
-                    OutputChoices {
-                        video: &outputs,
-                        mapped: &mapped_outputs,
-                        audio: &audio_outputs,
-                        live_sound: false,
-                        buses: &show_buses,
-                        rooms: &cue_rooms,
-                        place_now,
-                    },
-                    engine,
-                    actions,
-                );
-            }
-            CueKind::Shape(s) => {
-                shape_inspector(ui, s);
-                ui.separator();
-                media_inspector(
-                    ui,
-                    cue_id,
-                    cue_type,
-                    &mut s.media,
-                    OutputChoices {
-                        video: &outputs,
-                        mapped: &mapped_outputs,
-                        audio: &audio_outputs,
-                        live_sound: false,
-                        buses: &show_buses,
-                        rooms: &cue_rooms,
-                        place_now,
-                    },
-                    engine,
-                    actions,
-                );
-            }
-            CueKind::Send(s) => send_inspector(ui, s, &st.midi_out_ports),
-            CueKind::Timecode(t) => {
-                timecode_out_inspector(ui, t, &st.midi_out_ports, &audio_outputs)
-            }
-            CueKind::Camera(c) => {
-                camera_inspector(ui, c, engine);
-                camera_sound_inspector(ui, c, st);
-                ui.separator();
-                let live_sound = c.sound;
-                media_inspector(
-                    ui,
-                    cue_id,
-                    cue_type,
-                    &mut c.media,
-                    OutputChoices {
-                        video: &outputs,
-                        mapped: &mapped_outputs,
-                        audio: &audio_outputs,
-                        live_sound,
-                        buses: &show_buses,
-                        rooms: &cue_rooms,
-                        place_now,
-                    },
-                    engine,
-                    actions,
-                );
-            }
-            CueKind::LiveAudio(c) => {
-                live_audio_inspector(ui, c, st);
-                ui.separator();
-                media_inspector(
-                    ui,
-                    cue_id,
-                    cue_type,
-                    &mut c.media,
-                    OutputChoices {
-                        video: &outputs,
-                        mapped: &mapped_outputs,
-                        audio: &audio_outputs,
-                        live_sound: false,
-                        buses: &show_buses,
-                        rooms: &cue_rooms,
-                        place_now,
-                    },
-                    engine,
-                    actions,
-                );
-            }
-            CueKind::Group(g) => {
-                egui::Grid::new("group")
-                    .num_columns(2)
-                    .spacing([12.0, 6.0])
-                    .show(ui, |ui| {
-                        ui.label("Mode");
-                        egui::ComboBox::from_id_salt("group_mode")
-                            .selected_text(g.mode.label())
-                            .show_ui(ui, |ui| {
-                                for m in GroupMode::ALL {
-                                    ui.selectable_value(&mut g.mode, m, m.label())
-                                        .on_hover_text(m.description());
-                                }
-                            });
-                        ui.end_row();
-                    });
-                ui.label(RichText::new(g.mode.description()).weak());
-                ui.label(
-                    RichText::new(
-                        "Adding a cue while the group is selected puts it inside. Children's \
-                         pre-waits are measured within the group.",
-                    )
-                    .weak(),
-                );
-                if let (Some(d), Some(rows)) = (&mut g.slides, &slide_rows) {
-                    slides_panel(ui, cue_id, d, rows, actions);
-                }
-                if g.mode == GroupMode::Timeline && g.slides.is_none() {
-                    ui.separator();
-                    let was = g.timeline.clone().unwrap_or_default();
-                    let mut s = was.clone();
-                    // Frames typed in a start are at the rate coming in.
-                    let fps = engine
-                        .incoming
-                        .last()
-                        .map_or(crate::timecode::Rate::default(), |(c, _)| c.rate)
-                        .nominal();
-                    timeline::settings_fields(ui, &mut s, fps);
-                    if s != was {
-                        // Back to none at the defaults, so the group is written as before.
-                        g.timeline = (!s.is_default()).then_some(s);
-                    }
-                    let key = crate::timeline::TimelineKey::Group(cue_id);
-                    if open_on == Some(key) {
-                        // The editor is on this group already, beside the inspector.
-                        ui.label(
-                            RichText::new("Its tracks are open in the timeline editor.").weak(),
-                        );
-                        #[cfg(test)]
-                        ui.data_mut(|d| d.insert_temp(egui::Id::new("open_in_editor"), false));
-                    } else {
-                        let hover = if ws_chosen {
-                            "Its tracks, in the timeline workspace"
-                        } else {
-                            "Its tracks, under the cue list"
-                        };
-                        ui.horizontal(|ui| {
-                            let b = ui.button("Open in timeline editor").on_hover_text(hover);
-                            #[cfg(test)]
-                            ui.data_mut(|d| {
-                                d.insert_temp(egui::Id::new("open_in_editor_button"), b.rect)
-                            });
-                            if b.clicked() {
-                                // (A Timeline pane behind another tab comes to the front.)
-                                actions.push(Action::Timeline(timeline::TimelineAction::Open(
-                                    Some(key),
-                                )));
-                            }
-                        });
-                        #[cfg(test)]
-                        ui.data_mut(|d| d.insert_temp(egui::Id::new("open_in_editor"), true));
-                    }
-                }
-            }
-            CueKind::Wait(w) => {
-                egui::Grid::new("wait")
-                    .num_columns(2)
-                    .spacing([12.0, 6.0])
-                    .show(ui, |ui| {
-                        ui.label("Duration");
-                        secs(ui, &mut w.duration);
-                        ui.end_row();
-                    });
-                ui.label(
-                    RichText::new(
-                        "Set Continue to Auto-follow to fire the next cue when the wait ends.",
-                    )
-                    .weak(),
-                );
-            }
-            CueKind::Screen(s) => screen_cue::inspector(ui, cue_id, s, &screen_choices, actions),
-            CueKind::Unknown(_) => {
-                let note = cue.kind.unknown_note().unwrap_or_default();
-                ui.label(RichText::new(format!("❓ {note}.")).strong());
-                ui.label(
-                    RichText::new(
-                        "This NewQ keeps it as it was and saves it so, for the newer NewQ to \
-                         play; here firing it does nothing, and GO on it only moves to the next cue.",
-                    )
-                    .weak(),
-                );
-            }
-        }
-        if let Some(n) = new_name {
-            cue.name = n;
-        }
+    cue_form(ui, &mut show.cues[idx], &cx, engine, st, actions, tab);
+    // A control cue's timeline action is part of what it does; a clip's
+    // run-out and lead-in are about its time.
+    let rows_here = match &show.cues[idx].kind {
+        CueKind::Control(_) => tab == Part::Basics,
+        k if k.media().is_some() => tab == Part::Time,
+        _ => false,
+    };
+    if rows_here {
         timeline::inspector_rows(ui, show, idx);
-    });
+    }
     if let Some(rows) = &timeline {
         let at = match engine.status(selected_id) {
             CueStatus::Playing { elapsed, .. } => Some(elapsed),
             _ => None,
         };
         timeline_panel(ui, rows, at, actions);
+    }
+}
+
+/// The rows of a cue that are the cue itself: its number, name, whether it
+/// is armed, its colour and notes (Basics).
+fn identity_rows(ui: &mut Ui, cue: &mut Cue, template: bool) {
+    egui::Grid::new("basics")
+        .num_columns(2)
+        .spacing([12.0, 6.0])
+        .show(ui, |ui| {
+            if !template {
+                ui.label("Number");
+                ui.add(egui::TextEdit::singleline(&mut cue.number).desired_width(80.0));
+                ui.end_row();
+                ui.label("Name");
+                ui.add(egui::TextEdit::singleline(&mut cue.name).desired_width(260.0));
+                ui.end_row();
+            }
+            ui.label("Armed");
+            ui.checkbox(&mut cue.armed, "").on_hover_text(
+                "A disarmed cue is skipped as if it weren't in the list: GO passes over \
+                 it, continues don't fire it, and its group doesn't start it.",
+            );
+            ui.end_row();
+            ui.label("Colour");
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                for color in CueColor::ALL {
+                    let [r, g, b] = color.rgb();
+                    let on = cue.color == Some(color);
+                    let swatch = egui::Button::new("")
+                        .fill(Color32::from_rgb(r, g, b))
+                        .stroke(Stroke::new(if on { 2.0 } else { 0.0 }, Color32::WHITE))
+                        .min_size(Vec2::new(18.0, 18.0));
+                    if ui.add(swatch).on_hover_text(color.label()).clicked() {
+                        cue.color = if on { None } else { Some(color) };
+                    }
+                }
+            });
+            ui.end_row();
+            ui.label("Notes");
+            ui.add(
+                egui::TextEdit::multiline(&mut cue.notes)
+                    .desired_rows(3)
+                    .desired_width(260.0),
+            );
+            ui.end_row();
+        });
+}
+
+/// What fires a cue, and what it does after (Triggers).
+fn trigger_rows(
+    ui: &mut Ui,
+    cue: &mut Cue,
+    st: &UiState,
+    actions: &mut Vec<Action>,
+    template: bool,
+) {
+    egui::Grid::new("triggers")
+        .num_columns(2)
+        .spacing([12.0, 6.0])
+        .show(ui, |ui| {
+            ui.label("Pre-wait");
+            secs(ui, &mut cue.pre_wait);
+            ui.end_row();
+            ui.label("Continue");
+            if cue.parent.is_some() {
+                ui.label(RichText::new("Decided by the group").weak());
+            } else {
+                egui::ComboBox::from_id_salt("continue")
+                    .selected_text(cue.continue_mode.label())
+                    .show_ui(ui, |ui| {
+                        for m in ContinueMode::ALL {
+                            ui.selectable_value(&mut cue.continue_mode, m, m.label());
+                        }
+                    });
+            }
+            ui.end_row();
+            ui.label("On cart");
+            ui.checkbox(&mut cue.cart, "").on_hover_text(format!(
+                "Show this cue as a button on the cart ({}).",
+                settings::CART_ITEM.path()
+            ));
+            ui.end_row();
+            // (A key, a note or a time fires one cue: a template has none.)
+            if template {
+                return;
+            }
+            ui.label("Hotkey");
+            ui.horizontal(|ui| {
+                if st.capture_hotkey == Some(cue.id) {
+                    ui.label(RichText::new("Press a key…").color(PLAYHEAD));
+                    if ui.button("Cancel").clicked() {
+                        actions.push(Action::CaptureHotkey(None));
+                    }
+                } else {
+                    let text = cue.hotkey.clone().unwrap_or_else(|| "none".into());
+                    if ui
+                        .button(text)
+                        .on_hover_text(
+                            "Click, then press a letter, digit or F-key. Pressing it \
+                             later fires this cue without moving the playhead.",
+                        )
+                        .clicked()
+                    {
+                        actions.push(Action::CaptureHotkey(Some(cue.id)));
+                    }
+                    if cue.hotkey.is_some() && ui.small_button("Clear").clicked() {
+                        actions.push(Action::SetHotkey(cue.id, None));
+                    }
+                }
+            });
+            ui.end_row();
+            ui.label("MIDI note");
+            ui.horizontal(|ui| {
+                let mut on = cue.midi_note.is_some();
+                let mut note = cue.midi_note.unwrap_or(60);
+                let on_changed = ui
+                    .checkbox(&mut on, "")
+                    .on_hover_text(
+                        "A MIDI note-on with this number fires this cue (needs MIDI \
+                         control on). Otherwise the note number is looked up as a cue number.",
+                    )
+                    .changed();
+                let note_changed = ui
+                    .add_enabled(on, egui::DragValue::new(&mut note).range(0..=127))
+                    .changed();
+                if on_changed || note_changed {
+                    actions.push(Action::SetMidiNote(cue.id, on.then_some(note)));
+                }
+            });
+            ui.end_row();
+            ui.label("Timecode");
+            ui.horizontal(|ui| {
+                let mut on = cue.timecode.is_some();
+                let mut t = cue.timecode.unwrap_or_default();
+                ui.checkbox(&mut on, "").on_hover_text(
+                    "Fire this cue when incoming MIDI Time Code reaches this time \
+                     (turn on “Follow MIDI Time Code” under Remote control).",
+                );
+                ui.add_enabled_ui(on, |ui| {
+                    let part = |ui: &mut Ui, v: &mut u8, max: u8, sep: bool| {
+                        ui.add(
+                            egui::DragValue::new(v)
+                                .range(0..=max)
+                                .custom_formatter(|n, _| format!("{:02}", n as u8)),
+                        );
+                        if sep {
+                            ui.label(":");
+                        }
+                    };
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    part(ui, &mut t.hours, 23, true);
+                    part(ui, &mut t.minutes, 59, true);
+                    part(ui, &mut t.seconds, 59, true);
+                    part(ui, &mut t.frames, 29, false);
+                });
+                cue.timecode = on.then_some(t);
+            });
+            ui.end_row();
+            ui.label("Clock");
+            ui.horizontal(|ui| {
+                let mut on = cue.clock.is_some();
+                let (mut h, mut m, mut s) = cue.clock.map_or((18, 0, 0), TimeOfDay::hms);
+                ui.checkbox(&mut on, "").on_hover_text(
+                    "Fire this cue when the time of day reaches this time, to the second. \
+                     It only fires for time that passes while NewQ is running.",
+                );
+                ui.add_enabled_ui(on, |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for (v, max, sep) in
+                        [(&mut h, 23, true), (&mut m, 59, true), (&mut s, 59, false)]
+                    {
+                        ui.add(
+                            egui::DragValue::new(v)
+                                .range(0..=max)
+                                .custom_formatter(|n, _| format!("{:02}", n as u32)),
+                        );
+                        if sep {
+                            ui.label(":");
+                        }
+                    }
+                });
+                cue.clock = on.then(|| TimeOfDay::new(h, m, s).unwrap_or_default());
+            });
+            ui.end_row();
+        });
+}
+
+/// A cue's controls on tab `tab`: the selected cue's, or a template's
+/// (`cx.template`). Basics shows the cue itself beside what its kind does
+/// (side by side when there is room).
+fn cue_form(
+    ui: &mut Ui,
+    cue: &mut Cue,
+    cx: &FormCx,
+    engine: &mut Engine,
+    st: &mut UiState,
+    actions: &mut Vec<Action>,
+    tab: Part,
+) {
+    match tab {
+        Part::Basics if ui.available_width() >= inspector::SIDE_BY_SIDE => {
+            ui.columns(2, |cols| {
+                identity_rows(&mut cols[0], cue, cx.template);
+                kind_form(&mut cols[1], cue, cx, engine, st, actions, tab);
+            });
+        }
+        Part::Basics => {
+            identity_rows(ui, cue, cx.template);
+            ui.separator();
+            kind_form(ui, cue, cx, engine, st, actions, tab);
+        }
+        Part::Triggers => trigger_rows(ui, cue, st, actions, cx.template),
+        _ => kind_form(ui, cue, cx, engine, st, actions, tab),
+    }
+}
+
+/// What a cue's kind shows on tab `tab`.
+fn kind_form(
+    ui: &mut Ui,
+    cue: &mut Cue,
+    cx: &FormCx,
+    engine: &mut Engine,
+    st: &mut UiState,
+    actions: &mut Vec<Action>,
+    tab: Part,
+) {
+    let basics = tab == Part::Basics;
+    let cue_type = cue.kind.cue_type();
+    let cue_id = cue.id;
+    let cue_name = cue.name.clone();
+    let mut new_name: Option<String> = None;
+    if cx.in_slides && matches!(tab, Part::Basics | Part::Time) {
+        ui.label(
+            RichText::new(
+                "A slide: its start, fade and hold are set by the slide show (select the \
+                 slide show to change them). The rest is as for any image.",
+            )
+            .weak(),
+        );
+    }
+    // A kind's own part (on Basics), then its playback settings for the tab.
+    let media = |ui: &mut Ui, m: &mut MediaCue, engine: &mut Engine, actions: &mut Vec<Action>| {
+        media_inspector(ui, cue_id, cue_type, m, cx.choices(false), engine, actions, tab)
+    };
+    match &mut cue.kind {
+        CueKind::Video(m) | CueKind::Image(m) | CueKind::Audio(m) => {
+            // An image sequence's pattern, frames, rate and gaps.
+            if cue_type == CueType::Video && basics && !cx.template {
+                sequence_ui::inspector(ui, m, &mut st.seq_scans);
+            }
+            media(ui, m, engine, actions)
+        }
+        CueKind::Fade(f) => fade_form(ui, f, cue_id, cx, tab),
+        CueKind::Control(c) if basics => {
+            let candidates: Vec<(CueId, String)> = cx
+                .show_cues
+                .iter()
+                .filter(|x| x.0 != cue_id)
+                .cloned()
+                .collect();
+            let before = c.action;
+            egui::Grid::new("control")
+                .num_columns(2)
+                .spacing([12.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label("Do");
+                    // Two columns, the cue actions and the timeline ones, so
+                    // every action is in sight without scrolling (one column
+                    // was taller than egui lets a combo be, and hid the last).
+                    let combo = egui::ComboBox::from_id_salt("control_action")
+                        .selected_text(c.action.label())
+                        .height(ui.ctx().content_rect().height())
+                        .show_ui(ui, |ui| {
+                            let n = ControlAction::ALL.len() - ControlAction::TIMELINE.len();
+                            let (cues, timelines) = ControlAction::ALL.split_at(n);
+                            ui.horizontal_top(|ui| {
+                                for (i, (head, actions)) in
+                                    [("On a cue", cues), ("On a timeline", timelines)]
+                                        .into_iter()
+                                        .enumerate()
+                                {
+                                    if i > 0 {
+                                        ui.separator();
+                                    }
+                                    ui.vertical(|ui| {
+                                        ui.label(RichText::new(head).weak().small());
+                                        for &a in actions {
+                                            let _r = ui
+                                                .selectable_value(&mut c.action, a, a.label())
+                                                .on_hover_text(a.description());
+                                            // For the tests: each action's row, and what is seen of the popup.
+                                            #[cfg(test)]
+                                            ui.data_mut(|d| {
+                                                d.get_temp_mut_or_default::<Vec<(
+                                                        ControlAction,
+                                                        egui::Rect,
+                                                        egui::Rect,
+                                                    )>>(
+                                                        egui::Id::new("control_action_rows")
+                                                    )
+                                                    .push((a, _r.rect, ui.clip_rect()))
+                                            });
+                                        }
+                                    });
+                                }
+                            });
+                        });
+                    #[cfg(test)]
+                    ui.data_mut(|d| {
+                        d.insert_temp(egui::Id::new("control_action_combo"), combo.response.rect)
+                    });
+                    let _ = combo;
+                    ui.end_row();
+                    if c.action.needs_target() && !cx.template {
+                        #[cfg(test)]
+                        timeline::note_row(ui, "cue_picker");
+                        ui.label("Cue");
+                        cue_picker(ui, "control_target", &candidates, &mut c.target, "(none)");
+                        ui.end_row();
+                    }
+                });
+            ui.label(RichText::new(c.description()).weak());
+            // A cue still called what its action was follows it.
+            if before != c.action && cue_name == before.label() {
+                new_name = Some(c.action.label().to_string());
+            }
+        }
+        CueKind::Stop(s) if basics => {
+            egui::Grid::new("stop")
+                .num_columns(2)
+                .spacing([12.0, 6.0])
+                .show(ui, |ui| {
+                    if !cx.template {
+                        ui.label("Target");
+                        cue_picker(ui, "stop_target", &cx.media_cues, &mut s.target, "Everything");
+                        ui.end_row();
+                    }
+                    ui.label("Fade out");
+                    ui.checkbox(&mut s.use_own_fade, "Use each cue's own fade-out");
+                    ui.end_row();
+                    ui.label("");
+                    ui.add_enabled_ui(!s.use_own_fade, |ui| secs(ui, &mut s.fade));
+                    ui.end_row();
+                });
+        }
+        CueKind::Text(t) => {
+            if basics {
+                text_inspector(ui, t);
+            }
+            media(ui, &mut t.media, engine, actions);
+        }
+        CueKind::Shader(s) => {
+            if basics {
+                shader_cue::inspector(ui, cue_id, s, &mut st.shader_looks, actions);
+            }
+            media(ui, &mut s.media, engine, actions);
+        }
+        CueKind::Shape(s) => {
+            if basics {
+                shape_inspector(ui, s);
+            }
+            media(ui, &mut s.media, engine, actions);
+        }
+        CueKind::Send(s) if basics => send_inspector(ui, s, &st.midi_out_ports),
+        CueKind::Timecode(t) if basics => {
+            timecode_out_inspector(ui, t, &st.midi_out_ports, &cx.audio_outputs)
+        }
+        CueKind::Camera(c) => {
+            if basics {
+                camera_inspector(ui, c, engine);
+            }
+            if tab == Part::Levels {
+                camera_sound_inspector(ui, c, st);
+                ui.separator();
+            }
+            let live_sound = c.sound;
+            media_inspector(
+                ui,
+                cue_id,
+                cue_type,
+                &mut c.media,
+                cx.choices(live_sound),
+                engine,
+                actions,
+                tab,
+            );
+        }
+        CueKind::LiveAudio(c) => {
+            if basics {
+                live_audio_inspector(ui, c, st);
+            }
+            media(ui, &mut c.media, engine, actions);
+        }
+        CueKind::Group(g) if basics => {
+            egui::Grid::new("group")
+                .num_columns(2)
+                .spacing([12.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label("Mode");
+                    egui::ComboBox::from_id_salt("group_mode")
+                        .selected_text(g.mode.label())
+                        .show_ui(ui, |ui| {
+                            for m in GroupMode::ALL {
+                                ui.selectable_value(&mut g.mode, m, m.label())
+                                    .on_hover_text(m.description());
+                            }
+                        });
+                    ui.end_row();
+                });
+            ui.label(RichText::new(g.mode.description()).weak());
+            ui.label(
+                RichText::new(
+                    "Adding a cue while the group is selected puts it inside. Children's \
+                     pre-waits are measured within the group.",
+                )
+                .weak(),
+            );
+            if let (Some(d), Some(rows)) = (&mut g.slides, &cx.slide_rows) {
+                slides_panel(ui, cue_id, d, rows, actions);
+            }
+            if g.mode == GroupMode::Timeline && g.slides.is_none() && !cx.template {
+                ui.separator();
+                let was = g.timeline.clone().unwrap_or_default();
+                let mut s = was.clone();
+                // Frames typed in a start are at the rate coming in.
+                let fps = engine
+                    .incoming
+                    .last()
+                    .map_or(crate::timecode::Rate::default(), |(c, _)| c.rate)
+                    .nominal();
+                timeline::settings_fields(ui, &mut s, fps);
+                if s != was {
+                    // Back to none at the defaults, so the group is written as before.
+                    g.timeline = (!s.is_default()).then_some(s);
+                }
+                let key = crate::timeline::TimelineKey::Group(cue_id);
+                if cx.open_on == Some(key) {
+                    // The editor is on this group already, beside the inspector.
+                    ui.label(RichText::new("Its tracks are open in the timeline editor.").weak());
+                    #[cfg(test)]
+                    ui.data_mut(|d| d.insert_temp(egui::Id::new("open_in_editor"), false));
+                } else {
+                    let hover = if cx.ws_chosen {
+                        "Its tracks, in the timeline workspace"
+                    } else {
+                        "Its tracks, under the cue list"
+                    };
+                    ui.horizontal(|ui| {
+                        let b = ui.button("Open in timeline editor").on_hover_text(hover);
+                        #[cfg(test)]
+                        ui.data_mut(|d| {
+                            d.insert_temp(egui::Id::new("open_in_editor_button"), b.rect)
+                        });
+                        if b.clicked() {
+                            // (A Timeline pane behind another tab comes to the front.)
+                            actions.push(Action::Timeline(timeline::TimelineAction::Open(Some(
+                                key,
+                            ))));
+                        }
+                    });
+                    #[cfg(test)]
+                    ui.data_mut(|d| d.insert_temp(egui::Id::new("open_in_editor"), true));
+                }
+            }
+        }
+        CueKind::Wait(w) if basics => {
+            egui::Grid::new("wait")
+                .num_columns(2)
+                .spacing([12.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label("Duration");
+                    secs(ui, &mut w.duration);
+                    ui.end_row();
+                });
+            ui.label(
+                RichText::new(
+                    "Set Continue to Auto-follow to fire the next cue when the wait ends.",
+                )
+                .weak(),
+            );
+        }
+        CueKind::Screen(s) if basics => {
+            screen_cue::inspector(ui, cue_id, s, &cx.screen_choices, actions)
+        }
+        CueKind::Unknown(_) if basics => {
+            let note = cue.kind.unknown_note().unwrap_or_default();
+            ui.label(RichText::new(format!("❓ {note}.")).strong());
+            ui.label(
+                RichText::new(
+                    "This NewQ keeps it as it was and saves it so, for the newer NewQ to \
+                     play; here firing it does nothing, and GO on it only moves to the next cue.",
+                )
+                .weak(),
+            );
+        }
+        // (The kinds above have nothing on the other tabs.)
+        _ => {}
+    }
+    if let Some(n) = new_name {
+        cue.name = n;
+    }
+}
+
+/// A fade cue's controls on tab `tab`: what it fades and how long on Basics,
+/// the levels on Levels, the picture's on Geometry, a shader's numbers on Effects.
+fn fade_form(ui: &mut Ui, f: &mut FadeCue, cue_id: CueId, cx: &FormCx, tab: Part) {
+    let fade_buses: Vec<(BusId, String)> =
+        cx.show_buses.iter().map(|b| (b.0, b.1.clone())).collect();
+    let candidates: Vec<_> = cx
+        .media_cues
+        .iter()
+        .filter(|c| c.0 != cue_id)
+        .cloned()
+        .collect();
+    let on_bus = f.bus.is_some();
+    let grid = |id: &str| egui::Grid::new(id).num_columns(2).spacing([12.0, 6.0]);
+    match tab {
+        Part::Basics => {
+            grid("fade").show(ui, |ui| {
+                if !fade_buses.is_empty() || f.bus.is_some() {
+                    ui.label("Fades");
+                    ui.horizontal(|ui| {
+                        let r = ui.selectable_label(f.bus.is_none(), "A cue");
+                        audio_buses::note_control(ui, "Fade ▸ A cue", &r);
+                        if r.clicked() {
+                            f.bus = None;
+                        }
+                        let r = ui.selectable_label(f.bus.is_some(), "A bus");
+                        audio_buses::note_control(ui, "Fade ▸ A bus", &r);
+                        if r.clicked() && f.bus.is_none() {
+                            f.bus = fade_buses.first().map(|b| b.0);
+                            // (An older NewQ, which doesn't know buses,
+                            // then fades nothing rather than a cue.)
+                            f.target = None;
+                            f.opacity = None;
+                            f.stop_target = false;
+                            f.volume_db.get_or_insert(-10.0);
+                        }
+                    });
+                    ui.end_row();
+                }
+                if let Some(bus) = &mut f.bus {
+                    ui.label("Bus");
+                    let mut chosen = Some(*bus);
+                    audio_buses::cue_bus_combo(ui, &fade_buses, &mut chosen);
+                    if let Some(c) = chosen {
+                        *bus = c;
+                    }
+                    ui.end_row();
+                } else if !cx.template {
+                    ui.label("Target");
+                    cue_picker(ui, "fade_target", &candidates, &mut f.target, "(none)");
+                    ui.end_row();
+                }
+                ui.label("Duration");
+                secs(ui, &mut f.duration);
+                ui.end_row();
+                ui.label("Curve");
+                curve_combo(ui, "fade_curve", &mut f.curve);
+                ui.end_row();
+                if f.bus.is_some() {
+                    return;
+                }
+                ui.label("");
+                ui.checkbox(&mut f.stop_target, "Stop target when done");
+                ui.end_row();
+                ui.label("Presets");
+                ui.horizontal(|ui| {
+                    if ui.button("Fade out & stop").clicked() {
+                        f.opacity = Some(0.0);
+                        f.volume_db = Some(MIN_DB);
+                        f.stop_target = true;
+                    }
+                    if ui.button("Fade to full").clicked() {
+                        f.opacity = Some(1.0);
+                        f.volume_db = Some(0.0);
+                        f.stop_target = false;
+                    }
+                    if ui.button("Dim to 50%").clicked() {
+                        f.opacity = Some(0.5);
+                        f.volume_db = Some(-6.0);
+                        f.stop_target = false;
+                    }
+                });
+                ui.end_row();
+            });
+        }
+        Part::Levels if on_bus => {
+            grid("fade_levels").show(ui, |ui| {
+                ui.label("Level");
+                let mut vol = f.volume_db.unwrap_or(0.0);
+                let r = db_slider(ui, &mut vol);
+                audio_buses::note_control(ui, "Fade ▸ Bus level", &r);
+                f.volume_db = Some(vol);
+                ui.end_row();
+                ui.label("");
+                ui.label(
+                    RichText::new(
+                        "The bus keeps the level it is faded to until another fade moves it.",
+                    )
+                    .weak()
+                    .small(),
+                );
+                ui.end_row();
+            });
+        }
+        Part::Levels => {
+            grid("fade_levels").show(ui, |ui| {
+                let mut set_vol = f.volume_db.is_some();
+                ui.checkbox(&mut set_vol, "Volume");
+                let mut vol = f.volume_db.unwrap_or(MIN_DB);
+                ui.add_enabled_ui(set_vol, |ui| db_slider(ui, &mut vol));
+                f.volume_db = set_vol.then_some(vol);
+                ui.end_row();
+                ui.label("Crosspoints")
+                    .on_hover_text("Fade crosspoints the target's matrix already has");
+                ui.vertical(|ui| {
+                    let mut remove = None;
+                    for (i, c) in f.matrix.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label("in");
+                            let mut from = u32::from(c.from) + 1;
+                            ui.add(egui::DragValue::new(&mut from).range(1..=64));
+                            c.from = (from - 1) as u8;
+                            ui.label("out");
+                            let mut to = u32::from(c.to) + 1;
+                            ui.add(egui::DragValue::new(&mut to).range(1..=256));
+                            c.to = (to - 1) as u16;
+                            ui.add(
+                                egui::DragValue::new(&mut c.db)
+                                    .range(MIN_DB..=12.0)
+                                    .suffix(" dB"),
+                            );
+                            if ui.small_button("x").clicked() {
+                                remove = Some(i);
+                            }
+                        });
+                    }
+                    if let Some(i) = remove {
+                        f.matrix.remove(i);
+                    }
+                    if ui.small_button("+ crosspoint").clicked() {
+                        f.matrix.push(crate::show::Crosspoint {
+                            from: 0,
+                            to: 0,
+                            db: 0.0,
+                        });
+                    }
+                });
+                ui.end_row();
+                if let Some((speakers, from)) = &cx.fade_room {
+                    ui.label("Place");
+                    ui.vertical(|ui| room_audio::fade_place(ui, &mut f.place, speakers, *from));
+                    ui.end_row();
+                }
+            });
+        }
+        Part::Geometry | Part::Effects if on_bus => {
+            ui.label(RichText::new("A fade of a bus changes only its level.").weak());
+        }
+        Part::Geometry => {
+            grid("fade_geometry").show(ui, |ui| {
+                let mut set_op = f.opacity.is_some();
+                ui.checkbox(&mut set_op, "Opacity");
+                let mut op = f.opacity.unwrap_or(0.0);
+                ui.add_enabled(set_op, egui::Slider::new(&mut op, 0.0..=1.0));
+                f.opacity = set_op.then_some(op);
+                ui.end_row();
+                for (label, field, range, speed) in [
+                    ("Position X", &mut f.geometry.x, -2.0..=2.0, 0.005),
+                    ("Position Y", &mut f.geometry.y, -2.0..=2.0, 0.005),
+                    ("Scale X", &mut f.geometry.scale_x, 0.0..=4.0, 0.01),
+                    ("Scale Y", &mut f.geometry.scale_y, 0.0..=4.0, 0.01),
+                    ("Rotation", &mut f.geometry.rotation, -360.0..=360.0, 0.5),
+                ] {
+                    let mut set = field.is_some();
+                    ui.checkbox(&mut set, label)
+                        .on_hover_text("Move the target's picture here over the duration");
+                    let mut v = field.unwrap_or(match label {
+                        "Scale X" | "Scale Y" => 1.0,
+                        _ => 0.0,
+                    });
+                    ui.add_enabled(set, egui::DragValue::new(&mut v).range(range).speed(speed));
+                    *field = set.then_some(v);
+                    ui.end_row();
+                }
+            });
+        }
+        Part::Effects => match &cx.fade_shader {
+            Some((decls, values)) => shader_cue::fade_targets(ui, decls, values, &mut f.shader),
+            None => {
+                ui.label(
+                    RichText::new(
+                        "Aimed at a shader cue, a fade moves its numbers: they are set here.",
+                    )
+                    .weak(),
+                );
+            }
+        },
+        Part::Triggers | Part::Time => {}
     }
 }
 
@@ -11386,6 +11491,8 @@ struct OutputChoices<'a> {
     rooms: &'a [(BusId, Vec<crate::show::Speaker>)],
     /// Where the cue's sound is in the room now, while it plays.
     place_now: Option<crate::show::Place>,
+    /// A template's: no file to choose.
+    template: bool,
 }
 
 /// What the Deinterlace choice does, said where it is chosen.
@@ -11405,6 +11512,7 @@ fn media_inspector(
     choices: OutputChoices,
     engine: &mut Engine,
     actions: &mut Vec<Action>,
+    tab: Part,
 ) {
     let OutputChoices {
         video: outputs,
@@ -11414,7 +11522,16 @@ fn media_inspector(
         buses: show_buses,
         rooms,
         place_now,
+        template,
     } = choices;
+    // Which tab's rows are drawn (`inspector`'s tabs).
+    let (basics, time, levels, geometry, effects) = (
+        tab == Part::Basics,
+        tab == Part::Time,
+        tab == Part::Levels,
+        tab == Part::Geometry,
+        tab == Part::Effects,
+    );
     // On a bus placed in the room: summed to one point, panned by its place.
     let in_room = m.audio_bus.is_some_and(|b| rooms.iter().any(|r| r.0 == b));
     let bus_names: Vec<(BusId, String)> = show_buses.iter().map(|b| (b.0, b.1.clone())).collect();
@@ -11451,7 +11568,7 @@ fn media_inspector(
         .num_columns(2)
         .spacing([12.0, 6.0])
         .show(ui, |ui| {
-            if !is_text {
+            if !is_text && basics && !template {
                 ui.label("File");
             ui.horizontal(|ui| {
                 let name = m
@@ -11517,7 +11634,24 @@ fn media_inspector(
             ui.end_row();
             }
 
-            if visual {
+            if basics && matches!(ty, CueType::Video | CueType::Camera) {
+                ui.label("Deinterlace");
+                egui::ComboBox::from_id_salt("deinterlace")
+                    .selected_text(m.deinterlace.label())
+                    .show_ui(ui, |ui| {
+                        for d in crate::show::Deinterlace::ALL {
+                            ui.selectable_value(&mut m.deinterlace, d, d.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text(DEINTERLACE_WORDS);
+                ui.end_row();
+            }
+            // Its home display is never one of the others.
+            if visual && m.also_on.iter().any(|o| Some(*o) == m.output) {
+                m.also_on.retain(|o| Some(*o) != m.output);
+            }
+            if visual && geometry {
                 ui.label("Display");
                 let sel = m
                     .output
@@ -11547,10 +11681,6 @@ fn media_inspector(
                     ui.label("");
                     settings::warning(ui, MAPPED_TAKES_NO_CUES);
                     ui.end_row();
-                }
-                // Its home display is never one of the others.
-                if m.also_on.iter().any(|o| Some(*o) == m.output) {
-                    m.also_on.retain(|o| Some(*o) != m.output);
                 }
                 if outputs.len() > 1 {
                     ui.label("Also on");
@@ -11604,24 +11734,11 @@ fn media_inspector(
                         });
                     ui.end_row();
                 }
-                if matches!(ty, CueType::Video | CueType::Camera) {
-                    ui.label("Deinterlace");
-                    egui::ComboBox::from_id_salt("deinterlace")
-                        .selected_text(m.deinterlace.label())
-                        .show_ui(ui, |ui| {
-                            for d in crate::show::Deinterlace::ALL {
-                                ui.selectable_value(&mut m.deinterlace, d, d.label());
-                            }
-                        })
-                        .response
-                        .on_hover_text(DEINTERLACE_WORDS);
-                    ui.end_row();
-                }
                 ui.label("Opacity");
                 ui.add(egui::Slider::new(&mut m.opacity, 0.0..=1.0));
                 ui.end_row();
             }
-            if !still {
+            if !still && levels {
                 ui.label("Volume");
                 db_slider(ui, &mut m.volume_db);
                 ui.end_row();
@@ -11729,7 +11846,9 @@ fn media_inspector(
                     ui.end_row();
                 }
             }
-            if visual {
+            if !time {
+                // (The rest of the grid is the time's.)
+            } else if visual {
                 ui.label("Transition in");
                 ui.horizontal_wrapped(|ui| {
                     for t in Transition::ALL {
@@ -11758,6 +11877,9 @@ fn media_inspector(
                     curve_combo(ui, "media_curve", &mut m.curve);
                 });
                 ui.end_row();
+            }
+            if !time {
+                return;
             }
             ui.label("Fade out");
             secs(ui, &mut m.fade_out).on_hover_text(
@@ -11819,7 +11941,8 @@ fn media_inspector(
                 ui.end_row();
             }
         });
-    if !m.matrix.is_empty()
+    if levels
+        && !m.matrix.is_empty()
         && !in_room
         && !matches!(
             ty,
@@ -11833,32 +11956,20 @@ fn media_inspector(
             .clamp(1, 64);
         audio_matrix(ui, m, rows, cols);
     }
-    if visual {
-        let title = if m.transform.is_identity() {
-            "Geometry"
-        } else {
-            "Geometry •"
-        };
-        egui::CollapsingHeader::new(title)
-            .id_salt("geometry")
-            .default_open(!m.transform.is_identity())
-            .show(ui, |ui| geometry_inspector(ui, &mut m.transform));
+    if visual && geometry {
+        inspector::section(ui, "Geometry", |ui| geometry_inspector(ui, &mut m.transform));
         motion_inspector(ui, cue_id, m, engine);
-        let title = if m.color.is_default() {
-            "Colour and key"
-        } else {
-            "Colour and key •"
-        };
-        egui::CollapsingHeader::new(title)
-            .id_salt("colour")
-            .default_open(!m.color.is_default())
-            .show(ui, |ui| color_inspector(ui, &mut m.color));
     }
-    if matches!(ty, CueType::Video | CueType::Audio | CueType::Shader) {
+    if matches!(ty, CueType::Video | CueType::Audio | CueType::Shader) && time {
         speed_inspector(ui, cue_id, m, engine);
     }
-    effects_inspector(ui, cue_id, ty, m, engine);
-    if m.loop_media && !timed {
+    if effects {
+        effects_inspector(ui, cue_id, ty, m, engine);
+        if visual {
+            inspector::section(ui, "Colour and key", |ui| color_inspector(ui, &mut m.color));
+        }
+    }
+    if time && m.loop_media && !timed {
         let what = if m.end.is_some() {
             "Loops from the in point to the out point."
         } else {
@@ -11877,19 +11988,7 @@ fn motion_inspector(ui: &mut Ui, cue_id: CueId, m: &mut MediaCue, engine: &Engin
         CueStatus::Playing { elapsed, .. } => Some(elapsed),
         _ => None,
     };
-    let n = MotionTrack::ALL
-        .iter()
-        .filter(|t| m.motion.track(**t).is_some())
-        .count();
-    let title = if n == 0 {
-        "Animate".to_string()
-    } else {
-        format!("Animate ({n}) •")
-    };
-    egui::CollapsingHeader::new(title)
-        .id_salt(("motion", cue_id.0))
-        .default_open(n > 0)
-        .show(ui, |ui| {
+    inspector::section(ui, "Animate", |ui| {
             for t in MotionTrack::ALL {
                 let spec = t.spec();
                 let start = match t {
@@ -11949,22 +12048,13 @@ fn speed_inspector(ui: &mut Ui, cue_id: CueId, m: &mut MediaCue, engine: &Engine
 fn effects_inspector(ui: &mut Ui, cue_id: CueId, ty: CueType, m: &mut MediaCue, engine: &Engine) {
     let picture = !matches!(ty, CueType::Audio | CueType::LiveAudio);
     let sound = matches!(ty, CueType::Video | CueType::Audio | CueType::LiveAudio);
-    let n = m.effects.len();
-    let title = if n == 0 {
-        "Effects".to_string()
-    } else {
-        format!("Effects ({n}) •")
-    };
     // How long the lanes are: the cue's own length, or ten seconds.
     let length = m.end.filter(|d| *d > 0.0).unwrap_or(10.0);
     let playhead = match engine.status(cue_id) {
         CueStatus::Playing { elapsed, .. } => Some(elapsed),
         _ => None,
     };
-    egui::CollapsingHeader::new(title)
-        .id_salt(("effects", cue_id.0))
-        .default_open(n > 0)
-        .show(ui, |ui| {
+    inspector::section(ui, "Effects", |ui| {
             ui.horizontal(|ui| {
                 ui.menu_button("+ Add effect", |ui| {
                     let mut add = None;
@@ -14277,6 +14367,7 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
     }
     let sel_idx = st.selected.and_then(|id| show.cue_index(id));
     match action {
+        Action::Inspector(d) => inspector::apply(d, show, engine, st),
         // An audition's: it changes nothing of the show (`ui/audition.rs`).
         Action::MenuOpened(id) => {
             st.menu_moved = Some((id, st.selected, engine.playhead));

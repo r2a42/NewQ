@@ -303,20 +303,9 @@ fn editor(
         .default_size(250.0)
         .min_size(90.0)
         .show(ui, |ui| {
-            let title = st
-                .selected
-                .and_then(|id| show.cue(id))
-                .map_or("Inspector".to_string(), |c| {
-                    format!("Inspector · {}", cue_label(c))
-                });
-            ui.label(RichText::new(title).strong());
-            ui.separator();
+            // (Its header names the cue, and its tabs scroll themselves.)
             let locked = st.show_mode;
-            ui.add_enabled_ui(!locked, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| inspector(ui, show, engine, st, actions));
-            });
+            ui.add_enabled_ui(!locked, |ui| inspector(ui, show, engine, st, actions));
         });
     // The timeline editor, above the inspector, while it is wanted (and not
     // in a workspace of its own).

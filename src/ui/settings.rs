@@ -139,7 +139,7 @@ impl SettingsPage {
     pub fn blurb(self) -> &'static str {
         match self {
             SettingsPage::Show => {
-                "The show's name, how Stop All behaves, a second GO, and how pictures share a display."
+                "The show's name, how Stop All behaves, a second GO, how pictures share a display, and what new cues start with."
             }
             SettingsPage::Media => "The files the cues play, and whether they can all be found.",
             SettingsPage::Network => {
@@ -234,6 +234,8 @@ pub const LTC_INPUT: Section = section_of(SettingsPage::ThisComputer, "LTC input
 /// The audition audio output and picture (`crate::audition`).
 pub const AUDITION: Section = section_of(SettingsPage::ThisComputer, "Audition", true);
 /// The guard against a second GO (`Show::go_guard_ms`).
+/// Cue templates: the settings new cues of each kind start with (`inspector`).
+pub const TEMPLATES: Section = section_of(SettingsPage::Show, "Cue templates", false);
 pub const GO_GUARD: Section = section_of(SettingsPage::Show, "GO", false);
 pub const FILES: Section = section_of(SettingsPage::Media, "Files", false);
 pub const LIBRARY: Section = section_of(
@@ -530,7 +532,10 @@ pub fn settings_view(
                 // edges and the scroll bar so nothing is clipped.
                 ui.set_max_width((ui.available_width() - 20.0).clamp(300.0, 640.0));
                 match page {
-                    SettingsPage::Show => show_page(ui, show, st),
+                    SettingsPage::Show => {
+                        show_page(ui, show, st);
+                        super::inspector::templates_section(ui, show, engine, st, actions);
+                    }
                     SettingsPage::Media => media_page(ui, show, st, actions),
                     SettingsPage::Network => super::network::page(ui, show, st, actions),
                     SettingsPage::Displays => displays_panel(ui, show, engine, st, actions),
