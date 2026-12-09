@@ -1,0 +1,2022 @@
+video	%
+video	(none)
+video	+ Add effect
+video	0
+video	0.0
+video	0.00
+video	0.000
+video	0.20
+video	00
+video	1
+video	1.00
+video	1.000
+video	10.0
+video	10.00
+video	100.0
+video	18
+video	2
+video	3-band EQ
+video	60
+video	8.0
+video	:
+video	Across
+video	Also on
+video	Animate
+video	Armed
+video	Audio matrix (dB; right-click a level to remove it)
+video	Audio output
+video	Automatic
+video	B
+video	Blur
+video	Brightness
+video	Browse…
+video	Bus
+video	Bus 2
+video	Channels
+video	Choose a file
+video	Chroma key
+video	Clock
+video	Colour
+video	Colour and key
+video	Continue
+video	Contrast
+video	Crop
+video	Cut
+video	Default
+video	Deinterlace
+video	Dip black
+video	Dip white
+video	Display
+video	Display 1
+video	Display 2
+video	Display 3
+video	Do not continue
+video	Down
+video	Effects
+video	Fade in
+video	Fade out
+video	Fades in while what else is on this output (on its own layer, if the show's layers are kept apart) fades out and stops.
+video	File
+video	Fit
+video	Fit (letterbox)
+video	Forever
+video	Geometry
+video	Height scale
+video	High
+video	Hold last frame
+video	Hotkey
+video	Hue
+video	In / Out
+video	In 1
+video	In 2
+video	L
+video	Layer
+video	Loop
+video	Loops from the in point to the end of the file.
+video	Low
+video	MIDI note
+video	Make a colour clear
+video	Matrix
+video	Mid
+video	Name
+video	Notes
+video	Number
+video	On cart
+video	Opacity
+video	Position
+video	Pre-wait
+video	R
+video	Radius
+video	Remove
+video	Reset
+video	Reset geometry
+video	Rotation
+video	S-curve
+video	Saturation
+video	Scale
+video	Sound effects are set up when the cue starts: adding or removing one applies the next time it plays; their numbers and on/off apply at once. An echo or reverb tail stops when the sound does.
+video	Speed
+video	T
+video	Timecode
+video	Together
+video	Transition in
+video	Up
+video	Video
+video	Volume
+video	Waveform
+video	Width scale
+video	X-fade
+video	dB
+video	higher is on top
+video	none
+video	px
+video	s
+video	the picture is read 9× a pixel
+video	to 2 (of the bus's 2)
+video	°
+video	·
+video	×
+video	⏹ Stop
+video	▶ Fire
+video	🎧 Audition
+video	🎬 Video cue
+video in the room	%
+video in the room	(none)
+video in the room	+ Add effect
+video in the room	0
+video in the room	0.0
+video in the room	0.00
+video in the room	0.000
+video in the room	0.20
+video in the room	00
+video in the room	1
+video in the room	1.00
+video in the room	1.000
+video in the room	10.0
+video in the room	10.00
+video in the room	100.0
+video in the room	18
+video in the room	2
+video in the room	3-band EQ
+video in the room	60
+video in the room	8.0
+video in the room	:
+video in the room	Across
+video in the room	Also on
+video in the room	Animate
+video in the room	Armed
+video in the room	Audio output
+video in the room	Automatic
+video in the room	B
+video in the room	Blur
+video in the room	Brightness
+video in the room	Browse…
+video in the room	Bus
+video in the room	Bus 1
+video in the room	Choose a file
+video in the room	Chroma key
+video in the room	Clock
+video in the room	Colour
+video in the room	Colour and key
+video in the room	Continue
+video in the room	Contrast
+video in the room	Crop
+video in the room	Cut
+video in the room	Default
+video in the room	Deinterlace
+video in the room	Dip black
+video in the room	Dip white
+video in the room	Display
+video in the room	Display 1
+video in the room	Display 2
+video in the room	Display 3
+video in the room	Do not continue
+video in the room	Down
+video in the room	Effects
+video in the room	Fade in
+video in the room	Fade out
+video in the room	Fades in while what else is on this output (on its own layer, if the show's layers are kept apart) fades out and stops.
+video in the room	File
+video in the room	Fit
+video in the room	Fit (letterbox)
+video in the room	Forever
+video in the room	Geometry
+video in the room	Height scale
+video in the room	High
+video in the room	Hold last frame
+video in the room	Hotkey
+video in the room	Hue
+video in the room	In / Out
+video in the room	Its channels are summed to one point (equal power), so it has no channels or matrix of its own here.
+video in the room	L
+video in the room	Layer
+video in the room	Loop
+video in the room	Loops from the in point to the end of the file.
+video in the room	Low
+video in the room	MIDI note
+video in the room	Make a colour clear
+video in the room	Mid
+video in the room	Name
+video in the room	Notes
+video in the room	Number
+video in the room	On cart
+video in the room	Opacity
+video in the room	Place
+video in the room	Position
+video in the room	Pre-wait
+video in the room	R
+video in the room	Radius
+video in the room	Remove
+video in the room	Reset
+video in the room	Reset geometry
+video in the room	Rotation
+video in the room	S-curve
+video in the room	Saturation
+video in the room	Scale
+video in the room	Seen from above · stage ↑ · x across, z deep (m)
+video in the room	Sound effects are set up when the cue starts: adding or removing one applies the next time it plays; their numbers and on/off apply at once. An echo or reverb tail stops when the sound does.
+video in the room	Speed
+video in the room	Spread
+video in the room	T
+video in the room	This cue
+video in the room	Timecode
+video in the room	Together
+video in the room	Transition in
+video in the room	Up
+video in the room	Video
+video in the room	Volume
+video in the room	Waveform
+video in the room	Width scale
+video in the room	X-fade
+video in the room	dB
+video in the room	higher is on top
+video in the room	m
+video in the room	none
+video in the room	px
+video in the room	s
+video in the room	the picture is read 9× a pixel
+video in the room	x
+video in the room	y
+video in the room	z
+video in the room	°
+video in the room	×
+video in the room	⏹ Stop
+video in the room	▶ Fire
+video in the room	🎧 Audition
+video in the room	🎬 Video cue
+image	%
+image	(none)
+image	+ Add effect
+image	0
+image	0.0
+image	0.00
+image	0.000
+image	0.20
+image	00
+image	1
+image	1.00
+image	1.000
+image	10.0
+image	100.0
+image	18
+image	3-band EQ
+image	60
+image	8.0
+image	:
+image	Across
+image	Also on
+image	Animate
+image	Armed
+image	B
+image	Blur
+image	Brightness
+image	Browse…
+image	Choose a file
+image	Chroma key
+image	Clock
+image	Colour
+image	Colour and key
+image	Continue
+image	Contrast
+image	Crop
+image	Cut
+image	Dip black
+image	Dip white
+image	Display
+image	Display 1
+image	Display 2
+image	Display 3
+image	Do not continue
+image	Down
+image	Effects
+image	Fade in
+image	Fade out
+image	Fades in while what else is on this output (on its own layer, if the show's layers are kept apart) fades out and stops.
+image	File
+image	Fit
+image	Fit (letterbox)
+image	Geometry
+image	Height scale
+image	High
+image	Hold for
+image	Hotkey
+image	Hue
+image	Image
+image	L
+image	Layer
+image	Low
+image	MIDI note
+image	Make a colour clear
+image	Mid
+image	Name
+image	Notes
+image	Number
+image	On cart
+image	Opacity
+image	Position
+image	Pre-wait
+image	R
+image	Radius
+image	Remove
+image	Reset
+image	Reset geometry
+image	Rotation
+image	S-curve
+image	Saturation
+image	Scale
+image	Sound effects are set up when the cue starts: adding or removing one applies the next time it plays; their numbers and on/off apply at once. An echo or reverb tail stops when the sound does.
+image	T
+image	Timecode
+image	Together
+image	Transition in
+image	Up
+image	Width scale
+image	X-fade
+image	dB
+image	higher is on top
+image	none
+image	px
+image	s
+image	the picture is read 9× a pixel
+image	°
+image	⏹ Stop
+image	▶ Fire
+image	🎧 Audition
+image	🖼 Image cue
+audio	(none)
+audio	+ Add effect
+audio	0.0
+audio	0.00
+audio	00
+audio	1
+audio	1.00
+audio	10.00
+audio	18
+audio	2
+audio	3-band EQ
+audio	60
+audio	8.0
+audio	:
+audio	Animate
+audio	Armed
+audio	Audio
+audio	Audio matrix (dB; right-click a level to remove it)
+audio	Audio output
+audio	Blur
+audio	Browse…
+audio	Bus
+audio	Bus 2
+audio	Channels
+audio	Choose a file
+audio	Clock
+audio	Colour
+audio	Continue
+audio	Default
+audio	Devamp plays on
+audio	Do not continue
+audio	Effects
+audio	Fade in
+audio	Fade out
+audio	File
+audio	Forever
+audio	High
+audio	Hotkey
+audio	In / Out
+audio	In 1
+audio	In 2
+audio	Loop
+audio	Loops from the in point to the end of the file.
+audio	Low
+audio	MIDI note
+audio	Matrix
+audio	Mid
+audio	Name
+audio	Notes
+audio	Number
+audio	On cart
+audio	Pre-wait
+audio	Radius
+audio	Remove
+audio	S-curve
+audio	Sound effects are set up when the cue starts: adding or removing one applies the next time it plays; their numbers and on/off apply at once. An echo or reverb tail stops when the sound does.
+audio	Speed
+audio	Timecode
+audio	Up
+audio	Volume
+audio	Waveform
+audio	dB
+audio	none
+audio	px
+audio	s
+audio	the picture is read 9× a pixel
+audio	to 2 (of the bus's 2)
+audio	·
+audio	×
+audio	⏹ Stop
+audio	▶ Fire
+audio	🎧 Audition
+audio	🔊 Audio cue
+audio in the room	(none)
+audio in the room	+ Add effect
+audio in the room	0.0
+audio in the room	0.00
+audio in the room	00
+audio in the room	1
+audio in the room	1.00
+audio in the room	10.00
+audio in the room	18
+audio in the room	2
+audio in the room	3-band EQ
+audio in the room	60
+audio in the room	8.0
+audio in the room	:
+audio in the room	Animate
+audio in the room	Armed
+audio in the room	Audio
+audio in the room	Audio output
+audio in the room	Blur
+audio in the room	Browse…
+audio in the room	Bus
+audio in the room	Bus 1
+audio in the room	Choose a file
+audio in the room	Clock
+audio in the room	Colour
+audio in the room	Continue
+audio in the room	Default
+audio in the room	Devamp plays on
+audio in the room	Do not continue
+audio in the room	Effects
+audio in the room	Fade in
+audio in the room	Fade out
+audio in the room	File
+audio in the room	Forever
+audio in the room	High
+audio in the room	Hotkey
+audio in the room	In / Out
+audio in the room	Its channels are summed to one point (equal power), so it has no channels or matrix of its own here.
+audio in the room	Loop
+audio in the room	Loops from the in point to the end of the file.
+audio in the room	Low
+audio in the room	MIDI note
+audio in the room	Mid
+audio in the room	Name
+audio in the room	Notes
+audio in the room	Number
+audio in the room	On cart
+audio in the room	Place
+audio in the room	Pre-wait
+audio in the room	Radius
+audio in the room	Remove
+audio in the room	S-curve
+audio in the room	Seen from above · stage ↑ · x across, z deep (m)
+audio in the room	Sound effects are set up when the cue starts: adding or removing one applies the next time it plays; their numbers and on/off apply at once. An echo or reverb tail stops when the sound does.
+audio in the room	Speed
+audio in the room	Spread
+audio in the room	This cue
+audio in the room	Timecode
+audio in the room	Up
+audio in the room	Volume
+audio in the room	Waveform
+audio in the room	dB
+audio in the room	m
+audio in the room	none
+audio in the room	px
+audio in the room	s
+audio in the room	the picture is read 9× a pixel
+audio in the room	x
+audio in the room	y
+audio in the room	z
+audio in the room	×
+audio in the room	⏹ Stop
+audio in the room	▶ Fire
+audio in the room	🎧 Audition
+audio in the room	🔊 Audio cue
+text	%
+text	% of height
+text	% of width
+text	+ Add effect
+text	0
+text	0.0
+text	0.00
+text	0.000
+text	0.20
+text	0.50
+text	00
+text	1
+text	1.00
+text	1.000
+text	10.0
+text	100.0
+text	18
+text	3-band EQ
+text	60
+text	7.0
+text	8.0
+text	90.0
+text	:
+text	Across
+text	Align
+text	Also on
+text	Animate
+text	Armed
+text	B
+text	Blur
+text	Bold
+text	Bottom
+text	Brightness
+text	Centre
+text	Chroma key
+text	Clock
+text	Colour
+text	Colour and key
+text	Continue
+text	Contrast
+text	Crop
+text	Cut
+text	Dip black
+text	Dip white
+text	Display
+text	Display 1
+text	Display 2
+text	Display 3
+text	Do not continue
+text	Down
+text	Effects
+text	Fade in
+text	Fade out
+text	Fades in on top of whatever is already showing and leaves it running.
+text	Geometry
+text	Height scale
+text	High
+text	Hold for
+text	Hotkey
+text	Hue
+text	L
+text	Layer
+text	Low
+text	MIDI note
+text	Make a colour clear
+text	Mid
+text	Name
+text	Notes
+text	Number
+text	On cart
+text	Opacity
+text	Position
+text	Pre-wait
+text	R
+text	Radius
+text	Remove
+text	Reset
+text	Reset geometry
+text	Rotation
+text	S-curve
+text	Saturation
+text	Scale
+text	Shadow
+text	Shows
+text	Size
+text	Sound effects are set up when the cue starts: adding or removing one applies the next time it plays; their numbers and on/off apply at once. An echo or reverb tail stops when the sound does.
+text	T
+text	Text
+text	Timecode
+text	Together
+text	Transition in
+text	Typed text
+text	Up
+text	Width scale
+text	Wrap at
+text	X-fade
+text	dB
+text	higher is on top
+text	none
+text	px
+text	s
+text	the picture is read 9× a pixel
+text	°
+text	⏹ Stop
+text	▶ Fire
+text	🎧 Audition
+text	📝 Text cue
+clock	%
+clock	% of height
+clock	% of width
+clock	+ Add effect
+clock	0
+clock	0.0
+clock	0.00
+clock	0.000
+clock	0.20
+clock	0.50
+clock	00
+clock	1
+clock	1.00
+clock	1.000
+clock	10.0
+clock	100.0
+clock	18
+clock	20.0
+clock	24-hour
+clock	3-band EQ
+clock	60
+clock	8.0
+clock	90.0
+clock	:
+clock	Across
+clock	Align
+clock	Also on
+clock	Animate
+clock	Armed
+clock	B
+clock	Blur
+clock	Bold
+clock	Brightness
+clock	Centre
+clock	Chroma key
+clock	Clock
+clock	Colour
+clock	Colour and key
+clock	Continue
+clock	Contrast
+clock	Crop
+clock	Cut
+clock	Dip black
+clock	Dip white
+clock	Display
+clock	Display 1
+clock	Display 2
+clock	Display 3
+clock	Do not continue
+clock	Down
+clock	Effects
+clock	Fade in
+clock	Fade out
+clock	Fades in on top of whatever is already showing and leaves it running.
+clock	Format
+clock	Geometry
+clock	Height scale
+clock	High
+clock	Hold for
+clock	Hotkey
+clock	Hue
+clock	It runs while the cue plays and pauses with the show. A timer turns red at zero and counts the overrun.
+clock	L
+clock	Layer
+clock	Low
+clock	MIDI note
+clock	Make a colour clear
+clock	Mid
+clock	Middle
+clock	Name
+clock	Notes
+clock	Number
+clock	On cart
+clock	Opacity
+clock	Position
+clock	Pre-wait
+clock	R
+clock	Radius
+clock	Remove
+clock	Reset
+clock	Reset geometry
+clock	Rotation
+clock	S-curve
+clock	Saturation
+clock	Scale
+clock	Seconds
+clock	Shadow
+clock	Shows
+clock	Size
+clock	Sound effects are set up when the cue starts: adding or removing one applies the next time it plays; their numbers and on/off apply at once. An echo or reverb tail stops when the sound does.
+clock	T
+clock	Timecode
+clock	Together
+clock	Transition in
+clock	Up
+clock	Width scale
+clock	Wrap at
+clock	X-fade
+clock	dB
+clock	higher is on top
+clock	none
+clock	px
+clock	s
+clock	the picture is read 9× a pixel
+clock	{time}
+clock	°
+clock	⏹ Stop
+clock	▶ Fire
+clock	🎧 Audition
+clock	📝 Text cue
+shape	%
+shape	% of height
+shape	+ Add effect
+shape	0
+shape	0.0
+shape	0.00
+shape	0.000
+shape	0.20
+shape	0.50
+shape	00
+shape	1
+shape	1.00
+shape	1.000
+shape	10.0
+shape	100.0
+shape	18
+shape	3-band EQ
+shape	40.0
+shape	60
+shape	8.0
+shape	:
+shape	Across
+shape	Also on
+shape	Animate
+shape	Armed
+shape	B
+shape	Blur
+shape	Brightness
+shape	Chroma key
+shape	Clock
+shape	Colour
+shape	Colour and key
+shape	Continue
+shape	Contrast
+shape	Crop
+shape	Cut
+shape	Dip black
+shape	Dip white
+shape	Display
+shape	Display 1
+shape	Display 2
+shape	Display 3
+shape	Do not continue
+shape	Down
+shape	Drawn in the middle of the display. Use the cue's geometry to move or scale it, and the colour's opacity to make it see-through.
+shape	Effects
+shape	Fade in
+shape	Fade out
+shape	Fades in on top of whatever is already showing and leaves it running.
+shape	Geometry
+shape	Height scale
+shape	High
+shape	Hold for
+shape	Hotkey
+shape	Hue
+shape	L
+shape	Layer
+shape	Low
+shape	MIDI note
+shape	Make a colour clear
+shape	Mid
+shape	Name
+shape	Notes
+shape	Number
+shape	On cart
+shape	Opacity
+shape	Position
+shape	Pre-wait
+shape	R
+shape	Radius
+shape	Remove
+shape	Reset
+shape	Reset geometry
+shape	Rotation
+shape	S-curve
+shape	Saturation
+shape	Scale
+shape	Shape
+shape	Size
+shape	Sound effects are set up when the cue starts: adding or removing one applies the next time it plays; their numbers and on/off apply at once. An echo or reverb tail stops when the sound does.
+shape	Square
+shape	T
+shape	Timecode
+shape	Together
+shape	Transition in
+shape	Up
+shape	Width scale
+shape	X-fade
+shape	dB
+shape	higher is on top
+shape	none
+shape	px
+shape	s
+shape	the picture is read 9× a pixel
+shape	°
+shape	⏹ Stop
+shape	▶ Fire
+shape	🎧 Audition
+shape	🔷 Shape cue
+shader	%
+shader	(none)
+shader	+ Add effect
+shader	0
+shader	0.0
+shader	0.00
+shader	0.000
+shader	0.20
+shader	00
+shader	1
+shader	1.00
+shader	1.000
+shader	10.0
+shader	100.0
+shader	18
+shader	2
+shader	3-band EQ
+shader	60
+shader	8.0
+shader	:
+shader	Across
+shader	Also on
+shader	Animate
+shader	Armed
+shader	Audio matrix (dB; right-click a level to remove it)
+shader	B
+shader	Blur
+shader	Brightness
+shader	Browse…
+shader	Choose a .wgsl file
+shader	Chroma key
+shader	Clock
+shader	Colour
+shader	Colour and key
+shader	Continue
+shader	Contrast
+shader	Crop
+shader	Cut
+shader	Dip black
+shader	Dip white
+shader	Display
+shader	Display 1
+shader	Display 2
+shader	Display 3
+shader	Do not continue
+shader	Down
+shader	Effects
+shader	Fade in
+shader	Fade out
+shader	Fades in while what else is on this output (on its own layer, if the show's layers are kept apart) fades out and stops.
+shader	Geometry
+shader	Height scale
+shader	High
+shader	Hold for
+shader	Hotkey
+shader	Hue
+shader	In 1
+shader	In 2
+shader	L
+shader	Layer
+shader	Low
+shader	MIDI note
+shader	Make a colour clear
+shader	Mid
+shader	Name
+shader	Notes
+shader	Number
+shader	On cart
+shader	Opacity
+shader	Position
+shader	Pre-wait
+shader	R
+shader	Radius
+shader	Remove
+shader	Reset
+shader	Reset geometry
+shader	Rotation
+shader	S-curve
+shader	Saturation
+shader	Scale
+shader	Shader
+shader	Shader file
+shader	Sound effects are set up when the cue starts: adding or removing one applies the next time it plays; their numbers and on/off apply at once. An echo or reverb tail stops when the sound does.
+shader	Speed
+shader	T
+shader	Timecode
+shader	Together
+shader	Transition in
+shader	Up
+shader	Width scale
+shader	X-fade
+shader	dB
+shader	higher is on top
+shader	none
+shader	px
+shader	s
+shader	the picture is read 9× a pixel
+shader	°
+shader	·
+shader	×
+shader	⏹ Stop
+shader	▶ Fire
+shader	🌈 Shader cue
+shader	🎧 Audition
+live audio	+ Add effect
+live audio	0.0
+live audio	0.00
+live audio	00
+live audio	1
+live audio	18
+live audio	2
+live audio	3-band EQ
+live audio	60
+live audio	8.0
+live audio	:
+live audio	Animate
+live audio	Armed
+live audio	Audio matrix (dB; right-click a level to remove it)
+live audio	Audio output
+live audio	Blur
+live audio	Bus
+live audio	Bus 2
+live audio	Channels
+live audio	Clock
+live audio	Colour
+live audio	Continue
+live audio	Default
+live audio	Do not continue
+live audio	Effects
+live audio	Fade in
+live audio	Fade out
+live audio	High
+live audio	Hotkey
+live audio	In 1
+live audio	In 2
+live audio	Input
+live audio	Live audio
+live audio	Low
+live audio	MIDI note
+live audio	Matrix
+live audio	Mid
+live audio	Name
+live audio	Notes
+live audio	Number
+live audio	On cart
+live audio	Plays what the input hears on the audio output below, from when the cue starts. If the input and the output are on different clocks a little may be dropped now and then; on one Dante device they stay together. Starting opens the input, which takes a moment.
+live audio	Pre-wait
+live audio	Radius
+live audio	Remove
+live audio	Run for
+live audio	S-curve
+live audio	Sound effects are set up when the cue starts: adding or removing one applies the next time it plays; their numbers and on/off apply at once. An echo or reverb tail stops when the sound does.
+live audio	System default
+live audio	Timecode
+live audio	Up
+live audio	Volume
+live audio	and 2
+live audio	dB
+live audio	none
+live audio	px
+live audio	s
+live audio	the picture is read 9× a pixel
+live audio	to 2 (of the bus's 2)
+live audio	·
+live audio	⏹ Stop
+live audio	▶ Fire
+live audio	🎤 Live audio cue
+live audio	🎧 Audition
+camera, sound from an input	%
+camera, sound from an input	+ Add effect
+camera, sound from an input	/dev/video0
+camera, sound from an input	0
+camera, sound from an input	0.0
+camera, sound from an input	0.00
+camera, sound from an input	0.000
+camera, sound from an input	0.20
+camera, sound from an input	00
+camera, sound from an input	1
+camera, sound from an input	1.00
+camera, sound from an input	1.000
+camera, sound from an input	10.0
+camera, sound from an input	100.0
+camera, sound from an input	1280
+camera, sound from an input	18
+camera, sound from an input	3-band EQ
+camera, sound from an input	30
+camera, sound from an input	60
+camera, sound from an input	720
+camera, sound from an input	8.0
+camera, sound from an input	:
+camera, sound from an input	Across
+camera, sound from an input	Also on
+camera, sound from an input	Animate
+camera, sound from an input	Armed
+camera, sound from an input	Audio output
+camera, sound from an input	Automatic
+camera, sound from an input	B
+camera, sound from an input	Blur
+camera, sound from an input	Brightness
+camera, sound from an input	Bus
+camera, sound from an input	Camera
+camera, sound from an input	Channels
+camera, sound from an input	Chroma key
+camera, sound from an input	Clock
+camera, sound from an input	Colour
+camera, sound from an input	Colour and key
+camera, sound from an input	Continue
+camera, sound from an input	Contrast
+camera, sound from an input	Crop
+camera, sound from an input	Cut
+camera, sound from an input	Default
+camera, sound from an input	Deinterlace
+camera, sound from an input	Dip black
+camera, sound from an input	Dip white
+camera, sound from an input	Display
+camera, sound from an input	Display 1
+camera, sound from an input	Display 2
+camera, sound from an input	Display 3
+camera, sound from an input	Do not continue
+camera, sound from an input	Down
+camera, sound from an input	Effects
+camera, sound from an input	Fade in
+camera, sound from an input	Fade out
+camera, sound from an input	Fades in while what else is on this output (on its own layer, if the show's layers are kept apart) fades out and stops.
+camera, sound from an input	Format
+camera, sound from an input	Geometry
+camera, sound from an input	Height scale
+camera, sound from an input	High
+camera, sound from an input	Hotkey
+camera, sound from an input	Hue
+camera, sound from an input	Its channels
+camera, sound from an input	L
+camera, sound from an input	Layer
+camera, sound from an input	Low
+camera, sound from an input	MIDI note
+camera, sound from an input	Make a colour clear
+camera, sound from an input	Matrix
+camera, sound from an input	Mid
+camera, sound from an input	Mode
+camera, sound from an input	Modes…
+camera, sound from an input	NDI sources are listed here too once the NDI Runtime (ndi.video) is installed.
+camera, sound from an input	Name
+camera, sound from an input	None: straight to the output
+camera, sound from an input	Notes
+camera, sound from an input	Number
+camera, sound from an input	On cart
+camera, sound from an input	Opacity
+camera, sound from an input	Play its sound
+camera, sound from an input	Position
+camera, sound from an input	Pre-wait
+camera, sound from an input	R
+camera, sound from an input	Radius
+camera, sound from an input	Remove
+camera, sound from an input	Reset
+camera, sound from an input	Reset geometry
+camera, sound from an input	Rotation
+camera, sound from an input	Run for
+camera, sound from an input	S-curve
+camera, sound from an input	Saturation
+camera, sound from an input	Scale
+camera, sound from an input	Sound
+camera, sound from an input	Sound effects are set up when the cue starts: adding or removing one applies the next time it plays; their numbers and on/off apply at once. An echo or reverb tail stops when the sound does.
+camera, sound from an input	Sound from
+camera, sound from an input	System default
+camera, sound from an input	T
+camera, sound from an input	The mode must be one the camera supports. The camera opens when the cue is next in line, so GO is instant; one cue at a time can use a given camera. On a Mac only the raw formats can be asked for.
+camera, sound from an input	Timecode
+camera, sound from an input	Together
+camera, sound from an input	Transition in
+camera, sound from an input	Up
+camera, sound from an input	Volume
+camera, sound from an input	Width scale
+camera, sound from an input	X-fade
+camera, sound from an input	and 2
+camera, sound from an input	dB
+camera, sound from an input	fps
+camera, sound from an input	higher is on top
+camera, sound from an input	none
+camera, sound from an input	px
+camera, sound from an input	s
+camera, sound from an input	the picture is read 9× a pixel
+camera, sound from an input	°
+camera, sound from an input	×
+camera, sound from an input	↻
+camera, sound from an input	⏹ Stop
+camera, sound from an input	▶ Fire
+camera, sound from an input	🎧 Audition
+camera, sound from an input	📷 Camera cue
+camera, sound with the picture	%
+camera, sound with the picture	+ Add effect
+camera, sound with the picture	0
+camera, sound with the picture	0.0
+camera, sound with the picture	0.00
+camera, sound with the picture	0.000
+camera, sound with the picture	0.20
+camera, sound with the picture	00
+camera, sound with the picture	1
+camera, sound with the picture	1.00
+camera, sound with the picture	1.000
+camera, sound with the picture	10.0
+camera, sound with the picture	100.0
+camera, sound with the picture	1280
+camera, sound with the picture	18
+camera, sound with the picture	3-band EQ
+camera, sound with the picture	30
+camera, sound with the picture	60
+camera, sound with the picture	720
+camera, sound with the picture	8.0
+camera, sound with the picture	:
+camera, sound with the picture	A moving test picture, for trying a camera cue without a camera.
+camera, sound with the picture	Across
+camera, sound with the picture	Also on
+camera, sound with the picture	Animate
+camera, sound with the picture	Armed
+camera, sound with the picture	Audio output
+camera, sound with the picture	Automatic
+camera, sound with the picture	B
+camera, sound with the picture	Blur
+camera, sound with the picture	Brightness
+camera, sound with the picture	Bus
+camera, sound with the picture	Camera
+camera, sound with the picture	Channels
+camera, sound with the picture	Chroma key
+camera, sound with the picture	Clock
+camera, sound with the picture	Colour
+camera, sound with the picture	Colour and key
+camera, sound with the picture	Comes with the picture
+camera, sound with the picture	Continue
+camera, sound with the picture	Contrast
+camera, sound with the picture	Crop
+camera, sound with the picture	Cut
+camera, sound with the picture	Default
+camera, sound with the picture	Deinterlace
+camera, sound with the picture	Dip black
+camera, sound with the picture	Dip white
+camera, sound with the picture	Display
+camera, sound with the picture	Display 1
+camera, sound with the picture	Display 2
+camera, sound with the picture	Display 3
+camera, sound with the picture	Do not continue
+camera, sound with the picture	Down
+camera, sound with the picture	Effects
+camera, sound with the picture	Fade in
+camera, sound with the picture	Fade out
+camera, sound with the picture	Fades in while what else is on this output (on its own layer, if the show's layers are kept apart) fades out and stops.
+camera, sound with the picture	Geometry
+camera, sound with the picture	Height scale
+camera, sound with the picture	High
+camera, sound with the picture	Hotkey
+camera, sound with the picture	Hue
+camera, sound with the picture	L
+camera, sound with the picture	Layer
+camera, sound with the picture	Low
+camera, sound with the picture	MIDI note
+camera, sound with the picture	Make a colour clear
+camera, sound with the picture	Matrix
+camera, sound with the picture	Mid
+camera, sound with the picture	Mode
+camera, sound with the picture	NDI sources are listed here too once the NDI Runtime (ndi.video) is installed.
+camera, sound with the picture	Name
+camera, sound with the picture	NewQ test pattern
+camera, sound with the picture	None: straight to the output
+camera, sound with the picture	Notes
+camera, sound with the picture	Number
+camera, sound with the picture	On cart
+camera, sound with the picture	Opacity
+camera, sound with the picture	Play its sound
+camera, sound with the picture	Position
+camera, sound with the picture	Pre-wait
+camera, sound with the picture	R
+camera, sound with the picture	Radius
+camera, sound with the picture	Remove
+camera, sound with the picture	Reset
+camera, sound with the picture	Reset geometry
+camera, sound with the picture	Rotation
+camera, sound with the picture	Run for
+camera, sound with the picture	S-curve
+camera, sound with the picture	Saturation
+camera, sound with the picture	Scale
+camera, sound with the picture	Sound
+camera, sound with the picture	Sound effects are set up when the cue starts: adding or removing one applies the next time it plays; their numbers and on/off apply at once. An echo or reverb tail stops when the sound does.
+camera, sound with the picture	T
+camera, sound with the picture	The mode must be one the camera supports. The camera opens when the cue is next in line, so GO is instant; one cue at a time can use a given camera. On a Mac only the raw formats can be asked for.
+camera, sound with the picture	Timecode
+camera, sound with the picture	Together
+camera, sound with the picture	Transition in
+camera, sound with the picture	Up
+camera, sound with the picture	Volume
+camera, sound with the picture	Width scale
+camera, sound with the picture	X-fade
+camera, sound with the picture	dB
+camera, sound with the picture	fps
+camera, sound with the picture	higher is on top
+camera, sound with the picture	none
+camera, sound with the picture	px
+camera, sound with the picture	s
+camera, sound with the picture	the picture is read 9× a pixel
+camera, sound with the picture	°
+camera, sound with the picture	×
+camera, sound with the picture	↻
+camera, sound with the picture	⏹ Stop
+camera, sound with the picture	▶ Fire
+camera, sound with the picture	🎧 Audition
+camera, sound with the picture	📷 Camera cue
+camera, no sound to take	%
+camera, no sound to take	(choose a camera)
+camera, no sound to take	+ Add effect
+camera, no sound to take	0
+camera, no sound to take	0.0
+camera, no sound to take	0.00
+camera, no sound to take	0.000
+camera, no sound to take	0.20
+camera, no sound to take	00
+camera, no sound to take	1
+camera, no sound to take	1.00
+camera, no sound to take	1.000
+camera, no sound to take	10.0
+camera, no sound to take	100.0
+camera, no sound to take	1280
+camera, no sound to take	18
+camera, no sound to take	3-band EQ
+camera, no sound to take	30
+camera, no sound to take	60
+camera, no sound to take	720
+camera, no sound to take	8.0
+camera, no sound to take	:
+camera, no sound to take	A screen has no sound to take here: a Live audio cue can play a sound input
+camera, no sound to take	Across
+camera, no sound to take	Also on
+camera, no sound to take	Animate
+camera, no sound to take	Armed
+camera, no sound to take	Audio output
+camera, no sound to take	Automatic
+camera, no sound to take	B
+camera, no sound to take	Blur
+camera, no sound to take	Brightness
+camera, no sound to take	Bus
+camera, no sound to take	Camera
+camera, no sound to take	Channels
+camera, no sound to take	Chroma key
+camera, no sound to take	Clock
+camera, no sound to take	Colour
+camera, no sound to take	Colour and key
+camera, no sound to take	Continue
+camera, no sound to take	Contrast
+camera, no sound to take	Crop
+camera, no sound to take	Cut
+camera, no sound to take	Default
+camera, no sound to take	Deinterlace
+camera, no sound to take	Dip black
+camera, no sound to take	Dip white
+camera, no sound to take	Display
+camera, no sound to take	Display 1
+camera, no sound to take	Display 2
+camera, no sound to take	Display 3
+camera, no sound to take	Do not continue
+camera, no sound to take	Down
+camera, no sound to take	Effects
+camera, no sound to take	Fade in
+camera, no sound to take	Fade out
+camera, no sound to take	Fades in while what else is on this output (on its own layer, if the show's layers are kept apart) fades out and stops.
+camera, no sound to take	Format
+camera, no sound to take	Geometry
+camera, no sound to take	Height scale
+camera, no sound to take	High
+camera, no sound to take	Hotkey
+camera, no sound to take	Hue
+camera, no sound to take	L
+camera, no sound to take	Layer
+camera, no sound to take	Low
+camera, no sound to take	MIDI note
+camera, no sound to take	Make a colour clear
+camera, no sound to take	Matrix
+camera, no sound to take	Mid
+camera, no sound to take	Mode
+camera, no sound to take	NDI sources are listed here too once the NDI Runtime (ndi.video) is installed.
+camera, no sound to take	Name
+camera, no sound to take	None: straight to the output
+camera, no sound to take	Notes
+camera, no sound to take	Number
+camera, no sound to take	On cart
+camera, no sound to take	Opacity
+camera, no sound to take	Play its sound
+camera, no sound to take	Position
+camera, no sound to take	Pre-wait
+camera, no sound to take	R
+camera, no sound to take	Radius
+camera, no sound to take	Remove
+camera, no sound to take	Reset
+camera, no sound to take	Reset geometry
+camera, no sound to take	Rotation
+camera, no sound to take	Run for
+camera, no sound to take	S-curve
+camera, no sound to take	Saturation
+camera, no sound to take	Scale
+camera, no sound to take	Sound
+camera, no sound to take	Sound effects are set up when the cue starts: adding or removing one applies the next time it plays; their numbers and on/off apply at once. An echo or reverb tail stops when the sound does.
+camera, no sound to take	T
+camera, no sound to take	The mode must be one the camera supports. The camera opens when the cue is next in line, so GO is instant; one cue at a time can use a given camera. On a Mac only the raw formats can be asked for.
+camera, no sound to take	Timecode
+camera, no sound to take	Together
+camera, no sound to take	Transition in
+camera, no sound to take	Up
+camera, no sound to take	Volume
+camera, no sound to take	Width scale
+camera, no sound to take	X-fade
+camera, no sound to take	dB
+camera, no sound to take	fps
+camera, no sound to take	higher is on top
+camera, no sound to take	none
+camera, no sound to take	px
+camera, no sound to take	s
+camera, no sound to take	the picture is read 9× a pixel
+camera, no sound to take	°
+camera, no sound to take	×
+camera, no sound to take	↻
+camera, no sound to take	⏹ Stop
+camera, no sound to take	▶ Fire
+camera, no sound to take	🎧 Audition
+camera, no sound to take	📷 Camera cue
+fade	+ crosspoint
+fade	-∞
+fade	0
+fade	0.0
+fade	0.00
+fade	0.000
+fade	00
+fade	1
+fade	1 · Audio
+fade	1.00
+fade	18
+fade	2
+fade	3.00
+fade	60
+fade	:
+fade	A bus
+fade	A cue
+fade	Armed
+fade	Clock
+fade	Colour
+fade	Continue
+fade	Crosspoints
+fade	Curve
+fade	Dim to 50%
+fade	Do not continue
+fade	Duration
+fade	Fade out
+fade	Fade out & stop
+fade	Fade to full
+fade	Fades
+fade	Hotkey
+fade	MIDI note
+fade	Move its sound in the room
+fade	Name
+fade	Notes
+fade	Number
+fade	On cart
+fade	Opacity
+fade	Place
+fade	Position X
+fade	Position Y
+fade	Pre-wait
+fade	Presets
+fade	Rotation
+fade	S-curve
+fade	Scale X
+fade	Scale Y
+fade	Stop target when done
+fade	Target
+fade	Timecode
+fade	Volume
+fade	dB
+fade	in
+fade	none
+fade	out
+fade	s
+fade	x
+fade	⏹ Stop
+fade	▶ Fire
+fade	🎧 Audition
+fade	📉 Fade cue
+fade of a shader	+ crosspoint
+fade of a shader	-∞
+fade of a shader	0.0
+fade of a shader	0.00
+fade of a shader	0.000
+fade of a shader	00
+fade of a shader	1 · Shader
+fade of a shader	1.00
+fade of a shader	18
+fade of a shader	2
+fade of a shader	3.00
+fade of a shader	60
+fade of a shader	:
+fade of a shader	A bus
+fade of a shader	A cue
+fade of a shader	Armed
+fade of a shader	Clock
+fade of a shader	Colour
+fade of a shader	Continue
+fade of a shader	Crosspoints
+fade of a shader	Curve
+fade of a shader	Dim to 50%
+fade of a shader	Do not continue
+fade of a shader	Duration
+fade of a shader	Fade out
+fade of a shader	Fade out & stop
+fade of a shader	Fade to full
+fade of a shader	Fades
+fade of a shader	Hotkey
+fade of a shader	MIDI note
+fade of a shader	Name
+fade of a shader	Notes
+fade of a shader	Number
+fade of a shader	On cart
+fade of a shader	Opacity
+fade of a shader	Position X
+fade of a shader	Position Y
+fade of a shader	Pre-wait
+fade of a shader	Presets
+fade of a shader	Rotation
+fade of a shader	S-curve
+fade of a shader	Scale X
+fade of a shader	Scale Y
+fade of a shader	Stop target when done
+fade of a shader	Target
+fade of a shader	Timecode
+fade of a shader	Volume
+fade of a shader	dB
+fade of a shader	none
+fade of a shader	s
+fade of a shader	⏹ Stop
+fade of a shader	▶ Fire
+fade of a shader	🎧 Audition
+fade of a shader	📉 Fade cue
+fade of a bus	-∞
+fade of a bus	0.00
+fade of a bus	00
+fade of a bus	1
+fade of a bus	18
+fade of a bus	3.00
+fade of a bus	60
+fade of a bus	:
+fade of a bus	A bus
+fade of a bus	A cue
+fade of a bus	Armed
+fade of a bus	Bus
+fade of a bus	Bus 2
+fade of a bus	Clock
+fade of a bus	Colour
+fade of a bus	Continue
+fade of a bus	Curve
+fade of a bus	Do not continue
+fade of a bus	Duration
+fade of a bus	Fade out
+fade of a bus	Fades
+fade of a bus	Hotkey
+fade of a bus	Level
+fade of a bus	MIDI note
+fade of a bus	Name
+fade of a bus	Notes
+fade of a bus	Number
+fade of a bus	On cart
+fade of a bus	Pre-wait
+fade of a bus	S-curve
+fade of a bus	The bus keeps the level it is faded to until another fade moves it.
+fade of a bus	Timecode
+fade of a bus	dB
+fade of a bus	none
+fade of a bus	s
+fade of a bus	⏹ Stop
+fade of a bus	▶ Fire
+fade of a bus	🎧 Audition
+fade of a bus	📉 Fade cue
+stop	0.00
+stop	00
+stop	1
+stop	18
+stop	60
+stop	:
+stop	Armed
+stop	Clock
+stop	Colour
+stop	Continue
+stop	Do not continue
+stop	Everything
+stop	Fade out
+stop	Hotkey
+stop	MIDI note
+stop	Name
+stop	Notes
+stop	Number
+stop	On cart
+stop	Pre-wait
+stop	Stop all
+stop	Target
+stop	Timecode
+stop	Use each cue's own fade-out
+stop	none
+stop	s
+stop	⏹ Stop
+stop	⏹ Stop cue
+stop	▶ Fire
+stop	🎧 Audition
+wait	0.00
+wait	00
+wait	1
+wait	18
+wait	5.00
+wait	60
+wait	:
+wait	Armed
+wait	Clock
+wait	Colour
+wait	Continue
+wait	Do not continue
+wait	Duration
+wait	Fade out
+wait	Hotkey
+wait	MIDI note
+wait	Name
+wait	Notes
+wait	Number
+wait	On cart
+wait	Pre-wait
+wait	Set Continue to Auto-follow to fire the next cue when the wait ends.
+wait	Timecode
+wait	Wait
+wait	none
+wait	s
+wait	⏱ Wait cue
+wait	⏹ Stop
+wait	▶ Fire
+wait	🎧 Audition
+send	/go
+send	0.00
+send	00
+send	1
+send	1 0.5 "some text"
+send	127.0.0.1
+send	18
+send	53000
+send	60
+send	:
+send	Address
+send	Arguments
+send	Armed
+send	Clock
+send	Colour
+send	Continue
+send	Do not continue
+send	Fade out
+send	Hotkey
+send	MIDI
+send	MIDI note
+send	Name
+send	Notes
+send	Number
+send	OSC
+send	On cart
+send	Pre-wait
+send	Program
+send	Projector
+send	Send
+send	Sent as one UDP packet when the cue fires. An IP address is safest: a name has to be looked up. Whole numbers go as integers, other numbers as floats, the rest as text.
+send	TCP / UDP
+send	Timecode
+send	To
+send	Use ▶ Fire to try it.
+send	none
+send	s
+send	⏹ Stop
+send	▶ Fire
+send	🎧 Audition
+send	📡 Send cue
+timecode	0
+timecode	0.00
+timecode	00
+timecode	1
+timecode	18
+timecode	25 fps
+timecode	60
+timecode	:
+timecode	Armed
+timecode	Choose…
+timecode	Clock
+timecode	Colour
+timecode	Continue
+timecode	Do not continue
+timecode	Fade out
+timecode	Hotkey
+timecode	MIDI Time Code
+timecode	MIDI note
+timecode	MIDI output
+timecode	Makes timecode while the cue runs (0 seconds = until it is stopped): MIDI Time Code on a MIDI output, LTC as sound on one channel of an audio output, or both, for a lighting desk, a sound desk or a recorder to follow. Stopping the cue stops the clock; pausing the show holds it. LTC is made sample by sample, so it keeps to the sound device's clock exactly; MIDI Time Code is as steady as the operating system lets a program be, within a millisecond or two.
+timecode	Name
+timecode	Notes
+timecode	Number
+timecode	On cart
+timecode	Pre-wait
+timecode	Rate
+timecode	Run for
+timecode	Sends
+timecode	Start at
+timecode	Timecode
+timecode	none
+timecode	s
+timecode	⏹ Stop
+timecode	▶ Fire
+timecode	🎞 Timecode cue
+timecode	🎧 Audition
+screen	0.00
+screen	00
+screen	1
+screen	18
+screen	5.00
+screen	60
+screen	:
+screen	Armed
+screen	Choose a screen…
+screen	Clock
+screen	Colour
+screen	Continue
+screen	Curve
+screen	Do not continue
+screen	Fade out
+screen	Hotkey
+screen	MIDI note
+screen	Move a screen
+screen	Name
+screen	Notes
+screen	Number
+screen	On cart
+screen	Pre-wait
+screen	S-curve
+screen	Screen
+screen	Takes
+screen	The 3D stage has no screens yet: add one in Settings ▸ 3D stage.
+screen	Timecode
+screen	none
+screen	s
+screen	⏹ Stop
+screen	▶ Fire
+screen	🎧 Audition
+screen	🔀 Move a screen cue
+control	(none)
+control	0.00
+control	00
+control	1
+control	18
+control	60
+control	:
+control	Armed
+control	Clock
+control	Colour
+control	Continue
+control	Cue
+control	Do
+control	Do not continue
+control	Fade out
+control	Fire the target as if by hand, whatever the playhead is on
+control	Hotkey
+control	MIDI note
+control	Name
+control	Notes
+control	Number
+control	On cart
+control	Pre-wait
+control	Start
+control	Timecode
+control	none
+control	s
+control	⏹ Stop
+control	▶ Fire
+control	⚙ Control cue
+control	🎧 Audition
+control of a timeline	0.00
+control of a timeline	00
+control of a timeline	1
+control of a timeline	18
+control of a timeline	60
+control of a timeline	:
+control of a timeline	Armed
+control of a timeline	Clock
+control of a timeline	Colour
+control of a timeline	Continue
+control of a timeline	Do
+control of a timeline	Do not continue
+control of a timeline	Fade out
+control of a timeline	From
+control of a timeline	Hotkey
+control of a timeline	MIDI note
+control of a timeline	Name
+control of a timeline	Notes
+control of a timeline	Number
+control of a timeline	On cart
+control of a timeline	Pre-wait
+control of a timeline	Run a timeline from where its playhead is, or from the point chosen
+control of a timeline	Run timeline
+control of a timeline	Start
+control of a timeline	This cue is not on a timeline: choose the timeline it is for.
+control of a timeline	This cue's (it is on none)
+control of a timeline	Timecode
+control of a timeline	Timeline
+control of a timeline	Where its playhead is
+control of a timeline	none
+control of a timeline	s
+control of a timeline	⏹ Stop
+control of a timeline	▶ Fire
+control of a timeline	⚙ Control cue
+control of a timeline	🎧 Audition
+group	0.00
+group	00
+group	1
+group	18
+group	60
+group	:
+group	Adding a cue while the group is selected puts it inside. Children's pre-waits are measured within the group.
+group	Armed
+group	Clock
+group	Colour
+group	Continue
+group	Do not continue
+group	Each child starts when the one before it finishes (after its own pre-wait).
+group	Fade out
+group	Group
+group	Hotkey
+group	MIDI note
+group	Mode
+group	Name
+group	Notes
+group	Number
+group	On cart
+group	Play in order
+group	Pre-wait
+group	Timecode
+group	none
+group	s
+group	⏹ Stop
+group	▶ Fire
+group	🎧 Audition
+group	📁 Group cue
+timeline group	0.00
+timeline group	00
+timeline group	0:00.0
+timeline group	0:00.2
+timeline group	0:00.4
+timeline group	0:00.6
+timeline group	0:00.8
+timeline group	0:01.0
+timeline group	0:01.2
+timeline group	0:01.4
+timeline group	0:01.6
+timeline group	0:01.8
+timeline group	0:02.0
+timeline group	0:02.2
+timeline group	0:02.4
+timeline group	0:02.6
+timeline group	0:02.8
+timeline group	0:03.0
+timeline group	0:03.2
+timeline group	1
+timeline group	18
+timeline group	60
+timeline group	:
+timeline group	Adding a cue while the group is selected puts it inside. Children's pre-waits are measured within the group.
+timeline group	Armed
+timeline group	Clips at opacity 0 wait for their fade-in
+timeline group	Clock
+timeline group	Colour
+timeline group	Continue
+timeline group	Do not continue
+timeline group	Every child starts with the group; a child's pre-wait is its offset from the start.
+timeline group	Fade out
+timeline group	Follows timecode
+timeline group	Group
+timeline group	Hotkey
+timeline group	MIDI note
+timeline group	Mode
+timeline group	Name
+timeline group	Notes
+timeline group	Number
+timeline group	On cart
+timeline group	Open in timeline editor
+timeline group	Overlapping clips crossfade
+timeline group	Pre-wait
+timeline group	Start all together
+timeline group	Timecode
+timeline group	Timeline
+timeline group	none
+timeline group	s
+timeline group	→
+timeline group	⏹ Stop
+timeline group	▶ Fire
+timeline group	🎧 Audition
+timeline group	🎬 Video
+timeline group	📁 Group cue
+clip	(none)
+clip	0
+clip	0.0
+clip	0.00
+clip	00
+clip	1
+clip	1.00
+clip	1.000
+clip	10.00
+clip	18
+clip	2
+clip	60
+clip	:
+clip	Already running when it fades in
+clip	Also on
+clip	Animate
+clip	Armed
+clip	Audio output
+clip	Automatic
+clip	Browse…
+clip	Bus
+clip	Channels
+clip	Choose a file
+clip	Clock
+clip	Colour
+clip	Colour and key
+clip	Continue
+clip	Cut
+clip	Decided by the group
+clip	Default
+clip	Deinterlace
+clip	Dip black
+clip	Dip white
+clip	Display
+clip	Display 1
+clip	Display 2
+clip	Display 3
+clip	Effects
+clip	End, fading out
+clip	Fade in
+clip	Fade out
+clip	Fades in while what else is on this output (on its own layer, if the show's layers are kept apart) fades out and stops.
+clip	Fading over
+clip	File
+clip	Fit
+clip	Fit (letterbox)
+clip	Geometry
+clip	Hold last frame
+clip	Hotkey
+clip	If it runs out
+clip	In / Out
+clip	Its fade-out (0:01.0)
+clip	Layer
+clip	Loop
+clip	MIDI note
+clip	Matrix
+clip	Name
+clip	None: straight to the output
+clip	Notes
+clip	Number
+clip	On cart
+clip	On the timeline
+clip	Opacity
+clip	Pre-wait
+clip	S-curve
+clip	Speed
+clip	Timecode
+clip	Transition in
+clip	Unseen start
+clip	Video
+clip	Volume
+clip	Waveform
+clip	X-fade
+clip	dB
+clip	higher is on top
+clip	none
+clip	s
+clip	×
+clip	⏹ Stop
+clip	▶ Fire
+clip	🎧 Audition
+clip	🎬 Video cue
+slide show	0.00
+slide show	00
+slide show	1
+slide show	1 slides, 0:07.0 in all
+slide show	1. Image
+slide show	1.00
+slide show	18
+slide show	5.00
+slide show	60
+slide show	:
+slide show	Add images…
+slide show	Adding a cue while the group is selected puts it inside. Children's pre-waits are measured within the group.
+slide show	Advance
+slide show	Armed
+slide show	Automatically
+slide show	Change a slide's fade or duration to give it its own (shown in yellow); Reset puts it back to the show's.
+slide show	Clock
+slide show	Colour
+slide show	Continue
+slide show	Do not continue
+slide show	Down
+slide show	Duration
+slide show	Every child starts with the group; a child's pre-wait is its offset from the start.
+slide show	Fade
+slide show	Fade out
+slide show	From PowerPoint…
+slide show	Group
+slide show	Hotkey
+slide show	MIDI note
+slide show	Mode
+slide show	Name
+slide show	Notes
+slide show	Number
+slide show	On cart
+slide show	Pre-wait
+slide show	Remove
+slide show	Slide
+slide show	Slide show
+slide show	Start all together
+slide show	Timecode
+slide show	Up
+slide show	none
+slide show	s
+slide show	⏹ Stop
+slide show	▶ Fire
+slide show	🎧 Audition
+slide show	📁 Group cue
+slide	(none)
+slide	0
+slide	0.00
+slide	00
+slide	1.00
+slide	1.000
+slide	18
+slide	2
+slide	60
+slide	:
+slide	A slide: its start, fade and hold are set by the slide show (select the slide show to change them). The rest is as for any image.
+slide	Also on
+slide	Animate
+slide	Armed
+slide	Browse…
+slide	Choose a file
+slide	Clock
+slide	Colour
+slide	Colour and key
+slide	Continue
+slide	Cut
+slide	Decided by the group
+slide	Dip black
+slide	Dip white
+slide	Display
+slide	Display 1
+slide	Display 2
+slide	Display 3
+slide	Effects
+slide	Fade in
+slide	Fade out
+slide	Fades in while what else is on this output (on its own layer, if the show's layers are kept apart) fades out and stops.
+slide	File
+slide	Fit
+slide	Fit (letterbox)
+slide	Geometry
+slide	Hold for
+slide	Hotkey
+slide	Image
+slide	Layer
+slide	MIDI note
+slide	Name
+slide	Notes
+slide	Number
+slide	On cart
+slide	Opacity
+slide	Pre-wait
+slide	S-curve
+slide	Timecode
+slide	Transition in
+slide	X-fade
+slide	higher is on top
+slide	none
+slide	s
+slide	⏹ Stop
+slide	▶ Fire
+slide	🎧 Audition
+slide	🖼 Image cue
+unknown	0.00
+unknown	00
+unknown	1
+unknown	18
+unknown	60
+unknown	:
+unknown	Armed
+unknown	Clock
+unknown	Colour
+unknown	Continue
+unknown	Do not continue
+unknown	Fade out
+unknown	Hotkey
+unknown	MIDI note
+unknown	Name
+unknown	Notes
+unknown	Number
+unknown	On cart
+unknown	Pre-wait
+unknown	This NewQ keeps it as it was and saves it so, for the newer NewQ to play; here firing it does nothing, and GO on it only moves to the next cue.
+unknown	Timecode
+unknown	Wait
+unknown	none
+unknown	s
+unknown	⏹ Stop
+unknown	▶ Fire
+unknown	❓ Made in a newer NewQ: can't play here (a Hologram cue).
+unknown	❓ Unknown cue
+unknown	🎧 Audition
