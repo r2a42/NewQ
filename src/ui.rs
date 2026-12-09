@@ -6,6 +6,7 @@ mod audio_buses;
 mod audition;
 pub use audition::pictures_wanted as audition_pictures_wanted;
 mod canvas_layout;
+mod inspector;
 mod keys;
 mod leave;
 pub use leave::Question;
