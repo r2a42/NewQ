@@ -5323,8 +5323,12 @@ impl Mixed {
         use crate::layer_mix::{LayerMix, MaskSource, MaskTexture};
         use crate::show::MaskFrom;
         let mask = &l.mix.mask;
-        // A card for a file not here yet is shown whole.
-        let picture = mask.picture.as_ref().filter(|p| p.draws() && !l.carded);
+        // A card for a file not here yet is shown whole; a cue in a ring of
+        // track mattes, plain (`find_mattes`).
+        let picture = mask
+            .picture
+            .as_ref()
+            .filter(|p| p.draws() && !l.carded && !l.matte_cycle);
         let source = |from| MaskSource {
             from,
             alpha: picture.is_some_and(|p| p.channel == crate::show::MaskChannel::Alpha),
@@ -7135,6 +7139,7 @@ mod tests {
                 is_matte: false,
                 carded: false,
                 mask_card: false,
+                matte_cycle: false,
             }
         }
 

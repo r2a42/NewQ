@@ -470,10 +470,6 @@ pub fn would_cycle_by(next: impl Fn(CueId) -> Option<CueId>, cue: CueId, target:
 impl Show {
     /// `would_cycle_by` over the show's cues.
     pub fn matte_would_cycle(&self, cue: CueId, target: CueId) -> bool {
-        would_cycle_by(
-            |c| self.cue(c)?.kind.media()?.mask.matte_cue(),
-            cue,
-            target,
-        )
+        would_cycle_by(|c| self.cue(c)?.kind.media()?.mask.matte_cue(), cue, target)
     }
 }

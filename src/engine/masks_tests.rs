@@ -425,25 +425,27 @@ fn a_dangling_or_circular_track_matte_is_said_at_go() {
             .iter()
             .any(|(_, m)| m.contains("track matte cue isn't in the show"))
     );
-    show.cue_mut(a)
-        .unwrap()
-        .kind
-        .media_mut()
-        .unwrap()
-        .mask
-        .picture = Some(MaskPicture::cue(b));
-    show.cue_mut(b)
-        .unwrap()
-        .kind
-        .media_mut()
-        .unwrap()
-        .mask
-        .picture = Some(MaskPicture::cue(a));
+    // A ring of three.
+    let c = shape_cue(&mut show);
+    let set = |show: &mut Show, who: CueId, to: CueId| {
+        show.cue_mut(who)
+            .unwrap()
+            .kind
+            .media_mut()
+            .unwrap()
+            .mask
+            .picture = Some(MaskPicture::cue(to));
+    };
+    show.cue_mut(c).unwrap().kind.media_mut().unwrap().layer = 2;
+    set(&mut show, a, b);
+    set(&mut show, b, c);
+    set(&mut show, c, a);
+    assert!(show.matte_would_cycle(a, b) && show.matte_would_cycle(c, a));
     e.fire(&show, b);
     assert!(
         e.messages
             .iter()
-            .any(|(_, m)| m.contains("take each other as track mattes"))
+            .any(|(_, m)| m.contains("comes back round to it"))
     );
 }
 
@@ -460,6 +462,7 @@ fn plain_layer(instance: u64, cue: u64, mix: &CueMix) -> LayerRef<'_> {
         mix,
         carded: false,
         mask_card: false,
+        matte_cycle: false,
         matte: None,
         is_matte: false,
     }
@@ -492,11 +495,34 @@ fn cards_and_cycles_among_track_mattes() {
     find_mattes(&mut ls);
     assert_eq!(ls[0].matte, None);
     assert!(ls[1].is_matte);
-    // A and B take each other: neither masks, both are drawn.
+    // A and B take each other: neither masks, both are drawn plain.
     let b_takes_a = takes(1);
     let mut ls = vec![plain_layer(1, 1, &a_takes_b), plain_layer(2, 2, &b_takes_a)];
     find_mattes(&mut ls);
-    assert!(ls.iter().all(|l| l.matte.is_none() && !l.is_matte));
+    assert!(
+        ls.iter()
+            .all(|l| l.matte.is_none() && !l.is_matte && l.matte_cycle)
+    );
+    // A ring of three: the same; a cue outside it that takes one of it has
+    // no matte (the ring's cues are drawn plain, no one's matte).
+    let b_takes_c = takes(3);
+    let c_takes_a = takes(1);
+    let d_takes_a = takes(1);
+    let mut ls = vec![
+        plain_layer(1, 1, &a_takes_b),
+        plain_layer(2, 2, &b_takes_c),
+        plain_layer(3, 3, &c_takes_a),
+        plain_layer(4, 4, &d_takes_a),
+    ];
+    find_mattes(&mut ls);
+    assert!(ls[..3].iter().all(|l| l.matte.is_none() && l.matte_cycle));
+    assert!(!ls[3].matte_cycle && ls[3].matte.is_none());
+    assert!(ls.iter().all(|l| !l.is_matte), "all drawn");
+    // A cue taking itself: drawn plain.
+    let self_taker = takes(5);
+    let mut ls = vec![plain_layer(5, 5, &self_taker)];
+    find_mattes(&mut ls);
+    assert!(ls[0].matte_cycle && !ls[0].is_matte);
 }
 
 /// Held while `blocking_look` blocks, as a share gone away would hold a

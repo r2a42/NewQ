@@ -1364,6 +1364,9 @@ pub struct LayerRef<'a> {
     /// Its picture is the card for its mask file (`source` is the card's,
     /// whose versions count apart from the cue's own picture's).
     pub mask_card: bool,
+    /// It is in a ring of track mattes (`masks::find_mattes`): drawn
+    /// without its mask picture.
+    pub matte_cycle: bool,
     /// Its track matte: the layer (by instance) of the cue it takes as its
     /// mask picture, on this display. None with no track matte, or with one
     /// whose cue isn't up here (then nothing shows through it).
@@ -6421,6 +6424,7 @@ impl Engine {
                     // whole, and is no track matte.)
                     carded: a.card.is_some() || mask_away,
                     mask_card: mask_away,
+                    matte_cycle: false,
                     matte: None,
                     is_matte: false,
                 },
