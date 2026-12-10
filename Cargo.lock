@@ -2084,7 +2084,7 @@ dependencies = [
 
 [[package]]
 name = "newq"
-version = "0.44.1"
+version = "0.45.0"
 dependencies = [
  "ab_glyph",
  "anyhow",

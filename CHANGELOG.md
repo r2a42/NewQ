@@ -6,6 +6,8 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+## 0.45.0
+
 - **The inspector is in tabs.** A cue's settings are no longer one long form that ran off the
   bottom: *Basics*, *Triggers*, *Time & loops*, *Levels*, *Geometry* and *Effects*, only the ones
   the cue has (a sound has no Geometry, a wait only Basics and Triggers). The cue's name and its
