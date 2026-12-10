@@ -525,9 +525,15 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   `Command::Choose` on a primary, nothing on a follower) → `set_choice` (also a command's
   arrival and the control cue) → `ShowEdit::Choose` (`ShowEdit::apply`, used by the app and
   the self-test). `follow_show_choices` (the app each pass after the show edits, and
-  `run_remote`; not on a follower): a show choice that differs from `asked`/`chosen` (top bar,
-  Settings, undo) is `choose`n, so a primary sends it; the first sight of a set records its
-  choice. `show_opened` forgets both. Known gap: a late joiner (`net_correct`) starts a missing
+  `run_remote`): a set seen the first time is taken into `chosen` as the show has it, on every
+  computer; after that **the engine's choice changes only by a switch or the primary's
+  heartbeat** (never by the show's copy changing: a primary whose show says French plays
+  English until its own command's time, as its followers do); on a computer that isn't
+  following, a show choice that differs from `asked`/`chosen` (top bar, Settings, undo) is
+  `choose`n, so a primary sends it. `PlayState::choices` (the primary's `chosen`, lenient,
+  unwritten when empty) is taken by `take_choices` when a follower has done what the primary
+  had (`Follower::step`, beside `outside_follow`): a late joiner, another show, a lost command.
+  `show_opened` forgets both; `let_go_of_ready` (the audition gone idle) too. Known gap: a late joiner (`net_correct`) starts a missing
   cue with the choice in use, not the one the primary's instance started with.
   Tests: `show/variants_tests.rs` (compat, defaults, kept fields, each kind, paths, ids),
   `engine/variants_tests.rs` (real stills through FFmpeg: a playing cue keeps its file, the

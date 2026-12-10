@@ -70,7 +70,7 @@ enum Wire {
     Clock(Vec<u8>),
     Command(Timed),
     Ack(u64, u64),
-    State(PlayState),
+    State(Box<PlayState>),
     Outside(OutsideBeat),
 }
 
@@ -412,7 +412,7 @@ impl World {
                     {
                         self.uncompared[to] += 1;
                     }
-                    f.heard(s);
+                    f.heard(*s);
                 }
             }
         }
@@ -635,7 +635,7 @@ impl World {
                 Out::State(s) => {
                     self.beats_sent.push(now);
                     for to in (0..self.nodes.len()).filter(|k| *k != i) {
-                        self.send(now, i, to, Wire::State(s.clone()));
+                        self.send(now, i, to, Wire::State(Box::new(s.clone())));
                     }
                 }
                 Out::Outside(b) => {

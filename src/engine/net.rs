@@ -570,6 +570,7 @@ impl Engine {
             places: self.places_now(),
             outside: self.outside_now(now),
             draws: Some(self.draws.clone()),
+            choices: self.chosen.iter().map(|(s, c)| (*s, *c)).collect(),
             ..Default::default()
         }
     }
