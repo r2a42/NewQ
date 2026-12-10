@@ -113,8 +113,10 @@ const REVEAL_TIMEOUT: f64 = 3.0;
 /// would skip its beginning and a picture never show its first frames.
 const ENDED_LATE_MAX: f64 = 0.05;
 
-/// A looping playlist none of whose children played this long in a pass
-/// have no length) ends instead of going round, or it would every tick.
+/// A looping playlist whose children played less than this in all in a
+/// pass (seconds: each child's own time, summed; a pre-wait or a cue that
+/// never started counts nothing) ends instead of going round, or it would
+/// every tick.
 const MIN_LOOP_PASS: f64 = 0.1;
 /// How long the shared time a cue ended at is kept for what it leads to (a
 /// group's next child, seen at the next tick).
@@ -481,12 +483,10 @@ pub struct GroupState {
     /// A playlist whose children are in a new order each pass (`children`
     /// is this pass's order).
     shuffled: bool,
-    /// The group's `elapsed` when its child now began, and the longest any
-    /// child of this pass has been seen playing: a looping pass whose
-    /// children all took no time (or never started) doesn't go round again
-    /// (it would every tick).
-    child_began: f64,
-    longest: f64,
+    /// A looping playlist: how long each child of this pass has been seen
+    /// playing (its own time, the most seen): a pass whose children played
+    /// under `MIN_LOOP_PASS` in all doesn't go round again.
+    played: Vec<(CueId, f64)>,
 }
 
 /// What GO will do now (`Engine::go_plan`): what `Engine::go` does, for the
@@ -2155,6 +2155,9 @@ impl Engine {
     pub fn sync_lists(&mut self, show: &Show) {
         self.list_playheads
             .retain(|l, _| show.has_list(*l) && *l != self.active_list);
+        // The draws of groups that are gone (the show network's state stays
+        // small; every computer prunes the same).
+        self.draws.counts.retain(|id, _| show.cue(*id).is_some());
         if !show.has_list(self.active_list) {
             self.active_list = 0;
             self.playhead = Self::first_in_list(show, 0);
@@ -4216,7 +4219,7 @@ impl Engine {
                             .map(|i| vec![armed[i]])
                             .unwrap_or_default()
                     }
-                    _ if g.shuffles() => self.shuffled(id, &armed),
+                    _ if g.shuffles() => self.shuffled(id, &armed, g.loops()),
                     _ => armed,
                 };
                 if children.is_empty() {
@@ -4260,8 +4263,7 @@ impl Engine {
                         deck,
                         looping: g.loops(),
                         shuffled: g.shuffles(),
-                        child_began: 0.0,
-                        longest: 0.0,
+                        played: Vec::new(),
                     });
                 }
             }
@@ -5482,7 +5484,7 @@ impl Engine {
                 draws::pick(self.draws.seed, group, count, armed.len(), g.no_repeat)?
             }
             GroupMode::Playlist if g.shuffles() => {
-                *draws::order(self.draws.seed, group, count, armed.len()).first()?
+                *draws::order(self.draws.seed, group, count, armed.len(), g.loops()).first()?
             }
             GroupMode::Playlist | GroupMode::Enter => 0,
             GroupMode::Timeline | GroupMode::Other(_) => return None,
@@ -5540,9 +5542,11 @@ impl Engine {
 
     /// This pass's order of a shuffled playlist's children (`armed`, in the
     /// list's order), the group's next pass taken (`engine/draws.rs`).
-    fn shuffled(&mut self, group: CueId, armed: &[CueId]) -> Vec<CueId> {
+    /// `join`: a loop's pass, which mustn't start with the child the last
+    /// one ended with.
+    fn shuffled(&mut self, group: CueId, armed: &[CueId], join: bool) -> Vec<CueId> {
         let pass = self.draws.take(group);
-        draws::order(self.draws.seed, group, pass, armed.len())
+        draws::order(self.draws.seed, group, pass, armed.len(), join)
             .into_iter()
             .map(|i| armed[i])
             .collect()
@@ -5560,8 +5564,8 @@ impl Engine {
         // Looping playlists past their last child: (instance, group, how long
         // the pass took, the group's time, where its last child ended).
         let mut rounds = Vec::new();
-        // Looping playlists with a child playing: how long it has played.
-        let mut seen: Vec<(u64, f64)> = Vec::new();
+        // Looping playlists' children playing: (group instance, child, its time).
+        let mut seen: Vec<(u64, CueId, f64)> = Vec::new();
         let ended = |id: &CueId| self.sync.and(self.net_ended.get(id).copied());
         for a in &self.active {
             let ActiveKind::Group(g) = &a.kind else {
@@ -5598,8 +5602,16 @@ impl Engine {
                 continue;
             }
             if g.children.iter().any(|c| self.is_running(*c)) {
+                // (Only a child started: not one in its pre-wait or still
+                // waiting for its file.)
                 if g.looping {
-                    seen.push((a.instance, a.elapsed - g.child_began));
+                    for c in self
+                        .active
+                        .iter()
+                        .filter(|c| c.started && g.children.contains(&c.cue_id))
+                    {
+                        seen.push((a.instance, c.cue_id, c.elapsed));
+                    }
                 }
                 continue;
             }
@@ -5616,22 +5628,26 @@ impl Engine {
                 }
                 // A looping playlist past its last child goes round.
                 None if g.looping => {
-                    rounds.push((a.instance, a.cue_id, g.longest, a.elapsed, last_ended()))
+                    let total: f64 = g.played.iter().map(|p| p.1).sum();
+                    rounds.push((a.instance, a.cue_id, total, last_ended()))
                 }
                 _ => done.push((a.instance, last_ended())),
             }
         }
-        for (instance, played) in seen {
+        for (instance, child, t) in seen {
             if let Some(ActiveKind::Group(g)) = self
                 .active
                 .iter_mut()
                 .find(|a| a.instance == instance)
                 .map(|a| &mut a.kind)
             {
-                g.longest = g.longest.max(played);
+                match g.played.iter_mut().find(|p| p.0 == child) {
+                    Some(p) => p.1 = p.1.max(t),
+                    None => g.played.push((child, t)),
+                }
             }
         }
-        for (instance, group, longest, elapsed, due) in rounds {
+        for (instance, group, played, due) in rounds {
             // Its children now (the show may have changed), in this pass's order.
             let (armed, shuffle) = match show.cue(group).map(|c| &c.kind) {
                 Some(CueKind::Group(gc)) if gc.loops() => (
@@ -5643,7 +5659,7 @@ impl Engine {
                 ),
                 _ => (Vec::new(), false),
             };
-            if armed.is_empty() || longest < MIN_LOOP_PASS {
+            if armed.is_empty() || played < MIN_LOOP_PASS {
                 if !armed.is_empty() {
                     let name = show
                         .cue(group)
@@ -5657,7 +5673,7 @@ impl Engine {
                 continue;
             }
             let children = if shuffle {
-                self.shuffled(group, &armed)
+                self.shuffled(group, &armed, true)
             } else {
                 armed
             };
@@ -5670,8 +5686,7 @@ impl Engine {
             {
                 g.children = children;
                 g.next = 0;
-                g.child_began = elapsed;
-                g.longest = 0.0;
+                g.played.clear();
             }
             to_fire.push((instance, first, due));
         }
@@ -5688,7 +5703,6 @@ impl Engine {
                 && let ActiveKind::Group(g) = &mut a.kind
             {
                 g.next += 1;
-                g.child_began = a.elapsed;
             }
             let mark = self.net_mark();
             self.fire(show, child);

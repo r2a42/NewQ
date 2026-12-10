@@ -209,21 +209,29 @@ fn a_looping_playlist_goes_round_in_order_until_stopped_then_nothing_starts() {
 
 #[test]
 fn a_looping_playlist_of_cues_that_take_no_time_ends_after_one_pass() {
-    // Two, twenty (a pass of many ticks), and films that can't start (no
-    // FFmpeg here): none goes round again, each says why.
-    for case in 0..3 {
+    // Two, twenty (a pass of many ticks), films that can't start (no FFmpeg
+    // here), and three such films with a pre-wait each (time passes, but
+    // nothing plays): none goes round again, each says why.
+    for case in 0..4 {
         let mut show = Show::default();
-        let n = if case == 0 { 2 } else { 20 };
+        let n = match case {
+            0 => 2,
+            3 => 3,
+            _ => 20,
+        };
         let (g, kids) = group(&mut show, &vec![0.0; n], |g| {
             g.mode = GroupMode::Playlist;
             g.looping = true;
         });
-        if case == 2 {
+        if case >= 2 {
             for k in &kids {
                 let i = show.cue_index(*k).unwrap();
                 let mut film = show.make_cue(CueType::Video, None, i);
                 film.id = *k;
                 film.parent = Some(g);
+                if case == 3 {
+                    film.pre_wait = 0.2;
+                }
                 show.cues[i] = film;
             }
         }
@@ -247,6 +255,47 @@ fn a_looping_playlist_of_cues_that_take_no_time_ends_after_one_pass() {
             "case {case}: said why: {said:?}"
         );
     }
+}
+
+#[test]
+fn a_loop_of_short_stingers_keeps_going_round() {
+    // Five cues of 0.03 s: 0.15 s a pass in all, though none alone is long.
+    let mut show = Show::default();
+    let (g, kids) = group(&mut show, &[0.03; 5], |g| {
+        g.mode = GroupMode::Playlist;
+        g.looping = true;
+    });
+    let mut e = engine(1);
+    e.fire(&show, g);
+    let mut log = on(&e, &kids);
+    let mut t = 0.0;
+    while t < 3.0 {
+        e.tick(&show, 0.01);
+        t += 0.01;
+        for k in on(&e, &kids) {
+            if log.last() != Some(&k) {
+                log.push(k);
+            }
+        }
+    }
+    assert!(playing(&e, g), "still going round");
+    assert!(log.len() > 10, "{log:?}");
+}
+
+#[test]
+fn the_draws_of_a_group_that_is_gone_are_let_go() {
+    let mut show = Show::default();
+    let (g, _) = group(&mut show, &[1.0, 1.0], |g| g.mode = GroupMode::Random);
+    let mut e = engine(1);
+    e.fire(&show, g);
+    assert_eq!(e.draws().count(g), 1);
+    e.sync_lists(&show);
+    assert_eq!(e.draws().count(g), 1, "kept while the group is there");
+    e.stop_all(0.0);
+    let i = show.cue_index(g).unwrap();
+    show.delete_many(&[show.cues[i].id]).unwrap();
+    e.sync_lists(&show);
+    assert!(e.draws().counts.is_empty());
 }
 
 #[test]
@@ -397,11 +446,14 @@ fn a_heartbeat_carries_the_draws_and_a_follower_takes_them() {
     let mut show = Show::default();
     let (g, _) = group(&mut show, &[1.0, 1.0, 1.0], |g| g.mode = GroupMode::Random);
     let mut primary = engine(1);
-    primary.net_set_mode(NetMode::Primary);
+    // (Drawn alone: a primary's own fire is caught by its gate and done at
+    // its shared time, as the World tests do it.)
     for _ in 0..3 {
         primary.fire(&show, g);
         primary.stop_all(0.0);
     }
+    assert_eq!(primary.draws().count(g), 3);
+    primary.net_set_mode(NetMode::Primary);
     let s = primary.net_state(10.0);
     let json = serde_json::to_string(&s).unwrap();
     let back: PlayState = serde_json::from_str(&json).unwrap();
@@ -428,11 +480,28 @@ fn a_heartbeat_carries_the_draws_and_a_follower_takes_them() {
     // After that, a difference must be seen twice with the same state there
     // (a draw done here a moment before the primary's heartbeat said so
     // isn't undone).
-    f.draws.counts.insert(g, 9);
+    f.draws.counts.insert(g, 1);
     f.net_correct(&show, &back, 10.25, &mut doubts);
-    assert_eq!(f.draws().count(g), 9, "seen once");
+    assert_eq!(f.draws().count(g), 1, "seen once");
     f.net_correct(&show, &back, 10.5, &mut doubts);
     assert_eq!(f.draws(), primary.draws(), "seen twice: taken");
+    // With the same seed a group drawn further here is never stepped back
+    // (a draw the primary's heartbeat hasn't said yet), nor is it a doubt.
+    f.draws.counts.insert(g, 50);
+    for t in [11.0, 11.25, 11.5] {
+        f.net_correct(&show, &back, t, &mut doubts);
+    }
+    assert_eq!(f.draws().count(g), 50);
+    assert!(doubts.is_empty());
+    // Behind with the same seed: the primary's count (per group, the most).
+    f.draws.counts.insert(g, 1);
+    let other = CueId(999);
+    f.draws.counts.insert(other, 7);
+    for t in [12.0, 12.25] {
+        f.net_correct(&show, &back, t, &mut doubts);
+    }
+    assert_eq!(f.draws().count(g), primary.draws().count(g));
+    assert_eq!(f.draws().count(other), 7, "a group only it has is kept");
 }
 
 /// How many times each of `ids` was started while GO was pressed `gos` times

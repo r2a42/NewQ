@@ -120,7 +120,9 @@ const SAME_ANCHOR: f64 = LEAVE_UNDER;
 
 impl NetCorrection {
     pub fn is_empty(&self) -> bool {
-        self.seen.is_empty() && self.screens.is_empty() && self.draws.differ.is_none()
+        // (Not the draws: a difference there moves nothing on screen, and one
+        // is seen at most passes' joins, which mustn't flick "getting ready".)
+        self.seen.is_empty() && self.screens.is_empty()
     }
 }
 
@@ -142,7 +144,12 @@ impl Engine {
     /// draws to come change: nothing playing moves (R21).
     fn draws_correct(&mut self, s: &PlayState, doubts: &mut DrawDoubts) -> Option<String> {
         let theirs = s.draws.as_ref()?;
-        if *theirs == self.draws {
+        // Behind the primary: another seed, or a group it has drawn more.
+        // (Ahead with the same seed is a draw here the primary's heartbeat
+        // hasn't said yet: never stepped back.)
+        let behind = theirs.seed != self.draws.seed
+            || theirs.counts.iter().any(|(g, n)| *n > self.draws.count(*g));
+        if !behind {
             doubts.taken = true;
             doubts.differ = None;
             return None;
@@ -154,7 +161,14 @@ impl Engine {
         let first = !doubts.taken;
         doubts.taken = true;
         doubts.differ = None;
-        self.draws = theirs.clone();
+        if theirs.seed == self.draws.seed {
+            for (g, n) in &theirs.counts {
+                let c = self.draws.counts.entry(*g).or_insert(0);
+                *c = (*c).max(*n);
+            }
+        } else {
+            self.draws = theirs.clone();
+        }
         (!first).then(|| "the groups' random choices taken from the primary".to_string())
     }
 

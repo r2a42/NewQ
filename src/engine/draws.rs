@@ -40,7 +40,13 @@ fn below(x: u64, n: usize) -> usize {
 /// first is swapped with one in the middle, never the last, so each pass's last
 /// child is its own draw's and nothing chains back through the passes. Two
 /// children can only alternate one way, so every pass is the first's order.
-pub fn order(seed: u64, group: CueId, pass: u64, n: usize) -> Vec<usize> {
+///
+/// Without `join` (a shuffled playlist that doesn't loop: its passes aren't
+/// played one after another) each pass is its own shuffle, two children too.
+pub fn order(seed: u64, group: CueId, pass: u64, n: usize, join: bool) -> Vec<usize> {
+    if !join {
+        return raw_order(seed, group, pass, n);
+    }
     let pass = if n == 2 { 0 } else { pass };
     let mut v = raw_order(seed, group, pass, n);
     if pass > 0 && n >= 3 {
@@ -76,7 +82,7 @@ pub fn pick(seed: u64, group: CueId, count: u64, n: usize, no_repeat: bool) -> O
     }
     let n64 = n as u64;
     if no_repeat {
-        return Some(order(seed, group, count / n64, n)[(count % n64) as usize]);
+        return Some(order(seed, group, count / n64, n, true)[(count % n64) as usize]);
     }
     Some(below(hash(seed, group, count, 1), n))
 }
@@ -177,7 +183,7 @@ mod tests {
             for n in 1..8usize {
                 let mut last = None;
                 for pass in 0..30 {
-                    let o = order(seed, G, pass, n);
+                    let o = order(seed, G, pass, n, true);
                     let mut s = o.clone();
                     s.sort_unstable();
                     assert_eq!(s, (0..n).collect::<Vec<_>>());
@@ -193,5 +199,9 @@ mod tests {
         }
         // Not the same order each time.
         assert!(orders.len() > 50, "{}", orders.len());
+        // Without a join (no loop), two children can come either way round.
+        let firsts: std::collections::HashSet<usize> =
+            (0..40).map(|p| order(3, G, p, 2, false)[0]).collect();
+        assert_eq!(firsts.len(), 2);
     }
 }
