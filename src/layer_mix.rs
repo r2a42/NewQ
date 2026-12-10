@@ -260,6 +260,16 @@ fn canvas_to_picture(
         .then_some((rows[0], rows[1], place.uvr))
 }
 
+/// Whether any cue of `show` is blended or masked (its pipelines are then
+/// warmed ahead of its first frame, `MixKit::warm`).
+pub fn show_mixes(show: &crate::show::Show) -> bool {
+    show.cues.iter().any(|c| {
+        c.kind.media().is_some_and(|m| {
+            m.blend.code() != 0 || m.mask.shape.is_some() || m.mask.picture.is_some()
+        })
+    })
+}
+
 /// The blend and mask tail of the compositor's shader: `shader_head!` and
 /// this make `MIX_SHADER`. Its `fs` is the over pipeline's (mode 0: masks
 /// only) and the read pipeline's.
@@ -539,7 +549,19 @@ pub struct MixKit {
     module: OnceLock<wgpu::ShaderModule>,
     blit_module: OnceLock<wgpu::ShaderModule>,
     pipelines: Mutex<HashMap<(wgpu::TextureFormat, Pipe), wgpu::RenderPipeline>>,
-    scratch: Mutex<HashMap<(usize, wgpu::TextureFormat), Arc<Scratch>>>,
+    /// By slot, format and size: one slot may draw two sizes in turn (the
+    /// 3D stage's feeds share `Slot::Stage`), and each keeps its own.
+    scratch: Mutex<HashMap<(usize, wgpu::TextureFormat, (u32, u32)), Arc<Scratch>>>,
+    /// The formats the compositor draws in here (`Compositor::pipeline`).
+    formats: Mutex<Vec<wgpu::TextureFormat>>,
+    /// A warm-up is under way (`warm`).
+    warming: std::sync::atomic::AtomicBool,
+    /// How many are kept (read without the lock: the plain path lets go of
+    /// them once unused, `let_go`).
+    kept: std::sync::atomic::AtomicUsize,
+    /// How many have been made (tests).
+    #[cfg(test)]
+    scratches_made: std::sync::atomic::AtomicUsize,
 }
 
 impl MixKit {
@@ -608,6 +630,11 @@ impl MixKit {
             blit_module: OnceLock::new(),
             pipelines: Mutex::new(HashMap::new()),
             scratch: Mutex::new(HashMap::new()),
+            kept: Default::default(),
+            formats: Mutex::new(Vec::new()),
+            warming: Default::default(),
+            #[cfg(test)]
+            scratches_made: Default::default(),
         }
     }
 
@@ -620,9 +647,63 @@ impl MixKit {
         (p, s)
     }
 
+    /// Note a format the compositor draws in.
+    pub(crate) fn note_format(&self, format: wgpu::TextureFormat) {
+        let mut f = self.formats.lock().unwrap_or_else(|e| e.into_inner());
+        if !f.contains(&format) {
+            f.push(format);
+        }
+    }
+
+    /// Whether some format drawn in lacks its blend and mask pipelines (and
+    /// no warm-up is under way).
+    pub fn needs_warming(&self) -> bool {
+        if self.warming.load(std::sync::atomic::Ordering::Acquire) {
+            return false;
+        }
+        let formats = self
+            .formats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let made = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
+        formats.iter().any(|f| {
+            [Pipe::Over, Pipe::Read, Pipe::Blit]
+                .iter()
+                .any(|p| !made.contains_key(&(*f, *p)))
+        })
+    }
+
+    /// Make the blend and mask pipelines for every format drawn in, off the
+    /// frame path (a thread of the app's, when the show has a blended or
+    /// masked cue): the first such frame then compiles nothing.
+    pub fn warm(&self) {
+        if self.warming.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
+        let formats = self
+            .formats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        for f in formats {
+            for p in [Pipe::Over, Pipe::Read, Pipe::Blit] {
+                self.pipeline(f, p);
+            }
+        }
+        self.warming
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+
     fn pipeline(&self, format: wgpu::TextureFormat, pipe: Pipe) -> wgpu::RenderPipeline {
-        let mut made = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(p) = made.get(&(format, pipe)) {
+        // Made outside the lock: a thread that finds one made goes on at
+        // once while another is compiled.
+        if let Some(p) = self
+            .pipelines
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(format, pipe))
+        {
             return p.clone();
         }
         let (module, layout, blend, label) = match pipe {
@@ -685,8 +766,12 @@ impl MixKit {
                 multiview_mask: None,
                 cache: None,
             });
-        made.insert((format, pipe), p.clone());
-        p
+        self.pipelines
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry((format, pipe))
+            .or_insert(p)
+            .clone()
     }
 
     /// `slot`'s scratch pictures for a target of `size` and `format` (kept;
@@ -698,8 +783,8 @@ impl MixKit {
             let used = *s.used.lock().unwrap_or_else(|e| e.into_inner());
             now.saturating_duration_since(used) < KEEP_UNUSED
         });
-        let key = (slot.index(), format);
-        if let Some(s) = kept.get(&key).filter(|s| s.size == size) {
+        let key = (slot.index(), format, size);
+        if let Some(s) = kept.get(&key) {
             *s.used.lock().unwrap_or_else(|e| e.into_inner()) = now;
             return s.clone();
         }
@@ -752,7 +837,35 @@ impl MixKit {
             used: Mutex::new(now),
         });
         kept.insert(key, s.clone());
+        self.kept
+            .store(kept.len(), std::sync::atomic::Ordering::Relaxed);
+        #[cfg(test)]
+        self.scratches_made
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         s
+    }
+
+    /// Let go of scratch pictures not used for `KEEP_UNUSED` (from the
+    /// plain path: nothing to do, and no lock, once none are kept).
+    fn let_go(&self) {
+        if self.kept.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+            return;
+        }
+        let now = Instant::now();
+        let mut kept = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|_, s| {
+            let used = *s.used.lock().unwrap_or_else(|e| e.into_inner());
+            now.saturating_duration_since(used) < KEEP_UNUSED
+        });
+        self.kept
+            .store(kept.len(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// How many scratch pictures have been made (tests).
+    #[cfg(test)]
+    pub fn scratches_made(&self) -> usize {
+        self.scratches_made
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Record `layers` (bottom to top, those with no opacity already left
@@ -777,6 +890,7 @@ impl MixKit {
             .map(|(i, _)| i)
             .collect();
         let Some(&last) = reading.last() else {
+            self.let_go();
             let mut pass = begin(encoder, target, true, "composite");
             pass.set_pipeline(plain);
             self.draw_from(&mut pass, plain, format, slot, layers, Some(true));

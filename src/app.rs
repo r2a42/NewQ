@@ -2681,6 +2681,18 @@ impl App {
     fn update_outputs(&mut self, playing: bool) {
         let Some(gpu) = self.gpu.clone() else { return };
         let gpu = &gpu;
+        // A show with a blended or masked cue: its pipelines are made on a
+        // thread now, not at its first frame on an output's (`MixKit::warm`).
+        if crate::layer_mix::show_mixes(&self.show) && gpu.compositor.mix.needs_warming() {
+            let g = gpu.clone();
+            let _ = std::thread::Builder::new()
+                .name("mix-warm".into())
+                .spawn(move || {
+                    let _said =
+                        crate::crash::OnPanic(|| log::warn!("making the blend pipelines stopped"));
+                    g.compositor.mix.warm();
+                });
+        }
         if self.uploader.as_ref().is_some_and(|u| u.ended()) {
             // What it was given and hadn't written died with it, though it
             // was recorded as sent: everything is made and written again
