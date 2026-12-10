@@ -108,7 +108,7 @@ pub(super) fn draw_on_thread(
     draw_card_on_thread(card, size, black)
 }
 
-fn draw_card_on_thread(
+pub(super) fn draw_card_on_thread(
     card: Card,
     size: (u32, u32),
     black: bool,

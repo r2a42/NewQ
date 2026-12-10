@@ -5266,23 +5266,32 @@ impl Mixed {
         use crate::layer_mix::{LayerMix, MaskSource, MaskTexture};
         use crate::show::MaskFrom;
         let mask = &l.mix.mask;
-        let picture = mask.picture.as_ref().filter(|p| p.draws());
+        // A card for a file not here yet is shown whole.
+        let picture = mask.picture.as_ref().filter(|p| p.draws() && !l.carded);
         let source = |from| MaskSource {
             from,
             alpha: picture.is_some_and(|p| p.channel == crate::show::MaskChannel::Alpha),
             invert: picture.is_some_and(|p| p.invert),
         };
         let mix = LayerMix {
-            blend: l.mix.blend.here(),
-            shape: mask.shape.as_ref().filter(|s| s.draws()).cloned(),
+            blend: if l.carded {
+                crate::show::BlendMode::Normal
+            } else {
+                l.mix.blend.here()
+            },
+            shape: mask
+                .shape
+                .as_ref()
+                .filter(|s| s.draws() && !l.carded)
+                .cloned(),
             picture: picture.map(|p| match p.from {
-                // A file's picture once read and uploaded; nothing shows
-                // through it till then.
+                // A file's picture once read and uploaded; nothing of the
+                // cue shows till then, inverted or not.
                 MaskFrom::File(_) => source(
                     textures
                         .get(&mask_key(l.instance))
                         .filter(|(t, _)| t.is_filled() && l.mix.image.is_ready())
-                        .map_or(MaskTexture::Missing, |(t, _)| MaskTexture::Own(t.clone())),
+                        .map_or(MaskTexture::NotReady, |(t, _)| MaskTexture::Own(t.clone())),
                 ),
                 // Found with the other layers (`resolve`).
                 _ => source(MaskTexture::Missing),
@@ -7063,6 +7072,7 @@ mod tests {
                 mix: crate::engine::masks::no_mix(),
                 matte: None,
                 is_matte: false,
+                carded: false,
             }
         }
 

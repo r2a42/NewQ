@@ -27,38 +27,70 @@ pub struct CueMix {
     pub image: MaskImage,
 }
 
+/// How a file stood when it was looked at: its length and when it was last
+/// written (None: not there).
+type Stood = Option<(u64, Option<std::time::SystemTime>)>;
+
+fn stood(path: &Path) -> Stood {
+    let m = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+    Some((m.len(), m.modified().ok()))
+}
+
+/// How often a read mask file is looked at for a change on disk.
+const LOOK_EVERY: Duration = Duration::from_secs(2);
+
 /// A mask file's picture, as read here.
 #[derive(Default)]
 pub struct MaskImage {
-    /// The file as the cue names it, the finder's generation when it was
-    /// looked for, and where it is here (None: not here, or not whole yet).
-    seen: Option<(PathBuf, u64, Option<PathBuf>)>,
-    /// The file here that `image` is (or `loader` is reading).
-    read: Option<PathBuf>,
+    /// The file as the cue names it (kept, so it isn't cloned each tick).
+    named: PathBuf,
+    /// The finder's generation when `named` was last looked for, and where
+    /// it is here (Err: not here, and how it stands).
+    seen: Option<(u64, Result<PathBuf, crate::net::media::Local>)>,
+    /// The file here that `image` is (or `loader` is reading), as it stood.
+    read: Option<(PathBuf, Stood)>,
     pub image: Option<Arc<RgbaImage>>,
+    /// The file here `image` was read from.
+    shown: Option<PathBuf>,
     /// Counts the pictures: the renderer uploads a new one when it changes.
     pub version: u64,
     loader: Option<Receiver<Result<RgbaImage, String>>>,
-    /// A read that failed, and when: tried again after `READ_AGAIN`.
-    failed: Option<(PathBuf, Instant)>,
+    /// A read that failed (or whose reader stopped): its file as it stood,
+    /// and when. Tried again after `READ_AGAIN`, or at once if it changes.
+    failed: Option<(PathBuf, Stood, Instant)>,
+    /// The file a failed read was said of: said once for this cue's run.
+    said: Option<PathBuf>,
+    /// How the file here stands, and when that was looked at.
+    now_stood: Stood,
+    looked: Option<Instant>,
+    /// Not on this computer yet (a show network): a card shows in the
+    /// cue's place (`Engine::tend_mask_cards`), said once.
+    pub away: Option<crate::net::media::Local>,
+    said_away: bool,
+    /// The card: what it says, and its picture once drawn.
+    pub(super) card_said: Option<crate::net::media::words::Card>,
+    pub(super) card: Option<(Arc<RgbaImage>, u64)>,
+    pub(super) card_pending: Option<Receiver<Result<RgbaImage, String>>>,
+    /// Reads started (tests).
+    #[cfg(test)]
+    pub(super) reads: u32,
 }
 
 impl CueMix {
     /// Take the cue's settings now; start reading its mask file where it
-    /// is here when that changed. Returns what to say of a file that
-    /// couldn't be read (once a read).
+    /// is here when that changed. Returns what to say (once each).
     pub fn follow(
         &mut self,
         m: &MediaCue,
         finder: Option<&Arc<dyn crate::net::media::Finder>>,
         now: Instant,
-    ) -> Option<String> {
+    ) -> Vec<String> {
         self.blend = m.blend;
         if self.mask != m.mask {
             self.mask = m.mask.clone();
         }
         let file = match self.mask.picture.as_ref().map(|p| &p.from) {
-            Some(MaskFrom::File(f)) if !f.as_os_str().is_empty() => Some(f.clone()),
+            Some(MaskFrom::File(f)) if !f.as_os_str().is_empty() => Some(f.as_path()),
             _ => None,
         };
         self.image.follow(file, finder, now)
@@ -68,73 +100,122 @@ impl CueMix {
 impl MaskImage {
     fn follow(
         &mut self,
-        file: Option<PathBuf>,
+        file: Option<&Path>,
         finder: Option<&Arc<dyn crate::net::media::Finder>>,
         now: Instant,
-    ) -> Option<String> {
+    ) -> Vec<String> {
+        let mut said = Vec::new();
         let Some(file) = file else {
             *self = MaskImage {
                 version: self.version,
+                #[cfg(test)]
+                reads: self.reads,
                 ..Default::default()
             };
-            return None;
+            return said;
         };
+        if self.named != file {
+            self.named = file.to_path_buf();
+            self.seen = None;
+            self.said_away = false;
+        }
         // Where it is here, looked for again only when the finder's answers
         // may have changed (or the cue names another file).
         let generation = finder.map_or(0, |f| f.generation());
-        let here = match &self.seen {
-            Some((f, g, here)) if *f == file && *g == generation => here.clone(),
-            _ => {
-                let here = match finder {
-                    Some(f) => f.local(&file).here().map(Path::to_path_buf),
-                    None => Some(file.clone()),
-                };
-                self.seen = Some((file, generation, here.clone()));
-                here
-            }
-        };
-        let mut said = None;
+        if self.seen.as_ref().is_none_or(|(g, _)| *g != generation) {
+            let answer = match finder {
+                Some(f) => match f.local(file) {
+                    crate::net::media::Local::Here(p) => Ok(p),
+                    other => Err(other),
+                },
+                None => Ok(file.to_path_buf()),
+            };
+            self.seen = Some((generation, answer));
+            self.looked = None;
+        }
+        // What the reader came back with.
         if let Some(rx) = &self.loader {
-            match rx.try_recv() {
+            let failed = match rx.try_recv() {
                 Ok(Ok(img)) => {
-                    self.loader = None;
                     self.image = Some(Arc::new(img));
+                    self.shown = self.read.as_ref().map(|(p, _)| p.clone());
                     self.version += 1;
                     self.failed = None;
-                }
-                Ok(Err(e)) => {
                     self.loader = None;
-                    if let Some(p) = &self.read {
-                        said = Some(format!("its mask file {} can't be read: {e}", p.display()));
-                        self.failed = Some((p.clone(), now));
-                    }
-                    self.read = None;
+                    None
                 }
-                Err(crossbeam_channel::TryRecvError::Empty) => {}
+                Ok(Err(e)) => Some(e),
+                Err(crossbeam_channel::TryRecvError::Empty) => None,
                 Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                    self.loader = None;
-                    self.read = None;
+                    Some("its reader stopped".to_string())
+                }
+            };
+            if let Some(e) = failed {
+                self.loader = None;
+                if let Some((p, s)) = self.read.take() {
+                    if self.said.as_ref() != Some(&p) {
+                        said.push(format!("its mask file {} can't be read: {e}", p.display()));
+                        self.said = Some(p.clone());
+                    }
+                    self.failed = Some((p, s, now));
                 }
             }
         }
-        let Some(here) = here else {
-            // Not here (yet): nothing shows through it.
-            self.image = None;
-            self.read = None;
-            self.loader = None;
+        let Some((_, answer)) = &self.seen else {
             return said;
         };
-        let failed_lately = self
-            .failed
+        let here = match answer {
+            Ok(here) => here,
+            Err(local) => {
+                // Not here yet: its card shows in the cue's place.
+                self.image = None;
+                self.read = None;
+                self.loader = None;
+                if self.away.as_ref() != Some(local) {
+                    self.away = Some(local.clone());
+                }
+                if !self.said_away {
+                    self.said_away = true;
+                    said.push(format!(
+                        "its mask file {} isn't on this computer yet: a card shows in its \
+                         place until it is",
+                        file.display()
+                    ));
+                }
+                return said;
+            }
+        };
+        self.away = None;
+        self.card = None;
+        self.card_said = None;
+        self.card_pending = None;
+        // How it stands on disk, looked at now and then: a changed file is
+        // read again (the old picture stays until the new one is read).
+        if self
+            .looked
+            .is_none_or(|t| now.saturating_duration_since(t) >= LOOK_EVERY)
+        {
+            self.looked = Some(now);
+            self.now_stood = stood(here);
+        }
+        let current = self
+            .read
             .as_ref()
-            .is_some_and(|(p, at)| *p == here && now.saturating_duration_since(*at) < READ_AGAIN);
-        if self.read.as_ref() != Some(&here) && !failed_lately {
-            if self.read.is_some() {
+            .is_some_and(|(p, s)| p == here && *s == self.now_stood);
+        let failed_lately = self.failed.as_ref().is_some_and(|(p, s, at)| {
+            p == here && *s == self.now_stood && now.saturating_duration_since(*at) < READ_AGAIN
+        });
+        if !current && !failed_lately && self.loader.is_none() {
+            if self.shown.as_ref().is_some_and(|p| p != here) {
                 // Another file: the old picture doesn't stand for it.
                 self.image = None;
             }
-            self.read = Some(here.clone());
-            self.loader = Some(read_on_thread(here));
+            self.read = Some((here.clone(), self.now_stood));
+            self.loader = Some(read_on_thread(here.clone()));
+            #[cfg(test)]
+            {
+                self.reads += 1;
+            }
         }
         said
     }
@@ -143,6 +224,87 @@ impl MaskImage {
     /// nothing through it).
     pub fn is_ready(&self) -> bool {
         self.image.is_some()
+    }
+
+    /// The card shown in the cue's place while its mask file isn't here.
+    pub fn card(&self) -> Option<(&Arc<RgbaImage>, u64)> {
+        self.away.as_ref()?;
+        self.card.as_ref().map(|(i, v)| (i, *v))
+    }
+}
+
+impl Engine {
+    /// Draw (on a thread) and take up the cards of cues whose mask file
+    /// isn't on this computer yet: the same card a cue whose own file isn't
+    /// here shows (`cards.rs`).
+    pub(super) fn tend_mask_cards(&mut self) {
+        let black = !self.transfer_cards;
+        let mut due: Vec<(u64, crate::net::media::words::Card, Option<OutputId>)> = Vec::new();
+        for a in &mut self.active {
+            let im = &mut a.mix.image;
+            if let Some(rx) = &im.card_pending {
+                match rx.try_recv() {
+                    Ok(Ok(img)) => {
+                        let v = im.card.as_ref().map_or(1, |c| c.1 + 1);
+                        im.card = Some((Arc::new(img), v));
+                        im.card_pending = None;
+                    }
+                    Ok(Err(_)) | Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                        im.card_pending = None;
+                    }
+                    Err(crossbeam_channel::TryRecvError::Empty) => {}
+                }
+            }
+            let Some(local) = &im.away else {
+                continue;
+            };
+            let text = crate::net::store::paths::path_text(&im.named);
+            let Some(card) = crate::net::media::words::card(&text, local) else {
+                continue;
+            };
+            if im.card_said.as_ref() != Some(&card) && im.card_pending.is_none() {
+                let output = match &a.kind {
+                    ActiveKind::Image(i) => i.output,
+                    ActiveKind::Video(v) => v.output,
+                    _ => None,
+                };
+                due.push((a.instance, card, output));
+            }
+        }
+        for (instance, card, output) in due {
+            let size = self.output_size(output);
+            if let Some(a) = self.active.iter_mut().find(|a| a.instance == instance) {
+                a.mix.image.card_said = Some(card.clone());
+                a.mix.image.card_pending = Some(cards::draw_card_on_thread(card, size, black));
+            }
+        }
+    }
+}
+
+impl Engine {
+    /// Read the mask files of the cues being got ready (`update_preload`'s
+    /// `wanted`) ahead of GO, so a preloaded cue is masked from its first
+    /// frame; let go of those no longer wanted.
+    pub(super) fn preload_masks(&mut self, show: &Show, wanted: &[CueId]) {
+        self.mask_preloads.retain(|id, _| wanted.contains(id));
+        let finder = self.media_finder.clone().or_else(crate::net::media::finder);
+        let now = Instant::now();
+        for id in wanted {
+            let Some(m) = show
+                .cue(*id)
+                .and_then(|c| c.kind.media())
+                .filter(|m| m.mask.file().is_some())
+            else {
+                self.mask_preloads.remove(id);
+                continue;
+            };
+            // (What can't be read is said when the cue starts.)
+            let _ = self
+                .mask_preloads
+                .entry(*id)
+                .or_default()
+                .follow(m, finder.as_ref(), now);
+        }
     }
 }
 
@@ -195,33 +357,58 @@ pub fn read_mask(path: &Path) -> Result<RgbaImage, String> {
 
 /// Find each layer's track matte among the layers of one display (bottom to
 /// top): the latest instance of the cue it names, which is then another
-/// layer's matte and not drawn. A cue can't be its own matte.
+/// layer's matte and not drawn. A cue can't be its own matte; two cues that
+/// name each other (a show file can hold that) are neither's matte (said at
+/// GO, `matte_trouble`). A matte showing a card (its file not here yet)
+/// counts as not there, and isn't drawn either; a layer showing a card still
+/// keeps its matte off the display.
 pub fn find_mattes(layers: &mut [LayerRef<'_>]) {
-    let wants: Vec<CueId> = layers
-        .iter()
-        .filter_map(|l| l.mix.mask.matte_cue().filter(|m| *m != l.cue))
-        .collect();
-    if wants.is_empty() {
+    let names = |l: &LayerRef<'_>| l.mix.mask.matte_cue().filter(|m| *m != l.cue);
+    if !layers.iter().any(|l| names(l).is_some()) {
         return;
     }
-    let latest = |cue: CueId, layers: &[LayerRef<'_>]| {
-        layers
-            .iter()
-            .filter(|l| l.cue == cue)
-            .map(|l| l.instance)
-            .max()
-    };
+    // Who names whom; cycles of two are left out.
+    let pairs: Vec<(CueId, CueId)> = layers
+        .iter()
+        .filter_map(|l| Some((l.cue, names(l)?)))
+        .collect();
+    let cycle = |a: CueId, b: CueId| pairs.contains(&(b, a));
+    let wants: Vec<CueId> = pairs
+        .iter()
+        .filter(|(a, b)| !cycle(*a, *b))
+        .map(|p| p.1)
+        .collect();
     let found: Vec<Option<u64>> = layers
         .iter()
         .map(|l| {
-            let m = l.mix.mask.matte_cue().filter(|m| *m != l.cue)?;
-            latest(m, layers)
+            let m = names(l).filter(|m| !cycle(l.cue, *m))?;
+            layers
+                .iter()
+                .filter(|o| o.cue == m && !o.carded)
+                .map(|o| o.instance)
+                .max()
         })
         .collect();
     for (l, m) in layers.iter_mut().zip(found) {
         l.matte = m;
         l.is_matte = wants.contains(&l.cue);
     }
+}
+
+/// What is wrong with a cue's track matte, said at GO: a cue that isn't in
+/// the show, or one that takes this cue as its matte (neither masks).
+pub fn matte_trouble(show: &Show, cue: &Cue) -> Option<String> {
+    let m = cue.kind.media()?.mask.matte_cue()?;
+    let Some(matte) = show.cue(m) else {
+        return Some("its track matte cue isn't in the show any more: nothing of it shows".into());
+    };
+    let back = matte.kind.media().and_then(|mm| mm.mask.matte_cue());
+    (back == Some(cue.id) && m != cue.id).then(|| {
+        format!(
+            "it and cue {} take each other as track mattes: neither masks the other",
+            matte.number
+        )
+    })
 }
 
 /// A cue's mix when it has none (for layers made by hand: tests, cards).
