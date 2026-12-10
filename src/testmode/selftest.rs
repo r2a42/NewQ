@@ -13,7 +13,7 @@
 
 use super::bundle;
 use super::feature::{self, Media, Outcome, PartResult, Runner};
-use crate::engine::{Engine, ShowEdit};
+use crate::engine::Engine;
 use crate::media::audio::AudioOut;
 use crate::media::ffmpeg::Ffmpeg;
 use crate::show::Show;
@@ -100,13 +100,7 @@ pub fn play(ff: &Ffmpeg, original: &Show, media: &Media, limit: Option<Duration>
         was_active = engine.is_active();
         engine.tick(&show, dt);
         for edit in engine.take_show_edits() {
-            match edit {
-                ShowEdit::Arm(id, on) => {
-                    if let Some(c) = show.cues.iter_mut().find(|c| c.id == id) {
-                        c.armed = on;
-                    }
-                }
-            }
+            edit.apply(&mut show);
         }
         for (at, text) in engine.take_log_tap() {
             said.push(format!(

@@ -77,6 +77,12 @@ pub enum Command {
         cc: u8,
         value: u8,
     },
+    /// Put a variant set's choice in use (`show::variants`), each named as
+    /// written (any case) or by its number in its list from 1.
+    Variant {
+        set: String,
+        choice: String,
+    },
 }
 
 /// A place on a timeline, as a remote gives it: seconds, or a marker's name.
@@ -261,6 +267,26 @@ pub fn osc_command(address: &str, arg: Option<&OscValue>) -> Option<Command> {
     }
     let lower: Vec<String> = parts.iter().map(|p| p.to_ascii_lowercase()).collect();
     let words: Vec<&str> = lower.iter().map(String::as_str).collect();
+    // Content variants, NewQ's own (QLab has none): `/newq/variant/<set>
+    // <choice>`, or the choice as a fifth part for a sender that can't send
+    // an argument; a number is the choice's place in its list from 1.
+    if let ["newq", "variant", _, rest @ ..] = words.as_slice()
+        && !parts[2].is_empty()
+        && rest.len() <= 1
+    {
+        let choice = match (parts.get(3), arg) {
+            (Some(c), _) if !c.is_empty() => c.to_string(),
+            (_, Some(OscValue::Text(t))) => t.clone(),
+            (_, Some(OscValue::Number(n))) if n.is_finite() && n.fract() == 0.0 && *n >= 1.0 => {
+                format!("{}", *n as u64)
+            }
+            _ => return None,
+        };
+        return Some(Command::Variant {
+            set: parts[2].to_string(),
+            choice,
+        });
+    }
     match words.as_slice() {
         ["go"] => Some(Command::Go),
         ["panic"] => Some(Command::Panic),

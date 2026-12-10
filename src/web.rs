@@ -184,6 +184,16 @@ pub fn command_for(path: &str) -> Option<Command> {
     if let Some(rest) = rest.strip_prefix("timeline/") {
         return timeline_command_for(rest);
     }
+    // `/api/variant/<set>/<choice>`: a variant set's choice put in use, each
+    // by its name (or its number in its list from 1).
+    if let Some(rest) = rest.strip_prefix("variant/") {
+        let (set, choice) = rest.split_once('/')?;
+        let (set, choice) = (percent_decode(set), percent_decode(choice));
+        if set.trim().is_empty() || choice.trim().is_empty() || choice.contains('/') {
+            return None;
+        }
+        return Some(Command::Variant { set, choice });
+    }
     let rest = rest.strip_prefix("cue/")?;
     let (number, verb) = rest.rsplit_once('/')?;
     let number = percent_decode(number);
@@ -449,8 +459,33 @@ pub fn snapshot_json(show: &Show, engine: &mut Engine) -> String {
             Some(then) => json_string(&format!("{what} · {then}")),
             None => json_string(&what),
         });
+    // The variant sets, each with its choices and the one in use (only when
+    // the show has any: a show without is answered as before).
+    let mut variants = String::new();
+    if !show.variants.is_empty() {
+        variants.push_str(r#","variants":["#);
+        for (n, set) in show.variants.iter().enumerate() {
+            if n > 0 {
+                variants.push(',');
+            }
+            let in_use = set.active_choice();
+            let choices: Vec<String> = set.choices.iter().map(|c| json_string(&c.name)).collect();
+            let at = set
+                .choices
+                .iter()
+                .position(|c| Some(c.id) == in_use)
+                .map_or("null".to_string(), |i| i.to_string());
+            let _ = write!(
+                variants,
+                r#"{{"name":{},"choices":[{}],"in_use":{at}}}"#,
+                json_string(&set.name),
+                choices.join(",")
+            );
+        }
+        variants.push(']');
+    }
     format!(
-        r#"{{"show":{},"paused":{},"next":{next},"go":{go},"timecode":{timecode},"timelines":{timelines},"cues":{cues}}}"#,
+        r#"{{"show":{},"paused":{},"next":{next},"go":{go},"timecode":{timecode},"timelines":{timelines}{variants},"cues":{cues}}}"#,
         json_string(&show.name),
         engine.paused,
     )

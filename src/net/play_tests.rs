@@ -44,6 +44,8 @@ enum Act {
     SetX(CueId, f32),
     /// Fade this cue out with its own fade-out time.
     FadeOutCue(CueId),
+    /// Switch a variant set to a choice by hand (`Engine::choose`).
+    Choose(u32, u32),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -475,6 +477,7 @@ impl World {
                         e.set_from_outside(c, crate::show::ValueTarget::X, v, true);
                     }
                     Act::FadeOutCue(c) => e.fade_out_cue(show, c),
+                    Act::Choose(set, choice) => e.choose(show, set, choice),
                 }
             }
             Ev::Restart(i) => {
@@ -2352,4 +2355,56 @@ fn a_follower_ahead_of_the_primarys_draws_comes_back_to_them() {
     assert_eq!(f, p, "the same pick");
     w.run(12.0);
     assert_eq!(w.nodes[1].follower.as_ref().unwrap().corrections, before);
+}
+
+// ----- Content variants (`show::variants`) ----------------------------------
+
+/// Three computers with the same show (each still with English in use: the
+/// show's copy is never sent here), French chosen on the primary and a text
+/// following the set fired a millisecond later: every computer plays French,
+/// the switch and the GO done in order at their shared times. Then a cue
+/// already playing keeps its choice through a switch back.
+#[test]
+fn a_go_right_after_a_switch_plays_the_same_choice_on_every_computer() {
+    use crate::show::{CueKind, CueType, CueVariants};
+    let mut w = World::new(2, Network::wired(), 71);
+    let show = &mut w.ts.show;
+    let set = show.add_variant_set();
+    let [en, fr] = [0, 1].map(|i| show.variants[0].choices[i].id);
+    let mut c = show.make_cue(CueType::Text, None, show.cues.len());
+    if let CueKind::Text(t) = &mut c.kind {
+        t.text = "Welcome".into();
+    }
+    let mut v = CueVariants::following(set);
+    v.words.insert(fr, "Bienvenue".into());
+    c.variants = Some(v);
+    let text = c.id;
+    show.cues.push(c);
+    w.run(5.0);
+    assert!(w.locked(5.0));
+    w.acts(&[(5.5, Act::Choose(set, fr)), (5.501, Act::FireCue(text))]);
+    w.run(7.0);
+    let choice_on = |w: &World, k: usize| -> Vec<Option<u32>> {
+        w.nodes[k]
+            .engine
+            .active
+            .iter()
+            .filter(|a| a.cue_id == text)
+            .map(|a| a.choice)
+            .collect()
+    };
+    for k in 0..3 {
+        assert_eq!(choice_on(&w, k), vec![Some(fr)], "computer {k}");
+        assert_eq!(w.nodes[k].engine.choice_in(&w.ts.show, set), Some(fr));
+    }
+    // Back to English while it plays: it plays on in French everywhere.
+    w.acts(&[(7.5, Act::Choose(set, en))]);
+    w.run(9.0);
+    for k in 0..3 {
+        assert_eq!(choice_on(&w, k), vec![Some(fr)], "computer {k} kept it");
+        assert_eq!(w.nodes[k].engine.choice_in(&w.ts.show, set), Some(en));
+    }
+    for nd in &w.nodes[1..] {
+        assert_eq!(nd.follower.as_ref().unwrap().corrections, 0);
+    }
 }

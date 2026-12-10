@@ -1222,6 +1222,9 @@ impl Engine {
         let Some(cue) = show.cue(x.id) else {
             return false;
         };
+        // (With the variant choice the playing clip started with.)
+        let cue = self.played_by(show, cue, inst);
+        let cue: &Cue = &cue;
         let timing = self.timeline_clip(show, cue, x.lead);
         let played = timing.looped.clone().unwrap_or_else(|| cue.clone());
         let Some(m) = played.kind.file_media() else {
@@ -1670,8 +1673,9 @@ impl Engine {
         let Some(a) = self.active.iter().find(|a| a.instance == instance) else {
             return;
         };
-        let (id, lead) = (a.cue_id, a.lead);
-        let Some(cue) = show.cue(id).cloned() else {
+        let (id, lead, choice) = (a.cue_id, a.lead, a.choice);
+        // (Round again with the variant choice it started with.)
+        let Some(cue) = show.cue(id).map(|c| c.played(choice).into_owned()) else {
             return;
         };
         let Some(m) = cue.kind.file_media().cloned() else {

@@ -456,6 +456,8 @@ fn listed_paths(show: &Show, frames: bool) -> Vec<PathBuf> {
     let mpcdi = show.mpcdi_paths();
     // The cues' mask files (`show::masks`), as a cue's file.
     let masks = show.mask_paths();
+    // The cues' alternative files (`show::variants`), as a cue's file.
+    let variants = show.variant_paths();
     show.cues
         .iter()
         .filter_map(|c| c.kind.linked_media())
@@ -467,6 +469,7 @@ fn listed_paths(show: &Show, frames: bool) -> Vec<PathBuf> {
         .chain(models)
         .chain(mpcdi)
         .chain(masks)
+        .chain(variants)
         .filter(|f| !f.as_os_str().is_empty())
         .filter(|f| seen.insert(f.clone()))
         .collect()

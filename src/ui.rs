@@ -42,6 +42,9 @@ mod cue_media;
 mod sequence_ui;
 pub(crate) mod theme;
 mod timeline;
+pub(crate) mod variants_ui;
+#[cfg(test)]
+mod variants_ui_tests;
 
 use crate::clicker::{BACK_GUARD, Button, Do};
 use crate::clock::{self, TimeOfDay};
@@ -193,6 +196,10 @@ pub enum DialogFor {
     MaskFile(CueId),
     /// Where the cues' mask file, missing from here, is now.
     LocateMask(PathBuf),
+    /// A cue's file for one choice of the variant set it follows (`show::variants`).
+    VariantFile(CueId, u32, CueType),
+    /// Where the cues' alternative file, missing from here, is now.
+    LocateVariant(PathBuf, CueType),
     /// One picture of an image sequence, for a new cue of the whole
     /// sequence (*Cue ▸ Add ▸ Image sequence…*).
     AddSequence,
@@ -226,6 +233,8 @@ impl DialogFor {
             DialogFor::LocateMpcdi(old) => Action::RelinkMpcdi(old, path),
             DialogFor::MaskFile(id) => Action::SetMaskFile(id, path),
             DialogFor::LocateMask(old) => Action::RelinkMask(old, path),
+            DialogFor::VariantFile(id, choice, _) => Action::SetVariantFile(id, choice, path),
+            DialogFor::LocateVariant(old, _) => Action::RelinkVariant(old, path),
             DialogFor::AddSequence | DialogFor::AddSequenceFolder => Action::AddSequenceFrom(path),
         }
     }
@@ -982,6 +991,7 @@ impl UiState {
             + relink::mpcdi_missing_among(show, &self.missing).len()
             + relink::templates_missing_among(show, &self.missing).len()
             + relink::mask_missing_among(show, &self.missing).len()
+            + relink::variant_missing_among(show, &self.missing).len()
     }
 
     /// Treat `show` as the one on disk, for the unsaved-changes mark (used
@@ -1183,6 +1193,14 @@ enum Action {
     RelinkMask(PathBuf, PathBuf),
     /// A cue's (or template's) mask picture is this file.
     SetMaskFile(CueId, PathBuf),
+    /// The cues' alternative file `.0` (`show::variants`) is now at `.1`.
+    RelinkVariant(PathBuf, PathBuf),
+    /// A cue's file for a choice of the variant set it follows (`.1`).
+    SetVariantFile(CueId, u32, PathBuf),
+    /// Put a variant set's choice in use (the top bar, the Settings page):
+    /// cues started from then on play its files; what plays plays on. Not
+    /// an edit refused in Show mode: switching is operating the show.
+    ChooseVariant(u32, u32),
     /// Read the MPCDI file chosen for a display (on a thread), then use it.
     UseMpcdi(OutputId, PathBuf),
     /// A display's MPCDI file (None: stop using one).
@@ -1361,6 +1379,8 @@ impl Action {
                 | Action::RelinkMpcdi(..)
                 | Action::RelinkMask(..)
                 | Action::SetMaskFile(..)
+                | Action::RelinkVariant(..)
+                | Action::SetVariantFile(..)
                 | Action::UseMpcdi(..)
                 | Action::SetMpcdi(..)
                 | Action::CollectMedia(_)
@@ -2438,6 +2458,8 @@ fn transport(
             {
                 actions.push(Action::TogglePause);
             }
+            // The variant sets' choices in use, switched here.
+            variants_ui::top_bar(ui, show, st, actions);
         });
     });
 }
@@ -3761,12 +3783,14 @@ fn cue_list(
                         text_color,
                         Stroke::NONE,
                     ));
-                    cell_dx(COL_NAME, FOLD_W, name_with_key(c), text_color);
+                    cell_dx(COL_NAME, FOLD_W, name_and_variant(show, c), text_color);
                 } else {
-                    cell_dx(COL_NAME, 0.0, name_with_key(c), text_color);
+                    cell_dx(COL_NAME, 0.0, name_and_variant(show, c), text_color);
                 }
                 let weak = v.weak_text_color();
-                let missing = c.kind.media().is_some_and(|m| {
+                // (A cue following a variant set: the file of the choice in use.)
+                let played = engine.played(show, c);
+                let missing = played.kind.media().is_some_and(|m| {
                     !m.file.as_os_str().is_empty() && st.missing.contains(&m.file)
                         || m.mask.file().is_some_and(|f| st.missing.contains(f))
                 });
@@ -3777,7 +3801,7 @@ fn cue_list(
                     .and_then(|m| m.mask.matte_cue())
                     .is_some_and(|t| show.cue(t).is_none());
                 // In a show network: not on every computer yet.
-                let lack = net_media::cue_mark(show, st, c);
+                let lack = net_media::cue_mark(show, st, &played);
                 if let Some((_, tip)) = &lack {
                     resp.clone().on_hover_text(tip.as_str());
                 }
@@ -3791,15 +3815,15 @@ fn cue_list(
                     COL_TARGET,
                     0.0,
                     if missing {
-                        format!("⚠ missing: {}", cue_target_text(show, c))
+                        format!("⚠ missing: {}", cue_target_text(show, &played))
                     } else if no_matte {
-                        format!("⚠ no track matte: {}", cue_target_text(show, c))
+                        format!("⚠ no track matte: {}", cue_target_text(show, &played))
                     } else if dark {
-                        format!("⚠ {}", cue_target_text(show, c))
+                        format!("⚠ {}", cue_target_text(show, &played))
                     } else if lack.is_some() {
-                        format!("⏳ {}", cue_target_text(show, c))
+                        format!("⏳ {}", cue_target_text(show, &played))
                     } else {
-                        group_target_text(show, engine, c)
+                        group_target_text(show, engine, &played)
                     },
                     match &lack {
                         _ if missing || dark || no_matte => STOP_RED,
@@ -3986,6 +4010,20 @@ fn fmt_wait(secs: u32) -> String {
 }
 
 /// A cue's name, with its hotkey after it if it has one.
+/// `name_with_key`, and for a cue following a variant set the choice in
+/// use ("Welcome · French", `show::variants`).
+fn name_and_variant(show: &Show, c: &Cue) -> String {
+    let name = name_with_key(c);
+    match c
+        .follows()
+        .and_then(|set| show.variant_set(set))
+        .and_then(|s| Some(s.choice_name(s.active_choice()?).to_string()))
+    {
+        Some(choice) => format!("{name}   · {choice}"),
+        None => name,
+    }
+}
+
 fn name_with_key(c: &Cue) -> String {
     let mut name = c.name.clone();
     if let Some(k) = &c.hotkey {
@@ -4208,9 +4246,11 @@ fn start_dialog(st: &mut UiState, show: &Show, purpose: DialogFor) {
             .set_file_name(format!("{name}.{SHOW_EXTENSION}"))
             .save_file()
             .map(|p| p.with_extension(SHOW_EXTENSION)),
-        DialogFor::AddCue(ty) | DialogFor::BrowseFile(_, ty) | DialogFor::LocateFile(_, ty) => {
-            media_dialog(ty).pick_file()
-        }
+        DialogFor::AddCue(ty)
+        | DialogFor::BrowseFile(_, ty)
+        | DialogFor::LocateFile(_, ty)
+        | DialogFor::VariantFile(_, _, ty)
+        | DialogFor::LocateVariant(_, ty) => media_dialog(ty).pick_file(),
         DialogFor::ExportCueSheet => rfd::FileDialog::new()
             .set_title("Export the cue sheet")
             .set_file_name(format!("{name} cue sheet.html"))
@@ -4348,6 +4388,8 @@ fn refresh_missing(ctx: &egui::Context, show: &Show, st: &mut UiState) {
     files.extend(show.mpcdi_paths());
     // The cues' and templates' mask files.
     files.extend(relink::mask_paths(show));
+    // The cues' alternative files (`show::variants`).
+    files.extend(relink::variant_paths(show));
     let (tx, rx) = std::sync::mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("missing-check".into())
@@ -4934,6 +4976,9 @@ fn media_window(
             // The cues' and templates' mask files.
             let mask_files = relink::mask_files(show);
             let masks_gone = relink::mask_missing_among(show, &st.missing);
+            // The cues' alternative files (`show::variants`).
+            let variant_files = relink::variant_files(show);
+            let variants_gone = relink::variant_missing_among(show, &st.missing);
             // What the search of the computer has found so far, best match first.
             let found = st.search.as_ref().map(|s| s.state());
             // What can be looked for: the cues' files and the models.
@@ -4949,6 +4994,7 @@ fn media_window(
                 v.extend(mpcdi_gone.iter().cloned());
                 v.extend(templates_gone.iter().cloned());
                 v.extend(masks_gone.iter().cloned());
+                v.extend(variants_gone.iter().cloned());
                 v.sort();
                 v.dedup();
                 v
@@ -4958,13 +5004,15 @@ fn media_window(
                 + screen_files
                 + mpcdi_files.len()
                 + template_files.len()
-                + mask_files.len();
+                + mask_files.len()
+                + variant_files.len();
             let all_missing = missing.len()
                 + venue_gone.len()
                 + screens_gone.len()
                 + mpcdi_gone.len()
                 + templates_gone.len()
-                + masks_gone.len();
+                + masks_gone.len()
+                + variants_gone.len();
             let suggested = found
                 .as_ref()
                 .map(|f| relink::suggestions(&f.hits, &wanted))
@@ -5231,6 +5279,9 @@ fn media_window(
                         for (f, cues) in &mask_files {
                             mask_file_row(ui, f, cues, st, &suggested, actions);
                         }
+                        for (f, cues) in &variant_files {
+                            variant_file_row(ui, f, cues, st, &suggested, actions);
+                        }
                     });
             });
         });
@@ -5336,6 +5387,72 @@ fn mask_file_row(
     suggested: &HashMap<PathBuf, Vec<PathBuf>>,
     actions: &mut Vec<Action>,
 ) {
+    file_row(
+        ui,
+        f,
+        &mask_file_words(cues),
+        st,
+        suggested,
+        actions,
+        (Action::RelinkMask, DialogFor::LocateMask(f.clone())),
+    );
+}
+
+/// The media window's row for an alternative file the cues `cues` give for
+/// a variant choice ("3 Welcome (French)"): found again like a cue's file.
+fn variant_file_row(
+    ui: &mut Ui,
+    f: &PathBuf,
+    cues: &[String],
+    st: &UiState,
+    suggested: &HashMap<PathBuf, Vec<PathBuf>>,
+    actions: &mut Vec<Action>,
+) {
+    let names = cues
+        .iter()
+        .map(|n| format!("\u{201c}{n}\u{201d}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let ty = suggested_type(f);
+    file_row(
+        ui,
+        f,
+        &format!("The variant file of {names}"),
+        st,
+        suggested,
+        actions,
+        (
+            Action::RelinkVariant,
+            DialogFor::LocateVariant(f.clone(), ty),
+        ),
+    );
+}
+
+/// The kind of media a file is, by its name, for the dialog's filter.
+fn suggested_type(f: &Path) -> CueType {
+    let ext = f
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "wav" | "mp3" | "aif" | "aiff" | "flac" | "ogg" | "m4a" => CueType::Audio,
+        "png" | "jpg" | "jpeg" | "tif" | "tiff" | "bmp" | "exr" => CueType::Image,
+        _ => CueType::Video,
+    }
+}
+
+/// A Media manager row for a file found again like a cue's: a mark, the
+/// words saying what uses it, the path (red when missing), the suggestion,
+/// and *Use suggestion* / *Locate…* (`then`: the relink and the dialog).
+fn file_row(
+    ui: &mut Ui,
+    f: &PathBuf,
+    words: &str,
+    st: &UiState,
+    suggested: &HashMap<PathBuf, Vec<PathBuf>>,
+    actions: &mut Vec<Action>,
+    then: (fn(PathBuf, PathBuf) -> Action, DialogFor),
+) {
     let gone = st.missing.contains(f);
     ui.label(if gone {
         RichText::new("⚠").color(STOP_RED)
@@ -5344,7 +5461,7 @@ fn mask_file_row(
     });
     ui.vertical(|ui| {
         ui.set_min_width(420.0);
-        ui.add(egui::Label::new(mask_file_words(cues)).truncate());
+        ui.add(egui::Label::new(words).truncate());
         let color = if gone {
             STOP_RED
         } else {
@@ -5373,10 +5490,10 @@ fn mask_file_row(
                     .on_hover_text(best.display().to_string())
                     .clicked()
             {
-                actions.push(Action::RelinkMask(f.clone(), best.clone()));
+                actions.push(then.0(f.clone(), best.clone()));
             }
             if ui.button("Locate…").clicked() {
-                actions.push(Action::AskFile(DialogFor::LocateMask(f.clone())));
+                actions.push(Action::AskFile(then.1.clone()));
             }
         }
     });
@@ -10853,6 +10970,8 @@ struct FormCx {
     fade_room: Option<(Vec<crate::show::Speaker>, crate::show::Place)>,
     /// Only a control cue picks from the other cues.
     show_cues: Vec<(CueId, String)>,
+    /// The show's variant sets (a Set variant control cue picks from them).
+    variant_sets: Vec<crate::show::VariantSet>,
     slide_rows: Option<SlideRows>,
     in_slides: bool,
     /// A group: the child it plays next ("3 · Name"), when that is known.
@@ -10995,6 +11114,11 @@ impl FormCx {
             } else {
                 Vec::new()
             },
+            variant_sets: if matches!(cue.kind, CueKind::Control(_)) {
+                show.variants.clone()
+            } else {
+                Vec::new()
+            },
             slide_rows: idx.and_then(|i| slide_rows(show, i)),
             in_slides: cue
                 .parent
@@ -11067,6 +11191,10 @@ fn inspector_one(
     };
     if rows_here {
         timeline::inspector_rows(ui, show, idx);
+    }
+    // What it plays for each choice of the variant set it follows.
+    if tab == Part::Basics {
+        variants_ui::cue_section(ui, show, idx, &st.missing, actions);
     }
     if let Some(rows) = &timeline {
         let at = match engine.status(selected_id) {
@@ -11408,6 +11536,9 @@ fn kind_form(
                     });
                     let _ = combo;
                     ui.end_row();
+                    if c.action == ControlAction::SetVariant {
+                        variants_ui::set_variant_rows(ui, c, &cx.variant_sets);
+                    }
                     if c.action.needs_target() && !cx.template {
                         #[cfg(test)]
                         timeline::note_row(ui, "cue_picker");
@@ -14432,6 +14563,24 @@ pub fn run_remote(cmd: Command, show: &mut Show, engine: &mut Engine, st: &mut U
         Command::Fader { channel, cc, value } => {
             crate::outside::midi_command(show, engine, st, channel, cc, value)
         }
+        Command::Variant { set, choice } => {
+            // The show takes it; the engine follows (on a primary, at the
+            // same shared time on every computer: `follow_show_choices`).
+            let found = show.variant_set_called(&set).and_then(|s| {
+                let c = show.variant_set(s)?.choice_called(&choice);
+                Some((s, c))
+            });
+            match found {
+                Some((s, Some(c))) => {
+                    show.choose(s, c);
+                    engine.follow_show_choices(show);
+                }
+                Some((_, None)) => engine.log(format!(
+                    "Remote: no choice {choice:?} in variant set {set:?}"
+                )),
+                None => engine.log(format!("Remote: there is no variant set {set:?}")),
+            }
+        }
         Command::Note(note) => {
             // A note bound to a cue fires it; otherwise it names a cue number.
             let id = show
@@ -15516,6 +15665,35 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
                     new.display()
                 );
             }
+        }
+        Action::RelinkVariant(old, new) => {
+            let n = relink::apply_variants(show, &HashMap::from([(old, new.clone())]));
+            if n > 0 {
+                st.media_note = format!(
+                    "Linked {} to {}.",
+                    relink::Linked {
+                        variants: n,
+                        ..Default::default()
+                    }
+                    .words(),
+                    new.display()
+                );
+            }
+        }
+        Action::SetVariantFile(id, choice, file) => {
+            if let Some(v) = show
+                .cues
+                .iter_mut()
+                .find(|c| c.id == id)
+                .and_then(|c| c.variants.as_mut())
+            {
+                v.files.insert(choice, file);
+            }
+        }
+        Action::ChooseVariant(set, choice) => {
+            // The engine follows the show (`Engine::follow_show_choices`), on
+            // a primary at the same shared time on every computer.
+            show.choose(set, choice);
         }
         Action::SetMaskFile(id, file) => {
             if let Some(c) = show

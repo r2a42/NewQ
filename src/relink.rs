@@ -202,6 +202,7 @@ pub fn missing_files(show: &Show) -> Vec<PathBuf> {
     );
     v.extend(show.mpcdi_paths().into_iter().filter(|m| !m.is_file()));
     v.extend(mask_paths(show).into_iter().filter(|m| !m.is_file()));
+    v.extend(variant_paths(show).into_iter().filter(|m| !m.is_file()));
     v.sort();
     v.dedup();
     v
@@ -256,6 +257,59 @@ pub fn mask_files(show: &Show) -> Vec<(PathBuf, Vec<String>)> {
             (f, names)
         })
         .collect()
+}
+
+/// Every alternative file the cues give for a variant choice
+/// (`show::variants`), each once, in the cues' order; a file that is also
+/// some cue's own or a mask file is listed (and counted) as that.
+pub fn variant_paths(show: &Show) -> Vec<PathBuf> {
+    let mut own: HashSet<PathBuf> = show
+        .cues
+        .iter()
+        .chain(&show.templates)
+        .filter_map(|c| c.kind.linked_media())
+        .map(|m| m.file.clone())
+        .collect();
+    own.extend(mask_paths(show));
+    let mut v = show.variant_paths();
+    v.retain(|f| !own.contains(f));
+    v
+}
+
+/// Of `variant_paths`, those in `gone` (the control window's check).
+pub fn variant_missing_among(show: &Show, gone: &HashSet<PathBuf>) -> Vec<PathBuf> {
+    variant_paths(show)
+        .into_iter()
+        .filter(|f| gone.contains(f))
+        .collect()
+}
+
+/// The cues giving each alternative file, in words with the choice ("3
+/// Welcome (French)"): one row per file in the Media manager.
+pub fn variant_files(show: &Show) -> Vec<(PathBuf, Vec<String>)> {
+    let listed = variant_paths(show);
+    show.variant_files()
+        .into_iter()
+        .filter(|(f, _)| listed.contains(f))
+        .collect()
+}
+
+/// Point every cue whose alternative file moved at its new place. How many
+/// cues changed.
+pub fn apply_variants(show: &mut Show, moved: &HashMap<PathBuf, PathBuf>) -> usize {
+    let mut n = 0;
+    for c in &mut show.cues {
+        let Some(v) = &mut c.variants else { continue };
+        let mut changed = false;
+        for f in v.files.values_mut() {
+            if let Some(new) = moved.get(f) {
+                *f = new.clone();
+                changed = true;
+            }
+        }
+        n += usize::from(changed);
+    }
+    n
 }
 
 /// Point every cue and template whose mask file moved at its new place.
@@ -477,6 +531,8 @@ pub struct Linked {
     pub templates: usize,
     /// Cues using a mask file (`show::masks`).
     pub masks: usize,
+    /// Cues giving an alternative file for a variant choice (`show::variants`).
+    pub variants: usize,
 }
 
 impl Linked {
@@ -513,6 +569,24 @@ impl Linked {
                 format!("{w} and {m}")
             };
         }
+        if self.variants > 0 {
+            let v = if self.variants == 1 {
+                "1 cue's alternative file".to_string()
+            } else {
+                format!("{} cues' alternative files", self.variants)
+            };
+            w = if self.cues == 0
+                && !self.venue
+                && self.screens == 0
+                && self.displays == 0
+                && self.templates == 0
+                && self.masks == 0
+            {
+                v
+            } else {
+                format!("{w} and {v}")
+            };
+        }
         w
     }
 
@@ -524,6 +598,7 @@ impl Linked {
             + self.displays
             + self.templates
             + self.masks
+            + self.variants
             == 1
     }
 }
@@ -545,6 +620,7 @@ pub fn relink(show: &mut Show, moved: &HashMap<PathBuf, PathBuf>) -> Linked {
     let screens = apply_screens(show, moved);
     let displays = apply_mpcdi(show, moved);
     let (masks, mask_templates) = apply_masks(show, moved);
+    let variants = apply_variants(show, moved);
     Linked {
         cues,
         venue,
@@ -552,6 +628,7 @@ pub fn relink(show: &mut Show, moved: &HashMap<PathBuf, PathBuf>) -> Linked {
         displays,
         templates: templates + mask_templates,
         masks,
+        variants,
     }
 }
 
@@ -1090,6 +1167,7 @@ pub fn collect_files(show: &Show) -> Vec<PathBuf> {
         .collect();
     files.extend(show.mpcdi_paths());
     files.extend(mask_paths(show));
+    files.extend(variant_paths(show));
     files.sort();
     files.dedup();
     files
@@ -1639,6 +1717,7 @@ mod tests {
                 displays: 0,
                 templates: 0,
                 masks: 0,
+                variants: 0,
             }
         );
         assert_eq!(linked.words(), "the venue model and 2 screens' models");

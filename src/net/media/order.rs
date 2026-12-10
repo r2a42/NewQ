@@ -85,13 +85,33 @@ struct Ranked {
     seen: HashSet<String>,
     out: Vec<String>,
     sequences: Vec<OrderedSequence>,
+    /// The alternative files of the variant choices not in use
+    /// (`show::variants`): after every file the show plays now.
+    others: Vec<String>,
 }
 
 impl Ranked {
     fn push_cue(&mut self, show: &Show, id: CueId) {
-        let Some(c) = show.cue(id) else {
+        let Some(own) = show.cue(id) else {
             return;
         };
+        // The file of the variant choice in use goes in the cue's place; the
+        // other choices' at the end.
+        let c = &*own.played(show.choice_for(own));
+        if let Some(v) = &own.variants {
+            let now = c.kind.media().map(|m| &m.file);
+            for f in v.files.values().filter(|f| !f.as_os_str().is_empty()) {
+                if Some(f) != now {
+                    self.others.push(paths::path_text(f));
+                }
+            }
+            if let Some(m) = own.kind.media()
+                && Some(&m.file) != now
+                && !m.file.as_os_str().is_empty()
+            {
+                self.others.push(paths::path_text(&m.file));
+            }
+        }
         // Its mask file (`show::masks`) goes with it.
         if let Some(f) = c.kind.media().and_then(|m| m.mask.file()) {
             let text = paths::path_text(f);
@@ -191,6 +211,7 @@ pub fn order_sent(
         seen: HashSet::new(),
         out: Vec::new(),
         sequences: Vec::new(),
+        others: Vec::new(),
     };
     let (active_ahead, active_behind) = split(show, at.active_list, at.playhead);
     let timelines: Vec<(Vec<CueId>, Vec<CueId>)> = at
@@ -246,6 +267,11 @@ pub fn order_sent(
     for c in &show.cues {
         r.push_cue(show, c.id);
     }
+    for text in std::mem::take(&mut r.others) {
+        if r.seen.insert(paths::path_key(&text)) {
+            r.out.push(text);
+        }
+    }
     Order {
         paths: r.out,
         sequences: r.sequences,
@@ -264,6 +290,10 @@ pub fn signature(
         u64::from(at.active_list),
         at.playhead.map_or(u64::MAX, |p| p.0),
     ];
+    // A variant switch puts another choice's files first.
+    for (set, choice) in show.choices_in_use() {
+        sig.push(u64::from(set) << 32 | u64::from(choice));
+    }
     for (l, p) in &at.others {
         sig.push(u64::from(*l));
         sig.push(p.map_or(u64::MAX, |p| p.0));

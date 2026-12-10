@@ -236,6 +236,8 @@ pub const AUDITION: Section = section_of(SettingsPage::ThisComputer, "Audition",
 /// The guard against a second GO (`Show::go_guard_ms`).
 /// Cue templates: the settings new cues of each kind start with (`inspector`).
 pub const TEMPLATES: Section = section_of(SettingsPage::Show, "Cue templates", false);
+/// Content variants: the sets and their choices (`show::variants`).
+pub const VARIANTS: Section = section_of(SettingsPage::Show, "Variants", false);
 pub const GO_GUARD: Section = section_of(SettingsPage::Show, "GO", false);
 pub const FILES: Section = section_of(SettingsPage::Media, "Files", false);
 pub const LIBRARY: Section = section_of(
@@ -281,12 +283,13 @@ pub const ALIGN_CAMERA: Section = section_of(
 /// the presenter remote's is left out while it is switched off). A tab of
 /// the 3D stage page counts as drawn by its label, whichever tab is chosen.
 #[cfg(test)]
-pub const SECTIONS: [Section; 27] = [
+pub const SECTIONS: [Section; 28] = [
     NAME_AND_FILE,
     STOP_ALL,
     GO_GUARD,
     LAYERS,
     TEMPLATES,
+    VARIANTS,
     FILES,
     LIBRARY,
     TIMELINE_EDITOR,
@@ -535,6 +538,7 @@ pub fn settings_view(
                 match page {
                     SettingsPage::Show => {
                         show_page(ui, show, st);
+                        super::variants_ui::settings_section(ui, show, actions);
                         super::inspector::templates_section(ui, show, engine, st, actions);
                     }
                     SettingsPage::Media => media_page(ui, show, st, actions),
@@ -1316,7 +1320,8 @@ fn media_page(ui: &mut Ui, show: &mut Show, st: &mut UiState, actions: &mut Vec<
         + relink::screen_files(show, &st.screen_sides).len()
         + show.mpcdi_paths().len()
         + relink::template_files(show).len()
-        + relink::mask_paths(show).len();
+        + relink::mask_paths(show).len()
+        + relink::variant_paths(show).len();
     let missing = st.missing_count(show);
     section(ui, &FILES.heading(), |ui| {
         ui.horizontal(|ui| {

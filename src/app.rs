@@ -4638,15 +4638,13 @@ impl App {
         self.crumbs.lap("the statistics log");
         // What control cues asked of the show (arming, disarming).
         for edit in self.engine.take_show_edits() {
-            match edit {
-                crate::engine::ShowEdit::Arm(id, on) => {
-                    if let Some(c) = self.show.cues.iter_mut().find(|c| c.id == id) {
-                        c.armed = on;
-                    }
-                }
-            }
+            edit.apply(&mut self.show);
             self.ui.json_stale = true;
         }
+        // A variant choice the show has that the engine doesn't (made in the
+        // top bar or Settings, an undo, OSC): switched as any switch is, so
+        // the display computers switch with it (`engine/variants.rs`).
+        self.engine.follow_show_choices(&self.show);
 
         // Drop GPU textures of cues that are no longer playing.
         let live: HashSet<u64> = self.engine.active.iter().map(|a| a.instance).collect();

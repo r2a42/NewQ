@@ -32,6 +32,8 @@ const OWN: &[&str] = &[
     "midi_note",
     "timecode",
     "clock",
+    // The variant set it follows and its files for the choices (`show::variants`).
+    "variants",
 ];
 
 /// Fields inside a cue's kind that belong to that one cue (its file, its text).

@@ -24,6 +24,9 @@ pub mod shader;
 #[cfg(test)]
 mod text_tests;
 mod timeline;
+mod variants;
+#[cfg(test)]
+mod variants_tests;
 
 pub use net::{NetCorrection, NetMode};
 
@@ -43,7 +46,7 @@ use crate::output::{Outbox, Outgoing};
 use crate::show::*;
 use crate::timecode::{Follower, Rate, Source, Timecode};
 use crossbeam_channel::Receiver;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -703,6 +706,11 @@ pub struct ActiveCue {
     pub instance: u64,
     pub cue_id: CueId,
     pub kind: ActiveKind,
+    /// The choice of the variant set its cue follows that it started with
+    /// (`show::variants`): it plays that file to the end, whatever is chosen
+    /// meanwhile; a seek, a card turning into the file and a redrawn title
+    /// keep it (`Cue::played`).
+    pub choice: Option<u32>,
     /// Media/action time in seconds since the cue started.
     pub elapsed: f64,
     /// None = runs until stopped.
@@ -1470,6 +1478,14 @@ pub struct Engine {
     /// Changes to the show that control cues ask for (the engine only reads
     /// the show); the app makes them after each tick.
     edits: Vec<ShowEdit>,
+    /// The variant choices switched to (`show::variants`), by set: what the
+    /// engine plays with ahead of the show, which takes them after the tick
+    /// (`ShowEdit::Choose`), so a cue a "Set Language" control cue continues
+    /// into plays the new choice. A set not here plays the show's choice.
+    chosen: BTreeMap<u32, u32>,
+    /// The choices last asked for by `choose` (on a primary: sent to every
+    /// computer and done at their shared time), so a switch isn't asked twice.
+    asked: BTreeMap<u32, u32>,
     /// The timelines' runs: their clocks and states (see `engine/timeline.rs`).
     runs: timeline::Runs,
     /// Ticking by a shared clock (`tick_shared`, the network sync trial): None
@@ -1565,6 +1581,25 @@ fn timecode_words(t: &crate::show::TimecodeCue) -> String {
 pub enum ShowEdit {
     /// Arm (true) or disarm (false) a cue.
     Arm(CueId, bool),
+    /// Put a variant set's choice in use (`set`, `choice`): a control cue's,
+    /// or a switch sent to every computer (`Engine::choose`).
+    Choose(u32, u32),
+}
+
+impl ShowEdit {
+    /// Make the change in `show`; whether it changed.
+    pub fn apply(self, show: &mut Show) -> bool {
+        match self {
+            ShowEdit::Arm(id, on) => match show.cues.iter_mut().find(|c| c.id == id) {
+                Some(c) if c.armed != on => {
+                    c.armed = on;
+                    true
+                }
+                _ => false,
+            },
+            ShowEdit::Choose(set, choice) => show.choose(set, choice),
+        }
+    }
 }
 
 impl Engine {
@@ -1611,6 +1646,8 @@ impl Engine {
             firing: false,
             loads: HashSet::new(),
             edits: Vec::new(),
+            chosen: BTreeMap::new(),
+            asked: BTreeMap::new(),
             runs: timeline::Runs::default(),
             sync: None,
             net_ended: HashMap::new(),
@@ -1693,6 +1730,8 @@ impl Engine {
             firing: false,
             loads: HashSet::new(),
             edits: Vec::new(),
+            chosen: BTreeMap::new(),
+            asked: BTreeMap::new(),
             runs: timeline::Runs::default(),
             sync: None,
             net_ended: HashMap::new(),
@@ -1969,6 +2008,9 @@ impl Engine {
     /// content, which begins at the end of its lead-in (`model::clips` adds the
     /// lead-in); a timeline group's length includes its clips' lead-ins.
     pub fn cue_duration(&mut self, show: &Show, cue: &Cue) -> Option<Option<f64>> {
+        // (The length of the variant choice's file, a cue following a set.)
+        let played = self.played(show, cue);
+        let cue: &Cue = &played;
         match &cue.kind {
             CueKind::Video(m) | CueKind::Audio(m) => {
                 // (An image sequence's length is its own: no file to read.)
@@ -2642,6 +2684,23 @@ impl Engine {
         if self.timeline_control(show, cue, c) {
             return;
         }
+        if c.action == ControlAction::SetVariant {
+            match c.variant {
+                Some(p)
+                    if show
+                        .variant_set(p.set)
+                        .and_then(|s| s.choice(p.choice))
+                        .is_some() =>
+                {
+                    self.set_choice(show, p.set, p.choice)
+                }
+                _ => self.problem(format!(
+                    "Cue {} ({}): it has no variant choice to put in use",
+                    cue.number, cue.name
+                )),
+            }
+            return;
+        }
         if !c.action.needs_target() {
             return;
         }
@@ -2719,6 +2778,8 @@ impl Engine {
                 }
             }
             ControlAction::Memo => {}
+            // (A control cue's own, `control`; never asked of a target.)
+            ControlAction::SetVariant => {}
             // A timeline's: `timeline_route` has said why it can't.
             ControlAction::TimelineRun
             | ControlAction::TimelinePause
@@ -2859,7 +2920,12 @@ impl Engine {
             (None, true) => lead + to,
             _ => to.max(lead),
         };
-        let cue = show.cue(a.cue_id).ok_or("that cue was deleted")?.clone();
+        // (With the variant choice it started with.)
+        let cue = show
+            .cue(a.cue_id)
+            .ok_or("that cue was deleted")?
+            .played(a.choice)
+            .into_owned();
         // (A picture, or a sound kept in silence: only its time moves.)
         let is_image = matches!(a.kind, ActiveKind::Image(_) | ActiveKind::Wait);
         let mut file_from = 0.0;
@@ -3629,6 +3695,7 @@ impl Engine {
         self.active.push(ActiveCue {
             instance,
             cue_id: cue.id,
+            choice: None,
             kind: ActiveKind::Matte(MatteState {
                 output: m.output,
                 color,
@@ -3721,11 +3788,14 @@ impl Engine {
         }
         // A timeline's clip: whether its clock keeps its end, and where that is;
         // one that is to loop until the clock ends it is played as a loop.
-        let clip = at.run.map(|_| self.timeline_clip(show, original, at.lead));
+        // With the file (or words) of the variant choice in use.
+        let choice = self.choice_for(show, original);
+        let played = original.played(choice);
+        let clip = at.run.map(|_| self.timeline_clip(show, &played, at.lead));
         let cue = clip
             .as_ref()
             .and_then(|c| c.looped.clone())
-            .unwrap_or_else(|| original.clone());
+            .unwrap_or_else(|| played.into_owned());
         let dips = match &cue.kind {
             CueKind::Video(m) | CueKind::Image(m) => Some(m),
             CueKind::Text(t) => Some(&t.media),
@@ -3752,6 +3822,7 @@ impl Engine {
         let mut active = ActiveCue {
             instance,
             cue_id: id,
+            choice,
             kind: ActiveKind::Wait,
             elapsed: 0.0,
             duration: None,
@@ -5076,6 +5147,9 @@ impl Engine {
                     if img.loader.is_none()
                         && let (Some(rd), Some(c), Some(m)) = (&mut img.redraw, cue, media)
                     {
+                        // A text's words as the variant choice it started with.
+                        let played = c.played(a.choice);
+                        let c: &Cue = &played;
                         match take_drawn(&mut rd.pending) {
                             Drawn::Picture(i) => {
                                 img.image = Some(Arc::new(i));
@@ -6100,12 +6174,22 @@ impl Engine {
                 }
             }
         }
-        // A timeline's clip that is to loop until the clock ends it is got ready as a loop.
+        // A timeline's clip that is to loop until the clock ends it is got
+        // ready as a loop; a cue following a variant set, with the file (or
+        // words) of the choice in use, so a switch lets go of what was ready.
         let looped: Vec<Cue> = wanted
             .iter()
             .chain(jumps.iter().map(|j| &j.0))
             .filter_map(|id| show.cue(*id))
-            .filter_map(|c| self.timeline_clip(show, c, 0.0).looped)
+            .filter_map(|c| {
+                let played = self.played(show, c);
+                self.timeline_clip(show, &played, 0.0)
+                    .looped
+                    .or_else(|| match played {
+                        std::borrow::Cow::Owned(c) => Some(c),
+                        std::borrow::Cow::Borrowed(_) => None,
+                    })
+            })
             .collect();
         let as_played = |id: CueId| looped.iter().find(|c| c.id == id).or_else(|| show.cue(id));
         let sigs: Vec<(CueId, Option<PrepSig>)> = wanted
@@ -6280,6 +6364,8 @@ impl Engine {
         self.screens_home();
         // Every bus at its own level.
         self.buses.clear();
+        // The show's own variant choices.
+        self.forget_choices();
     }
 
     /// Whether a cue has been started (or a timeline's picture put up) since
