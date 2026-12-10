@@ -269,11 +269,12 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   back and never used). `make_cue` = `plain_cue` (NewQ's own) + `apply_template`: the template's
   clone with the new cue's id, number, name, parent, list, hotkey, MIDI note, timecode and clock,
   its file, sequence and slide times, a fade's / stop's / control's target (a bus fade keeps the
-  template's bus), a camera's device and mode, a live-audio device, a screen cue's screen, a group's
-  timeline, a text's words and source (a Clock or Timer is made as a Text and keeps being one); a
+  template's bus), a screen cue's screen, a shader's params, a group's timeline and slides, and a
+  Clock's or Timer's words and source (made as a Text; a plain text takes the template's words, a
+  camera and live audio the template's device); a
   display, audio output or bus the show lacks falls back to the cue's own (`Known`). A control cue
   still named for its action takes the template's action's name. `set_template` strips what is a
-  cue's own; `new_template` starts from `plain_cue`; `reset_template`. Load sanitizes templates'
+  cue's own (also a group's slides and a shader's params); `new_template` starts from `plain_cue`; `reset_template`. Load sanitizes templates'
   numbers and counts their ids in `next_id`. Paste: `PropGroup` (Triggers, Time, Levels, Geometry,
   Effects, Colour, Notes); `applies` = both kinds have the tab (`parts_of`) and both are media or
   both fades; `Show::paste_properties` copies typed fields per group (Time's in/out only onto the

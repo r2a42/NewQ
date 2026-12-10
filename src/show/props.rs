@@ -392,8 +392,13 @@ impl Show {
         if let Some(target) = t.kind.target_mut() {
             *target = None;
         }
+        // (A slide show made the template would make every new group one.)
         if let CueKind::Group(g) = &mut t.kind {
             g.timeline = None;
+            g.slides = None;
+        }
+        if let CueKind::Shader(s) = &mut t.kind {
+            s.params.clear();
         }
         match self.template_mut(ty) {
             Some(old) => *old = t,
@@ -452,20 +457,14 @@ impl Show {
             m.audio_bus = known.bus(m.audio_bus, old.audio_bus);
         }
         match (&cue.kind, &mut new.kind) {
-            (CueKind::Text(old), CueKind::Text(t)) => {
+            // A clock or a timer stays one, with its own words; a plain text
+            // takes the template's.
+            (CueKind::Text(old), CueKind::Text(t)) if !old.source.is_static() => {
                 t.text = old.text.clone();
                 t.source = old.source;
             }
-            (CueKind::Camera(old), CueKind::Camera(t)) => {
-                t.device = old.device.clone();
-                t.width = old.width;
-                t.height = old.height;
-                t.fps = old.fps;
-                t.format = old.format;
-                t.mode_code = old.mode_code.clone();
-                t.sound_input = old.sound_input.clone();
-            }
-            (CueKind::LiveAudio(old), CueKind::LiveAudio(t)) => t.device = old.device.clone(),
+            // A shader's file and numbers are the cue's own.
+            (CueKind::Shader(old), CueKind::Shader(t)) => t.params = old.params.clone(),
             (CueKind::Fade(old), CueKind::Fade(t)) => {
                 t.bus = known.bus(t.bus, None);
                 if t.bus.is_none() {
@@ -475,7 +474,10 @@ impl Show {
             (CueKind::Stop(old), CueKind::Stop(t)) => t.target = old.target,
             (CueKind::Control(old), CueKind::Control(t)) => t.target = old.target,
             (CueKind::Screen(old), CueKind::Screen(t)) => t.screen = old.screen,
-            (CueKind::Group(old), CueKind::Group(t)) => t.timeline = old.timeline.clone(),
+            (CueKind::Group(old), CueKind::Group(t)) => {
+                t.timeline = old.timeline.clone();
+                t.slides = old.slides;
+            }
             _ => {}
         }
         *cue = new;

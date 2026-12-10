@@ -11142,7 +11142,9 @@ fn kind_form(
             media(ui, &mut t.media, engine, actions);
         }
         CueKind::Shader(s) => {
-            if basics {
+            if basics && cx.template {
+                ui.label(RichText::new(TEMPLATE_OWN_SHADER).weak());
+            } else if basics {
                 shader_cue::inspector(ui, cue_id, s, &mut st.shader_looks, actions);
             }
             media(ui, &mut s.media, engine, actions);
@@ -11270,6 +11272,9 @@ fn kind_form(
                 .weak(),
             );
         }
+        CueKind::Screen(_) if basics && cx.template => {
+            ui.label(RichText::new(TEMPLATE_OWN_SCREEN).weak());
+        }
         CueKind::Screen(s) if basics => {
             screen_cue::inspector(ui, cue_id, s, &cx.screen_choices, actions)
         }
@@ -11291,6 +11296,14 @@ fn kind_form(
         cue.name = n;
     }
 }
+
+/// What a shader cue's template says on Basics: its file and numbers are its own.
+const TEMPLATE_OWN_SHADER: &str = "A shader cue's file and its numbers are each cue's own: \
+     its template gives the rest (display, layer, fades, geometry, effects, triggers).";
+
+/// What a screen cue's template says on Basics.
+const TEMPLATE_OWN_SCREEN: &str = "The screen a cue moves and where to are each cue's own: \
+     its template gives its triggers.";
 
 /// A fade cue's controls on tab `tab`: what it fades and how long on Basics,
 /// the levels on Levels, the picture's on Geometry, a shader's numbers on Effects.

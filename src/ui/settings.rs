@@ -281,11 +281,12 @@ pub const ALIGN_CAMERA: Section = section_of(
 /// the presenter remote's is left out while it is switched off). A tab of
 /// the 3D stage page counts as drawn by its label, whichever tab is chosen.
 #[cfg(test)]
-pub const SECTIONS: [Section; 26] = [
+pub const SECTIONS: [Section; 27] = [
     NAME_AND_FILE,
     STOP_ALL,
     GO_GUARD,
     LAYERS,
+    TEMPLATES,
     FILES,
     LIBRARY,
     TIMELINE_EDITOR,
