@@ -30,6 +30,8 @@ mod mixer;
 pub mod pan;
 #[cfg(test)]
 mod room_tests;
+#[cfg(test)]
+mod slices_tests;
 use mixer::{Dest, Garbage, Mixer, Strip, StripKey};
 pub use mixer::{FOLD_WIDTH, Fold, StripShared};
 
