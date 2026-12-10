@@ -99,8 +99,9 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   `[pick]`, `active.duration` the pick's; shuffled: `shuffled()`), with `looping`, `shuffled`,
   `pass_began`; `advance_groups` fires `in_turn` groups' next child, and past a looping one's last
   (`rounds`) takes the children afresh (shuffled again), `next = 0`, fires the first where the
-  last ended (`chain_backdate`) — or ends it when the pass took under `MIN_LOOP_PASS` (0.1 s:
-  children of no length) and says so. A crossfade into the next child follows the pass's order
+  last ended (`chain_backdate`) — or ends it when no child of the pass was seen playing
+  `MIN_LOOP_PASS` (0.1 s) (`GroupState::child_began`/`longest`: children of no length, or that
+  can't start, however many) and says so. A crossfade into the next child follows the pass's order
   (`crossfade_next`, `shuffled_crossfades` for the auto fade-out; `crossfade_to` is the check;
   `crossfade_into_next` is None for a shuffled group, so `cue_duration` counts no overlap there).
   Stop, fade-out and Stop all remove the group first, so a loop never goes round again.

@@ -418,7 +418,9 @@ mixer's load, `media-and-streams.md`'s area).
   Effects effects, Colour and key. A group's Basics: Mode, then Loop and Shuffle (a playlist that
   isn't a slide show) or *Don't repeat until all have played* (Random), and *Next* (`FormCx::
   group_next`, `Engine::group_next`) when it draws or loops; the cue list's group line is
-  `group_target_text` (`cue_target_text`'s mode and ticks, "· next N · name"). Sections inside a tab are `inspector::section` headings, not
+  `group_target_text` (for a random or shuffled group "random · next 2.2", "shuffle, loop · next
+  1.3": the column is narrow; else `cue_target_text`'s "3 cues · mode, ticks"). A slide show's Mode
+  offers only the first two modes. Sections inside a tab are `inspector::section` headings, not
   collapsing headers. Test `every_control_drawn_before_the_tabs_is_in_some_tab` compares every
   text each fixture's tabs draw with `inspector/before_tabs.txt`, written from the one long form
   before the split (`NEWQ_WRITE_INSPECTOR_BASELINE`); a text changed on purpose goes in

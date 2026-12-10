@@ -209,23 +209,44 @@ fn a_looping_playlist_goes_round_in_order_until_stopped_then_nothing_starts() {
 
 #[test]
 fn a_looping_playlist_of_cues_that_take_no_time_ends_after_one_pass() {
-    let mut show = Show::default();
-    let (g, kids) = group(&mut show, &[0.0, 0.0], |g| {
-        g.mode = GroupMode::Playlist;
-        g.looping = true;
-    });
-    let mut e = engine(1);
-    e.set_log_tap(true);
-    e.fire(&show, g);
-    for _ in 0..60 {
-        e.tick(&show, 1.0 / 60.0);
+    // Two, twenty (a pass of many ticks), and films that can't start (no
+    // FFmpeg here): none goes round again, each says why.
+    for case in 0..3 {
+        let mut show = Show::default();
+        let n = if case == 0 { 2 } else { 20 };
+        let (g, kids) = group(&mut show, &vec![0.0; n], |g| {
+            g.mode = GroupMode::Playlist;
+            g.looping = true;
+        });
+        if case == 2 {
+            for k in &kids {
+                let i = show.cue_index(*k).unwrap();
+                let mut film = show.make_cue(CueType::Video, None, i);
+                film.id = *k;
+                film.parent = Some(g);
+                show.cues[i] = film;
+            }
+        }
+        let mut e = engine(1);
+        e.set_log_tap(true);
+        e.fire(&show, g);
+        let mut starts = 0;
+        for _ in 0..600 {
+            e.tick(&show, 1.0 / 60.0);
+            starts += on(&e, &kids).len();
+        }
+        assert!(!playing(&e, g) && on(&e, &kids).is_empty(), "case {case}");
+        assert!(
+            starts <= n * 2,
+            "case {case}: one pass, not round and round ({starts})"
+        );
+        let said = e.take_problems();
+        assert!(
+            said.iter()
+                .any(|m| m.contains("no child of the loop played")),
+            "case {case}: said why: {said:?}"
+        );
     }
-    assert!(!playing(&e, g) && on(&e, &kids).is_empty());
-    let said = e.take_problems();
-    assert!(
-        said.iter().any(|m| m.contains("took no time")),
-        "said why: {said:?}"
-    );
 }
 
 #[test]

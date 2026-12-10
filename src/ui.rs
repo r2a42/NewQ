@@ -3088,7 +3088,7 @@ fn group_mode_words(g: &crate::show::GroupCue) -> String {
 
 /// A group's line in the cue list: `cue_target_text`; for one that picks at
 /// random or shuffles, the child it plays next first, where the narrow column
-/// shows it ("random · next 3 · Name").
+/// shows it ("random · next 2.2").
 fn group_target_text(show: &Show, engine: &Engine, c: &Cue) -> String {
     match &c.kind {
         CueKind::Group(g) if g.draws() => {
@@ -3096,8 +3096,12 @@ fn group_target_text(show: &Show, engine: &Engine, c: &Cue) -> String {
                 Some(next) => {
                     // The mode first (a shuffled playlist goes without "play in
                     // order"), so the narrow column shows both.
-                    let words = group_mode_words(g).replace("play in order, ", "");
-                    format!("{words} · next {}", cue_label(next))
+                    // (Its number alone, and no "no repeats": the inspector has both.)
+                    let words = match g.mode {
+                        GroupMode::Random => "random".to_string(),
+                        _ => group_mode_words(g).replace("play in order, ", ""),
+                    };
+                    format!("{words} · next {}", next.number)
                 }
                 None => cue_target_text(show, c),
             }
@@ -11298,7 +11302,13 @@ fn kind_form(
                     egui::ComboBox::from_id_salt("group_mode")
                         .selected_text(g.mode.label())
                         .show_ui(ui, |ui| {
-                            for m in GroupMode::ALL {
+                            // A slide show is timed all together or in order.
+                            let modes: &[GroupMode] = if g.slides.is_some() {
+                                &GroupMode::ALL[..2]
+                            } else {
+                                &GroupMode::ALL
+                            };
+                            for &m in modes {
                                 ui.selectable_value(&mut g.mode, m, m.label())
                                     .on_hover_text(m.description());
                             }

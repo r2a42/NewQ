@@ -4,7 +4,7 @@
 //! stops a show from being read: a cue of a kind this NewQ doesn't know (or
 //! one whose settings it can't read) is `CueKind::Unknown`, which keeps the
 //! kind as it was written and can't play; a transition, fit, continue mode,
-//! effect or colour it doesn't know is the `Other` of its enum, which keeps the
+//! effect, colour or group mode it doesn't know is the `Other` of its enum, which keeps the
 //! value (a `Kept`) and acts as a stated fallback; a cue's and the show's own
 //! fields it doesn't know are kept in their `extra`. Everything kept is written
 //! back as it was read. What can't be kept (fields it doesn't know deeper in a
