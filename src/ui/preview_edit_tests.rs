@@ -1179,3 +1179,52 @@ fn deleting_a_picture_mid_drag_is_a_step_of_its_own() {
     apply(Action::Undo, &mut show, &mut e, &mut st);
     assert_eq!(transform(&show, ids[0]).x, 0.0, "then the drag");
 }
+
+/// A selected picture's shape mask: its middle handle moves the mask (not
+/// the picture) as one undo step; on a corner the picture's own handle and
+/// the mask's share, the picture's is taken.
+#[test]
+fn a_masks_handles_drag_the_mask_and_a_pictures_corner_wins_a_tie() {
+    let (mut show, mut st, ids, _, host) = setup(false, 1);
+    let whole = crate::show::MaskShape {
+        width: 1.0,
+        height: 1.0,
+        ..Default::default()
+    };
+    show.cue_mut(ids[0])
+        .unwrap()
+        .kind
+        .media_mut()
+        .unwrap()
+        .mask
+        .shape = Some(whole.clone());
+    let mut w = Win::new();
+    w.settle(&mut show, &mut st);
+    let c = w.boxes(host)[0].1;
+    // The shared corner: the picture's handle.
+    w.drag(&mut show, &mut st, c[2], c[2] + vec2(60.0, 10.0), 0.0);
+    let t = transform(&show, ids[0]);
+    assert!(t.scale_x > 0.55, "the picture was scaled: {t:?}");
+    let mask = |show: &Show| {
+        show.cue(ids[0])
+            .unwrap()
+            .kind
+            .media()
+            .unwrap()
+            .mask
+            .shape
+            .clone()
+            .unwrap()
+    };
+    assert_eq!(mask(&show), whole, "the mask wasn't touched");
+    // The middle: the mask moves, the picture doesn't, one undo step.
+    let c = w.boxes(host)[0].1;
+    let mid = middle(c);
+    let before = transform(&show, ids[0]);
+    w.drag(&mut show, &mut st, mid, mid + vec2(30.0, 0.0), 0.0);
+    assert!(mask(&show).x > 0.02, "{:?}", mask(&show));
+    assert_eq!(transform(&show, ids[0]), before);
+    let mut e = Engine::for_tests();
+    apply(Action::Undo, &mut show, &mut e, &mut st);
+    assert_eq!(mask(&show), whole, "one undo puts the mask back");
+}
