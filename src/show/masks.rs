@@ -149,11 +149,40 @@ pub struct CueMask {
     /// What a newer NewQ wrote here that this one doesn't know: kept.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+    /// A mask written in a way this NewQ can't read at all: masks nothing
+    /// here, and is written back as it was read (until the cue is given a
+    /// mask here, which takes its place).
+    #[serde(skip)]
+    pub unread: Option<Kept>,
+}
+
+/// `MediaCue::mask` as read: one that can't be read is kept whole
+/// (`CueMask::unread`), never dropped.
+pub fn read_mask_field<'de, D: serde::Deserializer<'de>>(d: D) -> Result<CueMask, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(CueMask::deserialize(&v).unwrap_or_else(|e| {
+        log::warn!("show: a mask {v} isn't known to this NewQ ({e}); it is kept, masking nothing");
+        CueMask {
+            unread: Some(Kept::new(v)),
+            ..Default::default()
+        }
+    }))
+}
+
+/// `MediaCue::mask` as written: one kept unread goes back as it was read.
+pub fn write_mask_field<S: serde::Serializer>(m: &CueMask, s: S) -> Result<S::Ok, S::Error> {
+    match m.unread {
+        Some(k) if m.shape.is_none() && m.picture.is_none() && m.extra.is_empty() => k.serialize(s),
+        _ => m.serialize(s),
+    }
 }
 
 impl CueMask {
     pub fn is_empty(&self) -> bool {
-        self.shape.is_none() && self.picture.is_none() && self.extra.is_empty()
+        self.shape.is_none()
+            && self.picture.is_none()
+            && self.extra.is_empty()
+            && self.unread.is_none()
     }
 
     /// The mask file it names, if it is a file's.
