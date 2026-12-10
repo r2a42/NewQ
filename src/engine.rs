@@ -3828,7 +3828,12 @@ impl Engine {
             .media()
             .filter(|_| !matches!(cue.kind, CueKind::Audio(_) | CueKind::LiveAudio(_)))
         {
-            active.mix = self.mask_preloads.remove(&cue.id).unwrap_or_default();
+            // (What its preload's read came to is said now.)
+            active.mix = self
+                .mask_preloads
+                .remove(&cue.id)
+                .map(masks::CueMix::taken_at_go)
+                .unwrap_or_default();
             let finder = self.media_finder.clone().or_else(crate::net::media::finder);
             for why in active.mix.follow(m, finder.as_ref(), Instant::now()) {
                 self.problem(format!("Cue {} ({}): {why}", cue.number, cue.name));

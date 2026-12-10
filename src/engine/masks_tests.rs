@@ -352,9 +352,16 @@ fn a_mask_file_changed_on_disk_is_read_again() {
     image::RgbaImage::from_fn(32, 32, |_, _| image::Rgba([9, 9, 9, 255]))
         .save(&png)
         .unwrap();
-    settle(&mut mix, &m, t0 + LOOK_EVERY);
-    settle(&mut mix, &m, t0 + LOOK_EVERY);
-    assert!(mix.image.version > v, "read again");
+    // Looked at again (on a thread) and read again.
+    let waited = Instant::now();
+    while mix.image.version == v {
+        assert!(
+            waited.elapsed() < Duration::from_secs(10),
+            "never read again"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+        settle(&mut mix, &m, t0 + LOOK_EVERY);
+    }
     assert_eq!(mix.image.image.as_ref().unwrap().width, 32);
 }
 
@@ -490,4 +497,156 @@ fn cards_and_cycles_among_track_mattes() {
     let mut ls = vec![plain_layer(1, 1, &a_takes_b), plain_layer(2, 2, &b_takes_a)];
     find_mattes(&mut ls);
     assert!(ls.iter().all(|l| l.matte.is_none() && !l.is_matte));
+}
+
+/// Held while `blocking_look` blocks, as a share gone away would hold a
+/// stat; how many looks gave up waiting.
+static BLOCKED: AtomicBool = AtomicBool::new(true);
+static GAVE_UP: AtomicU64 = AtomicU64::new(0);
+
+fn blocking_look(p: &Path) -> Stood {
+    let t0 = Instant::now();
+    while BLOCKED.load(Ordering::SeqCst) {
+        if t0.elapsed() > Duration::from_secs(10) {
+            GAVE_UP.fetch_add(1, Ordering::SeqCst);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    stood(p)
+}
+
+/// A stat that blocks (a share gone away) never holds the tick: the file
+/// is looked at on a thread, and follow goes on returning meanwhile.
+#[test]
+fn a_stat_that_blocks_never_holds_the_tick() {
+    let png = ramp_png(&temp("blocked"));
+    let m = file_media(&png, false);
+    let mut mix = CueMix::default();
+    mix.image.set_look(blocking_look);
+    let t0 = Instant::now();
+    for k in 0..50u64 {
+        // Well past `LOOK_EVERY`: a look is due again and again.
+        mix.follow(&m, None, t0 + Duration::from_millis(k * 200));
+    }
+    assert_eq!(GAVE_UP.load(Ordering::SeqCst), 0, "no look held follow");
+    assert!(!mix.image.is_ready(), "the read waits on its own thread");
+    BLOCKED.store(false, Ordering::SeqCst);
+    let waited = Instant::now();
+    while !mix.image.is_ready() {
+        assert!(waited.elapsed() < Duration::from_secs(10), "never read");
+        std::thread::sleep(Duration::from_millis(2));
+        mix.follow(&m, None, t0 + Duration::from_secs(20));
+    }
+}
+
+/// What a preload's read of a mask file came to is said at GO: one that
+/// can't be read, one not on this computer yet.
+#[test]
+fn a_preloaded_masks_trouble_is_said_at_go() {
+    for away in [false, true] {
+        let mut e = Engine::for_tests();
+        let dir = temp(if away { "pre_away" } else { "pre_bad" });
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = dir.join("bad.png");
+        std::fs::write(&bad, b"not a picture").unwrap();
+        if away {
+            e.set_media_finder(Some(Arc::new(Fake {
+                here: AtomicBool::new(false),
+                generation: AtomicU64::new(1),
+                copy: bad.clone(),
+            })));
+        }
+        let mut show = Show::default();
+        let mut c = show.make_cue(CueType::Image, Some(dir.join("still.png")), 0);
+        c.kind.media_mut().unwrap().mask.picture = Some(MaskPicture::file(bad.clone()));
+        let id = c.id;
+        show.cues.push(c);
+        e.playhead = Some(id);
+        tick_until(&mut e, &show, "the preload's read came to something", |e| {
+            e.mask_preloads.get(&id).is_some_and(|m| {
+                if away {
+                    m.image.away.is_some()
+                } else {
+                    m.image.failed.is_some()
+                }
+            })
+        });
+        let words = if away {
+            "isn't on this computer yet"
+        } else {
+            "can't be read"
+        };
+        assert!(
+            !e.messages.iter().any(|(_, m)| m.contains(words)),
+            "a preload says nothing"
+        );
+        e.fire(&show, id);
+        assert!(
+            e.messages.iter().any(|(_, m)| m.contains(words)),
+            "said at GO ({words})"
+        );
+    }
+}
+
+/// A finder whose file is on its way at a percentage the test sets, its
+/// generation standing still.
+struct Arriving {
+    done: AtomicU64,
+}
+
+impl Finder for Arriving {
+    fn local(&self, _: &Path) -> Local {
+        Local::Transferring(Transfer {
+            done: self.done.load(Ordering::SeqCst),
+            total: 100,
+            eta_secs: None,
+            known: true,
+        })
+    }
+    fn facts(&self, _: &Path) -> Option<crate::net::store::manifest::Facts> {
+        None
+    }
+    fn generation(&self) -> u64 {
+        7
+    }
+}
+
+/// While its mask file is on its way, its card's words follow the
+/// transfer, though the finder's generation stands.
+#[test]
+fn a_mask_cards_words_follow_the_transfer() {
+    let arriving = Arc::new(Arriving {
+        done: AtomicU64::new(10),
+    });
+    let finder: Arc<dyn Finder> = arriving.clone();
+    let m = file_media(Path::new("/on/the/primary/oval.png"), false);
+    let mut mix = CueMix::default();
+    let t0 = Instant::now();
+    mix.follow(&m, Some(&finder), t0);
+    let done = |mix: &CueMix| match &mix.image.away {
+        Some(Local::Transferring(t)) => t.done,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(done(&mix), 10);
+    arriving.done.store(60, Ordering::SeqCst);
+    mix.follow(&m, Some(&finder), t0 + Duration::from_millis(100));
+    assert_eq!(done(&mix), 10, "not asked every tick");
+    mix.follow(&m, Some(&finder), t0 + AWAY_EVERY);
+    assert_eq!(done(&mix), 60, "asked again");
+}
+
+/// Cues sharing a mask file share its picture: one copy.
+#[test]
+fn cues_sharing_a_mask_file_share_its_picture() {
+    let png = ramp_png(&temp("shared"));
+    let m = file_media(&png, false);
+    let (mut a, mut b) = (CueMix::default(), CueMix::default());
+    let now = Instant::now();
+    settle(&mut a, &m, now);
+    settle(&mut b, &m, now);
+    assert!(Arc::ptr_eq(
+        a.image.image.as_ref().unwrap(),
+        b.image.image.as_ref().unwrap()
+    ));
 }

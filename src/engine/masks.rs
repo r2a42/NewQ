@@ -29,24 +29,34 @@ pub struct CueMix {
 
 /// How a file stood when it was looked at: its length and when it was last
 /// written (None: not there).
-type Stood = Option<(u64, Option<std::time::SystemTime>)>;
+pub(super) type Stood = Option<(u64, Option<std::time::SystemTime>)>;
 
-fn stood(path: &Path) -> Stood {
+/// How a file is looked at: a stat (tests put in one that blocks). Always
+/// on a thread of its own, never on the engine's tick: a share gone away
+/// can hold a stat for as long as its mount waits.
+pub(super) type Look = fn(&Path) -> Stood;
+
+pub(super) fn stood(path: &Path) -> Stood {
     let m = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
     Some((m.len(), m.modified().ok()))
 }
 
 /// How often a read mask file is looked at for a change on disk.
 const LOOK_EVERY: Duration = Duration::from_secs(2);
+/// How often a mask file not here yet is asked about again (its card's
+/// percentage), as the own file's card is (`cards::CARD_EVERY`).
+const AWAY_EVERY: Duration = Duration::from_millis(1000);
+
+/// What a reader sends back: how the file stood, and its picture.
+type Read = (Stood, Result<Arc<RgbaImage>, String>);
 
 /// A mask file's picture, as read here.
-#[derive(Default)]
 pub struct MaskImage {
     /// The file as the cue names it (kept, so it isn't cloned each tick).
     named: PathBuf,
-    /// The finder's generation when `named` was last looked for, and where
-    /// it is here (Err: not here, and how it stands).
-    seen: Option<(u64, Result<PathBuf, crate::net::media::Local>)>,
+    /// The finder's generation when `named` was last looked for, when, and
+    /// where it is here (Err: not here, and how it stands).
+    seen: Option<(u64, Instant, Result<PathBuf, crate::net::media::Local>)>,
     /// The file here that `image` is (or `loader` is reading), as it stood.
     read: Option<(PathBuf, Stood)>,
     pub image: Option<Arc<RgbaImage>>,
@@ -54,15 +64,19 @@ pub struct MaskImage {
     shown: Option<PathBuf>,
     /// Counts the pictures: the renderer uploads a new one when it changes.
     pub version: u64,
-    loader: Option<Receiver<Result<RgbaImage, String>>>,
+    pub(super) loader: Option<Receiver<Read>>,
     /// A read that failed (or whose reader stopped): its file as it stood,
-    /// and when. Tried again after `READ_AGAIN`, or at once if it changes.
-    failed: Option<(PathBuf, Stood, Instant)>,
+    /// when, and why. Tried again after `READ_AGAIN`, or at once if it
+    /// changes.
+    failed: Option<(PathBuf, Stood, Instant, String)>,
     /// The file a failed read was said of: said once for this cue's run.
     said: Option<PathBuf>,
-    /// How the file here stands, and when that was looked at.
-    now_stood: Stood,
+    /// How the file here stands, as last looked at (None: not yet), the
+    /// look under way, and when it began.
+    now_stood: Option<Stood>,
+    looking: Option<Receiver<Stood>>,
     looked: Option<Instant>,
+    look: Look,
     /// Not on this computer yet (a show network): a card shows in the
     /// cue's place (`Engine::tend_mask_cards`), said once.
     pub away: Option<crate::net::media::Local>,
@@ -74,6 +88,33 @@ pub struct MaskImage {
     /// Reads started (tests).
     #[cfg(test)]
     pub(super) reads: u32,
+}
+
+impl Default for MaskImage {
+    fn default() -> Self {
+        MaskImage {
+            named: PathBuf::new(),
+            seen: None,
+            read: None,
+            image: None,
+            shown: None,
+            version: 0,
+            loader: None,
+            failed: None,
+            said: None,
+            now_stood: None,
+            looking: None,
+            looked: None,
+            look: stood,
+            away: None,
+            said_away: false,
+            card_said: None,
+            card: None,
+            card_pending: None,
+            #[cfg(test)]
+            reads: 0,
+        }
+    }
 }
 
 impl CueMix {
@@ -95,6 +136,14 @@ impl CueMix {
         };
         self.image.follow(file, finder, now)
     }
+
+    /// Taken from the preloads at GO: what its read came to is said then
+    /// (a preload says nothing).
+    pub fn taken_at_go(mut self) -> CueMix {
+        self.image.said = None;
+        self.image.said_away = false;
+        self
+    }
 }
 
 impl MaskImage {
@@ -108,6 +157,7 @@ impl MaskImage {
         let Some(file) = file else {
             *self = MaskImage {
                 version: self.version,
+                look: self.look,
                 #[cfg(test)]
                 reads: self.reads,
                 ..Default::default()
@@ -119,10 +169,18 @@ impl MaskImage {
             self.seen = None;
             self.said_away = false;
         }
-        // Where it is here, looked for again only when the finder's answers
-        // may have changed (or the cue names another file).
+        // Where it is here, looked for again when the finder's answers may
+        // have changed (or the cue names another file), and while it isn't
+        // here, every `AWAY_EVERY` (its card's percentage).
         let generation = finder.map_or(0, |f| f.generation());
-        if self.seen.as_ref().is_none_or(|(g, _)| *g != generation) {
+        let ask = match &self.seen {
+            None => true,
+            Some((g, at, answer)) => {
+                *g != generation
+                    || answer.is_err() && now.saturating_duration_since(*at) >= AWAY_EVERY
+            }
+        };
+        if ask {
             let answer = match finder {
                 Some(f) => match f.local(file) {
                     crate::net::media::Local::Here(p) => Ok(p),
@@ -130,38 +188,56 @@ impl MaskImage {
                 },
                 None => Ok(file.to_path_buf()),
             };
-            self.seen = Some((generation, answer));
-            self.looked = None;
+            if !matches!((&self.seen, &answer), (Some((_, _, Ok(a))), Ok(b)) if a == b) {
+                self.looked = None;
+                self.now_stood = None;
+            }
+            self.seen = Some((generation, now, answer));
         }
         // What the reader came back with.
         if let Some(rx) = &self.loader {
-            let failed = match rx.try_recv() {
-                Ok(Ok(img)) => {
-                    self.image = Some(Arc::new(img));
-                    self.shown = self.read.as_ref().map(|(p, _)| p.clone());
-                    self.version += 1;
-                    self.failed = None;
-                    self.loader = None;
-                    None
-                }
-                Ok(Err(e)) => Some(e),
+            let got = match rx.try_recv() {
+                Ok(r) => Some(r),
                 Err(crossbeam_channel::TryRecvError::Empty) => None,
-                Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                    Some("its reader stopped".to_string())
-                }
+                // (As the file stands as far as is known: not tried again
+                // at once, as a changed file would be.)
+                Err(crossbeam_channel::TryRecvError::Disconnected) => Some((
+                    self.now_stood.unwrap_or(None),
+                    Err("its reader stopped".to_string()),
+                )),
             };
-            if let Some(e) = failed {
+            if let Some((s, result)) = got {
                 self.loader = None;
-                if let Some((p, s)) = self.read.take() {
-                    if self.said.as_ref() != Some(&p) {
-                        said.push(format!("its mask file {} can't be read: {e}", p.display()));
-                        self.said = Some(p.clone());
+                let path = self.read.take().map(|r| r.0);
+                match (result, path) {
+                    (Ok(img), Some(p)) => {
+                        self.image = Some(img);
+                        self.version += 1;
+                        self.failed = None;
+                        self.read = Some((p.clone(), s));
+                        self.shown = Some(p);
+                        if self.now_stood.is_none() {
+                            self.now_stood = Some(s);
+                            self.looked = Some(now);
+                        }
                     }
-                    self.failed = Some((p, s, now));
+                    (Err(e), Some(p)) => self.failed = Some((p, s, now, e)),
+                    _ => {}
                 }
             }
         }
-        let Some((_, answer)) = &self.seen else {
+        // How it stands on disk, looked at now and then on a thread.
+        if let Some(rx) = &self.looking {
+            match rx.try_recv() {
+                Ok(s) => {
+                    self.now_stood = Some(s);
+                    self.looking = None;
+                }
+                Err(crossbeam_channel::TryRecvError::Disconnected) => self.looking = None,
+                Err(crossbeam_channel::TryRecvError::Empty) => {}
+            }
+        }
+        let Some((_, _, answer)) = &self.seen else {
             return said;
         };
         let here = match answer {
@@ -189,29 +265,40 @@ impl MaskImage {
         self.card = None;
         self.card_said = None;
         self.card_pending = None;
-        // How it stands on disk, looked at now and then: a changed file is
-        // read again (the old picture stays until the new one is read).
-        if self
-            .looked
-            .is_none_or(|t| now.saturating_duration_since(t) >= LOOK_EVERY)
+        // A failed read is said once a run (and again at GO for one that
+        // failed while preloaded: `taken_at_go`).
+        if let Some((p, _, _, e)) = &self.failed
+            && self.said.as_ref() != Some(p)
+        {
+            said.push(format!("its mask file {} can't be read: {e}", p.display()));
+            self.said = Some(p.clone());
+        }
+        if self.looking.is_none()
+            && self.loader.is_none()
+            && self.read.is_some()
+            && self
+                .looked
+                .is_none_or(|t| now.saturating_duration_since(t) >= LOOK_EVERY)
         {
             self.looked = Some(now);
-            self.now_stood = stood(here);
+            self.looking = Some(look_on_thread(here.clone(), self.look));
         }
         let current = self
             .read
             .as_ref()
-            .is_some_and(|(p, s)| p == here && *s == self.now_stood);
-        let failed_lately = self.failed.as_ref().is_some_and(|(p, s, at)| {
-            p == here && *s == self.now_stood && now.saturating_duration_since(*at) < READ_AGAIN
+            .is_some_and(|(p, s)| p == here && self.now_stood.is_none_or(|n| n == *s));
+        let failed_lately = self.failed.as_ref().is_some_and(|(p, s, at, _)| {
+            p == here
+                && self.now_stood.is_none_or(|n| n == *s)
+                && now.saturating_duration_since(*at) < READ_AGAIN
         });
         if !current && !failed_lately && self.loader.is_none() {
             if self.shown.as_ref().is_some_and(|p| p != here) {
                 // Another file: the old picture doesn't stand for it.
                 self.image = None;
             }
-            self.read = Some((here.clone(), self.now_stood));
-            self.loader = Some(read_on_thread(here.clone()));
+            self.read = Some((here.clone(), None));
+            self.loader = Some(read_on_thread(here.clone(), self.look));
             #[cfg(test)]
             {
                 self.reads += 1;
@@ -230,6 +317,12 @@ impl MaskImage {
     pub fn card(&self) -> Option<(&Arc<RgbaImage>, u64)> {
         self.away.as_ref()?;
         self.card.as_ref().map(|(i, v)| (i, *v))
+    }
+
+    /// Look at files with `look` (tests: one that blocks).
+    #[cfg(test)]
+    pub(super) fn set_look(&mut self, look: Look) {
+        self.look = look;
     }
 }
 
@@ -308,19 +401,56 @@ impl Engine {
     }
 }
 
+/// Look at how a file stands, on a thread.
+fn look_on_thread(path: PathBuf, look: Look) -> Receiver<Stood> {
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    let _ = std::thread::Builder::new()
+        .name("mask-look".into())
+        .spawn(move || {
+            let _ = tx.send(look(&path));
+        });
+    rx
+}
+
+/// The mask pictures read here, by file and how it stood: cues sharing a
+/// mask file share its picture (one copy however many use it).
+static READ_PICTURES: std::sync::Mutex<Vec<((PathBuf, Stood), std::sync::Weak<RgbaImage>)>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// Read a mask file (PNG or JPEG) on a thread, at most `MASK_MOST` either
-/// way.
-fn read_on_thread(path: PathBuf) -> Receiver<Result<RgbaImage, String>> {
+/// way: how it stood (looked at there, by `look`), and its picture, shared
+/// with any other cue's read of the same file as it stood.
+fn read_on_thread(path: PathBuf, look: Look) -> Receiver<Read> {
     let (tx, rx) = crossbeam_channel::bounded(1);
     let spawned = std::thread::Builder::new()
         .name("mask-reader".into())
         .spawn(move || {
             let _said = crate::crash::OnPanic(|| log::warn!("reading a mask file stopped"));
-            let _ = tx.send(read_mask(&path));
+            let s = look(&path);
+            let key = (path.clone(), s);
+            let kept = {
+                let mut c = READ_PICTURES.lock().unwrap_or_else(|e| e.into_inner());
+                c.retain(|(_, w)| w.strong_count() > 0);
+                c.iter()
+                    .find(|(k, _)| *k == key)
+                    .and_then(|(_, w)| w.upgrade())
+            };
+            let result = match kept {
+                Some(img) => Ok(img),
+                None => read_mask(&path).map(|img| {
+                    let img = Arc::new(img);
+                    READ_PICTURES
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push((key, Arc::downgrade(&img)));
+                    img
+                }),
+            };
+            let _ = tx.send((s, result));
         });
     if let Err(e) = spawned {
         let (tx, rx) = crossbeam_channel::bounded(1);
-        let _ = tx.send(Err(format!("could not start reading it: {e}")));
+        let _ = tx.send((None, Err(format!("could not start reading it: {e}"))));
         return rx;
     }
     rx
