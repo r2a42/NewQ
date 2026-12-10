@@ -136,9 +136,6 @@ fn a_sound_that_starts_late_on_one_computer_catches_up_and_the_pictures_never_di
     let fire_at = clock.now + 0.3;
     let late_by = 0.12;
     let mut fired = false;
-    // When the loop really fired (the first step of the clock at or past
-    // `fire_at`; the primary's card has been playing all along).
-    let mut fired_now = None;
     let mut checked = 0;
     let mut doubts = net::NetCorrection::default();
     loop {
@@ -150,7 +147,6 @@ fn a_sound_that_starts_late_on_one_computer_catches_up_and_the_pictures_never_di
                 s.e.fire(&show, video);
             }
             fired = true;
-            fired_now = Some(now);
         }
         if fired && f.began.is_none() && now >= fire_at + late_by {
             f.began = Some(now);
@@ -205,15 +201,15 @@ fn a_sound_that_starts_late_on_one_computer_catches_up_and_the_pictures_never_di
             skipped > late - SOUND_SLACK - 0.005 && skipped < late + 0.02,
             "the follower's sound skipped {skipped:.3} s, its card {late:.3} s late"
         );
-        // The primary's card played on to the step that fired, past `fire_at`:
-        // its sound begins that much behind, and is left so up to
-        // `SOUND_SLACK` (beyond it, it skips back to within it). It never
-        // runs ahead.
+        // The primary's card has played all along: its sound is left up to
+        // `SOUND_SLACK` behind it (`Voice::keep_to`: the loop that fired a
+        // step past `fire_at`, or real FFmpeg handing its first sound over
+        // late on a busy machine, as on 28 Nov) and skips back to within it
+        // beyond that. It never runs ahead.
         let p_skipped = reached(&p, sound) - (p.card.frames as f64 / RATE - fire_at);
-        let p_late = (fired_now.expect("fired") - fire_at).min(SOUND_SLACK);
         assert!(
-            p_skipped > -p_late - 0.02 && p_skipped < 0.02,
-            "the primary's sound is {p_skipped:.3} s from its card, its loop {p_late:.3} s late"
+            p_skipped > -SOUND_SLACK - 0.02 && p_skipped < 0.02,
+            "the primary's sound is {p_skipped:.3} s from its card"
         );
         // So the sounds are as close as a sound can be kept, film and cue.
         let sounds = sound_apart_between(&ps, &fs).expect("sounds on both");
