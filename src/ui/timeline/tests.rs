@@ -2374,3 +2374,41 @@ mod follow;
 mod markers;
 mod space;
 mod workspace;
+
+#[test]
+fn ctrl_k_splits_nothing_behind_the_paste_dialog() {
+    let mut f = fixture();
+    let key = TimelineKey::Group(f.group);
+    let mut m = in_window(&mut f);
+    let a = f.a;
+    pick(&mut m, &mut f, a);
+    super::super::apply(
+        Action::Timeline(TimelineAction::Seek { key, pos: 2.5 }),
+        &mut f.show,
+        &mut m.e,
+        &mut f.st,
+    );
+    let before = model::members(&f.show, key).len();
+    for d in [
+        super::super::inspector::Do::CopyProperties(None),
+        super::super::inspector::Do::AskPasteProperties,
+    ] {
+        super::super::apply(Action::Inspector(d), &mut f.show, &mut m.e, &mut f.st);
+    }
+    assert!(f.st.inspector.is_pasting());
+    let a = m.clip(&mut f.show, &mut f.st, f.a);
+    m.frame(
+        &mut f.show,
+        &mut f.st,
+        vec![Event::PointerMoved(a.center())],
+    );
+    m.mods = Modifiers::COMMAND;
+    m.frame(
+        &mut f.show,
+        &mut f.st,
+        key_press(egui::Key::K, Modifiers::COMMAND),
+    );
+    m.mods = Modifiers::NONE;
+    m.frame(&mut f.show, &mut f.st, vec![]);
+    assert_eq!(model::members(&f.show, key).len(), before, "not split");
+}

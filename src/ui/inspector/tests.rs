@@ -807,7 +807,15 @@ fn keys_on(
     events: Vec<egui::Event>,
     modifiers: egui::Modifiers,
 ) -> (Vec<Action>, bool) {
-    let show = Show::default();
+    keys_in(&Show::default(), st, events, modifiers)
+}
+
+fn keys_in(
+    show: &Show,
+    st: &UiState,
+    events: Vec<egui::Event>,
+    modifiers: egui::Modifiers,
+) -> (Vec<Action>, bool) {
     let ctx = egui::Context::default();
     let events = std::iter::once(egui::Event::ModifiersChanged(modifiers))
         .chain(events)
@@ -818,7 +826,7 @@ fn keys_on(
         ..Default::default()
     };
     let mut actions = Vec::new();
-    let mut out = ctx.run_ui(input, |ui| keyboard(ui.ctx(), &show, st, &mut actions));
+    let mut out = ctx.run_ui(input, |ui| keyboard(ui.ctx(), show, st, &mut actions));
     out.textures_delta.clear();
     let copied = out
         .platform_output
@@ -887,7 +895,7 @@ fn ctrl_alt_x_leaves_the_system_clipboard_alone() {
 }
 
 #[test]
-fn opening_a_show_or_a_new_one_closes_the_dialog_and_forgets_the_copy() {
+fn opening_a_show_or_a_new_one_closes_the_dialog_and_keeps_the_copy() {
     let (mut show, video, _, _) = three_cues();
     let mut e = Engine::for_tests();
     let mut st = UiState {
@@ -908,5 +916,219 @@ fn opening_a_show_or_a_new_one_closes_the_dialog_and_forgets_the_copy() {
     );
     assert!(st.inspector.pasting && st.inspector.has_copied());
     super::super::load_into(Show::default(), None, &mut show, &mut e, &mut st);
-    assert!(!st.inspector.pasting && !st.inspector.has_copied());
+    assert!(!st.inspector.pasting, "the dialog closes");
+    assert!(
+        st.inspector.has_copied(),
+        "the copy is kept, to paste into this show"
+    );
+}
+
+/// A show with a video on the second display and a picture on the first,
+/// the same ids in every copy of it.
+fn routed() -> (Show, CueId, CueId) {
+    let mut show = Show::default();
+    let second = show.add_display();
+    let v = show.make_cue(CueType::Video, None, 0);
+    let p = show.make_cue(CueType::Image, None, 1);
+    let (vid, pid) = (v.id, p.id);
+    show.cues.push(v);
+    show.cues.push(p);
+    show.cues[0].kind.media_mut().unwrap().output = Some(second);
+    (show, vid, pid)
+}
+
+fn paste_geometry(show: &mut Show, e: &mut Engine, st: &mut UiState, onto: CueId) {
+    st.selected = Some(onto);
+    ui_apply(
+        Action::Inspector(Do::PasteProperties(vec![PropGroup::Geometry])),
+        show,
+        e,
+        st,
+    );
+}
+
+#[test]
+fn a_copy_lives_through_a_test_and_another_show_keeps_its_own_routing() {
+    let (mut show, video, picture) = routed();
+    let second = show.outputs[1].id;
+    let mut e = Engine::for_tests();
+    let mut st = UiState {
+        selected: Some(video),
+        ..Default::default()
+    };
+    ui_apply(
+        Action::Inspector(Do::CopyProperties(None)),
+        &mut show,
+        &mut e,
+        &mut st,
+    );
+    // A Test Mode test, and back: the same show.
+    let stash = st.begin_test(&mut show, &mut e, Show::default());
+    st.end_test(&mut show, &mut e, stash);
+    paste_geometry(&mut show, &mut e, &mut st, picture);
+    let out = |show: &Show| show.cue(picture).unwrap().kind.media().unwrap().output;
+    assert_eq!(
+        out(&show),
+        Some(second),
+        "the same show: the display is pasted"
+    );
+    // Another show with the same ids: it keeps its own.
+    let (other, _, _) = routed();
+    super::super::load_into(other, None, &mut show, &mut e, &mut st);
+    let first = show.outputs[0].id;
+    paste_geometry(&mut show, &mut e, &mut st, picture);
+    assert_eq!(out(&show), Some(first), "another show: its own display");
+}
+
+#[test]
+fn a_show_taken_from_the_network_is_another_show_for_the_copy() {
+    let (mut show, video, picture) = routed();
+    let mut e = Engine::for_tests();
+    let mut st = UiState {
+        selected: Some(video),
+        ..Default::default()
+    };
+    ui_apply(
+        Action::Inspector(Do::CopyProperties(None)),
+        &mut show,
+        &mut e,
+        &mut st,
+    );
+    st.took_synced_show(&show, &mut e);
+    paste_geometry(&mut show, &mut e, &mut st, picture);
+    let first = show.outputs[0].id;
+    assert_eq!(
+        show.cue(picture).unwrap().kind.media().unwrap().output,
+        Some(first)
+    );
+}
+
+#[test]
+fn show_mode_and_a_test_close_the_dialog() {
+    let (mut show, video, _) = routed();
+    let mut e = Engine::for_tests();
+    let mut st = UiState {
+        selected: Some(video),
+        ..Default::default()
+    };
+    ui_apply(
+        Action::Inspector(Do::CopyProperties(None)),
+        &mut show,
+        &mut e,
+        &mut st,
+    );
+    let ask = |show: &mut Show, e: &mut Engine, st: &mut UiState| {
+        ui_apply(Action::Inspector(Do::AskPasteProperties), show, e, st);
+        assert!(st.inspector.pasting);
+    };
+    ask(&mut show, &mut e, &mut st);
+    super::super::set_show_mode(&mut st, &mut e, true);
+    assert!(!st.inspector.pasting, "show mode closes it");
+    super::super::set_show_mode(&mut st, &mut e, false);
+    ask(&mut show, &mut e, &mut st);
+    let stash = st.begin_test(&mut show, &mut e, Show::default());
+    assert!(!st.inspector.pasting, "a test closes it");
+    st.end_test(&mut show, &mut e, stash);
+}
+
+#[test]
+fn hotkeys_and_the_presenters_keys_work_behind_the_dialog_and_copy_does_not() {
+    let (mut show, video, _) = routed();
+    show.cues[0].hotkey = Some("Q".into());
+    let mut st = UiState::default();
+    st.inspector.pasting = true;
+    let none = egui::Modifiers::NONE;
+    let (a, _) = keys_in(&show, &st, vec![key(Key::Q, none)], none);
+    assert!(
+        matches!(a[..], [Action::FireCue(id)] if id == video),
+        "a hotkey fires"
+    );
+    st.show_mode = true;
+    let (a, _) = keys_in(&show, &st, vec![key(Key::ArrowRight, none)], none);
+    assert!(
+        matches!(a[..], [Action::Remote(_)]),
+        "the presenter's forward"
+    );
+    st.show_mode = false;
+    for m in [
+        egui::Modifiers::COMMAND,
+        egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+    ] {
+        let (a, copied) = keys_in(&show, &st, vec![egui::Event::Copy], m);
+        assert!(a.is_empty() && !copied, "no copy behind the dialog");
+    }
+}
+
+#[test]
+fn the_dialog_opens_in_the_window_that_asked() {
+    let (mut show, video, _) = routed();
+    let mut e = Engine::for_tests();
+    let mut st = UiState {
+        selected: Some(video),
+        ..Default::default()
+    };
+    ui_apply(
+        Action::Inspector(Do::CopyProperties(None)),
+        &mut show,
+        &mut e,
+        &mut st,
+    );
+    st.layout.pop_out(crate::dock::Pane::Inspector);
+    let pop = egui::Context::default();
+    let main = egui::Context::default();
+    let alt = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+    let boxes = |ctx: &egui::Context| {
+        ctx.data(|d| d.get_temp::<Vec<(PropGroup, Rect)>>(egui::Id::new("paste_boxes")))
+            .is_some_and(|b| !b.is_empty())
+    };
+    let mut t = 1.0;
+    let mut run = |ctx: &egui::Context,
+                   popout: bool,
+                   events: Vec<egui::Event>,
+                   show: &mut Show,
+                   e: &mut Engine,
+                   st: &mut UiState| {
+        t += 1.0 / 60.0;
+        ctx.data_mut(|d| d.remove::<Vec<(PropGroup, Rect)>>(egui::Id::new("paste_boxes")));
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0))),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            if popout {
+                super::super::draw_popout(ui, crate::dock::Pane::Inspector, show, e, st)
+            } else {
+                draw(ui, show, e, st)
+            }
+        });
+        out.textures_delta.clear();
+    };
+    // Ctrl+Alt+V in the pop-out.
+    run(
+        &pop,
+        true,
+        vec![
+            egui::Event::ModifiersChanged(alt),
+            egui::Event::Paste("x".into()),
+        ],
+        &mut show,
+        &mut e,
+        &mut st,
+    );
+    for _ in 0..3 {
+        run(&main, false, vec![], &mut show, &mut e, &mut st);
+        run(&pop, true, vec![], &mut show, &mut e, &mut st);
+    }
+    assert!(st.inspector.pasting);
+    assert!(boxes(&pop), "drawn in the pop-out");
+    run(&main, false, vec![], &mut show, &mut e, &mut st);
+    assert!(!boxes(&main), "not in the main window");
+    // Docked back: the main window has it.
+    st.layout.dock_back(crate::dock::Pane::Inspector);
+    for _ in 0..3 {
+        run(&main, false, vec![], &mut show, &mut e, &mut st);
+    }
+    assert!(boxes(&main));
 }

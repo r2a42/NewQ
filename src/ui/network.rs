@@ -1275,6 +1275,8 @@ impl UiState {
         }
         self.forget_multi();
         self.capture_hotkey = None;
+        // (No epoch bump: that drives alignment and the rest.)
+        self.inspector.copied_from_elsewhere();
     }
 }
 

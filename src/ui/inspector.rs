@@ -37,10 +37,15 @@ pub struct State {
     focused: bool,
     /// Copy properties: a copy of the cue, the show it was copied in
     /// (`UiState::show_epoch`), and whether its pre-wait is its place on a
-    /// timeline or in a slide show (`props::timed`).
-    copied: Option<(Cue, u64, bool)>,
+    /// timeline or in a slide show (`props::timed`) and it is a group's child.
+    copied: Option<(Cue, u64, (bool, bool))>,
     /// The Paste properties dialog is open.
     pasting: bool,
+    /// The window it opens in: the one it was asked for in (None: the main).
+    pasting_in: Option<crate::dock::Pane>,
+    /// The copy is from a show taken from the show network since (its ids
+    /// may name that show's displays): pasted as from another show.
+    foreign: bool,
     /// The groups ticked when properties were last pasted (None: never, so
     /// every one that applies is ticked).
     ticked: Option<Vec<PropGroup>>,
@@ -72,10 +77,27 @@ impl State {
         self.pasting
     }
 
-    /// Another show (opened, or New): no dialog, nothing copied.
-    pub fn forget_copy(&mut self) {
+    /// Close the paste dialog (show mode, a test, another show).
+    pub fn close_dialog(&mut self) {
         self.pasting = false;
-        self.copied = None;
+    }
+
+    /// The user's show is back after a test (its epoch `was`, now `now`):
+    /// a copy made in it is from this show again.
+    pub fn restamp(&mut self, was: u64, now: u64) {
+        if let Some(c) = &mut self.copied
+            && c.1 == was
+        {
+            c.1 = now;
+        }
+    }
+
+    /// The show was replaced by one from the show network: the copy is
+    /// pasted as from another show.
+    pub fn copied_from_elsewhere(&mut self) {
+        if self.copied.is_some() {
+            self.foreign = true;
+        }
     }
 }
 
@@ -109,8 +131,9 @@ pub(super) fn apply(d: Do, show: &mut Show, engine: &mut Engine, st: &mut UiStat
     match d {
         Do::CopyProperties(id) => {
             if let Some(c) = id.or(st.selected).and_then(|id| show.cue(id)) {
-                let timed = props::timed(show, c);
+                let timed = (props::timed(show, c), c.parent.is_some());
                 st.inspector.copied = Some((c.clone(), st.show_epoch, timed));
+                st.inspector.foreign = false;
                 engine.log(format!("Copied the properties of {}", cue_label(c)));
             }
         }
@@ -119,6 +142,7 @@ pub(super) fn apply(d: Do, show: &mut Show, engine: &mut Engine, st: &mut UiStat
                 engine.log("Copy a cue's properties first (Ctrl+Alt+C)");
             } else if !st.selection(show).is_empty() {
                 st.inspector.pasting = true;
+                st.inspector.pasting_in = st.drawing_in;
             }
         }
         Do::CancelPaste => st.inspector.pasting = false,
@@ -129,8 +153,9 @@ pub(super) fn apply(d: Do, show: &mut Show, engine: &mut Engine, st: &mut UiStat
             };
             let picked = st.selection(show);
             let src = props::Source {
-                same_show: epoch == st.show_epoch,
-                timed,
+                same_show: epoch == st.show_epoch && !st.inspector.foreign,
+                timed: timed.0,
+                child: timed.1,
             };
             let n = show.paste_properties_from(&from, &picked, &groups, src);
             st.inspector.ticked = Some(groups);
@@ -385,8 +410,18 @@ pub(super) fn window(
     show: &Show,
     st: &mut UiState,
     actions: &mut Vec<Action>,
+    here: Option<crate::dock::Pane>,
 ) {
     if !st.inspector.pasting {
+        return;
+    }
+    // Asked for in a pop-out that has gone: the main window has it.
+    if let Some(p) = st.inspector.pasting_in
+        && !st.layout.is_popped_out(p)
+    {
+        st.inspector.pasting_in = None;
+    }
+    if st.inspector.pasting_in != here {
         return;
     }
     let Some((from, ..)) = &st.inspector.copied else {
