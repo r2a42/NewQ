@@ -1361,6 +1361,9 @@ pub struct LayerRef<'a> {
     /// It shows a card for a file not here yet (its own or its mask's):
     /// drawn whole, never blended or masked, and no track matte.
     pub carded: bool,
+    /// Its picture is the card for its mask file (`source` is the card's,
+    /// whose versions count apart from the cue's own picture's).
+    pub mask_card: bool,
     /// Its track matte: the layer (by instance) of the cue it takes as its
     /// mask picture, on this display. None with no track matte, or with one
     /// whose cue isn't up here (then nothing shows through it).
@@ -6412,6 +6415,7 @@ impl Engine {
                     // (A card standing in for a file not here yet is shown
                     // whole, and is no track matte.)
                     carded: a.card.is_some() || mask_away,
+                    mask_card: mask_away,
                     matte: None,
                     is_matte: false,
                 },

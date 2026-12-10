@@ -5082,16 +5082,39 @@ fn picture_layers(
             && l.mix.mask.file().is_some()
         {
             let key = mask_key(l.instance);
+            let next = next_mask_key(l.instance);
             let version = l.mix.image.version;
+            let size = (img.width, img.height);
+            let fits = |t: &LayerTexture| (t.width, t.height) == size;
             match textures.get_mut(&key) {
-                Some(entry) if (entry.0.width, entry.0.height) == (img.width, img.height) => {
+                Some(entry) if fits(&entry.0) => {
                     if entry.1 != version {
                         upload::image(up, gpu, &entry.0, img);
                         entry.1 = version;
                     }
+                    textures.remove(&next);
                 }
-                _ => {
-                    let tex = Arc::new(LayerTexture::new_rgba(gpu, img.width, img.height));
+                // A new picture of another size: the old one stays until the
+                // new one's texture is filled.
+                Some(_) => {
+                    if !textures
+                        .get(&next)
+                        .is_some_and(|(t, v)| fits(t) && *v == version)
+                    {
+                        let tex = Arc::new(LayerTexture::new_rgba(gpu, size.0, size.1));
+                        upload::first(up, gpu, &tex, upload::Kind::Rgba, &img.data);
+                        textures.insert(next, (tex, version));
+                    }
+                    if textures[&next].0.is_filled() {
+                        if let Some(n) = textures.remove(&next) {
+                            textures.insert(key, n);
+                        }
+                    } else {
+                        *waiting = true;
+                    }
+                }
+                None => {
+                    let tex = Arc::new(LayerTexture::new_rgba(gpu, size.0, size.1));
                     upload::first(up, gpu, &tex, upload::Kind::Rgba, &img.data);
                     textures.insert(key, (tex, version));
                 }
@@ -5102,9 +5125,19 @@ fn picture_layers(
         } else if l.mix.mask.file().is_none() {
             // No mask file any more: its picture goes.
             textures.remove(&mask_key(l.instance));
+            textures.remove(&next_mask_key(l.instance));
         }
+        // A card in place of a cue whose mask file isn't here has a texture
+        // of its own: never the cue's own picture's (their versions count
+        // apart).
+        let at = if l.mask_card {
+            card_key(l.instance)
+        } else {
+            textures.remove(&card_key(l.instance));
+            l.instance
+        };
         let began = Instant::now();
-        let before = textures.get(&l.instance).map(|e| Arc::as_ptr(&e.0));
+        let before = textures.get(&at).map(|e| Arc::as_ptr(&e.0));
         let entry = match &l.source {
             LayerSource::Video(p) => {
                 let Some(frame) = p.current() else { continue };
@@ -5173,7 +5206,7 @@ fn picture_layers(
                 let fits = |t: &LayerTexture| {
                     (t.width, t.height) == (img.width, img.height) && image_fits(t, img.depth)
                 };
-                match textures.get_mut(&l.instance) {
+                match textures.get_mut(&at) {
                     // A clock or timer is drawn again as the time changes.
                     Some(entry) if fits(&entry.0) => {
                         if entry.1 != version {
@@ -5184,10 +5217,10 @@ fn picture_layers(
                     _ => {
                         let tex = Arc::new(image_texture(gpu, img));
                         upload::first(up, gpu, &tex, upload::Kind::Rgba, &img.data);
-                        textures.insert(l.instance, (tex, version));
+                        textures.insert(at, (tex, version));
                     }
                 }
-                &textures[&l.instance]
+                &textures[&at]
             }
             // Drawn by its shader on the shaders' thread, into a texture of
             // its own at its display's size, again when its uniforms move.
@@ -5246,6 +5279,18 @@ fn picture_layers(
 /// Where a layer's mask file's picture is kept among the layers' textures:
 /// beside its instance's, by the top bit (instances never reach it).
 const MASK_BIT: u64 = 1 << 63;
+/// And the card shown in its place while its mask file isn't here.
+const CARD_BIT: u64 = 1 << 62;
+/// And a mask file's new picture of another size, until it is filled.
+const NEXT_MASK_BIT: u64 = 1 << 61;
+
+fn card_key(instance: u64) -> u64 {
+    instance | CARD_BIT
+}
+
+fn next_mask_key(instance: u64) -> u64 {
+    instance | NEXT_MASK_BIT
+}
 
 fn mask_key(instance: u64) -> u64 {
     instance | MASK_BIT
@@ -5254,7 +5299,7 @@ fn mask_key(instance: u64) -> u64 {
 /// The instance a key of the layers' textures belongs to (its own picture's
 /// or its mask file's), for letting go of those of cues gone.
 fn instance_of(key: u64) -> u64 {
-    key & !MASK_BIT
+    key & !(MASK_BIT | CARD_BIT | NEXT_MASK_BIT)
 }
 
 /// A layer made for drawing, with what finding its track matte needs.
@@ -5973,7 +6018,11 @@ fn held_layers(
     let layers = engine_layers
         .into_iter()
         .filter_map(|l| {
-            let (t, _) = textures.get(&l.instance)?;
+            let (t, _) = textures.get(&if l.mask_card {
+                card_key(l.instance)
+            } else {
+                l.instance
+            })?;
             t.is_filled().then(|| Mixed::of(&l, t.clone(), textures))
         })
         .collect();
@@ -7085,6 +7134,7 @@ mod tests {
                 matte: None,
                 is_matte: false,
                 carded: false,
+                mask_card: false,
             }
         }
 
@@ -7295,6 +7345,43 @@ mod tests {
                 "no texture for the 16-bit still"
             );
             assert!(shows(&out, &textures, 2), "the 8-bit still is shown");
+        }
+
+        /// The card shown while a cue's mask file isn't here and the cue's
+        /// own picture have textures apart: same size, same version, either
+        /// coming first, each shows its own picture.
+        #[test]
+        fn a_mask_card_and_the_cues_own_picture_never_share_a_texture() {
+            let Some(gpu) = gpu() else { return };
+            let up = upload::Uploader::start(gpu.clone()).expect("thread");
+            let (card, own) = (image(8, 8, 10), image(8, 8, 200));
+            let card_layer = || {
+                let mut l = layer(1, LayerSource::Image(&card, 1));
+                l.carded = true;
+                l.mask_card = true;
+                l
+            };
+            let own_layer = || layer(1, LayerSource::Image(&own, 1));
+            for card_first in [true, false] {
+                let mut textures = Textures::new();
+                let (a, b) = if card_first {
+                    (card_layer(), own_layer())
+                } else {
+                    (own_layer(), card_layer())
+                };
+                let (first, _) = pass(&mut textures, &gpu, &up, vec![a]);
+                let (then, _) = pass(&mut textures, &gpu, &up, vec![b]);
+                assert!(
+                    !Arc::ptr_eq(&first[0].texture, &then[0].texture),
+                    "card first {card_first}: a texture of its own"
+                );
+                let own_key = 1;
+                let shown = if card_first { own_key } else { card_key(1) };
+                assert!(Arc::ptr_eq(&then[0].texture, &textures[&shown].0));
+                if card_first {
+                    assert!(!textures.contains_key(&card_key(1)), "the card let go");
+                }
+            }
         }
 
         /// Blend modes and masks reach the compositor's layers: a mask file's
