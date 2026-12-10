@@ -46,7 +46,8 @@ const OWN_IN_KIND: &[&str] = &[
 /// clips, a timeline's markers): nothing inside them is spread either. An
 /// image sequence's frames and rate go with its file (`sequence`): spread to
 /// a film, they would make it a sequence of frames it hasn't.
-const OWN_WHOLE_IN_KIND: &[&str] = &["timeline", "at", "clips", "sequence"];
+/// A text's spans go with its words (`text`) as much.
+const OWN_WHOLE_IN_KIND: &[&str] = &["timeline", "at", "clips", "sequence", "spans"];
 
 /// Lists that are spread whole, as one setting: the displays a picture is also
 /// on (`also_on`) are a choice like its display, not items to match up. (The
@@ -88,6 +89,17 @@ pub struct Change {
     /// The kind of the cue it was changed in ("Video", "Shape"…).
     variant: String,
     items: Vec<Item>,
+    /// A text's font file: its family is one of that file's, so it reaches
+    /// only texts with the same file (None: not a text).
+    font_file: Option<std::path::PathBuf>,
+}
+
+/// A text cue's font file (empty: none); None for any other cue.
+fn font_file(cue: &Cue) -> Option<std::path::PathBuf> {
+    match &cue.kind {
+        CueKind::Text(t) => Some(t.media.file.clone()),
+        _ => None,
+    }
 }
 
 /// What a field that is left out of the file stands for, for the fields that
@@ -266,6 +278,7 @@ fn kind_of(value: &mut Value) -> Option<(String, &mut Value)> {
 /// What changed between `before` and `after`, or None if nothing did (or nothing
 /// that can be spread).
 pub fn diff(before: &Cue, after: &Cue) -> Option<Change> {
+    let after_cue = after;
     let (mut before, mut after) = (
         serde_json::to_value(before).ok()?,
         serde_json::to_value(after).ok()?,
@@ -316,7 +329,15 @@ pub fn diff(before: &Cue, after: &Cue) -> Option<Change> {
             });
         }
     }
-    (!items.is_empty()).then_some(Change { variant, items })
+    let font_file = match &after_cue.kind {
+        CueKind::Text(t) => Some(t.media.file.clone()),
+        _ => None,
+    };
+    (!items.is_empty()).then_some(Change {
+        variant,
+        items,
+        font_file,
+    })
 }
 
 impl Change {
@@ -325,7 +346,35 @@ impl Change {
         let before = serde_json::to_value(target).ok()?;
         let mut value = before.clone();
         let mut any = false;
+        // A family chosen in one font file is no family of another's.
+        let other_file = self.font_file.is_some() && font_file(target) != self.font_file;
+        let own_font = before
+            .get("kind")
+            .and_then(|k| k.get("Text"))
+            .and_then(|t| t.get("font"))
+            .and_then(|f| f.get("family"))
+            .cloned();
         for item in &self.items {
+            let kept;
+            let item = match item.path.as_slice() {
+                [f, family, ..] if other_file && f == "font" && family == "family" => continue,
+                [f] if other_file && f == "font" => {
+                    let mut value = item.value.clone();
+                    if let Some(Value::Object(o)) = &mut value {
+                        match &own_font {
+                            Some(v) => o.insert("family".into(), v.clone()),
+                            None => o.remove("family"),
+                        };
+                    }
+                    kept = Item {
+                        scope: item.scope.clone(),
+                        path: item.path.clone(),
+                        value,
+                    };
+                    &kept
+                }
+                _ => item,
+            };
             any |= match item.scope {
                 Scope::Cue => set(&mut value, &item.path, item.value.as_ref()),
                 // A cue this NewQ can't read keeps its kind as it was written:
@@ -393,6 +442,54 @@ pub fn spread(before: &Cue, after: &Cue, target: &Cue) -> Option<Cue> {
 mod tests {
     use super::*;
     use crate::show::*;
+
+    #[test]
+    fn a_family_reaches_only_texts_with_the_same_font_file() {
+        let mut show = Show::default();
+        let mut text = |file: &str, family: &str| {
+            let mut c = show.make_cue(CueType::Text, None, 0);
+            if let CueKind::Text(t) = &mut c.kind {
+                t.media.file = file.into();
+                t.font.family = family.into();
+            }
+            c
+        };
+        let family = |c: &Cue| match &c.kind {
+            CueKind::Text(t) => t.font.family.clone(),
+            _ => panic!(),
+        };
+        let first = text("/f/A.ttf", "");
+        let mut after = first.clone();
+        if let CueKind::Text(t) = &mut after.kind {
+            t.font.family = "A Sans".into();
+            t.font.weight = 700;
+        }
+        // The same file: the family and the weight.
+        let same = spread(&first, &after, &text("/f/A.ttf", "")).unwrap();
+        assert_eq!(family(&same), "A Sans");
+        // Another file, or none: the weight, but its own family.
+        for other in [
+            text("/f/B.ttf", "B Serif"),
+            text("", "DejaVu Serif"),
+            text("", ""),
+        ] {
+            let was = family(&other);
+            let got = spread(&first, &after, &other).unwrap();
+            assert_eq!(family(&got), was);
+            let CueKind::Text(t) = &got.kind else {
+                panic!()
+            };
+            assert_eq!(t.font.weight, 700);
+        }
+        // A family changed (not from the default) the same way.
+        let mut again = after.clone();
+        if let CueKind::Text(t) = &mut again.kind {
+            t.font.family = "A Sans Condensed".into();
+        }
+        assert!(spread(&after, &again, &text("/f/B.ttf", "B Serif")).is_none());
+        let got = spread(&after, &again, &text("/f/A.ttf", "A Sans")).unwrap();
+        assert_eq!(family(&got), "A Sans Condensed");
+    }
 
     fn cues() -> Vec<Cue> {
         let mut show = Show::default();
@@ -773,5 +870,53 @@ mod tests {
             also(&spread(&after, &swapped, &same).unwrap()),
             vec![d3, d2]
         );
+    }
+
+    #[test]
+    fn a_texts_look_reaches_the_other_texts_but_not_its_spans_or_font_file() {
+        let mut show = Show::default();
+        let a = show.make_cue(CueType::Text, None, 0);
+        let mut b = show.make_cue(CueType::Text, None, 0);
+        let text = |c: &Cue| match &c.kind {
+            CueKind::Text(t) => t.clone(),
+            _ => panic!("a text"),
+        };
+        let edit = |c: &Cue, f: &dyn Fn(&mut TextCue)| {
+            let mut c = c.clone();
+            if let CueKind::Text(t) = &mut c.kind {
+                f(t);
+            }
+            c
+        };
+        // An outline ticked on (a setting not written at its default), a font
+        // and letter spacing: the other text takes them.
+        let on = edit(&a, &|t| {
+            t.outline = Some(TextOutline::default());
+            t.font.family = "DejaVu Serif".into();
+            t.letter_spacing = 0.1;
+        });
+        let got = text(&spread(&a, &on, &b).expect("spread"));
+        assert_eq!(got.outline, Some(TextOutline::default()));
+        assert_eq!(got.font.family, "DejaVu Serif");
+        assert_eq!(got.letter_spacing, 0.1);
+        // Ticked off again: off in the other too.
+        b = spread(&a, &on, &b).unwrap();
+        let off = edit(&on, &|t| t.outline = None);
+        assert_eq!(text(&spread(&on, &off, &b).unwrap()).outline, None);
+        // Spans (they go with each cue's words) and the font file (a file
+        // is a cue's own) are not spread.
+        let styled = edit(&on, &|t| {
+            t.spans = vec![TextSpan {
+                from: 0,
+                to: 2,
+                bold: Some(true),
+                ..TextSpan::default()
+            }];
+            t.media.file = "/fonts/A.ttf".into();
+        });
+        assert!(spread(&on, &styled, &b).is_none_or(|c| {
+            let t = text(&c);
+            t.spans.is_empty() && t.media.file.as_os_str().is_empty()
+        }));
     }
 }

@@ -1,6 +1,6 @@
 # The show and the engine
 
-Covers `src/show.rs`, `src/engine.rs`, `src/speed.rs`, `src/fx.rs`, `src/live_text.rs`, `src/shape.rs`, `src/text.rs`.
+Covers `src/show.rs`, `src/engine.rs`, `src/speed.rs`, `src/fx.rs`, `src/live_text.rs`, `src/shape.rs`, `src/text.rs`, `src/fonts.rs`, `src/show/text_style.rs`.
 
 Moved word for word from the Layout section of `CLAUDE.md` (commit 2589061). Read this before
 working in these files, and keep it true when the code changes. A heading that says "Part of"
@@ -364,3 +364,76 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   note, timecode, clock, a group's mode and its Loop/Shuffle/no-repeat ticks (Basics; a group
   template keeps them). `media_field_parts` (test) destructures every `MediaCue` field, so a new
   field must be given a part. Tests: `show/props_tests.rs`.
+
+## Fonts and rich text for text cues
+
+  `src/show/text_style.rs`: `TextFont { family, weight }` (unwritten at default: empty = NewQ's
+  own font, or the font file's first family), `TextSpan { from, to, bold, italic, color, size }`
+  (ranges in **characters**, not bytes; `size` a multiple of the cue's; each set field an
+  override), `TextOutline { color, width }` (fraction of the size), `TextBox { color, padding }`.
+  On `TextCue`: `italic`, `font`, `spans`, `outline`, `letter_spacing` (fraction of the size),
+  `line_spacing` (multiple, 1 = as before), `background`, each `serde(default)`, unwritten at its
+  default, and the kinds read by `compat::lenient`/`lenient_vec` (a wrong value is the default; an
+  unknown span field is dropped). `bold` keeps its meaning (the font's bold face; thickening where
+  there is none, which NewQ's own font never has). Spans are tidied through one style per
+  character (`per_char`/`from_chars`: overlaps, past the end, inverted, NaN sizes all harmless);
+  `restyle` (the toolbar), `follow_edit` (typing keeps spans on their words: common prefix and
+  suffix, bounded by the box's cursor when known; typed characters take the style of the one
+  before). **The font file is the cue's
+  `media.file`** (as a shader's is): `CueKind::linked_media` returns a text cue's media when it is
+  set, so the manifest, media order, relink, the Media manager, collect and the missing count all
+  take it; `manifest::is_model_part` takes ttf/otf/ttc/otc (no FFprobe facts); `media_dialog` has a
+  Font filter for Text. `bulk_edit` doesn't spread `file` (own) nor `spans` (`OWN_WHOLE_IN_KIND`),
+  and spreads `font.family` only to texts with the same font file (`Change::font_file`).
+  `Action::SetCueFile` on a text clears its family unless the new file is already read here and
+  has it (`fonts::keeps_family`; the file isn't read on the UI thread). Templates' files (a text
+  template's font) are in relink (`missing_files`, `apply_found`) and Collect
+  (`relink::collect_files`), and saved relative to the show; not in the manifest (a template isn't
+  played; a cue made from it lists the file).
+  Templates and Paste properties: the look (font, font file, size, colour, bold/italic, shadow,
+  outline, spacing, box, alignment, wrap) is style: `strip_own` keeps a text's file,
+  `apply_template` gives a new text the template's file; `spans` go with the words (a plain text
+  takes a plain template's words and spans; a clock's are cleared). `props::PropGroup::Style`
+  (`paste_text_style`, text onto text only; destructures `TextCue` so a new field must be placed).
+  `src/fonts.rs`: `bundled()` (egui's, the fallback chain), `system()` (fontdb scan, once; `warm`
+  on a thread, `system_if_ready` for the UI; a scan that panics is remembered as no fonts),
+  `file(path)` (a font file's `Library`, cached by path, length and time; let go after 10 min
+  unused; a file out of reach is drawn from what was read of it), `Library::face` (fontdb's CSS match; `fake_bold` when nothing within 150 of the weight
+  asked, `fake_italic` with no italic face), `faces_for(font, file, used)` -> `Faces` (the styles
+  the letters use, the regular always, then the bundled fonts; `fell_back` says why it is NewQ's
+  own), `Faces::own()`, `missing_family`, `look_at_file` (the inspector's: on a thread through
+  `net::media::local_path`, again after 2 s, doubling to 30 s only while the same readable fonts
+  are found; one not readable yet stays at 2 s; a read that panics is unreadable and backs off;
+  `look_with` takes the reader, for tests; forgotten after a minute unasked). **Memory:** a font
+  file is read whole once (`std::fs::read`) and every face of it is a `SharedFace` (self_cell
+  over the shared `Arc` bytes); the show font file's database holds the same copy (loaded with
+  `load_font_source(Binary)`). **Maps:** fontdb's `memmap` feature is on (its default) so the
+  system scan maps each installed file only while it parses it (`load_font_file_impl` drops the
+  map at its end); NewQ never calls `make_shared_face_data`, so no map is kept, and a
+  `Source::SharedFile` is read as a file all the same. A kept map would be SIGBUS when a share
+  drops. **Known limit:** one glyph per character, no shaping: ligatures, ZWJ emoji, Arabic
+  and Indic scripts don't join (a shaper such as rustybuzz would be needed).
+  `src/text.rs`: `render(cue, size)` / `render_with(cue, size, font_file)`; per character a `Look`
+  (face, fakes, colour, scale; the scale `capped_scale`d so no glyph is over twice the picture:
+  ab_glyph allocates the whole glyph box, and an OOM is no panic; a glyph off the picture isn't
+  drawn); layout as before with letter spacing (none after a line's last
+  letter) and per-line height by its largest size; background box, then shadow, outline (a
+  coverage mask, a Euclidean distance transform over the letters' box, `outline_mask`), fill. A
+  cue with no new settings and no font is drawn exactly as 0.45.0 did: `text/legacy.rs` is 0.45.0's
+  renderer word for word and `an_old_show_draws_exactly_as_before` compares bytes. Engine:
+  `drawing_key`/`live_key` use `text_key` (every field named) and the font file's place here;
+  `text_font` (`local_file`, R20) for the first picture, `font_now` (cached by the finder's
+  `generation`) each tick, so a font file arriving on a follower redraws the cue; drawn on the
+  `text-render` thread, only when the key changes (a clock: once a second); a thread that died
+  (`take_drawn`: disconnected) is given up, its key kept, so the next change is drawn. `live_text::resolve`
+  clears spans (a clock or timer is all the cue's style). UI: `ui/text_cue.rs` (Basics: `words`,
+  the toolbar over the text box, which reads the box's selection from its `TextEditState` so it
+  still applies after the box lost the focus, a `layouter` showing the spans; Style: `style`, font
+  family combo with search, style combo, font file Add/Change/Remove, letters, outline and box;
+  `font_trouble` in both tabs; `font_chip` in the status bar for a family missing here). A
+  display computer's fallback is said only on that computer (its own inspector/status bar).
+  Tests: `show/text_style.rs`, `fonts.rs`, `text/tests.rs`, `show/props_tests.rs`
+  (`a_texts_style_pastes_…`), `net/store/tests.rs` (`a_text_cues_font_file_reaches_…`),
+  `ui/text_cue_tests.rs`, `engine/text_tests.rs` (a font arriving redraws once, a timer held
+  still and restyled, dead drawing threads), `relink.rs` (`a_text_cues_font_file_is_…`,
+  `a_text_templates_font_file_is_…`), `bulk_edit.rs`, `ui.rs` (`a_font_file_given_to_a_text_…`).

@@ -35,6 +35,7 @@ pub(crate) mod stage_view;
 // The screen cue's page in the inspector (mapping plan 4.2).
 mod screen_cue;
 pub(crate) mod shader_cue;
+mod text_cue;
 // Image sequences: the question, the Add item's answer, the cue's rows.
 mod cue_media;
 mod sequence_ui;
@@ -971,6 +972,7 @@ impl UiState {
             + relink::venue_missing_among(show, &self.venue_side, &self.missing).len()
             + relink::screen_missing_among(show, &self.screen_sides, &self.missing).len()
             + relink::mpcdi_missing_among(show, &self.missing).len()
+            + relink::templates_missing_among(show, &self.missing).len()
     }
 
     /// Treat `show` as the one on disk, for the unsaved-changes mark (used
@@ -2525,6 +2527,9 @@ fn status_chips(show: &Show, engine: &Engine, st: &UiState) -> (Vec<StatusChip>,
         news.push(StatusChip::new(Level::Error, "⚠", short, full));
     }
     if let Some(c) = net_media::status(st) {
+        news.push(c);
+    }
+    if let Some(c) = text_cue::font_chip(show) {
         news.push(c);
     }
     match engine.audio.summary() {
@@ -4283,6 +4288,7 @@ fn refresh_missing(ctx: &egui::Context, show: &Show, st: &mut UiState) {
     let mut files: HashSet<PathBuf> = show
         .cues
         .iter()
+        .chain(&show.templates)
         .filter_map(|c| c.kind.media())
         .filter(|m| m.sequence_here().is_none())
         .map(|m| m.file.clone())
@@ -4886,6 +4892,9 @@ fn media_window(
             // The displays' MPCDI files.
             let mpcdi_files = relink::mpcdi_files(show);
             let mpcdi_gone = relink::mpcdi_missing_among(show, &st.missing);
+            // The templates' files (a text template's font).
+            let template_files = relink::template_files(show);
+            let templates_gone = relink::templates_missing_among(show, &st.missing);
             // What the search of the computer has found so far, best match first.
             let found = st.search.as_ref().map(|s| s.state());
             // What can be looked for: the cues' files and the models.
@@ -4899,13 +4908,21 @@ fn media_window(
                         .filter(|f| st.missing.contains(f)),
                 );
                 v.extend(mpcdi_gone.iter().cloned());
+                v.extend(templates_gone.iter().cloned());
                 v.sort();
                 v.dedup();
                 v
             };
-            let all_files = files.len() + venue_files.len() + screen_files + mpcdi_files.len();
-            let all_missing =
-                missing.len() + venue_gone.len() + screens_gone.len() + mpcdi_gone.len();
+            let all_files = files.len()
+                + venue_files.len()
+                + screen_files
+                + mpcdi_files.len()
+                + template_files.len();
+            let all_missing = missing.len()
+                + venue_gone.len()
+                + screens_gone.len()
+                + mpcdi_gone.len()
+                + templates_gone.len();
             let suggested = found
                 .as_ref()
                 .map(|f| relink::suggestions(&f.hits, &wanted))
@@ -4926,6 +4943,15 @@ fn media_window(
                 }
             });
             net_media::missing_note(ui, st, all_missing);
+            for f in &templates_gone {
+                ui.label(
+                    RichText::new(format!(
+                        "A cue template's font file can't be found: {}",
+                        f.display()
+                    ))
+                    .color(STOP_RED),
+                );
+            }
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled(
@@ -11297,7 +11323,10 @@ fn kind_form(
         }
         CueKind::Text(t) => {
             if basics {
-                text_inspector(ui, t);
+                text_cue::words(ui, cue_id, t);
+            }
+            if tab == Part::Style {
+                text_cue::style(ui, cue_id, t, cx.template, actions);
             }
             media(ui, &mut t.media, engine, actions);
         }
@@ -11715,7 +11744,7 @@ fn fade_form(ui: &mut Ui, f: &mut FadeCue, cue_id: CueId, cx: &FormCx, tab: Part
                 );
             }
         },
-        Part::Triggers | Part::Time => {}
+        Part::Style | Part::Triggers | Part::Time => {}
     }
 }
 
@@ -13504,85 +13533,6 @@ fn shape_inspector(ui: &mut Ui, s: &mut ShapeCue) {
     );
 }
 
-/// What a text cue says and how it looks; where, when and how it plays is the
-/// shared media section.
-fn text_inspector(ui: &mut Ui, t: &mut TextCue) {
-    source_inspector(ui, t);
-    ui.add(
-        egui::TextEdit::multiline(&mut t.text)
-            .desired_rows(if t.source.is_live() { 1 } else { 3 })
-            .desired_width(f32::INFINITY)
-            .hint_text(if t.source.is_live() {
-                "Words around the time, with {time} where it goes"
-            } else {
-                "Text to show"
-            }),
-    );
-    egui::Grid::new("text_style")
-        .num_columns(2)
-        .spacing([12.0, 6.0])
-        .show(ui, |ui| {
-            ui.label("Size");
-            let mut pct = t.size * 100.0;
-            if ui
-                .add(
-                    egui::DragValue::new(&mut pct)
-                        .speed(0.1)
-                        .range(0.5..=100.0)
-                        .suffix("% of height"),
-                )
-                .changed()
-            {
-                t.size = pct / 100.0;
-            }
-            ui.end_row();
-            ui.label("Colour");
-            ui.horizontal(|ui| {
-                let [r, g, b, a] = t.color;
-                let mut c = Color32::from_rgba_unmultiplied(r, g, b, a);
-                if ui.color_edit_button_srgba(&mut c).changed() {
-                    t.color = c.to_srgba_unmultiplied();
-                }
-                ui.checkbox(&mut t.shadow, "Shadow")
-                    .on_hover_text("A dark shadow behind the letters, so they read over video");
-                ui.checkbox(&mut t.bold, "Bold");
-            });
-            ui.end_row();
-            ui.label("Align");
-            ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("text_align")
-                    .selected_text(t.align.label())
-                    .show_ui(ui, |ui| {
-                        for a in TextAlign::ALL {
-                            ui.selectable_value(&mut t.align, a, a.label());
-                        }
-                    });
-                egui::ComboBox::from_id_salt("text_valign")
-                    .selected_text(t.valign.label())
-                    .show_ui(ui, |ui| {
-                        for a in TextVAlign::ALL {
-                            ui.selectable_value(&mut t.valign, a, a.label());
-                        }
-                    });
-            });
-            ui.end_row();
-            ui.label("Wrap at");
-            let mut w = t.width * 100.0;
-            if ui
-                .add(
-                    egui::DragValue::new(&mut w)
-                        .speed(0.5)
-                        .range(5.0..=100.0)
-                        .suffix("% of width"),
-                )
-                .changed()
-            {
-                t.width = w / 100.0;
-            }
-            ui.end_row();
-        });
-}
-
 /// What the text shows: typed words, the time of day or a speaker timer.
 fn source_inspector(ui: &mut Ui, t: &mut TextCue) {
     use crate::show::TextSource;
@@ -14006,6 +13956,9 @@ fn media_dialog(ty: CueType) -> rfd::FileDialog {
             ],
         ),
         CueType::Shader => d.add_filter("WGSL shader", &["wgsl"]),
+        CueType::Text | CueType::Clock | CueType::Timer => {
+            d.add_filter("Font", &crate::fonts::EXTENSIONS)
+        }
         _ => d,
     }
     .add_filter("All files", &["*"])
@@ -14988,6 +14941,13 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
                     None => file,
                 };
                 m.file = file;
+                // A text's family was one of its old file's (or this
+                // computer's): kept only if the new file has it.
+                if let CueKind::Text(t) = &mut show.cues[i].kind
+                    && !crate::fonts::keeps_family(&t.font.family, &t.media.file)
+                {
+                    t.font.family.clear();
+                }
             }
         }
         Action::AddFiles(files) => {
@@ -15479,20 +15439,10 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
         }
         Action::CollectMedia(dest) => {
             if st.collect_job.is_none() {
-                let mut files: Vec<PathBuf> = show
-                    .cues
-                    .iter()
-                    .filter_map(|c| c.kind.linked_media())
-                    .filter(|m| m.sequence_here().is_none())
-                    .map(|m| m.file.clone())
-                    .filter(|f| !f.as_os_str().is_empty())
-                    .collect();
+                // The cues' and templates' files and the displays' MPCDI files.
+                let files = relink::collect_files(show);
                 // Image sequences go whole, each into a folder of its own.
                 let seqs = crate::net::store::manifest::sequences(show);
-                // The displays' MPCDI files go as a cue's file does.
-                files.extend(show.mpcdi_paths());
-                files.sort();
-                files.dedup();
                 // The venue model and the model screens' models go too, each
                 // with what it reads beside it.
                 let mut models: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
@@ -18888,6 +18838,61 @@ mod tests {
         })
     }
 
+    /// A text template whose font file is gone: the media window says so,
+    /// counts it, and a folder search finds it again.
+    #[test]
+    fn a_templates_missing_font_is_in_the_media_window_and_found_again() {
+        let d = std::env::temp_dir().join(format!("newq_tmpl_font_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("new")).unwrap();
+        let font = crate::fonts::tests::hack_file(&d.join("new"));
+        let gone = d.join("old").join("Hack-Regular.ttf");
+        let mut show = Show::default();
+        let mut cue = show.make_cue(CueType::Text, None, 0);
+        if let CueKind::Text(t) = &mut cue.kind {
+            t.media.file = gone.clone();
+        }
+        show.set_template(&cue);
+        let (mut e, mut st) = (Engine::for_tests(), UiState::default());
+        st.check_media(&show);
+        assert!(st.show_media, "the window opens");
+        let ctx = egui::Context::default();
+        st.missing_asked = None;
+        refresh_missing(&ctx, &show, &mut st);
+        let t0 = std::time::Instant::now();
+        while st.missing_check.is_some() {
+            assert!(t0.elapsed().as_secs() < 10, "the check never finished");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            refresh_missing(&ctx, &show, &mut st);
+        }
+        assert_eq!(st.missing_count(&show), 1);
+        let mut words = String::new();
+        for _ in 0..3 {
+            words = media_frame(&show, &mut st, &ctx, None).0;
+        }
+        assert!(words.contains("1 of 1 files can't be found."), "{words}");
+        assert!(words.contains("A cue template's font file"), "{words}");
+        // The folder search can be asked for, and finds it.
+        let at = where_words(&show, &mut st, &ctx, "Search a folder for missing files…")
+            .expect("the button");
+        let (_, actions) = media_frame(&show, &mut st, &ctx, Some(at));
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, Action::AskFile(DialogFor::RelinkFolder))),
+            "enabled"
+        );
+        apply(
+            Action::RelinkFolder(d.join("new")),
+            &mut show,
+            &mut e,
+            &mut st,
+        );
+        wait_for_folder_search(&mut show, &mut st);
+        assert_eq!(show.templates[0].kind.media().unwrap().file, font);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// A show moved without its venue model: the media window opens by
     /// itself, lists the model (and the file beside it it reads), and the
     /// model is found again by a folder search or by hand.
@@ -21737,6 +21742,55 @@ mod tests {
             &mut e,
             &mut st,
         );
+    }
+
+    #[test]
+    fn a_font_file_given_to_a_text_drops_a_family_it_hasnt() {
+        let mut show = Show::default();
+        let mut c = show.make_cue(CueType::Text, None, 0);
+        if let CueKind::Text(t) = &mut c.kind {
+            t.font.family = "DejaVu Serif".into();
+        }
+        let id = c.id;
+        show.cues.push(c);
+        let family = |show: &Show| match &show.cue(id).unwrap().kind {
+            CueKind::Text(t) => t.font.family.clone(),
+            _ => panic!(),
+        };
+        let (mut e, mut st) = (Engine::for_tests(), UiState::default());
+        // A file not read yet: the family (this computer's) is dropped, so
+        // the cue draws in the file's own.
+        let dir = crate::fonts::tests::test_dir("set_file");
+        let hack = crate::fonts::tests::hack_file(&dir);
+        apply(
+            Action::SetCueFile(id, hack.clone()),
+            &mut show,
+            &mut e,
+            &mut st,
+        );
+        assert_eq!(show.cue(id).unwrap().kind.media().unwrap().file, hack);
+        assert_eq!(family(&show), "");
+        // One already read that has the family: it stays.
+        let t0 = std::time::Instant::now();
+        while !matches!(
+            crate::fonts::look_at_file(&hack),
+            crate::fonts::Looked::Read(_)
+        ) {
+            assert!(t0.elapsed().as_secs() < 10, "the file was never read");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if let CueKind::Text(t) = &mut show.cue_mut(id).unwrap().kind {
+            t.font.family = "Hack".into();
+            t.media.file = PathBuf::new();
+        }
+        apply(
+            Action::SetCueFile(id, hack.clone()),
+            &mut show,
+            &mut e,
+            &mut st,
+        );
+        assert_eq!(family(&show), "Hack");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Poll the save in progress until it has finished.

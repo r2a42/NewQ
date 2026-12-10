@@ -79,7 +79,8 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
   `src/net/store/` is the media store (stage 3; rulings R4, R13-R20; used by `net/media/` below): `manifest.rs`
   (`media_paths`: the cues' files, then the 3D stage's venue model and its model screens' files
   (`Stage3d::model_keys`, 0.29), and the displays' MPCDI files (`Show::mpcdi_paths`, 0.30; no
-  FFprobe facts: `is_model_part` takes `.mpcdi`), whose own files `build` adds
+  FFprobe facts: `is_model_part` takes `.mpcdi`; a text cue's font file is a cue's file through
+  `linked_media`, `is_model_part` takes .ttf/.otf/.ttc/.otc, drawn from `local_file` only), whose own files `build` adds
   through `stage3d::load::venue_files`; `Manifest`: show path, `rel` to the show folder, size, SHA-256, `missing`, `library`; id = hash of
   the entries without times; built on a thread by `Hashing` from `Sources` with a `HashCache` keyed by
   path, size and mtime; `Lookup` matches a path exactly, then ignoring case, then by the longest `rel`

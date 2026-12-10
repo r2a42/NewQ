@@ -1264,7 +1264,8 @@ stays on the computer until you send it yourself.
   there), and the edges are smooth.
 - **The inspector, in tabs.** A cue's settings are in tabs, as QLab has them: *Basics*
   (number, name, armed, colour, notes, and what the cue plays or aims at, with its file's
-  facts), *Triggers* (pre-wait, continue, on the cart, hotkey, MIDI note, timecode and
+  facts), a text's *Style* (font, size, colour, outline, spacing, box, alignment),
+  *Triggers* (pre-wait, continue, on the cart, hotkey, MIDI note, timecode and
   time of day), *Time & loops* (transition, fades, in and out or how long, loops, speed),
   *Levels* (volume, audio output, bus, channels, matrix), *Geometry* (display, layer,
   fit, opacity, position, scale, rotation, crop, animation) and *Effects* (the picture's
@@ -1290,8 +1291,8 @@ stays on the computer until you send it yourself.
 - **Copy and Paste properties:** right-click a cue ▸ *Copy properties* (or
   Ctrl+Alt+C, Cmd+Option+C on a Mac, or the *Edit* menu), select one or more cues,
   then *Paste properties…* (Ctrl+Alt+V). A small dialog lists what can be pasted onto
-  them — *Triggers*, *Time & loops*, *Levels*, *Geometry*, *Effects*, *Colour* and
-  *Notes* — ticked as you left them last time. Each cue takes what makes sense for it:
+  them — a text's *Style*, *Triggers*, *Time & loops*, *Levels*, *Geometry*, *Effects*,
+  *Colour* and *Notes* — ticked as you left them last time. Each cue takes what makes sense for it:
   a video's geometry goes onto a picture but not onto a sound, its sound effects onto a
   sound but not onto a picture, an out point only onto the same kind of cue. Hotkeys,
   MIDI notes and times are never pasted, nor a clip's or slide's place as a pre-wait;
@@ -1316,9 +1317,27 @@ stays on the computer until you send it yourself.
   alignment, where it sits (top, middle or bottom) and where it wraps. It's
   drawn at the display's own resolution and then plays like an image cue, so it
   gets the same transitions, fades, layers, hold time and geometry, and a Fade
-  or Stop cue can target it. There's one built-in font (a light weight, so
-  *Shadow* and *Bold* help over video), and editing a text cue takes effect
-  the next time it's fired.
+  or Stop cue can target it. Editing a text cue on screen redraws it.
+- **Fonts and styled text:** a text cue's *Style* tab sets its font, size,
+  colour, bold and italic, a shadow, an outline (colour and thickness), the
+  spacing of letters and of lines, a box behind the words (colour, opacity and
+  room round them), alignment and wrap. *Font* lists the families installed on
+  this computer (type to search), *Style* the faces it has (Light, Bold
+  Italic…); or *Add a font file…* (.ttf, .otf or .ttc) to the cue: it is part
+  of the show's media, so it travels to display computers with the other files,
+  is listed, collected and relinked by the Media manager, and found missing
+  like any file. Without either, the text is in NewQ's own font (a light
+  weight: bold and italic are drawn by thickening and slanting it). A font a
+  computer hasn't is never a blank: the text is drawn in NewQ's own font there,
+  and the inspector and the status bar say which font is missing. To style some
+  of the words, select them in the text box on *Basics* and use the toolbar
+  over it: **B**, *I*, a colour and a size (a share of the cue's own size);
+  *Plain* takes the styles off. With nothing selected, B, I and the colour are
+  the whole text's. The words keep their styles as you type round them. A clock
+  or timer is drawn all in the cue's own style. *Paste properties* has a
+  *Style* group (a text's look onto other texts, never their words), and a text
+  cue's template keeps its look and font file. A show saved before this draws
+  exactly as it did.
 - **Clock and speaker timer cues:** *Cue ▸ Add ▸ Clock* and *Timer*
   make a text cue that shows the time instead of typed words (or pick *Shows*
   in any text cue). A clock shows this computer's time, 24-hour or AM/PM, with

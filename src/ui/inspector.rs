@@ -1,4 +1,4 @@
-//! The cue inspector in tabs (Basics, Triggers, Time & loops, Levels,
+//! The cue inspector in tabs (Basics, a text's Style, Triggers, Time & loops, Levels,
 //! Geometry, Effects), as QLab splits it: a header with the cue and its
 //! buttons, a row of the tabs the cue's kind has (`props::parts_of`), and the
 //! chosen tab's controls, which scroll with a bar in sight and room under the

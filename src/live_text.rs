@@ -85,6 +85,8 @@ pub fn resolve(cue: &TextCue, elapsed: f64, now: (u32, u32, u32)) -> Option<Text
         TextSource::Timer { total, up, warn } => timer(total, up, warn, elapsed),
     };
     let mut out = cue.clone();
+    // The words' spans were for the words typed: the time takes the cue's style.
+    out.spans.clear();
     out.text = if cue.text.contains(PLACEHOLDER) {
         cue.text.replace(PLACEHOLDER, &shown)
     } else {

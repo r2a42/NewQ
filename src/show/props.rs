@@ -15,6 +15,8 @@ use super::*;
 pub enum Part {
     /// Number, name, armed, colour, notes and what the cue plays or aims at.
     Basics,
+    /// A text's look: font, size, colour, outline, spacing, box, alignment.
+    Style,
     /// Pre-wait, continue, hotkey, MIDI note, timecode, clock, cart.
     Triggers,
     /// Transition, fades, in and out points or how long, loops, speed.
@@ -29,8 +31,9 @@ pub enum Part {
 
 impl Part {
     #[cfg(test)]
-    pub const ALL: [Part; 6] = [
+    pub const ALL: [Part; 7] = [
         Part::Basics,
+        Part::Style,
         Part::Triggers,
         Part::Time,
         Part::Levels,
@@ -41,6 +44,7 @@ impl Part {
     pub fn label(self) -> &'static str {
         match self {
             Part::Basics => "Basics",
+            Part::Style => "Style",
             Part::Triggers => "Triggers",
             Part::Time => "Time & loops",
             Part::Levels => "Levels",
@@ -55,12 +59,12 @@ pub fn parts_of(ty: CueType) -> &'static [Part] {
     use Part::*;
     match ty {
         CueType::Video | CueType::Camera => &[Basics, Triggers, Time, Levels, Geometry, Effects],
-        CueType::Image
-        | CueType::Text
-        | CueType::Clock
-        | CueType::Timer
-        | CueType::Shape
-        | CueType::Shader => &[Basics, Triggers, Time, Geometry, Effects],
+        CueType::Text | CueType::Clock | CueType::Timer => {
+            &[Basics, Style, Triggers, Time, Geometry, Effects]
+        }
+        CueType::Image | CueType::Shape | CueType::Shader => {
+            &[Basics, Triggers, Time, Geometry, Effects]
+        }
         CueType::Audio | CueType::LiveAudio => &[Basics, Triggers, Time, Levels, Effects],
         CueType::Fade => &[Basics, Triggers, Levels, Geometry, Effects],
         CueType::Stop
@@ -78,6 +82,7 @@ pub fn parts_of(ty: CueType) -> &'static [Part] {
 /// colour and the notes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PropGroup {
+    Style,
     Triggers,
     Time,
     Levels,
@@ -88,7 +93,8 @@ pub enum PropGroup {
 }
 
 impl PropGroup {
-    pub const ALL: [PropGroup; 7] = [
+    pub const ALL: [PropGroup; 8] = [
+        PropGroup::Style,
         PropGroup::Triggers,
         PropGroup::Time,
         PropGroup::Levels,
@@ -109,6 +115,11 @@ impl PropGroup {
     /// What it pastes, said beside its tick.
     pub fn words(self) -> &'static str {
         match self {
+            PropGroup::Style => {
+                "a text's font (its font file too), size, colour, bold and italic, shadow, \
+                 outline, spacing, box, alignment and wrap (never its words or how some of \
+                 them are styled)"
+            }
             PropGroup::Triggers => {
                 "pre-wait, continue, on the cart (never a hotkey, MIDI note or time)"
             }
@@ -124,6 +135,7 @@ impl PropGroup {
     /// The tab it is on (Colour and Notes are on Basics, which isn't pasted whole).
     pub fn part(self) -> Option<Part> {
         match self {
+            PropGroup::Style => Some(Part::Style),
             PropGroup::Triggers => Some(Part::Triggers),
             PropGroup::Time => Some(Part::Time),
             PropGroup::Levels => Some(Part::Levels),
@@ -149,6 +161,8 @@ impl PropGroup {
         }
         match (from, to) {
             (CueKind::Fade(_), CueKind::Fade(_)) => true,
+            (CueKind::Text(_), CueKind::Text(_)) => true,
+            _ if part == Part::Style => false,
             _ => from.media().is_some() && to.media().is_some(),
         }
     }
@@ -251,6 +265,12 @@ fn paste_group(
     match group {
         PropGroup::Colour => to.color = from.color,
         PropGroup::Notes => to.notes = from.notes.clone(),
+        PropGroup::Style => {
+            let (CueKind::Text(a), CueKind::Text(b)) = (&from.kind, &mut to.kind) else {
+                return false;
+            };
+            paste_text_style(a, b);
+        }
         // (A hotkey, a MIDI note, a timecode or a time of day fires one cue:
         // pasted to several, they would fire them all.)
         // A clip's or a slide's pre-wait is its place, and a child's continue
@@ -388,6 +408,45 @@ fn paste_group(
         },
     }
     true
+}
+
+/// A text's look made in another (Paste properties' Style): everything but
+/// its words, how some of them are styled (`spans`, which go with the words)
+/// and what makes them (`source`). Its font file is its style too.
+fn paste_text_style(a: &TextCue, b: &mut TextCue) {
+    let TextCue {
+        text: _,
+        size,
+        color,
+        align,
+        valign,
+        width,
+        shadow,
+        bold,
+        italic,
+        font,
+        spans: _,
+        outline,
+        letter_spacing,
+        line_spacing,
+        background,
+        source: _,
+        media,
+    } = a;
+    b.size = *size;
+    b.color = *color;
+    b.align = *align;
+    b.valign = *valign;
+    b.width = *width;
+    b.shadow = *shadow;
+    b.bold = *bold;
+    b.italic = *italic;
+    b.font = font.clone();
+    b.outline = *outline;
+    b.letter_spacing = *letter_spacing;
+    b.line_spacing = *line_spacing;
+    b.background = *background;
+    b.media.file = media.file.clone();
 }
 
 /// Of `groups`, those that apply from `from` to at least one of `to`.
@@ -557,8 +616,12 @@ impl Show {
         {
             new.name = b.action.label().to_string();
         }
+        let text = matches!(new.kind, CueKind::Text(_));
         if let (Some(old), Some(m)) = (cue.kind.media(), new.kind.media_mut()) {
-            m.file = old.file.clone();
+            // (A text's file is its font: the template's style.)
+            if !text {
+                m.file = old.file.clone();
+            }
             m.sequence = old.sequence;
             m.slide_fade = old.slide_fade;
             m.slide_duration = old.slide_duration;
@@ -576,9 +639,11 @@ impl Show {
         match (&cue.kind, &mut new.kind) {
             // What a text shows is the cue's own (a clock stays a clock, a
             // plain text one); a plain text takes a plain template's words.
+            // (Its spans go with its words.)
             (CueKind::Text(old), CueKind::Text(t)) => {
                 if !old.source.is_static() || !t.source.is_static() {
                     t.text = old.text.clone();
+                    t.spans = old.spans.clone();
                 }
                 t.source = old.source;
             }
@@ -631,8 +696,12 @@ impl Show {
 fn strip_own(t: &mut Cue) {
     t.extra = serde_json::Map::new();
     let video_or_sound = matches!(t.kind.cue_type(), CueType::Video | CueType::Audio);
+    // A text's file is its font: its style, kept.
+    let text = matches!(t.kind, CueKind::Text(_));
     if let Some(m) = t.kind.media_mut() {
-        m.file = PathBuf::new();
+        if !text {
+            m.file = PathBuf::new();
+        }
         m.sequence = None;
         m.slide_fade = None;
         m.slide_duration = None;
@@ -684,6 +753,7 @@ fn strip_own(t: &mut Cue) {
         CueKind::Text(x) if !x.source.is_static() => {
             x.source = TextSource::Static;
             x.text = TextCue::new(None).text;
+            x.spans.clear();
         }
         _ => {}
     }
@@ -739,7 +809,7 @@ pub const TEMPLATE_KINDS: [CueType; 16] = [
 #[cfg(test)]
 pub(super) fn media_field_parts(m: &MediaCue) -> usize {
     let MediaCue {
-        file: _,        // Basics: the cue's own
+        file: _,        // Basics: the cue's own (a text's font file: Style)
         sequence: _,    // Basics: goes with the file
         deinterlace: _, // Basics: how the file is read
         slide_fade: _,  // a slide's own (set by its slide show)

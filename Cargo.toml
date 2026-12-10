@@ -12,6 +12,11 @@ categories = ["multimedia::video"]
 
 [dependencies]
 ab_glyph = "0.2.32"
+# A font face over its file's shared bytes (fonts.rs).
+self_cell = "1.3"
+# Maps a system font only while the scan parses it; NewQ keeps no map
+# (fonts.rs reads files whole: a share dropping under a kept map is SIGBUS).
+fontdb = "0.23"
 anyhow = "1.0.104"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 cpal = "0.18.2"

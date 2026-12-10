@@ -118,6 +118,16 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   displays' MPCDI files"), and `Action::CollectMedia` copies them as plain files. `Show::load`/
   `save` make them absolute/relative. Test: `relink.rs`
   `displays_mpcdi_files_are_listed_once_found_relinked_and_collected`.
+  Text cues' font files are a cue's `media.file` (`linked_media`), so they are all of the above as
+  any file is. **Templates' files** (a text template keeps its font, `props::strip_own`):
+  `template_files` (those no cue uses: a shared file is counted once, as the cue's)/
+  `templates_missing_among` (watched by `refresh_missing`, counted in
+  `missing_count`, a line in the Media manager, in its `wanted`), `missing_files` (folder
+  search), `apply_found` moves them (only cues are counted; `relink` counts them in
+  `Linked::templates`, said "1 cue template"), `collect_files` is what
+  `Action::CollectMedia` copies (cues', templates', MPCDI), `Show::load`/`save` make them
+  absolute/relative. Not in `missing()` (its rows are cues) nor the manifest. Tests: `relink.rs`
+  `a_text_templates_font_file_is_…`, `ui.rs` `a_templates_missing_font_is_in_the_media_window_…`.
 
 ## Part of the `src/remote.rs` entry (a run of other files' notes): autosave copies, cameras, waveforms
 

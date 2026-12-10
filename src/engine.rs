@@ -20,6 +20,8 @@ mod pictures_tests;
 #[cfg(test)]
 mod sequence_tests;
 pub mod shader;
+#[cfg(test)]
+mod text_tests;
 mod timeline;
 
 pub use net::{NetCorrection, NetMode};
@@ -374,34 +376,99 @@ struct Redraw {
     key: String,
     /// A newer picture being drawn.
     pending: Option<Receiver<Result<RgbaImage, String>>>,
+    /// Where its font file was last found (`font_now`).
+    font: FontSeen,
+    /// A drawing that couldn't start was tried again (once).
+    retried: bool,
 }
 
 /// What a shape or typed text cue's picture is drawn from, with the size of
-/// its display: when this changes the picture has to be drawn again.
-fn drawing_key(kind: &CueKind, size: (u32, u32)) -> Option<String> {
+/// its display and where a text's font file is here: when this changes the
+/// picture has to be drawn again.
+fn drawing_key(kind: &CueKind, size: (u32, u32), font: Option<&Path>) -> Option<String> {
     match kind {
         CueKind::Shape(s) => Some(format!(
             "{:?}",
             (s.shape, s.color, s.width, s.height, s.points, size)
         )),
-        CueKind::Text(t) if !t.source.is_live() => Some(format!(
-            "{:?}",
-            (
-                &t.text, t.size, t.color, t.align, t.valign, t.width, t.shadow, t.bold, size
-            )
-        )),
+        CueKind::Text(t) if !t.source.is_live() => Some(format!("{:?}", (text_key(t), size, font))),
         _ => None,
     }
 }
 
-/// Draw the picture of a shape or typed text cue on a thread.
+/// Everything a text cue's picture is drawn from but its playback (every
+/// field named, so a new one doesn't compile until it is placed).
+fn text_key(t: &TextCue) -> String {
+    let TextCue {
+        text,
+        size,
+        color,
+        align,
+        valign,
+        width,
+        shadow,
+        bold,
+        italic,
+        font,
+        spans,
+        outline,
+        letter_spacing,
+        line_spacing,
+        background,
+        source: _, // what makes the text: drawn as text
+        media,     // playback, but for its font file
+    } = t;
+    format!(
+        "{:?}",
+        (
+            (text, size, color, align, valign, width, shadow, bold),
+            (italic, font, spans, outline, letter_spacing, line_spacing),
+            (background, &media.file),
+        )
+    )
+}
+
+/// Where a text cue's font file was last looked for: (the finder's
+/// generation, the file, where it is here).
+type FontSeen = Option<(u64, PathBuf, Option<PathBuf>)>;
+
+/// A text cue's font file as this computer has it (R20: through the show
+/// network's finder), looked at again only when the finder's answers may
+/// have changed, so a cue on screen costs no look each tick.
+fn font_now(
+    t: &TextCue,
+    finder: Option<&Arc<dyn crate::net::media::Finder>>,
+    seen: &mut FontSeen,
+) -> Option<PathBuf> {
+    let file = &t.media.file;
+    if file.as_os_str().is_empty() {
+        return None;
+    }
+    let Some(f) = finder else {
+        return Some(file.clone());
+    };
+    let generation = f.generation();
+    if let Some((g, was, here)) = seen
+        && *g == generation
+        && was == file
+    {
+        return here.clone();
+    }
+    let here = f.local(file).here().map(Path::to_path_buf);
+    *seen = Some((generation, file.clone(), here.clone()));
+    here
+}
+
+/// Draw the picture of a shape or typed text cue on a thread (`font`: a
+/// text's font file here).
 fn draw_cue_on_thread(
     kind: &CueKind,
     size: (u32, u32),
+    font: Option<PathBuf>,
 ) -> Option<Receiver<Result<RgbaImage, String>>> {
     match kind {
         CueKind::Shape(s) => Some(draw_shape_on_thread(s.clone(), size)),
-        CueKind::Text(t) => Some(draw_text_on_thread(t.clone(), size)),
+        CueKind::Text(t) => Some(draw_text_on_thread(t.clone(), size, font)),
         _ => None,
     }
 }
@@ -410,14 +477,19 @@ fn draw_cue_on_thread(
 struct LiveText {
     size: (u32, u32),
     /// What the picture on screen (or on its way) shows.
-    drawn: (String, [u8; 4]),
+    drawn: String,
     /// A newer picture being drawn.
     pending: Option<Receiver<Result<RgbaImage, String>>>,
+    /// Where its font file was last found (`font_now`).
+    font: FontSeen,
+    /// A drawing that couldn't start was tried again (once).
+    retried: bool,
 }
 
-/// What distinguishes one picture of a live cue from the next.
-fn live_key(c: &TextCue) -> (String, [u8; 4]) {
-    (c.text.clone(), c.color)
+/// What distinguishes one picture of a live cue from the next: the time
+/// shown and its colour, and the cue's style (restyled while it runs).
+fn live_key(c: &TextCue, font: Option<&Path>) -> String {
+    format!("{:?}", (text_key(c), font))
 }
 
 /// A full-screen colour layer used for dip-to-black/white transitions. It
@@ -3412,6 +3484,7 @@ impl Engine {
                 crate::live_text::resolve(t, 0.0, crate::live_text::now_hms())
                     .unwrap_or_else(|| t.clone()),
                 size,
+                self.text_font(t),
             )),
             duration: t.media.end.filter(|d| *d > 0.0),
             warning: None,
@@ -3420,6 +3493,16 @@ impl Engine {
             shift: 0.0,
             lead: 0.0,
         }
+    }
+
+    /// A text cue's font file as this computer has it (`local_file`, R20):
+    /// None with none, or while it is still on its way (NewQ's own font
+    /// stands in, and the picture is drawn again when it comes).
+    fn text_font(&self, t: &TextCue) -> Option<PathBuf> {
+        if t.media.file.as_os_str().is_empty() {
+            return None;
+        }
+        self.local_file(&t.media.file).here().map(Path::to_path_buf)
     }
 
     /// Draw a shape cue at its output's size, on a thread.
@@ -3880,8 +3963,21 @@ impl Engine {
                                 transform: m.transform,
                                 color: m.color,
                                 fx: VideoFx::at(&m.effects, 0.0),
-                                redraw: drawing_key(&cue.kind, self.output_size(m.output))
-                                    .map(|key| Redraw { key, pending: None }),
+                                redraw: drawing_key(
+                                    &cue.kind,
+                                    self.output_size(m.output),
+                                    match &cue.kind {
+                                        CueKind::Text(t) => self.text_font(t),
+                                        _ => None,
+                                    }
+                                    .as_deref(),
+                                )
+                                .map(|key| Redraw {
+                                    key,
+                                    pending: None,
+                                    font: None,
+                                    retried: false,
+                                }),
                                 live: match &cue.kind {
                                     CueKind::Text(t) if t.source.is_live() => {
                                         crate::live_text::resolve(
@@ -3892,8 +3988,10 @@ impl Engine {
                                         .map(|r| {
                                             LiveText {
                                                 size: self.output_size(m.output),
-                                                drawn: live_key(&r),
+                                                drawn: live_key(&r, self.text_font(t).as_deref()),
                                                 pending: None,
+                                                font: None,
+                                                retried: false,
                                             }
                                         })
                                     }
@@ -4589,6 +4687,8 @@ impl Engine {
 
         let paused = self.paused;
         let sizes = self.output_sizes.clone();
+        // (Where text cues' font files are: `font_now`.)
+        let finder = self.media_finder.clone().or_else(crate::net::media::finder);
         let running: std::collections::HashSet<CueId> = self
             .pending
             .iter()
@@ -4846,18 +4946,26 @@ impl Engine {
                     }
                 }
                 ActiveKind::Image(img) => {
-                    if let Some(rx) = &img.loader
-                        && let Ok(result) = rx.try_recv()
-                    {
-                        img.loader = None;
-                        match result {
-                            Ok(i) => {
-                                img.image = Some(Arc::new(i));
-                                img.version += 1;
+                    if let Some(rx) = &img.loader {
+                        let result = match rx.try_recv() {
+                            Ok(r) => Some(r),
+                            Err(crossbeam_channel::TryRecvError::Empty) => None,
+                            // The thread drawing or reading it died (a panic).
+                            Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                                Some(Err("its picture couldn't be made".to_string()))
                             }
-                            Err(e) => {
-                                messages.push(format!("Image cue failed: {e}"));
-                                return false;
+                        };
+                        if let Some(result) = result {
+                            img.loader = None;
+                            match result {
+                                Ok(i) => {
+                                    img.image = Some(Arc::new(i));
+                                    img.version += 1;
+                                }
+                                Err(e) => {
+                                    messages.push(format!("Image cue failed: {e}"));
+                                    return false;
+                                }
                             }
                         }
                     }
@@ -4913,39 +5021,60 @@ impl Engine {
                     if img.loader.is_none()
                         && let (Some(rd), Some(c), Some(m)) = (&mut img.redraw, cue, media)
                     {
-                        if let Some(rx) = &rd.pending
-                            && let Ok(result) = rx.try_recv()
-                        {
-                            rd.pending = None;
-                            if let Ok(i) = result {
+                        match take_drawn(&mut rd.pending) {
+                            Drawn::Picture(i) => {
                                 img.image = Some(Arc::new(i));
                                 img.version += 1;
+                                rd.retried = false;
                             }
+                            Drawn::Failed(e) => {
+                                messages.push(format!(
+                                    "Cue {}: its picture couldn't be drawn: {e}",
+                                    c.number
+                                ));
+                                // Tried again next time, once.
+                                if !std::mem::replace(&mut rd.retried, true) {
+                                    rd.key.clear();
+                                }
+                            }
+                            Drawn::Not => {}
                         }
                         if rd.pending.is_none() {
                             let size = m
                                 .output
                                 .and_then(|o| sizes.get(&o).copied())
                                 .unwrap_or(DEFAULT_OUTPUT_SIZE);
-                            if let Some(key) = drawing_key(&c.kind, size)
+                            let font = match &c.kind {
+                                CueKind::Text(t) => font_now(t, finder.as_ref(), &mut rd.font),
+                                _ => None,
+                            };
+                            if let Some(key) = drawing_key(&c.kind, size, font.as_deref())
                                 && key != rd.key
                             {
                                 rd.key = key;
-                                rd.pending = draw_cue_on_thread(&c.kind, size);
+                                rd.pending = draw_cue_on_thread(&c.kind, size, font);
                             }
                         }
                     }
                     if let (Some(live), Some(CueKind::Text(t))) =
                         (&mut img.live, cue.map(|c| &c.kind))
                     {
-                        if let Some(rx) = &live.pending
-                            && let Ok(result) = rx.try_recv()
-                        {
-                            live.pending = None;
-                            if let Ok(i) = result {
+                        match take_drawn(&mut live.pending) {
+                            Drawn::Picture(i) => {
                                 img.image = Some(Arc::new(i));
                                 img.version += 1;
+                                live.retried = false;
                             }
+                            Drawn::Failed(e) => {
+                                messages.push(format!(
+                                    "Cue {}: its picture couldn't be drawn: {e}",
+                                    cue.map(|c| c.number.as_str()).unwrap_or("?")
+                                ));
+                                if !std::mem::replace(&mut live.retried, true) {
+                                    live.drawn.clear();
+                                }
+                            }
+                            Drawn::Not => {}
                         }
                         if live.pending.is_none()
                             && let Some(now) = crate::live_text::resolve(
@@ -4954,10 +5083,13 @@ impl Engine {
                                 a.elapsed - a.lead,
                                 crate::live_text::now_hms(),
                             )
-                            && live_key(&now) != live.drawn
                         {
-                            live.drawn = live_key(&now);
-                            live.pending = Some(draw_text_on_thread(now, live.size));
+                            let font = font_now(t, finder.as_ref(), &mut live.font);
+                            let key = live_key(&now, font.as_deref());
+                            if key != live.drawn {
+                                live.drawn = key;
+                                live.pending = Some(draw_text_on_thread(now, live.size, font));
+                            }
                         }
                     }
                     // A clocked one whose time ran on through a free-run pause
@@ -6227,12 +6359,46 @@ fn draw_shape_on_thread(cue: ShapeCue, size: (u32, u32)) -> Receiver<Result<Rgba
     rx
 }
 
-fn draw_text_on_thread(cue: TextCue, size: (u32, u32)) -> Receiver<Result<RgbaImage, String>> {
+/// Draw a text cue on a thread, with its font file as this computer has it
+/// (`font`, found through `local_file`).
+/// What came of a picture being drawn on a thread.
+enum Drawn {
+    /// Nothing yet, or nothing being drawn.
+    Not,
+    Picture(RgbaImage),
+    /// The drawing couldn't start (no thread): said, and tried again once.
+    Failed(String),
+}
+
+/// A picture being drawn on a thread, once it is done: taken (`pending`
+/// emptied). A thread that died without one (a panic) empties `pending` too,
+/// so the next change is drawn; what it was drawing for stays the key, so it
+/// isn't started again and again.
+fn take_drawn(pending: &mut Option<Receiver<Result<RgbaImage, String>>>) -> Drawn {
+    let Some(rx) = pending.as_ref() else {
+        return Drawn::Not;
+    };
+    let got = match rx.try_recv() {
+        Ok(Ok(i)) => Drawn::Picture(i),
+        Ok(Err(e)) => Drawn::Failed(e),
+        Err(crossbeam_channel::TryRecvError::Empty) => return Drawn::Not,
+        Err(crossbeam_channel::TryRecvError::Disconnected) => Drawn::Not,
+    };
+    *pending = None;
+    got
+}
+
+fn draw_text_on_thread(
+    cue: TextCue,
+    size: (u32, u32),
+    font: Option<PathBuf>,
+) -> Receiver<Result<RgbaImage, String>> {
     let (tx, rx) = crossbeam_channel::bounded(1);
     let spawned = std::thread::Builder::new()
         .name("text-render".into())
         .spawn(move || {
-            let _ = tx.send(Ok(crate::text::render(&cue, size)));
+            let _said = crate::crash::OnPanic(|| log::warn!("drawing a text cue stopped"));
+            let _ = tx.send(Ok(crate::text::render_with(&cue, size, font.as_deref())));
         });
     if let Err(e) = spawned {
         // No thread to draw on: the cue reports it rather than hanging.

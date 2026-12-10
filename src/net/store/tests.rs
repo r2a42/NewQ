@@ -1911,3 +1911,64 @@ fn two_hundred_frames_changed_at_once_make_a_few_versions_with_every_new_digest(
     assert!((1..=10).contains(&versions), "{versions} versions");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A text cue's font file goes to the show network's computers as a cue's
+/// file does, without FFprobe facts; a computer draws with its store's whole,
+/// checked copy by the primary's name (R20), and with NewQ's own font while
+/// it has none.
+#[test]
+fn a_text_cues_font_file_reaches_a_computer_and_is_drawn_from_its_store() {
+    use crate::net::media::{Local, local_in};
+    let dir = scratch("font");
+    let show_dir = dir.join("primary").join("Show");
+    let clip = show_dir.join("clip.mp4");
+    put(&clip, &bytes(9, 40_000));
+    std::fs::create_dir_all(show_dir.join("fonts")).unwrap();
+    let file = crate::fonts::tests::hack_file(&show_dir.join("fonts"));
+    let mut show = crate::show::Show::default();
+    let mut cue = show.make_cue(crate::show::CueType::Text, None, 0);
+    let crate::show::CueKind::Text(t) = &mut cue.kind else {
+        panic!()
+    };
+    t.text = "iiii".into();
+    t.media.file = file.clone();
+    let words = t.clone();
+    show.cues.push(cue);
+    assert_eq!(manifest::media_paths(&show), vec![file.clone()]);
+    assert!(manifest::is_model_part(&file), "no FFprobe facts for it");
+    assert_eq!(
+        crate::relink::missing(&show),
+        Vec::new(),
+        "found where it is"
+    );
+    let main = Main::new(&[clip.clone(), file.clone()], &[], Some(&show_dir));
+    let e = main.manifest.find(&text(&file));
+    assert!(e.is_some_and(|e| !e.missing && !e.library));
+    let s = store(&dir, no_reserve());
+    let p = Puller::start_ordered(
+        s.clone(),
+        vec![main.addr()],
+        Follow::Current,
+        Some(vec![text(&clip)]),
+        quick(),
+    );
+    wait_idle(&p);
+    assert_eq!(p.availability(&text(&file)), Availability::Here);
+    let Local::Here(copy) = local_in(&p, &file) else {
+        panic!("not here");
+    };
+    assert!(
+        copy.starts_with(s.root().join("objects")),
+        "{}",
+        copy.display()
+    );
+    // Drawn in the file's font from the copy (Hack: "iiii" is wide), the
+    // same as from the primary's own file; without it, in NewQ's own.
+    let size = (640, 360);
+    let from_copy = crate::text::render_with(&words, size, Some(&copy));
+    let from_file = crate::text::render_with(&words, size, Some(&file));
+    assert!(from_copy.data == from_file.data);
+    let own = crate::text::render_with(&words, size, None);
+    assert!(own.data != from_copy.data);
+    let _ = std::fs::remove_dir_all(&dir);
+}

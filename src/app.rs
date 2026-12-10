@@ -549,6 +549,9 @@ impl App {
         display: bool,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> App {
+        // This computer's fonts are found on a thread now, not at the first
+        // text cue that names one (`fonts::system`).
+        crate::fonts::warm();
         let mut engine = Engine::new();
         let mut ui = UiState::default();
         let layout_dir = crate::crash::log_dir();

@@ -394,8 +394,9 @@ mixer's load, `media-and-streams.md`'s area).
 ## The inspector in tabs, cue templates, Paste properties (`src/ui/inspector.rs`, `show/props.rs`)
 
   The table of which tabs a kind has is `show::props::parts_of(CueType) -> &[Part]` (`Part`:
-  Basics, Triggers, Time, Levels, Geometry, Effects); the tab bar, Paste properties' groups and the
-  templates page all read it. `ui::inspector` (`use super::*`) holds the session state
+  Basics, Style (a text's only: `ui/text_cue.rs::style`, pasted as `PropGroup::Style`), Triggers,
+  Time, Levels, Geometry, Effects); the tab bar, Paste properties' groups and the
+  templates page all read it. A text's Basics is `text_cue::words` (source, toolbar, text box). `ui::inspector` (`use super::*`) holds the session state
   (`UiState::inspector: inspector::State`: the tab per kind, keyed by `CueType::label`, falling back
   to Basics; `focused` = the last click was in the inspector's area; the copied cue with its
   `show_epoch`; the dialog; the ticked groups; the templates page's kind) and draws `panel` (the

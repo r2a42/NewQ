@@ -23,7 +23,9 @@ pub use shader::{ParamValue, ShaderCue};
 pub mod buses;
 pub mod faders;
 pub mod props;
+pub mod text_style;
 pub use faders::{MidiFader, ValueTarget};
+pub use text_style::{TextBox, TextFont, TextOutline, TextSpan};
 pub mod room;
 pub use room::{Panning, PartMove, Place, PlaceTarget, Placed, Speaker};
 #[cfg(test)]
@@ -2330,13 +2332,14 @@ impl CueKind {
         }
     }
     /// The settings of a cue that names a file the show needs: a media
-    /// file's (`file_media`), or a shader's. These travel to the other
-    /// computers of a show network and are found missing, relinked and
-    /// copied together by the Media manager; only `file_media`'s are
-    /// decoded by FFmpeg.
+    /// file's (`file_media`), a shader's, or a text cue's font file. These
+    /// travel to the other computers of a show network and are found
+    /// missing, relinked and copied together by the Media manager; only
+    /// `file_media`'s are decoded by FFmpeg.
     pub fn linked_media(&self) -> Option<&MediaCue> {
         match self {
             CueKind::Shader(s) => Some(&s.media),
+            CueKind::Text(t) if !t.media.file.as_os_str().is_empty() => Some(&t.media),
             other => other.file_media(),
         }
     }
@@ -3739,9 +3742,51 @@ pub struct TextCue {
     pub width: f32,
     /// A dark shadow behind the letters, so they read over video.
     pub shadow: bool,
-    /// Thicken the letters (the bundled font is a light weight).
+    /// Bold: the font's bold face, or the letters thickened where it has
+    /// none (NewQ's own font is a light weight and has none).
     #[serde(default)]
     pub bold: bool,
+    /// Italic: the font's italic face, or the letters slanted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub italic: bool,
+    /// The font: a family on this computer or in the font file (`media.file`).
+    #[serde(
+        default,
+        skip_serializing_if = "TextFont::is_default",
+        deserialize_with = "compat::lenient"
+    )]
+    pub font: TextFont,
+    /// Words styled apart from the rest (bold, italic, colour, size), by
+    /// character. A clock or timer has none: it is all in the cue's style.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "compat::lenient_vec"
+    )]
+    pub spans: Vec<TextSpan>,
+    /// A line round the letters.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "compat::lenient"
+    )]
+    pub outline: Option<TextOutline>,
+    /// Room added between letters, as a fraction of the size.
+    #[serde(default, skip_serializing_if = "text_style::is_zero")]
+    pub letter_spacing: f32,
+    /// Lines' spacing as a multiple of the font's own (1: as before).
+    #[serde(
+        default = "text_style::one",
+        skip_serializing_if = "text_style::is_one"
+    )]
+    pub line_spacing: f32,
+    /// A box filled behind the words.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "compat::lenient"
+    )]
+    pub background: Option<TextBox>,
     /// Where the words come from: typed in, or the time of day or a timer
     /// that the text shows as it runs. See `live_text`.
     #[serde(default, skip_serializing_if = "TextSource::is_static")]
@@ -3868,6 +3913,13 @@ impl TextCue {
             width: 0.9,
             shadow: true,
             bold: false,
+            italic: false,
+            font: TextFont::default(),
+            spans: Vec::new(),
+            outline: None,
+            letter_spacing: 0.0,
+            line_spacing: 1.0,
+            background: None,
             source: TextSource::Static,
             media,
         }
@@ -5257,8 +5309,15 @@ impl Show {
                 m.motion.sanitize();
             }
         }
-        // A template's numbers, as a cue's (it has no file).
+        // A template's numbers, as a cue's, and its file (a text template's
+        // font; no other template keeps one) beside the show as a cue's is.
         for t in &mut show.templates {
+            if let Some(m) = t.kind.media_mut()
+                && m.file.is_relative()
+                && !m.file.as_os_str().is_empty()
+            {
+                m.file = base.join(&m.file);
+            }
             if let Some(m) = t.kind.media_mut() {
                 for e in &mut m.effects {
                     e.sanitize();
@@ -5321,7 +5380,7 @@ impl Show {
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
         let base = path.parent().unwrap_or(Path::new("."));
         let mut copy = self.clone();
-        for cue in &mut copy.cues {
+        for cue in copy.cues.iter_mut().chain(&mut copy.templates) {
             if let Some(m) = cue.kind.media_mut()
                 && let Ok(rel) = m.file.strip_prefix(base)
             {
