@@ -632,6 +632,8 @@ impl Show {
         // (A template written by hand with them: guarded here too.)
         strip_own(&mut new);
         new.extra = std::mem::take(&mut cue.extra);
+        // (What it plays for a variant choice is its own, as its file is.)
+        new.variants = cue.variants.take();
         new.id = cue.id;
         new.number = std::mem::take(&mut cue.number);
         new.name = std::mem::take(&mut cue.name);
@@ -726,6 +728,8 @@ impl Show {
 /// `apply_template` for one written by hand).
 fn strip_own(t: &mut Cue) {
     t.extra = serde_json::Map::new();
+    // The files and words a cue gives for variant choices are its own.
+    t.variants = None;
     let video_or_sound = matches!(t.kind.cue_type(), CueType::Video | CueType::Audio);
     // A text's file is its font: its style, kept.
     let text = matches!(t.kind, CueKind::Text(_));

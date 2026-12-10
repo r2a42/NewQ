@@ -25,9 +25,11 @@ pub mod faders;
 pub mod masks;
 pub mod props;
 pub mod text_style;
+pub mod variants;
 pub use faders::{MidiFader, ValueTarget};
 pub use masks::{BlendMode, CueMask, MaskChannel, MaskFrom, MaskKind, MaskPicture, MaskShape};
 pub use text_style::{TextBox, TextFont, TextOutline, TextSpan};
+pub use variants::{CueVariants, VariantSet};
 pub mod room;
 pub use room::{Panning, PartMove, Place, PlaceTarget, Placed, Speaker};
 #[cfg(test)]
@@ -169,6 +171,15 @@ pub struct Show {
         deserialize_with = "props::lenient_templates"
     )]
     pub templates: Vec<Cue>,
+    /// Content variants (`show::variants`): named sets of choices ("Language":
+    /// English, French), one in use each, that cues follow. None at first, and
+    /// then nothing is written; one that can't be read is left out.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "compat::lenient_vec"
+    )]
+    pub variants: Vec<VariantSet>,
     /// The show's fields that a newer NewQ wrote and this one doesn't know,
     /// kept as they were and written back (`show::compat`). Empty for a show
     /// this NewQ wrote, and then nothing is written.
@@ -468,6 +479,7 @@ impl Default for Show {
             stage3d: Default::default(),
             multiview: None,
             templates: Vec::new(),
+            variants: Vec::new(),
             saved_with: None,
             extra: serde_json::Map::new(),
         };
@@ -2056,6 +2068,15 @@ pub struct Cue {
     #[serde(default, skip_serializing_if = "is_main_list")]
     pub list: u32,
     pub kind: CueKind,
+    /// The variant set it follows and what it plays for some of its choices
+    /// (`show::variants`). None, and unwritten, for a cue that follows none;
+    /// one that can't be read is none.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "compat::lenient"
+    )]
+    pub variants: Option<CueVariants>,
     /// The cue's fields that a newer NewQ wrote and this one doesn't know,
     /// kept as they were and written back (`show::compat`). Empty for a cue
     /// this NewQ wrote, and then nothing is written.
@@ -3384,6 +3405,9 @@ pub enum ControlAction {
     Devamp,
     /// Does nothing: a note in the cue list.
     Memo,
+    /// Put a variant set's choice in use (`ControlCue::variant`,
+    /// `show::variants`): cues started from then on play that choice's files.
+    SetVariant,
     /// Run a timeline: from where its playhead is, or from `ControlCue::at`.
     TimelineRun,
     /// Stop a timeline's clock here; what plays goes on unless `freeze` says.
@@ -3399,7 +3423,7 @@ impl ControlAction {
     /// Every action, as the cue inspector offers them: those on a cue, then
     /// those on a timeline (`TIMELINE`, the inspector's menu puts a line
     /// between). Test Mode's full check uses each.
-    pub const ALL: [ControlAction; 14] = [
+    pub const ALL: [ControlAction; 15] = [
         ControlAction::Start,
         ControlAction::Pause,
         ControlAction::Resume,
@@ -3410,6 +3434,7 @@ impl ControlAction {
         ControlAction::Disarm,
         ControlAction::Devamp,
         ControlAction::Memo,
+        ControlAction::SetVariant,
         ControlAction::TimelineRun,
         ControlAction::TimelinePause,
         ControlAction::TimelineStop,
@@ -3436,6 +3461,7 @@ impl ControlAction {
             ControlAction::Disarm => "Disarm",
             ControlAction::Devamp => "Devamp",
             ControlAction::Memo => "Memo",
+            ControlAction::SetVariant => "Set variant",
             ControlAction::TimelineRun => "Run timeline",
             ControlAction::TimelinePause => "Pause timeline",
             ControlAction::TimelineStop => "Stop timeline",
@@ -3457,6 +3483,10 @@ impl ControlAction {
                 "Let a loop that is playing finish its pass and go on, rather than go round again"
             }
             ControlAction::Memo => "Does nothing: a note in the cue list",
+            ControlAction::SetVariant => {
+                "Put a variant set's choice in use: cues started from then on play its files \
+                 or words, and what is playing plays on"
+            }
             ControlAction::TimelineRun => {
                 "Run a timeline from where its playhead is, or from the point chosen"
             }
@@ -3476,7 +3506,7 @@ impl ControlAction {
 
     /// Whether it acts on a cue. (The timeline actions act on a timeline.)
     pub fn needs_target(self) -> bool {
-        self != ControlAction::Memo && !self.is_timeline()
+        !matches!(self, ControlAction::Memo | ControlAction::SetVariant) && !self.is_timeline()
     }
 
     /// One of the actions on a timeline (`TIMELINE`).
@@ -3520,6 +3550,21 @@ pub struct ControlCue {
     /// the pass that is playing finish and the timeline carries straight on.
     #[serde(default, skip_serializing_if = "is_false")]
     pub leave_at_once: bool,
+    /// A Set variant's set and choice (`show::variants`). (Unwritten for any
+    /// other action; one that can't be read is none: the cue sets nothing.)
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "compat::lenient"
+    )]
+    pub variant: Option<VariantPick>,
+}
+
+/// A set and one of its choices (a Set variant control cue's).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VariantPick {
+    pub set: u32,
+    pub choice: u32,
 }
 
 /// How long a timeline Stop fades the timeline out unless the cue says.
@@ -5255,6 +5300,7 @@ impl Show {
             color: None,
             list: 0,
             kind,
+            variants: None,
             extra: serde_json::Map::new(),
         }
     }
@@ -5369,6 +5415,13 @@ impl Show {
                 *p = base.join(&*p);
             }
         }
+        // Cues' alternative files (`show::variants`), as a cue's file.
+        for p in show.variant_paths_mut() {
+            if p.is_relative() {
+                *p = base.join(&*p);
+            }
+        }
+        show.sanitize_variants();
         show.normalize_groups();
         show.normalize_lists();
         show.relay_slides();
@@ -5428,6 +5481,11 @@ impl Show {
             }
         }
         for p in copy.mask_paths_mut() {
+            if let Ok(rel) = p.strip_prefix(base) {
+                *p = rel.to_path_buf();
+            }
+        }
+        for p in copy.variant_paths_mut() {
             if let Ok(rel) = p.strip_prefix(base) {
                 *p = rel.to_path_buf();
             }
@@ -6151,6 +6209,11 @@ impl Show {
                 c.hotkey = None;
                 c.midi_note = None;
                 c.list = list;
+                // Another show's variant sets aren't this one's (their ids
+                // would name others here): the cue keeps its own file.
+                if !same_show || c.follows().is_some_and(|v| self.variant_set(v).is_none()) {
+                    c.variants = None;
+                }
                 if n == 0 {
                     heads.push(c.id);
                     c.parent = if is_group { None } else { parent };
@@ -6380,6 +6443,7 @@ impl Show {
                     color: None,
                     list: self.cues[g].list,
                     kind: CueKind::Image(MediaCue::new_visual(file, output)),
+                    variants: None,
                     extra: serde_json::Map::new(),
                 },
             );
@@ -10579,6 +10643,7 @@ mod tests {
                 | ControlAction::Disarm
                 | ControlAction::Devamp
                 | ControlAction::Memo
+                | ControlAction::SetVariant
                 | ControlAction::TimelineRun
                 | ControlAction::TimelinePause
                 | ControlAction::TimelineStop

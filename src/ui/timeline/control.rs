@@ -65,6 +65,9 @@ fn point_text(show: &Show, key: Option<TimelineKey>, p: TimelinePoint) -> String
 
 /// The cue-list row text of a control cue.
 pub fn describe_control(show: &Show, cue: &Cue, c: &ControlCue) -> String {
+    if c.action == ControlAction::SetVariant {
+        return crate::ui::variants_ui::set_variant_words(show, c);
+    }
     if !c.action.is_timeline() {
         // As it always was: the target of the actions that have one.
         if !c.action.needs_target() {

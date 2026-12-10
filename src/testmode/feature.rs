@@ -2161,6 +2161,30 @@ pub fn build(original: &Show, media_files: &Media, hosting: Result<(), String>) 
         );
         let arm = control(&mut b, "Control: arm the picture", ControlAction::Arm, u);
         let reset = control(&mut b, "Control: reset the clip", ControlAction::Reset, t);
+        // A variant set: the picture follows it, another still for its
+        // second choice, which a control cue puts in use (`show::variants`).
+        let set = b.show.add_variant_set();
+        let second = b.show.variants[0].choices[1].id;
+        if let Some(c) = b.show.cues.iter_mut().find(|c| c.id == u) {
+            let mut v = crate::show::CueVariants::following(set);
+            v.files.insert(second, still(1).to_path_buf());
+            c.variants = Some(v);
+        }
+        let choose = b.cue(
+            CueType::Control,
+            None,
+            "Control: put the second variant in use",
+            None,
+            |c| {
+                if let CueKind::Control(k) = &mut c.kind {
+                    k.action = ControlAction::SetVariant;
+                    k.variant = Some(crate::show::VariantPick {
+                        set,
+                        choice: second,
+                    });
+                }
+            },
+        );
         let mut p = Part::new(
             "Control",
             "loads, starts, pauses, resumes and resets cues, moves the playhead, and disarms and arms a cue",
@@ -2178,6 +2202,7 @@ pub fn build(original: &Show, media_files: &Media, hosting: Result<(), String>) 
             (4.0, Act::Fire(disarm)),
             (5.0, Act::Fire(arm)),
             (6.0, Act::Fire(reset)),
+            (6.5, Act::Fire(choose)),
         ];
         p.checks = vec![
             Check::ReadyBy { cue: u, by: 2.9 },

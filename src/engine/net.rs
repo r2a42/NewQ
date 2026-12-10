@@ -517,6 +517,7 @@ impl Engine {
             Command::TimelineContinue { key } => self.timeline_continue(show, *key),
             Command::TimelineLeave { key } => self.timeline_leave(show, *key),
             Command::PutScreen { screen, at } => self.put_screen(show, *screen, *at),
+            Command::Choose { set, choice } => self.set_choice(show, *set, *choice),
             Command::Unknown => {
                 log::debug!("show network: a command from a later NewQ, not known here")
             }

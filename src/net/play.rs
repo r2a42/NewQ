@@ -126,6 +126,13 @@ pub enum Command {
         screen: SurfaceId,
         at: Placement,
     },
+    /// Put a variant set's choice in use (`show::variants`): cues started
+    /// after it play that choice's files. An older NewQ reads it as `Unknown`
+    /// (and switches with the show it is sent).
+    Choose {
+        set: u32,
+        choice: u32,
+    },
     /// A command a later NewQ sends that this one doesn't know: acknowledged
     /// and not done (a frame that can't be read would close the session).
     #[serde(other)]

@@ -326,7 +326,8 @@ impl Engine {
         let Some(a) = self.active.iter().find(|a| a.instance == instance) else {
             return true;
         };
-        let Some(cue) = show.cue(a.cue_id).cloned() else {
+        // (With the variant choice it started with: its card is that file's.)
+        let Some(cue) = show.cue(a.cue_id).map(|c| c.played(a.choice).into_owned()) else {
             return true;
         };
         let Some(m) = cue.kind.file_media() else {
