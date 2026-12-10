@@ -5986,7 +5986,19 @@ fn active_panel(
                     format!("{} / {}", fmt_time(a.bar_position()), fmt_time(len)),
                     format!("loop {n} · {} in all", fmt_time(a.elapsed)),
                 ),
-                _ => (fmt_time(elapsed), "∞".to_string()),
+                // Slices with one going round until devamped: which slice and pass.
+                _ => match a.slice_place() {
+                    Some(p) => (
+                        format!(
+                            "{} · slice {} pass {}",
+                            fmt_time(elapsed),
+                            p.slice + 1,
+                            p.pass + 1
+                        ),
+                        "until devamped".to_string(),
+                    ),
+                    None => (fmt_time(elapsed), "∞".to_string()),
+                },
             },
         };
         let left = if a.started {

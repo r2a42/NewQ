@@ -1185,7 +1185,7 @@ stays on the computer until you send it yourself.
     own play count under the waveform: once, a number of times, or *Until
     devamped*. So an intro plays once, a vamp goes round until it is devamped, and
     an outro plays once. The last slice's count is the cue's *Loop*. Each slice's
-    count is written over it on the waveform (×1, ×3, ∞).
+    count is written over it on the waveform (×1, ×3, loop).
   - **Devamp across slices.** A devamp (a Devamp control cue, `/cue/N/devamp`, MSC)
     lets the slice that is going round finish its pass and moves the cue on to the
     next slice; in the last slice it ends the cue, or with *Devamp plays on* goes on

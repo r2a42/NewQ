@@ -195,7 +195,7 @@ fn nearest(xs: impl Iterator<Item = f32>, x: f32) -> Option<usize> {
 
 fn plays_words(plays: Option<u32>) -> String {
     match plays {
-        None => "∞".into(),
+        None => "loop".into(),
         Some(n) => format!("×{n}"),
     }
 }
@@ -426,13 +426,20 @@ pub fn editor(ui: &mut Ui, cue_id: CueId, ty: CueType, m: &mut MediaCue, engine:
                 if b < rect.left() || a > rect.right() {
                     continue;
                 }
-                painter.text(
-                    egui::pos2(((a + b) / 2.0).clamp(rect.left() + 8.0, rect.right() - 8.0), rect.top() + 3.0),
-                    egui::Align2::CENTER_TOP,
+                // On a dark tab of its own, so the waveform and the envelope
+                // don't hide it.
+                let galley = painter.layout_no_wrap(
                     plays_words(s.plays),
-                    egui::FontId::proportional(11.0),
+                    egui::FontId::proportional(14.0),
                     slice_color,
                 );
+                let mid = ((a + b) / 2.0).clamp(rect.left() + 14.0, rect.right() - 14.0);
+                let tab = egui::Rect::from_center_size(
+                    egui::pos2(mid, rect.top() + 4.0 + galley.size().y / 2.0),
+                    galley.size() + Vec2::new(8.0, 0.0),
+                );
+                painter.rect_filled(tab, 3.0, ui.visuals().extreme_bg_color.gamma_multiply(0.85));
+                painter.galley(tab.min + Vec2::new(4.0, 0.0), galley, slice_color);
             }
         }
         for (i, s) in m.slice_markers.iter().enumerate() {
@@ -583,11 +590,12 @@ fn slice_rows(ui: &mut Ui, m: &mut MediaCue, plan: Option<&crate::media::slices:
                         .on_hover_text("It goes round until a devamp moves the cue on")
                         .changed();
                     if !forever {
+                        let word = if count == 1 { " play" } else { " plays" };
                         changed |= ui
                             .add(
                                 egui::DragValue::new(&mut count)
                                     .range(1..=9999)
-                                    .suffix(" plays"),
+                                    .suffix(word),
                             )
                             .changed();
                     }

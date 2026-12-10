@@ -231,7 +231,7 @@ fn slice_markers_are_added_dragged_and_taken_away_by_mouse_one_undo_step_each() 
             .slice_markers[0]
             .plays = 0;
         w.settle(&mut show, &mut st);
-        assert!(w.seen.iter().any(|t| t == "∞"), "{modern}");
+        assert!(w.seen.iter().any(|t| t == "loop"), "{modern}");
     }
 }
 
