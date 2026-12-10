@@ -496,6 +496,29 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
 
 ## Content variants (`src/show/variants.rs`, `src/engine/variants.rs`; Dec 2026)
 
+  After the review (Dec 2026): `Cue::played` returns an owned copy with `variants: None` whenever
+  the cue follows a set and has a choice, so a resolved cue is never resolved again (a carried
+  clip's length); `Cue::played_file` (the path only) is what `cue_duration`, the cue list's
+  missing mark, the timeline's waveform read. `Show::variant_high` (unwritten while the ids show
+  it) keeps the highest id ever given once a set or choice holding it is removed, so no id is
+  reused; past `u32::MAX` `renumber_variants` numbers everything afresh (cues, picks, active).
+  Removing a set or choice (`forget_picks`) and a paste into another show clear Set variant
+  picks. `called`: `#n` is a place, else a name (any case), else a plain number is a place;
+  `sanitize_variants` renumbers repeated ids in order and makes repeated names unique
+  ("French (2)"); the Settings name boxes refuse a repeated name (`name_box`, `NAME_TAKEN`).
+  **Strict reading (owner's ruling):** `Cue` deserializes through `#[serde(remote = "Self")]`
+  and a hand-written `Deserialize`: a cue whose `variants` can't be read is `CueKind::Unknown`
+  (its kind as written, the variants kept in `extra`), never a cue following no set;
+  `ControlCue::variant` is strict, so an unreadable pick makes its cue `Unknown` too.
+  `VariantPick` (now with `extra`, not `Copy`; `VariantPick::new`). Engine: `chosen` is seeded
+  from the show the first time a set is seen (`follow_show_choices`, every computer) and
+  changes only by a switch or the heartbeat (the `asked` map is gone); `switched_at` (shared
+  time of each switch here) makes `take_choices` pass by a heartbeat stamped before it;
+  `take_show_variants` (a follower's `took_synced_show`) forgets the choices when the sets'
+  ids or names changed (another show), not for an ordinary edit, so a switch on its way isn't
+  undone by the copy sent before it; `clip_choice` gives a clip going round or carried by a jump
+  its instance's choice in `update_preload`. Test Mode: `Check::ChoiceAt`, `Obs::choices`.
+
   Model: `Show::variants: Vec<VariantSet { id, name, choices: Vec<VariantChoice { id, name,
   extra }>, active, extra }>` (lenient_vec, unwritten when empty; ids unique across sets and
   choices, `next_variant_id`; `sanitize_variants` on load renumbers repeats; `active` not among

@@ -277,8 +277,9 @@ pub fn osc_command(address: &str, arg: Option<&OscValue>) -> Option<Command> {
         let choice = match (parts.get(3), arg) {
             (Some(c), _) if !c.is_empty() => c.to_string(),
             (_, Some(OscValue::Text(t))) => t.clone(),
+            // A whole number is a place in the list, never a name.
             (_, Some(OscValue::Number(n))) if n.is_finite() && n.fract() == 0.0 && *n >= 1.0 => {
-                format!("{}", *n as u64)
+                format!("#{}", *n as u64)
             }
             _ => return None,
         };

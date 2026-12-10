@@ -468,7 +468,8 @@ pub fn snapshot_json(show: &Show, engine: &mut Engine) -> String {
             if n > 0 {
                 variants.push(',');
             }
-            let in_use = set.active_choice();
+            // What plays (`Engine::choice_in`), not the show's copy.
+            let in_use = engine.choice_in(show, set.id);
             let choices: Vec<String> = set.choices.iter().map(|c| json_string(&c.name)).collect();
             let at = set
                 .choices

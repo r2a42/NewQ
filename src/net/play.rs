@@ -993,7 +993,7 @@ impl Follower {
         if !behind && !ahead && !other_show && show_hash == Some(s.show) {
             // The variant choices the primary plays (a late joiner, another
             // show, a switch given up on).
-            engine.take_choices(show, &s.choices);
+            engine.take_choices(show, &s.choices, s.time);
             // The full list, for a computer that joined late or lost one;
             // never over a newer one taken.
             let newer = self.outside.as_ref().is_some_and(|b| b.time > s.time)

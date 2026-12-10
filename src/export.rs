@@ -124,7 +124,8 @@ fn cue_row(show: &Show, engine: &mut Engine, c: &Cue) -> Row {
             c.number.clone(),
             c.name.clone(),
             c.kind.cue_type().label().to_string(),
-            ui::cue_target_text(show, c),
+            // (A cue following a variant set: the choice in use's file or words.)
+            ui::cue_target_text(show, &c.played(show.choice_for(c))),
             ui::fades_text(c),
             if c.pre_wait > 0.0 && !on_timeline {
                 seconds(c.pre_wait)

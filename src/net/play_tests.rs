@@ -2408,3 +2408,59 @@ fn a_go_right_after_a_switch_plays_the_same_choice_on_every_computer() {
         assert_eq!(nd.follower.as_ref().unwrap().corrections, 0);
     }
 }
+
+/// Review item 1: a Set variant cue whose pre-wait ends between two
+/// heartbeats switches every computer by its own clock; a heartbeat the
+/// primary stamped a moment before (still English) that reaches a follower
+/// after it switched is older news. The text it continues into (with a short
+/// pre-wait of its own) plays French everywhere.
+#[test]
+fn a_heartbeat_from_just_before_a_set_variant_cue_doesnt_switch_a_follower_back() {
+    use crate::show::ContinueMode;
+    use crate::show::{ControlAction, ControlCue, CueKind, CueType, CueVariants, VariantPick};
+    let mut w = World::new(2, Network::wired(), 73);
+    // Heartbeats a while late: the one from just before the switch arrives
+    // after it.
+    w.state_delay = 0.3;
+    let show = &mut w.ts.show;
+    let set = show.add_variant_set();
+    let fr = show.variants[0].choices[1].id;
+    let mut ctl = show.make_cue(CueType::Control, None, show.cues.len());
+    ctl.kind = CueKind::Control(ControlCue {
+        action: ControlAction::SetVariant,
+        variant: Some(VariantPick::new(set, fr)),
+        ..Default::default()
+    });
+    ctl.pre_wait = 0.4;
+    ctl.continue_mode = ContinueMode::AutoContinue;
+    let ctl_id = ctl.id;
+    show.cues.push(ctl);
+    let mut c = show.make_cue(CueType::Text, None, show.cues.len());
+    if let CueKind::Text(t) = &mut c.kind {
+        t.text = "Welcome".into();
+    }
+    c.pre_wait = 0.15;
+    let mut v = CueVariants::following(set);
+    v.words.insert(fr, "Bienvenue".into());
+    c.variants = Some(v);
+    let text = c.id;
+    show.cues.push(c);
+    for n in &mut w.nodes {
+        n.engine.follow_show_choices(&w.ts.show);
+    }
+    w.run(5.0);
+    assert!(w.locked(5.0));
+    w.acts(&[(5.5, Act::FireCue(ctl_id))]);
+    w.run(8.0);
+    for k in 0..3 {
+        let e = &w.nodes[k].engine;
+        let choices: Vec<Option<u32>> = e
+            .active
+            .iter()
+            .filter(|a| a.cue_id == text)
+            .map(|a| a.choice)
+            .collect();
+        assert_eq!(choices, vec![Some(fr)], "computer {k}");
+        assert_eq!(e.choice_in(&w.ts.show, set), Some(fr), "computer {k}");
+    }
+}

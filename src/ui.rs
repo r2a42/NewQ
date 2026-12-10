@@ -1785,8 +1785,17 @@ fn track_history(st: &mut UiState, json: &str, now: f64, acted: bool) {
 /// playhead on cues that still exist.
 fn restore(json: &str, show: &mut Show, engine: &mut Engine, st: &mut UiState) {
     match serde_json::from_str::<Show>(json) {
-        Ok(back) => {
+        Ok(mut back) => {
+            // A variant switch is operating, not editing (like the playhead):
+            // undo and redo leave the choices in use as they are, and the
+            // history takes the show so (`variants_ui::keep_choices`).
+            if variants_ui::keep_choices(show, &mut back)
+                && let Ok(json) = serde_json::to_string(&back)
+            {
+                st.history.absorb(json);
+            }
             *show = back;
+            st.json_stale = true;
             engine.sync_lists(show);
             // A playhead is on a cue of the list being worked.
             if engine
@@ -2459,7 +2468,7 @@ fn transport(
                 actions.push(Action::TogglePause);
             }
             // The variant sets' choices in use, switched here.
-            variants_ui::top_bar(ui, show, st, actions);
+            variants_ui::top_bar(ui, show, engine, st, actions);
         });
     });
 }
@@ -3785,17 +3794,26 @@ fn cue_list(
                         text_color,
                         Stroke::NONE,
                     ));
-                    cell_dx(COL_NAME, FOLD_W, name_and_variant(show, c), text_color);
+                    cell_dx(
+                        COL_NAME,
+                        FOLD_W,
+                        name_and_variant(show, engine, c),
+                        text_color,
+                    );
                 } else {
-                    cell_dx(COL_NAME, 0.0, name_and_variant(show, c), text_color);
+                    cell_dx(COL_NAME, 0.0, name_and_variant(show, engine, c), text_color);
                 }
                 let weak = v.weak_text_color();
-                // (A cue following a variant set: the file of the choice in use.)
-                let played = engine.played(show, c);
-                let missing = played.kind.media().is_some_and(|m| {
-                    !m.file.as_os_str().is_empty() && st.missing.contains(&m.file)
+                // (A cue following a variant set: the file of the choice in
+                // use, by its path; the cue as it plays (a copy) only for
+                // the cues that follow a set, for its target's words.)
+                let alt = c.played_file(engine.choice_for(show, c));
+                let missing = c.kind.media().is_some_and(|m| {
+                    let file = alt.unwrap_or(&m.file);
+                    !file.as_os_str().is_empty() && st.missing.contains(file)
                         || m.mask.file().is_some_and(|f| st.missing.contains(f))
                 });
+                let played = engine.played(show, c);
                 // Its track matte cue isn't in the show any more.
                 let no_matte = c
                     .kind
@@ -4014,12 +4032,14 @@ fn fmt_wait(secs: u32) -> String {
 /// A cue's name, with its hotkey after it if it has one.
 /// `name_with_key`, and for a cue following a variant set the choice in
 /// use ("Welcome · French", `show::variants`).
-fn name_and_variant(show: &Show, c: &Cue) -> String {
+fn name_and_variant(show: &Show, engine: &Engine, c: &Cue) -> String {
     let name = name_with_key(c);
+    // What the engine plays (on a follower, the primary's), not what the
+    // show's copy says while a switch is on its way.
     match c
         .follows()
         .and_then(|set| show.variant_set(set))
-        .and_then(|s| Some(s.choice_name(s.active_choice()?).to_string()))
+        .and_then(|s| Some(s.choice_name(engine.choice_for(show, c)?).to_string()))
     {
         Some(choice) => format!("{name}   · {choice}"),
         None => name,
@@ -14569,10 +14589,7 @@ pub fn run_remote(cmd: Command, show: &mut Show, engine: &mut Engine, st: &mut U
                 Some((s, c))
             });
             match found {
-                Some((s, Some(c))) => {
-                    show.choose(s, c);
-                    engine.follow_show_choices(show);
-                }
+                Some((s, Some(c))) => variants_ui::switch(show, engine, st, s, c),
                 Some((_, None)) => engine.log(format!(
                     "Remote: no choice {choice:?} in variant set {set:?}"
                 )),
@@ -15688,11 +15705,7 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
                 v.files.insert(choice, file);
             }
         }
-        Action::ChooseVariant(set, choice) => {
-            // The engine follows the show (`Engine::follow_show_choices`), on
-            // a primary at the same shared time on every computer.
-            show.choose(set, choice);
-        }
+        Action::ChooseVariant(set, choice) => variants_ui::switch(show, engine, st, set, choice),
         Action::SetMaskFile(id, file) => {
             if let Some(c) = show
                 .cues

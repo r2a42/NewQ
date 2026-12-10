@@ -177,6 +177,36 @@ pub(super) fn cue_section(
     });
 }
 
+/// What a name box says of a name another already has.
+pub(super) const NAME_TAKEN: &str = "Another has that name";
+
+/// A name box that keeps what is typed (`ui.data`, by `id`) and gives a new
+/// name only when it is one no other has (`taken`) and isn't empty: a remote
+/// names sets and choices by name, so two alike would be ambiguous.
+fn name_box(
+    ui: &mut Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    name: &str,
+    width: f32,
+    taken: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let id = egui::Id::new(id);
+    let mut text: String = ui
+        .data(|d| d.get_temp(id))
+        .unwrap_or_else(|| name.to_string());
+    let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(width));
+    let bad = taken(&text) || text.trim().is_empty();
+    if bad {
+        ui.label(RichText::new(NAME_TAKEN).color(theme::ERROR).small());
+    }
+    if text == name || (!bad && !r.has_focus()) {
+        ui.data_mut(|d| d.remove::<String>(id));
+    } else {
+        ui.data_mut(|d| d.insert_temp(id, text.clone()));
+    }
+    (!bad && text != name).then_some(text)
+}
+
 /// A file's cell in the choices' grid: wide enough to read a name, cut
 /// short with "…" past that.
 fn file_cell(ui: &mut Ui, text: RichText) -> egui::Response {
@@ -220,9 +250,12 @@ pub(super) fn settings_section(ui: &mut Ui, show: &mut Show, actions: &mut Vec<A
             ui.group(|ui| {
                 ui.horizontal(|ui| {
                     ui.label("Set");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut show.variants[i].name).desired_width(180.0),
-                    );
+                    let name = show.variants[i].name.clone();
+                    if let Some(new) = name_box(ui, ("set_name", set), &name, 180.0, |n| {
+                        show.set_name_taken(set, n)
+                    }) {
+                        show.variants[i].name = new;
+                    }
                     ui.label(
                         RichText::new(match count {
                             0 => "no cue follows it".to_string(),
@@ -254,10 +287,14 @@ pub(super) fn settings_section(ui: &mut Ui, show: &mut Show, actions: &mut Vec<A
                         if r.clicked() && Some(choice) != in_use {
                             actions.push(Action::ChooseVariant(set, choice));
                         }
-                        ui.add(
-                            egui::TextEdit::singleline(&mut show.variants[i].choices[j].name)
-                                .desired_width(160.0),
-                        );
+                        let name = show.variants[i].choices[j].name.clone();
+                        if let Some(new) =
+                            name_box(ui, ("choice_name", choice), &name, 160.0, |n| {
+                                show.choice_name_taken(set, choice, n)
+                            })
+                        {
+                            show.variants[i].choices[j].name = new;
+                        }
                         if many
                             && ui
                                 .small_button("×")
@@ -300,11 +337,19 @@ pub(super) fn settings_section(ui: &mut Ui, show: &mut Show, actions: &mut Vec<A
 /// set's name and the choice in use, switched from the list. Greyed out on
 /// a computer that follows a primary (the primary switches it) and while
 /// Test Mode runs.
-pub(super) fn top_bar(ui: &mut Ui, show: &Show, st: &UiState, actions: &mut Vec<Action>) {
+pub(super) fn top_bar(
+    ui: &mut Ui,
+    show: &Show,
+    engine: &Engine,
+    st: &UiState,
+    actions: &mut Vec<Action>,
+) {
     let locked = network::locked(st) || st.test_locked;
     // Right to left: the last set first, so they read in order.
     for s in show.variants.iter().rev() {
-        let in_use = s.active_choice();
+        // What plays (on a follower, the primary's choice; on a primary, the
+        // show's copy is a moment behind a switch on its way).
+        let in_use = engine.choice_in(show, s.id);
         let shown = in_use.map_or("?", |c| s.choice_name(c)).to_string();
         let r = ui.add_enabled_ui(!locked, |ui| {
             egui::ComboBox::from_id_salt(("top_variant", s.id))
@@ -332,6 +377,49 @@ pub(super) fn top_bar(ui: &mut Ui, show: &Show, st: &UiState, actions: &mut Vec<
     }
 }
 
+/// Switch `set` to `choice` (the top bar, Settings, OSC, the web remote).
+/// The engine does it: alone at once, on a primary at its command's shared
+/// time on every computer. The show takes it when it is done (`taken`).
+pub(crate) fn switch(
+    show: &mut Show,
+    engine: &mut Engine,
+    st: &mut UiState,
+    set: u32,
+    choice: u32,
+) {
+    engine.follow_show_choices(show);
+    engine.choose(show, set, choice);
+    if engine.choice_in(show, set) == Some(choice) {
+        taken(show, st, set, choice);
+    }
+}
+
+/// A switch done: the show takes the choice (saved with it, and the show
+/// reads as changed), but it is no step in the undo history, nor does it
+/// clear what can be redone: a switch is operating, like moving the playhead.
+pub(crate) fn taken(show: &mut Show, st: &mut UiState, set: u32, choice: u32) {
+    if !show.choose(set, choice) {
+        return;
+    }
+    st.json_stale = true;
+    if st.history.started()
+        && let Ok(json) = serde_json::to_string(show)
+    {
+        st.history.absorb(json);
+    }
+}
+
+/// An undo or redo is about to put `back` in place of `now`: it keeps the
+/// choices in use `now` has (of the sets and choices `back` has too).
+/// Whether any differed.
+pub(crate) fn keep_choices(now: &Show, back: &mut Show) -> bool {
+    let mut changed = false;
+    for (set, choice) in now.choices_in_use() {
+        changed |= back.choose(set, choice);
+    }
+    changed
+}
+
 /// A Set variant control cue's rows (in its grid): the set, and the choice
 /// it puts in use.
 pub(super) fn set_variant_rows(
@@ -351,7 +439,7 @@ pub(super) fn set_variant_rows(
         ui.end_row();
         return;
     }
-    let mut set = c.variant.map(|p| p.set);
+    let mut set = c.variant.as_ref().map(|p| p.set);
     let shown = set
         .and_then(|s| sets.iter().find(|x| x.id == s))
         .map_or("Choose…".to_string(), |s| s.name.clone());
@@ -364,16 +452,15 @@ pub(super) fn set_variant_rows(
         });
     ui.end_row();
     // Another set: its first choice to start with.
-    if set != c.variant.map(|p| p.set)
+    if set != c.variant.as_ref().map(|p| p.set)
         && let Some(s) = set.and_then(|s| sets.iter().find(|x| x.id == s))
         && let Some(first) = s.choices.first()
     {
-        c.variant = Some(crate::show::VariantPick {
-            set: s.id,
-            choice: first.id,
-        });
+        c.variant = Some(crate::show::VariantPick::new(s.id, first.id));
     }
-    let Some(pick) = c.variant else { return };
+    let Some(pick) = c.variant.clone() else {
+        return;
+    };
     let Some(s) = sets.iter().find(|x| x.id == pick.set) else {
         return;
     };
@@ -388,17 +475,16 @@ pub(super) fn set_variant_rows(
         });
     ui.end_row();
     if choice != pick.choice {
-        c.variant = Some(crate::show::VariantPick {
-            set: pick.set,
-            choice,
-        });
+        if let Some(p) = &mut c.variant {
+            p.choice = choice;
+        }
     }
 }
 
 /// What a Set variant control cue does, for the cue list ("Language »
 /// French").
 pub(crate) fn set_variant_words(show: &Show, c: &crate::show::ControlCue) -> String {
-    match c.variant.and_then(|p| {
+    match c.variant.as_ref().and_then(|p| {
         let s = show.variant_set(p.set)?;
         Some(format!("{} » {}", s.name, s.choice(p.choice)?.name))
     }) {

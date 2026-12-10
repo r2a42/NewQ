@@ -1742,15 +1742,22 @@ fn waveform(
     geo: Geo,
     from: f64,
 ) {
-    let Some(m) = ctx.show.cue(c.id).and_then(|q| q.kind.media()) else {
+    let Some(q) = ctx.show.cue(c.id) else {
         return;
     };
+    let Some(m) = q.kind.media() else {
+        return;
+    };
+    // (A cue following a variant set: the file of the choice in use.)
+    let file = q
+        .played_file(engine.choice_for(ctx.show, q))
+        .unwrap_or(&m.file);
     // (An image sequence has no sound.)
-    if m.file.as_os_str().is_empty() || m.sequence.is_some() || rect.height() < 20.0 {
+    if file.as_os_str().is_empty() || m.sequence.is_some() || rect.height() < 20.0 {
         return;
     }
     let ff = engine.ff.clone();
-    let wave = match engine.waveforms.get(ff.as_ref(), &m.file, None) {
+    let wave = match engine.waveforms.get(ff.as_ref(), file, None) {
         crate::media::waveform::WaveState::Ready(w) => w.clone(),
         _ => return,
     };

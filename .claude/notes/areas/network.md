@@ -513,6 +513,8 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
   `ShowEdit::Choose` changes) arrives; a "Set variant" control cue runs inside the GO's command
   on every computer. The heartbeat carries `PlayState::choices` (lenient, unwritten when
   empty), taken by `Engine::take_choices` in `Follower::step` when in step with the show's
-  hash. Manifest: `listed_paths` adds `Show::variant_paths`; the media order puts
+  hash, unless this computer switched that set after the heartbeat's time (`switched_at`). A
+  follower taking a show whose variant sets differ (ids or names) forgets its choices
+  (`take_show_variants`). Manifest: `listed_paths` adds `Show::variant_paths`; the media order puts
   each cue's file of the choice in use in its place and the other choices' files after
   everything (`Ranked::others`); `order::signature` has the choices in use.

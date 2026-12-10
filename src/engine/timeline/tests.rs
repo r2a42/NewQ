@@ -3417,6 +3417,57 @@ fn a_clip_that_leaves_the_clock_at_run_time_set_to_loop_goes_round_from_its_in_p
     assert!(active(&e, v).is_none());
 }
 
+/// Review item 3 (content variants): a clip following a variant set goes
+/// round with the file it started with, and what is got ready for its next
+/// round is that file, though another choice was put in use part way.
+#[test]
+fn a_clip_going_round_gets_its_own_files_next_round_ready_after_a_switch() {
+    let Some((mut e, clip)) = with_media("testsrc_10s.mp4") else {
+        return;
+    };
+    probed(&mut e, &clip);
+    let other = clip.with_file_name("smpte_8s.mp4");
+    probed(&mut e, &other);
+    let mut show = Show::default();
+    let set = show.add_variant_set();
+    let fr = show.variants[0].choices[1].id;
+    let g = group(&mut show);
+    let c = file(&mut show, CueType::Video, clip.clone(), 1.0);
+    let v = child(&mut show, g, c, 0.0);
+    media_of(&mut show, v).run_out = RunOut::Loop;
+    let mut follows = crate::show::CueVariants::following(set);
+    follows.files.insert(fr, other.clone());
+    show.cue_mut(v).unwrap().variants = Some(follows);
+    e.follow_show_choices(&show);
+    e.fire(&show, g);
+    until(&mut e, &show, Some(0.0), "the video", 10, |e| started(e, v));
+    e.timeline_pause(&show, key(g), PauseFreeze::Nothing, &[], false, true);
+    // French put in use while it plays its first pass.
+    e.choose(&show, set, fr);
+    // Until it has gone round once: whatever was got ready for a next round
+    // was its own file.
+    let (t0, first) = (Instant::now(), active(&e, v).unwrap().instance);
+    let mut seen = 0;
+    while active(&e, v).is_some_and(|a| a.instance == first && a.elapsed < 0.9) {
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "it never went round"
+        );
+        for p in e
+            .prepared
+            .iter()
+            .filter(|p| p.cue_id == v && p.at_in_point())
+        {
+            assert_eq!(p.sig.media.file, clip, "the file it plays, not French's");
+            seen += 1;
+        }
+        e.tick(&show, 0.05);
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    assert!(seen > 0, "its next round was got ready");
+    assert_eq!(active(&e, v).unwrap().choice, show.active_choice(set));
+}
+
 #[test]
 fn a_clip_with_a_keyframed_speed_set_to_loop_goes_round_through_a_free_run_pause() {
     let Some((mut e, clip)) = with_media("testsrc_10s.mp4") else {

@@ -181,6 +181,8 @@ is a piece of a longer entry that covered several areas.
 - Content variants (Dec 2026): `remote::Command::Variant { set, choice }` from OSC
   `/newq/variant/<set> <choice>` (text, or a whole number ≥ 1 for the place in the list) or
   `/newq/variant/<set>/<choice>`, and the web remote's `POST /api/variant/<set>/<choice>`;
-  `ui::run_remote` finds both by name (any case) or number, `Show::choose`s and calls
-  `follow_show_choices`, else logs. `web::snapshot_json` adds `variants` ([{name, choices,
+  `ui::run_remote` finds both (`#n` a place, else a name, else a plain number a place; OSC's
+  whole-number argument is sent on as `#n`; the web page sends `#n`) and calls
+  `variants_ui::switch`, else logs. `qlab::ask` hands `/newq/variant` to `osc_command` (tested
+  from the bytes). `web::snapshot_json` adds `variants` ([{name, choices,
   in_use}]) only when the show has sets; `web_page.html` draws a row of buttons per set.

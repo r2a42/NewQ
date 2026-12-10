@@ -49,6 +49,22 @@ impl Engine {
         cue.played(self.choice_for(show, cue))
     }
 
+    /// The choice a timeline's clip plays when it is got ready ahead: `live`
+    /// (going round, or carried on by a jump) the choice its playing instance
+    /// started with, else the choice in use.
+    pub(super) fn clip_choice(&self, show: &Show, cue: &Cue, live: bool) -> Option<u32> {
+        if live
+            && let Some(a) = self
+                .active
+                .iter()
+                .rev()
+                .find(|a| a.cue_id == cue.id && a.run.is_some())
+        {
+            return a.choice;
+        }
+        self.choice_for(show, cue)
+    }
+
     /// `cue` as its playing instance `instance` plays it: with the choice it
     /// started with (a cue not playing: the choice in use).
     pub fn played_by<'a>(&self, show: &Show, cue: &'a Cue, instance: u64) -> Cow<'a, Cue> {
@@ -69,7 +85,6 @@ impl Engine {
         {
             return;
         }
-        self.asked.insert(set, choice);
         if self.gated(|_| Command::Choose { set, choice }) {
             return;
         }
@@ -90,46 +105,35 @@ impl Engine {
             log::info!("{}: {} from now on", s.name, s.choice_name(choice));
         }
         self.chosen.insert(set, choice);
-        self.asked.insert(set, choice);
+        if let Some(t) = self.net_shared_time() {
+            self.switched_at.insert(set, t);
+        }
         self.edits.push(ShowEdit::Choose(set, choice));
     }
 
-    /// The app, each pass on a computer that isn't following (alone, or a
-    /// primary): a choice the show has that the engine doesn't (an undo, a
-    /// show opened, a choice made in Settings or the top bar) is switched to
-    /// as any switch is, so the display computers switch too. A switch already
-    /// asked for and not yet done isn't asked again.
-    ///
-    /// A set seen for the first time (a show opened, a set made) is taken as
-    /// the show has it, on every computer: from then on the engine's choice
-    /// changes only by a switch (a command, a control cue) or the primary's
-    /// heartbeat, never by the show's copy arriving, so a primary and its
-    /// followers never read different choices while a switch is on its way.
+    /// The app, each pass, on every computer: a set seen for the first time
+    /// (a show opened or taken, a set made) is taken as the show has it. From
+    /// then on the engine's choice changes only by a switch (`choose`'s
+    /// command, a Set variant cue) or the primary's heartbeat, never by the
+    /// show's copy: the show takes a switch once it is done here
+    /// (`ShowEdit::Choose`), so a primary and its followers never read
+    /// different choices while a switch is on its way.
     pub fn follow_show_choices(&mut self, show: &Show) {
         for (set, choice) in show.choices_in_use() {
-            if let std::collections::btree_map::Entry::Vacant(e) = self.chosen.entry(set) {
-                e.insert(choice);
-                self.asked.entry(set).or_insert(choice);
-                continue;
-            }
-            if self.net_follows() {
-                continue;
-            }
-            let wanted = self
-                .asked
-                .get(&set)
-                .copied()
-                .or_else(|| self.chosen.get(&set).copied());
-            if wanted != Some(choice) {
-                self.choose(show, set, choice);
-            }
+            self.chosen.entry(set).or_insert(choice);
         }
     }
 
     /// A follower, in step with the primary: the choices it plays
-    /// (`PlayState::choices`), each of a set and a choice this show has.
-    pub fn take_choices(&mut self, show: &Show, choices: &[(u32, u32)]) {
+    /// (`PlayState::choices`, stamped at shared time `time`), each of a set
+    /// and a choice this show has. A set switched here after `time` (a Set
+    /// variant cue whose pre-wait ended a moment after the primary said
+    /// this) keeps its switch: the heartbeat is older news.
+    pub fn take_choices(&mut self, show: &Show, choices: &[(u32, u32)], time: f64) {
         for &(set, choice) in choices {
+            if self.switched_at.get(&set).is_some_and(|t| *t > time) {
+                continue;
+            }
             if show
                 .variant_set(set)
                 .is_some_and(|s| s.choice(choice).is_some())
@@ -137,7 +141,6 @@ impl Engine {
             {
                 log::info!("show network: the primary's variant choice taken");
                 self.chosen.insert(set, choice);
-                self.asked.insert(set, choice);
             }
         }
     }
@@ -145,6 +148,30 @@ impl Engine {
     /// Forget the switches: a new show (its own choices are what play).
     pub(super) fn forget_choices(&mut self) {
         self.chosen.clear();
-        self.asked.clear();
+        self.switched_at.clear();
+        self.variant_shape = None;
+    }
+
+    /// A follower took a show from the primary: if its variant sets aren't
+    /// the ones the engine's choices are for (another show: its ids name
+    /// other sets), the choices are forgotten and taken from it afresh
+    /// (`follow_show_choices`), and the heartbeat puts them right. A show
+    /// edited (a cue moved, a switch written in) keeps them, so a switch on
+    /// its way is never undone by the copy that went before it.
+    pub fn take_show_variants(&mut self, show: &Show) {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for s in &show.variants {
+            (s.id, &s.name).hash(&mut h);
+            for c in &s.choices {
+                (c.id, &c.name).hash(&mut h);
+            }
+        }
+        let shape = h.finish();
+        if self.variant_shape.is_some_and(|old| old != shape) {
+            log::info!("variant sets of another show: its own choices are taken");
+            self.forget_choices();
+        }
+        self.variant_shape = Some(shape);
     }
 }

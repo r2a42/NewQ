@@ -455,6 +455,14 @@ mixer's load, `media-and-streams.md`'s area).
 
 ## Content variants in the window (`src/ui/variants_ui.rs`; Dec 2026)
 
+  After the review: every switch by hand goes through `variants_ui::switch` (the engine's
+  `choose`; alone the show takes it at once, on a primary when its command is done, from the
+  app's `ShowEdit::Choose` via `taken`). **A switch is no undo step** (owner's ruling): `taken`
+  writes `active` and `History::absorb`s the show; `restore` (Undo/Redo) keeps the choices in
+  use (`keep_choices`) and absorbs. The top bar, the cue list's "· French" and the web state show
+  the engine's choice (`Engine::choice_in`). Export's target column and the timeline's waveform
+  read the choice in use's file.
+
   `cue_section` (the inspector's Basics tab, from `inspector_one` outside the cue's borrow, for
   a kind that `varies`): *Follows* (`NO_SET` or a set), then a row per choice (● the one in use;
   a file with *Change…*/*✕*, or *Its own: …* and *Choose…*, red when in `UiState::missing`; a
