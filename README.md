@@ -1243,9 +1243,12 @@ stays on the computer until you send it yourself.
   in the same tabs (fades, layer, display, levels, geometry, effects, pre-wait,
   continue, colour, notes…); *Reset to NewQ's defaults* forgets it. Or right-click a
   cue ▸ *Make this cue the template for its kind*. A new cue keeps its own number,
-  name, file and target (a shader its file and numbers, a group its timeline, a clock
-  and a timer their words, with a text template's look), and never takes a hotkey, MIDI
-  note or time from it; a text template's words and a camera's device are a new cue's.
+  name, file and target (a video or sound its in and out, a shader its file and numbers,
+  a camera or sound input its device, a group its timeline, a text what it shows: a
+  clock stays a clock, a plain text a plain text, with the template's look), and never
+  takes a hotkey, MIDI note or time from it; a clip's place on a timeline is no
+  template's pre-wait. Test Mode's own cues, new timelines, slide shows and *Wrap in
+  group* are made without templates.
   A display, audio output or bus that is gone since is left as the new cue had it.
 - **Copy and Paste properties:** right-click a cue ▸ *Copy properties* (or
   Ctrl+Alt+C, Cmd+Option+C on a Mac, or the *Edit* menu), select one or more cues,
@@ -1254,7 +1257,10 @@ stays on the computer until you send it yourself.
   *Notes* — ticked as you left them last time. Each cue takes what makes sense for it:
   a video's geometry goes onto a picture but not onto a sound, its sound effects onto a
   sound but not onto a picture, an out point only onto the same kind of cue. Hotkeys,
-  MIDI notes and times are never pasted. One paste is one step to undo.
+  MIDI notes and times are never pasted, nor a clip's or slide's place as a pre-wait;
+  from another show a cue keeps its own display, outputs, bus and channels. One paste is
+  one step to undo. While the dialog is open, Esc closes it (it doesn't fade anything
+  out) and only GO, Space and P act; opening a show or a new one forgets the copy.
 - **Editing several cues at once:** pick cues (Ctrl-click or Shift-click) and
   change a setting in the inspector: it is changed in all of them, whatever it
   is (duration, pre-wait, fades, layer, transition, volume, effects, arm…). A

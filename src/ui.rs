@@ -1811,8 +1811,14 @@ fn keyboard(ctx: &egui::Context, show: &Show, st: &UiState, actions: &mut Vec<Ac
     // sends a paste only when the clipboard holds some text.
     let mut put_on_clipboard = false;
     ctx.input_mut(|i| {
-        if fresh_key(i, egui::Modifiers::NONE, Key::Escape) && !st.finding {
-            actions.push(Action::Panic);
+        // The paste dialog open: Esc closes it (the fade-out is the next Esc).
+        let dialog = st.inspector.is_pasting();
+        if fresh_key(i, egui::Modifiers::NONE, Key::Escape) {
+            if dialog {
+                actions.push(Action::Inspector(inspector::Do::CancelPaste));
+            } else if !st.finding {
+                actions.push(Action::Panic);
+            }
         }
         // Before Ctrl+S, which also matches with Shift held.
         if fresh_key(i, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::S) {
@@ -1848,9 +1854,11 @@ fn keyboard(ctx: &egui::Context, show: &Show, st: &UiState, actions: &mut Vec<Ac
         if i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::Z)
             || i.consume_key(egui::Modifiers::COMMAND, Key::Y)
         {
-            actions.push(Action::Redo);
+            if !dialog {
+                actions.push(Action::Redo);
+            }
         }
-        if i.consume_key(egui::Modifiers::COMMAND, Key::Z) {
+        if i.consume_key(egui::Modifiers::COMMAND, Key::Z) && !dialog {
             actions.push(Action::Undo);
         }
         // Ctrl+C, X and V arrive as events of their own, not as keys.
@@ -1870,10 +1878,13 @@ fn keyboard(ctx: &egui::Context, show: &Show, st: &UiState, actions: &mut Vec<Ac
             }
             _ => true,
         });
-        put_on_clipboard = copy || cut;
         // With Alt (Option on a Mac): a cue's properties, not the cue. (egui
         // sends Ctrl+Alt+C and V as a copy and a paste; Alt is in the modifiers.)
         let props = i.modifiers.alt;
+        // (Ctrl+Alt+X cuts nothing, so it leaves the clipboard alone.)
+        let cut = cut && !props && !dialog;
+        let paste = paste && !dialog;
+        put_on_clipboard = copy || cut;
         if copy {
             actions.push(if props {
                 Action::Inspector(inspector::Do::CopyProperties(None))
@@ -1881,7 +1892,7 @@ fn keyboard(ctx: &egui::Context, show: &Show, st: &UiState, actions: &mut Vec<Ac
                 Action::Copy
             });
         }
-        if cut && !props {
+        if cut {
             actions.push(Action::Cut);
         }
         if paste {
@@ -1890,6 +1901,20 @@ fn keyboard(ctx: &egui::Context, show: &Show, st: &UiState, actions: &mut Vec<Ac
             } else {
                 Action::Paste
             });
+        }
+        // Behind the paste dialog nothing acts on the cues picked: only GO,
+        // Space and pause, which run the show.
+        if dialog {
+            if fresh_key(i, egui::Modifiers::NONE, Key::Space) {
+                actions.push(Action::Space(timeline::hovered_editor(st)));
+            }
+            if fresh_key(i, egui::Modifiers::NONE, Key::Num0) {
+                actions.push(Action::Go);
+            }
+            if fresh_key(i, egui::Modifiers::NONE, Key::P) {
+                actions.push(Action::TogglePause);
+            }
+            return;
         }
         if nudging {
             // The arrow keys move the selected corner: 1 px, or 5 px with Shift.
@@ -11160,10 +11185,19 @@ fn kind_form(
             timecode_out_inspector(ui, t, &st.midi_out_ports, &cx.audio_outputs)
         }
         CueKind::Camera(c) => {
-            if basics {
+            if basics && cx.template {
+                ui.label(RichText::new(TEMPLATE_OWN_DEVICE).weak());
+            } else if basics {
                 camera_inspector(ui, c, engine);
             }
-            if tab == Part::Levels {
+            if tab == Part::Levels && cx.template {
+                // (Where its sound comes from is each cue's own, as its device.)
+                let mut shown = c.clone();
+                camera_sound_inspector(ui, &mut shown, st);
+                c.sound = shown.sound;
+                c.sound_channel = shown.sound_channel;
+                ui.separator();
+            } else if tab == Part::Levels {
                 camera_sound_inspector(ui, c, st);
                 ui.separator();
             }
@@ -11180,7 +11214,13 @@ fn kind_form(
             );
         }
         CueKind::LiveAudio(c) => {
-            if basics {
+            if basics && cx.template {
+                // (The input is each cue's own; its channels are the template's.)
+                let mut shown = c.clone();
+                live_audio_inspector(ui, &mut shown, st);
+                c.input_channel = shown.input_channel;
+                ui.label(RichText::new(TEMPLATE_OWN_DEVICE).weak());
+            } else if basics {
                 live_audio_inspector(ui, c, st);
             }
             media(ui, &mut c.media, engine, actions);
@@ -11300,6 +11340,10 @@ fn kind_form(
 /// What a shader cue's template says on Basics: its file and numbers are its own.
 const TEMPLATE_OWN_SHADER: &str = "A shader cue's file and its numbers are each cue's own: \
      its template gives the rest (display, layer, fades, geometry, effects, triggers).";
+
+/// What a camera's or a sound input's template says: the device is each cue's.
+const TEMPLATE_OWN_DEVICE: &str = "The device (and a camera's mode) is each cue's own: \
+     a new cue keeps the one it is made with.";
 
 /// What a screen cue's template says on Basics.
 const TEMPLATE_OWN_SCREEN: &str = "The screen a cue moves and where to are each cue's own: \
@@ -13911,6 +13955,8 @@ fn load_into(
     st.selected = engine.playhead;
     st.forget_multi();
     st.show_epoch += 1;
+    // Another show: the paste dialog closes and the copied properties go.
+    st.inspector.forget_copy();
     newer_file::opened(st, show, path.as_deref(), engine);
     st.show_path = path;
     st.saved_json = serde_json::to_string(show).ok();

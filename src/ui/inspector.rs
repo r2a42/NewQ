@@ -35,9 +35,10 @@ pub struct State {
     tabs: HashMap<&'static str, Part>,
     /// The last click was in the inspector: Ctrl+1…6 picks its tabs.
     focused: bool,
-    /// Copy properties: a copy of the cue, and the show it was copied in
-    /// (`UiState::show_epoch`).
-    copied: Option<(Cue, u64)>,
+    /// Copy properties: a copy of the cue, the show it was copied in
+    /// (`UiState::show_epoch`), and whether its pre-wait is its place on a
+    /// timeline or in a slide show (`props::timed`).
+    copied: Option<(Cue, u64, bool)>,
     /// The Paste properties dialog is open.
     pasting: bool,
     /// The groups ticked when properties were last pasted (None: never, so
@@ -65,6 +66,16 @@ impl State {
 
     pub fn has_copied(&self) -> bool {
         self.copied.is_some()
+    }
+
+    pub fn is_pasting(&self) -> bool {
+        self.pasting
+    }
+
+    /// Another show (opened, or New): no dialog, nothing copied.
+    pub fn forget_copy(&mut self) {
+        self.pasting = false;
+        self.copied = None;
     }
 }
 
@@ -98,7 +109,8 @@ pub(super) fn apply(d: Do, show: &mut Show, engine: &mut Engine, st: &mut UiStat
     match d {
         Do::CopyProperties(id) => {
             if let Some(c) = id.or(st.selected).and_then(|id| show.cue(id)) {
-                st.inspector.copied = Some((c.clone(), st.show_epoch));
+                let timed = props::timed(show, c);
+                st.inspector.copied = Some((c.clone(), st.show_epoch, timed));
                 engine.log(format!("Copied the properties of {}", cue_label(c)));
             }
         }
@@ -112,11 +124,15 @@ pub(super) fn apply(d: Do, show: &mut Show, engine: &mut Engine, st: &mut UiStat
         Do::CancelPaste => st.inspector.pasting = false,
         Do::PasteProperties(groups) => {
             st.inspector.pasting = false;
-            let Some((from, _)) = st.inspector.copied.clone() else {
+            let Some((from, epoch, timed)) = st.inspector.copied.clone() else {
                 return;
             };
             let picked = st.selection(show);
-            let n = show.paste_properties(&from, &picked, &groups);
+            let src = props::Source {
+                same_show: epoch == st.show_epoch,
+                timed,
+            };
+            let n = show.paste_properties_from(&from, &picked, &groups, src);
             st.inspector.ticked = Some(groups);
             engine.log(match n {
                 0 => "Nothing pasted: those properties don't apply to the cues selected".into(),
@@ -373,7 +389,7 @@ pub(super) fn window(
     if !st.inspector.pasting {
         return;
     }
-    let Some((from, _)) = &st.inspector.copied else {
+    let Some((from, ..)) = &st.inspector.copied else {
         st.inspector.pasting = false;
         return;
     };
