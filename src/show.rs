@@ -5616,6 +5616,47 @@ impl Show {
         self.next_armed_top(idx)
     }
 
+    /// Where the playhead goes for cue `id` (picked, moved, its group
+    /// changed): the cue itself when it is a child of a "start first and
+    /// enter" group (GO goes through those), else the top-level cue it is in.
+    pub fn playhead_for(&self, id: CueId) -> CueId {
+        match self.cue_index(id) {
+            Some(i) if self.entered_group(i).is_some() => id,
+            _ => self.top_id(id),
+        }
+    }
+
+    /// Whether the playhead can stand on the cue at `idx`: a top-level cue,
+    /// or a child of a "start first and enter" group.
+    pub fn playhead_stop(&self, idx: usize) -> bool {
+        self.cues[idx].parent.is_none() || self.entered_group(idx).is_some()
+    }
+
+    /// The playhead's next (or previous) place from `idx` in its list, as
+    /// Next and Previous move it: over whole groups, through the children of
+    /// a "start first and enter" one. None from nothing forwards; from nothing
+    /// back, the last place of the list's end.
+    pub fn playhead_step(&self, idx: Option<usize>, forward: bool) -> Option<usize> {
+        let stop = |i: usize| self.playhead_stop(i);
+        match (idx, forward) {
+            (Some(i), true) => {
+                let list = self.cues[i].list;
+                ((i + 1)..self.cues.len())
+                    .take_while(|&j| self.cues[j].list == list)
+                    .find(|&j| stop(j))
+            }
+            (Some(i), false) => {
+                let list = self.cues[i].list;
+                (0..i)
+                    .rev()
+                    .take_while(|&j| self.cues[j].list == list)
+                    .find(|&j| stop(j))
+            }
+            (None, false) => (0..self.cues.len()).rev().find(|&j| stop(j)),
+            (None, true) => None,
+        }
+    }
+
     /// Whether the cue at `idx` is a "start first and enter" group at the top
     /// of its list. Its own continue is never followed (it is kept in the
     /// file): firing it fires its first child, whose continue is.

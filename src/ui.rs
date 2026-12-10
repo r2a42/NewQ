@@ -3066,6 +3066,17 @@ pub(crate) fn cue_target_text(show: &Show, c: &Cue) -> String {
     }
 }
 
+/// Whether the cue list marks `c`'s row as the playhead's: it is there, or
+/// `c` is a collapsed group with the playhead on one of its hidden children
+/// (a "start first and enter" group GO went into).
+fn marks_playhead(show: &Show, playhead: Option<CueId>, c: &Cue) -> bool {
+    playhead == Some(c.id)
+        || matches!(&c.kind, CueKind::Group(g) if g.collapsed)
+            && playhead
+                .and_then(|p| show.cue(p))
+                .is_some_and(|p| p.parent == Some(c.id))
+}
+
 /// A group's mode in a few words, with its ticks: "play in order, shuffle,
 /// loop", "random, no repeats" (the cue list's target column is narrow).
 fn group_mode_words(g: &crate::show::GroupCue) -> String {
@@ -3521,7 +3532,7 @@ fn cue_list(
                 });
                 let status = engine.status(c.id);
                 let selected = picked_set.contains(&c.id);
-                let at_playhead = engine.playhead == Some(c.id);
+                let at_playhead = marks_playhead(show, engine.playhead, c);
                 let painter = ui.painter_at(rect);
                 let v = ui.visuals();
                 let bg = if selected {
@@ -10632,6 +10643,20 @@ fn spread_edit(show: &mut Show, before: &Cue, picked: &[CueId]) {
     }
 }
 
+/// Why an entered group's own Continue is greyed.
+const ENTER_CONTINUE_WORDS: &str =
+    "Not followed in \"Start first and enter\": each child's own continue is.";
+
+/// A cue's place in a "start first and enter" group, for its Continue row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Enter {
+    No,
+    /// The group itself: its own continue isn't followed.
+    Group,
+    /// One of its children: its continue is followed, as GO goes.
+    Child,
+}
+
 /// A looping playlist, in words (the inspector's tick and its line).
 const GROUP_LOOP_WORDS: &str =
     "After the last child the group starts again from the first, until it is stopped.";
@@ -10670,6 +10695,8 @@ struct FormCx {
     in_slides: bool,
     /// A group: the child it plays next ("3 · Name"), when that is known.
     group_next: Option<String>,
+    /// Its place in a "start first and enter" group.
+    enter: Enter,
     /// Drawing a cue template (Settings ▸ Show ▸ Cue templates): what is a
     /// cue's own (its number, file, target and the triggers that fire it
     /// alone) isn't shown, nor what acts on a cue in the list.
@@ -10801,6 +10828,14 @@ impl FormCx {
                 .parent
                 .and_then(|p| show.cue(p))
                 .is_some_and(|g| matches!(&g.kind, CueKind::Group(g) if g.slides.is_some())),
+            enter: match idx {
+                Some(i) if show.is_enter_group(i) => Enter::Group,
+                Some(i) if show.entered_group(i).is_some() => Enter::Child,
+                _ if matches!(&cue.kind, CueKind::Group(g) if g.mode == GroupMode::Enter) => {
+                    Enter::Group
+                }
+                _ => Enter::No,
+            },
             group_next: idx
                 .filter(|_| matches!(cue.kind, CueKind::Group(_)))
                 .and_then(|_| engine.group_next(show, cue.id))
@@ -10923,6 +10958,7 @@ fn trigger_rows(
     st: &UiState,
     actions: &mut Vec<Action>,
     template: bool,
+    enter: Enter,
 ) {
     egui::Grid::new("triggers")
         .num_columns(2)
@@ -10932,16 +10968,25 @@ fn trigger_rows(
             secs(ui, &mut cue.pre_wait);
             ui.end_row();
             ui.label("Continue");
-            if cue.parent.is_some() {
+            if cue.parent.is_some() && enter != Enter::Child {
                 ui.label(RichText::new("Decided by the group").weak());
             } else {
-                egui::ComboBox::from_id_salt("continue")
-                    .selected_text(cue.continue_mode.label())
-                    .show_ui(ui, |ui| {
-                        for m in ContinueMode::ALL {
-                            ui.selectable_value(&mut cue.continue_mode, m, m.label());
-                        }
-                    });
+                // A "start first and enter" group's own continue isn't
+                // followed (its children's are): greyed, kept as it is.
+                ui.add_enabled_ui(enter != Enter::Group, |ui| {
+                    egui::ComboBox::from_id_salt("continue")
+                        .selected_text(cue.continue_mode.label())
+                        .show_ui(ui, |ui| {
+                            for m in ContinueMode::ALL {
+                                ui.selectable_value(&mut cue.continue_mode, m, m.label());
+                            }
+                        });
+                });
+                if enter == Enter::Group {
+                    ui.end_row();
+                    ui.label("");
+                    ui.label(RichText::new(ENTER_CONTINUE_WORDS).weak());
+                }
             }
             ui.end_row();
             ui.label("On cart");
@@ -11079,7 +11124,7 @@ fn cue_form(
             ui.separator();
             kind_form(ui, cue, cx, engine, st, actions, tab);
         }
-        Part::Triggers => trigger_rows(ui, cue, st, actions, cx.template),
+        Part::Triggers => trigger_rows(ui, cue, st, actions, cx.template, cx.enter),
         _ => kind_form(ui, cue, cx, engine, st, actions, tab),
     }
 }
@@ -14257,17 +14302,15 @@ pub fn run_remote(cmd: Command, show: &mut Show, engine: &mut Engine, st: &mut U
         Command::Pause => engine.set_paused(true),
         Command::Resume => engine.set_paused(false),
         Command::PlayheadNext | Command::PlayheadPrevious => {
-            let here = engine
-                .playhead
-                .and_then(|id| show.cue_index(id))
-                .map(|i| show.top_index(i));
-            let next = match (here, cmd == Command::PlayheadNext) {
-                (Some(i), true) => show.next_top(i),
-                (Some(i), false) if i > 0 => Some(show.top_index(i - 1)),
-                (Some(_), false) => None,
-                (None, false) if !show.cues.is_empty() => Some(show.top_index(show.cues.len() - 1)),
-                (None, _) => None,
-            };
+            // Over whole groups, through a "start first and enter" group's children.
+            let here = engine.playhead.and_then(|id| show.cue_index(id)).map(|i| {
+                if show.playhead_stop(i) {
+                    i
+                } else {
+                    show.top_index(i)
+                }
+            });
+            let next = show.playhead_step(here, cmd == Command::PlayheadNext);
             if let Some(i) = next {
                 let id = show.cues[i].id;
                 select(show, st, engine, Some(id));
@@ -14496,7 +14539,7 @@ fn select(show: &Show, st: &mut UiState, engine: &mut Engine, id: Option<CueId>)
     }
     st.selected = id;
     st.forget_multi();
-    engine.playhead = id.map(|id| show.top_id(id));
+    engine.playhead = id.map(|id| show.playhead_for(id));
 }
 
 fn set_show_mode(st: &mut UiState, engine: &mut Engine, on: bool) {
@@ -14568,7 +14611,7 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
             if let Some((cue, selected, playhead)) = st.menu_moved.take()
                 && cue == id
                 && st.selected == Some(id)
-                && engine.playhead == Some(show.top_id(id))
+                && engine.playhead == Some(show.playhead_for(id))
             {
                 st.selected = selected;
                 engine.playhead = playhead;
@@ -14965,7 +15008,7 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
                     .get(i.min(show.cues.len().saturating_sub(1)))
                     .map(|c| c.id);
                 if engine.playhead.is_some_and(|p| removed.contains(&p)) {
-                    engine.playhead = next.map(|id| show.top_id(id));
+                    engine.playhead = next.map(|id| show.playhead_for(id));
                 }
                 st.selected = next;
                 st.forget_multi();
@@ -15092,7 +15135,7 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
             if moved {
                 // A child that left its group moves the playhead's idea of its home.
                 if let Some(s) = st.selected {
-                    engine.playhead = Some(show.top_id(s));
+                    engine.playhead = Some(show.playhead_for(s));
                 }
                 st.scroll_to_selected = true;
             }
@@ -15135,7 +15178,7 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
                     g.collapsed = false;
                 }
                 // A cue that went into or out of a group changes the playhead's top-level cue.
-                engine.playhead = engine.playhead.map(|p| show.top_id(p));
+                engine.playhead = engine.playhead.map(|p| show.playhead_for(p));
                 let primary = st
                     .selected
                     .filter(|s| ids.contains(s))
@@ -15594,14 +15637,17 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
                 && let CueKind::Group(g) = &mut show.cues[i].kind
             {
                 g.collapsed = !g.collapsed;
-                // Don't leave the selection on a cue that just disappeared.
+                // Don't leave the selection on a cue that just disappeared. (The
+                // playhead stays: on a child of a "start first and enter"
+                // group, the group's row shows it.)
                 if g.collapsed
                     && st
                         .selected
                         .and_then(|s| show.cue(s))
                         .is_some_and(|c| c.parent == Some(id))
                 {
-                    select(show, st, engine, Some(id));
+                    st.selected = Some(id);
+                    st.forget_multi();
                 }
             }
         }
@@ -15617,7 +15663,7 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
             let picked = st.selection(show);
             if picked.len() > 1 && picked.contains(&id) {
                 if let Some(g) = show.group_cues(&picked) {
-                    engine.playhead = engine.playhead.map(|p| show.top_id(p));
+                    engine.playhead = engine.playhead.map(|p| show.playhead_for(p));
                     st.selected = Some(g);
                     st.forget_multi();
                     st.scroll_to_selected = true;
@@ -15654,7 +15700,7 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
                     {
                         g.collapsed = false;
                     }
-                    engine.playhead = engine.playhead.map(|p| show.top_id(p));
+                    engine.playhead = engine.playhead.map(|p| show.playhead_for(p));
                     st.select_many(picked, id);
                     st.scroll_to_selected = true;
                 }
@@ -16679,6 +16725,70 @@ mod tests {
         assert_eq!(e.playhead, Some(number(&show, "1")));
         run_remote(Command::PlayheadPrevious, &mut show, &mut e, &mut st);
         assert_eq!(e.playhead, Some(number(&show, "1")), "the start stops it");
+    }
+
+    /// A, then a "start first and enter" group G [1, 2, 3], then B: wait cues.
+    fn enter_show() -> (Show, CueId, CueId, [CueId; 3], CueId) {
+        let mut show = Show::default();
+        let mut add = |show: &mut Show, ty: CueType, parent: Option<CueId>| {
+            let mut c = show.make_cue(ty, None, show.cues.len());
+            if let CueKind::Wait(w) = &mut c.kind {
+                w.duration = 60.0;
+            }
+            if let CueKind::Group(g) = &mut c.kind {
+                g.mode = GroupMode::Enter;
+            }
+            c.parent = parent;
+            let id = c.id;
+            show.cues.push(c);
+            id
+        };
+        let a = add(&mut show, CueType::Wait, None);
+        let g = add(&mut show, CueType::Group, None);
+        let kids = [0, 1, 2].map(|_| add(&mut show, CueType::Wait, Some(g)));
+        let b = add(&mut show, CueType::Wait, None);
+        (show, a, g, kids, b)
+    }
+
+    #[test]
+    fn picking_a_child_of_an_entered_group_keeps_the_playhead_on_it() {
+        let (mut show, a, g, kids, b) = enter_show();
+        let mut e = Engine::for_tests();
+        let mut st = UiState::default();
+        apply(Action::Select(g), &mut show, &mut e, &mut st);
+        apply(Action::Go, &mut show, &mut e, &mut st);
+        assert!(is_playing(&e, kids[0]));
+        assert_eq!(e.playhead, Some(kids[1]), "GO went in");
+        // Pick the third child: the playhead stays on it, and GO fires it.
+        apply(Action::Select(kids[2]), &mut show, &mut e, &mut st);
+        assert_eq!(e.playhead, Some(kids[2]));
+        apply(Action::Go, &mut show, &mut e, &mut st);
+        assert!(is_playing(&e, kids[2]) && !is_playing(&e, kids[1]));
+        assert_eq!(e.playhead, Some(b));
+        // Collapsing the group with a child picked leaves the playhead on it.
+        apply(Action::Select(kids[1]), &mut show, &mut e, &mut st);
+        apply(Action::ToggleGroup(g), &mut show, &mut e, &mut st);
+        assert_eq!(st.selected, Some(g));
+        assert_eq!(e.playhead, Some(kids[1]));
+        // Its row shows the playhead (the child's is hidden).
+        assert!(marks_playhead(&show, e.playhead, &show.cues[1]));
+        assert!(!marks_playhead(&show, e.playhead, &show.cues[0]));
+        // Next and Previous step through the entered group's children.
+        apply(Action::Select(a), &mut show, &mut e, &mut st);
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            run_remote(Command::PlayheadNext, &mut show, &mut e, &mut st);
+            seen.push(e.playhead.unwrap());
+        }
+        assert_eq!(seen, vec![g, kids[0], kids[1], kids[2], b, b]);
+        run_remote(Command::PlayheadPrevious, &mut show, &mut e, &mut st);
+        assert_eq!(e.playhead, Some(kids[2]));
+        // A child of a group in another mode is still not a place for it.
+        if let CueKind::Group(gc) = &mut show.cues[1].kind {
+            gc.mode = GroupMode::Playlist;
+        }
+        apply(Action::Select(kids[2]), &mut show, &mut e, &mut st);
+        assert_eq!(e.playhead, Some(g));
     }
 
     #[test]
