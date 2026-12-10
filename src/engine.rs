@@ -113,7 +113,7 @@ const REVEAL_TIMEOUT: f64 = 3.0;
 /// would skip its beginning and a picture never show its first frames.
 const ENDED_LATE_MAX: f64 = 0.05;
 
-/// A looping playlist whose pass took less than this (seconds: its children
+/// A looping playlist none of whose children played this long in a pass
 /// have no length) ends instead of going round, or it would every tick.
 const MIN_LOOP_PASS: f64 = 0.1;
 /// How long the shared time a cue ended at is kept for what it leads to (a
@@ -481,9 +481,12 @@ pub struct GroupState {
     /// A playlist whose children are in a new order each pass (`children`
     /// is this pass's order).
     shuffled: bool,
-    /// The group's `elapsed` when this pass began: a looping pass that took
-    /// no time isn't gone round again (it would every tick).
-    pass_began: f64,
+    /// The group's `elapsed` when its child now began, and the longest any
+    /// child of this pass has been seen playing: a looping pass whose
+    /// children all took no time (or never started) doesn't go round again
+    /// (it would every tick).
+    child_began: f64,
+    longest: f64,
 }
 
 /// What GO will do now (`Engine::go_plan`): what `Engine::go` does, for the
@@ -4268,7 +4271,8 @@ impl Engine {
                         deck,
                         looping: g.loops(),
                         shuffled: g.shuffles(),
-                        pass_began: 0.0,
+                        child_began: 0.0,
+                        longest: 0.0,
                     });
                 }
             }
@@ -5567,6 +5571,8 @@ impl Engine {
         // Looping playlists past their last child: (instance, group, how long
         // the pass took, the group's time, where its last child ended).
         let mut rounds = Vec::new();
+        // Looping playlists with a child playing: how long it has played.
+        let mut seen: Vec<(u64, f64)> = Vec::new();
         let ended = |id: &CueId| self.sync.and(self.net_ended.get(id).copied());
         for a in &self.active {
             let ActiveKind::Group(g) = &a.kind else {
@@ -5599,7 +5605,13 @@ impl Engine {
                 to_fire.push((a.instance, next, due));
                 continue;
             }
-            if a.stopping || g.children.iter().any(|c| self.is_running(*c)) {
+            if a.stopping {
+                continue;
+            }
+            if g.children.iter().any(|c| self.is_running(*c)) {
+                if g.looping {
+                    seen.push((a.instance, a.elapsed - g.child_began));
+                }
                 continue;
             }
             // A timeline group is over only while its run is running, once
@@ -5614,17 +5626,23 @@ impl Engine {
                     to_fire.push((a.instance, child, before.and_then(ended)));
                 }
                 // A looping playlist past its last child goes round.
-                None if g.looping => rounds.push((
-                    a.instance,
-                    a.cue_id,
-                    a.elapsed - g.pass_began,
-                    a.elapsed,
-                    last_ended(),
-                )),
+                None if g.looping => {
+                    rounds.push((a.instance, a.cue_id, g.longest, a.elapsed, last_ended()))
+                }
                 _ => done.push((a.instance, last_ended())),
             }
         }
-        for (instance, group, took, elapsed, due) in rounds {
+        for (instance, played) in seen {
+            if let Some(ActiveKind::Group(g)) = self
+                .active
+                .iter_mut()
+                .find(|a| a.instance == instance)
+                .map(|a| &mut a.kind)
+            {
+                g.longest = g.longest.max(played);
+            }
+        }
+        for (instance, group, longest, elapsed, due) in rounds {
             // Its children now (the show may have changed), in this pass's order.
             let (armed, shuffle) = match show.cue(group).map(|c| &c.kind) {
                 Some(CueKind::Group(gc)) if gc.loops() => (
@@ -5636,14 +5654,14 @@ impl Engine {
                 ),
                 _ => (Vec::new(), false),
             };
-            if armed.is_empty() || took < MIN_LOOP_PASS {
+            if armed.is_empty() || longest < MIN_LOOP_PASS {
                 if !armed.is_empty() {
                     let name = show
                         .cue(group)
                         .map_or_else(String::new, |c| format!("{} ({})", c.number, c.name));
                     self.problem(format!(
-                        "Cue {name}: a pass of the loop took no time, so it doesn't go round \
-                         again (its children have no length: give one a pre-wait or a length)"
+                        "Cue {name}: no child of the loop played (they take no time, or none \
+                         could start), so it doesn't go round again"
                     ));
                 }
                 done.push((instance, due));
@@ -5663,7 +5681,8 @@ impl Engine {
             {
                 g.children = children;
                 g.next = 0;
-                g.pass_began = elapsed;
+                g.child_began = elapsed;
+                g.longest = 0.0;
             }
             to_fire.push((instance, first, due));
         }
@@ -5676,13 +5695,11 @@ impl Engine {
             }
         }
         for (instance, child, due) in to_fire {
-            if let Some(ActiveKind::Group(g)) = self
-                .active
-                .iter_mut()
-                .find(|a| a.instance == instance)
-                .map(|a| &mut a.kind)
+            if let Some(a) = self.active.iter_mut().find(|a| a.instance == instance)
+                && let ActiveKind::Group(g) = &mut a.kind
             {
                 g.next += 1;
+                g.child_began = a.elapsed;
             }
             let mark = self.net_mark();
             self.fire(show, child);
