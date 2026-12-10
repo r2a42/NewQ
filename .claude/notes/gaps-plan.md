@@ -143,7 +143,8 @@ compositions, watched media folders, PosiStageNet, HTML layer.
 | 0.45 (released 10 Dec) | **Inspector in tabs** (Basics, Triggers, Time & loops, Levels, Geometry, Effects), cue templates and Paste Properties. |
 | 0.43 (released 7 Dec) | **Two-way OSC** (QLab-compatible replies and updates) and **cue values from outside** (OSC/MIDI faders to level, opacity, position). |
 | 0.44.1 (released 10 Dec; 0.44.0's Windows package failed, never published) | **Drag, scale and crop on the preview**, snapping, Shift/Ctrl, zoom to pointer, Frame All. |
-| later | Fonts and rich text; playlist/random groups; blend modes and masks; content variants; the rest of the ranked list. |
+| 0.46 (released 10 Dec) | **Group modes**: Start first and enter, Start one at random (no repeat), Play in order with Loop and Shuffle; same pick on every computer. |
+| later | Fonts and rich text (built, in review); blend modes and masks; content variants; the rest of the ranked list. |
 
 Paused after 0.43 at the owner's word (7 Dec). Next, in order: the inspector in tabs with cue
 templates and Paste Properties; drag, scale and crop on the preview; then the "later" row. Left
