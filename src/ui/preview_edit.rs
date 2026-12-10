@@ -1360,16 +1360,20 @@ pub(crate) fn overlay(ui: &mut Ui, show: &mut Show, st: &mut UiState, d: &OnDisp
         if zoomable && (pressed || middle) {
             st.preview_edit.focus = Some(d.host);
         }
-        let mask_hit = if middle || !editable {
-            None
-        } else {
-            mask_at(&here, p)
-        };
-        let hit = if middle || !editable || mask_hit.is_some() {
+        // A picture's own handle first (a mask's corner may lie on it),
+        // then a mask's handles, then the picture itself.
+        let picked = if middle || !editable {
             None
         } else {
             at_press(&here, p)
         };
+        let on_handle = picked.is_some_and(|(_, g)| g != Grip::Move);
+        let mask_hit = if middle || !editable || on_handle {
+            None
+        } else {
+            mask_at(&here, p)
+        };
+        let hit = if mask_hit.is_some() { None } else { picked };
         let took_mask = mask_hit.is_some();
         if let Some((cue, corner, start, placed)) = mask_hit {
             st.history.end_burst();
