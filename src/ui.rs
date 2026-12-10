@@ -10796,7 +10796,7 @@ impl FormCx {
                 .filter(|_| matches!(cue.kind, CueKind::Group(_)))
                 .and_then(|_| engine.group_next(show, cue.id))
                 .and_then(|id| show.cue(id))
-                .map(|c| cue_label(c)),
+                .map(cue_label),
             template,
         }
     }

@@ -1116,7 +1116,7 @@ fn a_groups_mode_and_a_playlists_loop_and_shuffle_are_answered_as_qlab_numbers_t
     let mut show = show();
     let mut e = Engine::for_tests();
     let gi = show.cues.iter().position(|c| c.number == "2").unwrap();
-    let mut set = |show: &mut Show, mode, looping, shuffle| {
+    let set = |show: &mut Show, mode, looping, shuffle| {
         if let CueKind::Group(g) = &mut show.cues[gi].kind {
             g.mode = mode;
             g.looping = looping;
