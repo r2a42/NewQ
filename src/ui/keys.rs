@@ -4,7 +4,7 @@
 use super::*;
 
 /// (key, what it does), in the README's order.
-pub(super) const KEYS: [(&str, &str); 32] = [
+pub(super) const KEYS: [(&str, &str); 35] = [
     (
         "Space",
         "GO on a cue list; on a timeline you are working on (a timeline list's tab, or the tracks editor you last clicked in or are pointing at): play / pause it — running, it pauses; paused, parked, at a pause cue or in a loop it does what GO does there; stopped, it runs",
@@ -41,6 +41,18 @@ pub(super) const KEYS: [(&str, &str); 32] = [
     (
         "← ↑ → ↓ / Shift / Alt (line-up)",
         "Move the picked line-up point 1 / 10 / 0.1 pixel (once it is clicked in the projector's picture)",
+    ),
+    (
+        "← ↑ → ↓ / Shift+arrow (preview)",
+        "Move the selected pictures 1 / 10 display pixels (after a click in a preview; not in Show mode)",
+    ),
+    (
+        "Wheel / F (preview)",
+        "Zoom the preview about the pointer / fit the display again",
+    ),
+    (
+        "Space+drag (zoomed preview)",
+        "Pan the preview (pointing at a zoomed preview, Space doesn't GO; not in Show mode)",
     ),
     ("Ctrl+D / Del", "Duplicate / delete cue (all selected)"),
     ("Ctrl+C / Ctrl+X / Ctrl+V", "Copy / cut / paste cues"),

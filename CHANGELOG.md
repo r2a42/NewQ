@@ -6,6 +6,15 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+- **Arrange pictures by hand on the preview.** Select a picture cue and grab it in the Preview:
+  drag to move, a corner to scale (Shift stretches), an edge to scale one way, Alt (Option) to
+  crop a side, the round handle to turn it. It snaps to the display's edges and middle and to the
+  other pictures up (Ctrl or Cmd places freely), says where it is in display pixels as you drag,
+  and shows a dashed outline for a cue that isn't playing yet. The arrow keys nudge it after a
+  click in the preview. The wheel zooms the preview, a middle drag or Space-drag pans it (only while pointing at a
+  zoomed preview does Space not GO), F fits it again. Not
+  in Show mode.
+
 ## 0.43.0
 
 - **Companion and Stream Deck can see the show, not just fire it.** NewQ now answers OSC as QLab

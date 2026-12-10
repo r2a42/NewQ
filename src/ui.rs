@@ -16,6 +16,7 @@ pub(crate) mod mpcdi_ui;
 use menus::menu_bar;
 mod modern;
 mod preview;
+mod preview_edit;
 mod room_audio;
 pub(crate) use preview::part_shape;
 mod net_media;
@@ -406,6 +407,9 @@ pub struct UiState {
     pub multiview_editor: Option<u8>,
     /// What each preview host's 3D view keeps between frames.
     pub preview_stage: HashMap<u8, stage_view::StageViewState>,
+    /// Arranging pictures on the previews: their zoom, the drag under way
+    /// (`ui::preview_edit`).
+    pub preview_edit: preview_edit::PreviewEdit,
     /// The Preview panes showing, by instance (noted at the start of each frame
     /// of the main window, since the dock is taken out while it is drawn).
     pub preview_panes_open: Vec<u8>,
@@ -1200,6 +1204,9 @@ enum Action {
     EditArea(Option<OutputId>),
     /// Move the selected handle by this many screen pixels.
     Nudge(Vec2),
+    /// Move the selected pictures by this many display pixels (the arrow
+    /// keys after a click in a preview: `preview_edit`).
+    NudgePicture(Vec2),
     AddSubDisplay(OutputId),
     AddDisplay,
     /// A canvas: a display with no monitor, for a screen of the 3D stage to
@@ -1365,6 +1372,7 @@ impl Action {
                 | Action::EditGeometry(Some(_))
                 | Action::EditArea(Some(_))
                 | Action::Nudge(_)
+                | Action::NudgePicture(_)
                 | Action::OpenShowFile(..)
         )
     }
@@ -1431,6 +1439,7 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
         ui.ctx().request_repaint();
     }
     st.note_preview_panes();
+    preview_edit::gather(show, engine, st);
     if st.saved_json.is_none() {
         st.saved_json = serde_json::to_string(show).ok();
     }
@@ -1574,6 +1583,7 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
     } else {
         dock_area(ui, show, engine, st, &mut actions);
     }
+    preview_edit::take_actions(st, &mut actions);
     media_window(
         ui.ctx(),
         show,
@@ -1635,9 +1645,15 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
     }
 
     let (now, input) = ui.ctx().input(|i| (i.time, editing_input(i)));
+    // A picture dragged on a preview is one step: kept open while held
+    // (still or not), closed once let go and seen.
+    let dragged = st.preview_edit.take_done();
+    if st.preview_edit.dragging() {
+        st.history.hold(now);
+    }
     if json_due(
         st.json.is_some(),
-        st.json_stale || acted,
+        st.json_stale || acted || dragged,
         input,
         now - st.json_at,
     ) {
@@ -1658,7 +1674,7 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
     }
     st.dirty = st.json != st.saved_json;
     if let Some(json) = st.json.take() {
-        track_history(st, &json, now, acted);
+        track_history(st, &json, now, acted || dragged);
         st.json = Some(json);
     }
     leave::settle(show, engine, st);
@@ -1773,6 +1789,7 @@ fn keyboard(ctx: &egui::Context, show: &Show, st: &UiState, actions: &mut Vec<Ac
     }
     let typing = ctx.egui_wants_keyboard_input();
     let nudging = st.selected_handle().is_some();
+    let picture_nudging = !nudging && preview_edit::nudges(show, st);
     // Put something on the system clipboard when cues are copied: the window system
     // sends a paste only when the clipboard holds some text.
     let mut put_on_clipboard = false;
@@ -1875,6 +1892,36 @@ fn keyboard(ctx: &egui::Context, show: &Show, st: &UiState, actions: &mut Vec<Ac
             if d != Vec2::ZERO {
                 actions.push(Action::Nudge(d));
             }
+        } else if picture_nudging {
+            // The arrow keys move the selected pictures: 1 display pixel, or
+            // 10 with Shift.
+            let mut d = Vec2::ZERO;
+            i.events.retain(|e| {
+                let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = e
+                else {
+                    return true;
+                };
+                if modifiers.command || modifiers.alt {
+                    return true;
+                }
+                let n = if modifiers.shift { 10.0 } else { 1.0 };
+                d += match key {
+                    Key::ArrowLeft => Vec2::new(-n, 0.0),
+                    Key::ArrowRight => Vec2::new(n, 0.0),
+                    Key::ArrowUp => Vec2::new(0.0, -n),
+                    Key::ArrowDown => Vec2::new(0.0, n),
+                    _ => return true,
+                };
+                false
+            });
+            if d != Vec2::ZERO {
+                actions.push(Action::NudgePicture(d));
+            }
         }
         // Hotkeys fire their cue wherever the playhead is.
         if show.cues.iter().any(|c| c.hotkey.is_some()) {
@@ -1902,7 +1949,10 @@ fn keyboard(ctx: &egui::Context, show: &Show, st: &UiState, actions: &mut Vec<Ac
         }
         // Space plays and pauses a timeline being worked on, else it is GO
         // (`space_key`); 0 (either one) is GO everywhere.
-        if fresh_key(i, egui::Modifiers::NONE, Key::Space) {
+        // (Not while pointing at a zoomed preview: Space-drag pans it.)
+        if st.preview_edit.space_pans.is_some() && !st.show_mode {
+            i.consume_key(egui::Modifiers::NONE, Key::Space);
+        } else if fresh_key(i, egui::Modifiers::NONE, Key::Space) {
             actions.push(Action::Space(timeline::hovered_editor(st)));
         }
         if fresh_key(i, egui::Modifiers::NONE, Key::Num0) {
@@ -2131,6 +2181,7 @@ pub fn draw_popout(
     if std::mem::take(&mut st.want_new_preview) {
         actions.push(Action::NewPreview);
     }
+    preview_edit::take_actions(st, &mut actions);
     let acted = !actions.is_empty();
     if acted {
         ui.ctx().request_repaint();
@@ -5868,6 +5919,7 @@ impl UiState {
         let kept = |h: u8| h >= crate::dock::PANE_INSTANCES || open.contains(&h);
         self.preview_governor.retain_hosts(kept);
         self.preview_stage.retain(|h, _| kept(*h));
+        self.preview_edit.retain_hosts(kept);
         if self.multiview_editor.is_some_and(|h| !kept(h)) {
             self.multiview_editor = None;
         }
@@ -6595,10 +6647,18 @@ fn output_previews(ui: &mut Ui, show: &mut Show, st: &mut UiState, fill: bool, h
     #[cfg(test)]
     ui.data_mut(|d| d.insert_temp(test_key("preview_picture", host), rect));
     ui.painter().rect_filled(bars, 0.0, Color32::BLACK);
-    if !editing {
+    // Zoomed and panned (`preview_edit`): drawn in `shown`, cut to the bars,
+    // its paced picture still made at the fitted size (the governor's).
+    let shown = if editing {
+        rect
+    } else {
+        preview_edit::picture_rect(st, host, rect)
+    };
+    if !editing && shown == rect {
         preview::outline(ui, rect, bars);
     }
-    ui.painter().add(preview::callback(
+    ui.painter_at(bars).add(preview::callback_sized(
+        shown,
         rect,
         OutputPreview {
             groups: vec![OutputGroup {
@@ -6619,6 +6679,18 @@ fn output_previews(ui: &mut Ui, show: &mut Show, st: &mut UiState, fill: bool, h
             },
         },
     ));
+    if !editing {
+        let on = preview_edit::OnDisplay {
+            host,
+            display: id,
+            picture: e.picture,
+            warp: e.warp,
+            meshed: e.mesh.is_some(),
+            bars,
+            fit: rect,
+        };
+        preview_edit::overlay(ui, show, st, &on);
+    }
     if editing && let Some(fine) = fine_tune_of(show, id) {
         // A mapped projector's display: its fine-tune's points.
         if let Some(mesh) = fine {
@@ -15140,6 +15212,7 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
             st.area_edit = id;
             st.handle_sel.set(None);
         }
+        Action::NudgePicture(d) => preview_edit::nudge(show, st, d),
         Action::Nudge(d) => {
             if let Some(sel) = st.selected_handle() {
                 if let Quad::Mesh(id) = sel.quad {
@@ -15461,6 +15534,10 @@ mod audition_tests;
 #[cfg(test)]
 #[path = "ui/projection_tests.rs"]
 mod projection_tests;
+
+#[cfg(test)]
+#[path = "ui/preview_edit_tests.rs"]
+mod preview_edit_tests;
 
 #[cfg(test)]
 mod tests {

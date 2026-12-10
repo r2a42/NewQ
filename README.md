@@ -1451,6 +1451,33 @@ stays on the computer until you send it yourself.
   the middle of the picture, and edits apply live while the cue plays. Parts
   that leave the display are clipped. Two videos can share one display this way,
   without sub displays.
+- **Arranging pictures on the preview:** select a video, image, text, shape,
+  shader or camera cue and its picture gets an outline with eight handles, a
+  centre and a rotate handle in the Preview (the classic Preview pane, and the new
+  interface's Editor picture and Operator view), on every display it is on. It
+  is there whether the cue plays or not: a cue that isn't up is a dashed ghost
+  of where it will be. Drag inside to move it; drag a corner to scale it keeping
+  its shape (hold Shift to stretch it freely); drag an edge to scale one way;
+  hold Alt (Option on a Mac) on a handle to crop that side instead; drag the
+  round handle above it to turn it (Shift: 15° steps). Pictures snap to the
+  display's edges and centre lines and to the other pictures up there, within
+  about 8 points, with a thin line showing what they met; hold Ctrl (Cmd) to
+  place freely. While you drag, a readout says where the picture is in display
+  pixels (X, Y, W, H, its turn and its crop). Click a picture to select its cue
+  (the top one where they overlap; a click on nothing keeps the selection).
+  After a click in a preview the arrow keys move the selected pictures 1
+  display pixel (10 with Shift). Each drag is one step to undo, and a playing
+  cue follows as you drag, as an edit in the inspector does. The mouse wheel
+  zooms the preview about the pointer; a middle-button drag, a drag on nothing
+  or Space held while you drag pans it, and F, *Fit* or a double-click on the
+  zoom readout fits the display again; the zoom is this computer's, per
+  preview, and isn't saved. Space pans only while the pointer is over a zoomed
+  preview: anywhere else, or with the preview fitted, Space is GO as ever. In
+  Show mode there are no handles and no zoom, and Space is always GO.
+  A display with a mesh warp shows no handles (they wouldn't lie on its bent
+  picture); a corner-pinned one does, on the pinned picture. A cue whose
+  position, scale or turn has keyframes is arranged by its steady values (the
+  keyframes lead while it plays, and the readout says so).
 - **Remote control (OSC and MIDI):** turn these on on the *OSC* and *MIDI* pages of
   the settings; they are saved in the show. Both are off until you
   enable them, because anyone who can reach the OSC port on your network can
@@ -3495,6 +3522,9 @@ night is about 3,000 rows.
 | Ctrl+↑ / Ctrl+↓       | Reorder the selected cue                        |
 | ← ↑ → ↓ / Shift+arrow | Move the selected corner 1 px / 5 px (while editing) |
 | ← ↑ → ↓ / Shift / Alt (line-up) | Move the picked line-up point 1 / 10 / 0.1 pixel (once it is clicked in the projector's picture) |
+| ← ↑ → ↓ / Shift+arrow (preview) | Move the selected pictures 1 / 10 display pixels (after a click in a preview; not in Show mode) |
+| Wheel / F (preview) | Zoom the preview about the pointer / fit the display again |
+| Space+drag (zoomed preview) | Pan the preview (pointing at a zoomed preview, Space doesn't GO; not in Show mode) |
 | Ctrl+D / Del          | Duplicate / delete cue (all selected)           |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy / cut / paste cues                    |
 | Ctrl-click / Shift-click | Add to the selection / select a run of cues  |

@@ -89,7 +89,9 @@ pub(crate) fn viewport_px(rect: Rect, pixels_per_point: f32) -> [f32; 4] {
 /// the scissor) still keeps it to the pane.
 ///
 /// A paced preview (`OutputPreview::pace`) is drawn into a picture of its own
-/// at its `rect`'s size in pixels, when due, and that picture is shown here.
+/// at the size in pixels of the rect it is given (the fitted picture's, also
+/// when a zoomed preview draws it larger: `callback_sized`), when due, and
+/// that picture is shown here over the whole viewport.
 pub(crate) struct WholeViewport(pub OutputPreview, pub Rect);
 
 impl egui_wgpu::CallbackTrait for WholeViewport {
@@ -139,9 +141,17 @@ impl egui_wgpu::CallbackTrait for WholeViewport {
 
 /// The paint callback for a preview in `rect`.
 pub(crate) fn callback(rect: Rect, preview: OutputPreview) -> egui::Shape {
+    callback_sized(rect, rect, preview)
+}
+
+/// The paint callback for a preview drawn in `rect` (a zoomed preview's,
+/// larger than what is in sight: the painter's clip rect cuts it) whose paced
+/// picture is made at `sized`'s size: zooming never makes the governor's
+/// picture bigger, nor composites it out of turn (a new size would).
+pub(crate) fn callback_sized(rect: Rect, sized: Rect, preview: OutputPreview) -> egui::Shape {
     egui::Shape::Callback(egui_wgpu::Callback::new_paint_callback(
         rect,
-        WholeViewport(preview, rect),
+        WholeViewport(preview, sized),
     ))
 }
 

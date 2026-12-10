@@ -68,6 +68,14 @@ impl History {
         self.current = Some(json);
     }
 
+    /// Keep the edit under way open at `now` though the show hasn't changed:
+    /// a drag held still for a moment is still one step (`ui::preview_edit`).
+    pub fn hold(&mut self, now: f64) {
+        if let Some((_, last)) = &mut self.burst {
+            *last = now;
+        }
+    }
+
     /// Close the edit under way, so what comes next is a step of its own.
     pub fn end_burst(&mut self) {
         if let Some((before, _)) = self.burst.take() {
