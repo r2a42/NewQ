@@ -35,6 +35,11 @@ impl History {
         self.current = Some(json);
     }
 
+    /// Whether `json` is the show as last seen (nothing unseen changed since).
+    pub fn is_current(&self, json: &str) -> bool {
+        self.current.as_deref() == Some(json)
+    }
+
     pub fn started(&self) -> bool {
         self.current.is_some()
     }

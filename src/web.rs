@@ -476,11 +476,14 @@ pub fn snapshot_json(show: &Show, engine: &mut Engine) -> String {
                 .iter()
                 .position(|c| Some(c.id) == in_use)
                 .map_or("null".to_string(), |i| i.to_string());
+            let ids: Vec<String> = set.choices.iter().map(|c| c.id.to_string()).collect();
             let _ = write!(
                 variants,
-                r#"{{"name":{},"choices":[{}],"in_use":{at}}}"#,
+                r#"{{"id":{},"name":{},"choices":[{}],"choice_ids":[{}],"in_use":{at}}}"#,
+                set.id,
                 json_string(&set.name),
-                choices.join(",")
+                choices.join(","),
+                ids.join(",")
             );
         }
         variants.push(']');

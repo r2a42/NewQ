@@ -359,6 +359,10 @@ impl Engine {
         }
         self.runs.net_shift(by);
         self.screens_shift(by);
+        // When the variant switches made here were (`take_choices`).
+        for t in self.switched_at.values_mut() {
+            *t += by;
+        }
     }
 
     /// Back to ticking by `dt` alone: anchors are let go, so times are sums of
@@ -371,6 +375,7 @@ impl Engine {
         }
         self.runs.net_unanchor();
         self.screens_unanchor();
+        self.forget_switch_times();
     }
 
     /// Do a command (at the shared time of the last tick). `late`: it was due

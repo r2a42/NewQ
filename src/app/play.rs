@@ -193,6 +193,8 @@ impl App {
         // the shared times its cues are anchored to (the clock carries on),
         // so nothing that plays here jumps.
         let took_control = self.play.mode == NetMode::Follower && mode == NetMode::Primary;
+        // Variant switches' shared times were of the clock followed until now.
+        self.engine.forget_switch_times();
         let stepped_down = self.play.mode == NetMode::Primary && mode == NetMode::Follower;
         if took_control {
             // The old primary's commands still to come are let go: if it is

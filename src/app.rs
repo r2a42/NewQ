@@ -4637,16 +4637,10 @@ impl App {
         });
         self.crumbs.lap("the statistics log");
         // What control cues asked of the show (arming, disarming).
-        for edit in self.engine.take_show_edits() {
-            match edit {
-                // A switch is no step to undo (`variants_ui::taken`).
-                crate::engine::ShowEdit::Choose(set, choice) => {
-                    crate::ui::variants_ui::taken(&mut self.show, &mut self.ui, set, choice);
-                }
-                other => {
-                    other.apply(&mut self.show);
-                }
-            }
+        // (Arms first, a step to undo; then switches, none: `variants_ui`.)
+        let edits = self.engine.take_show_edits();
+        if !edits.is_empty() {
+            crate::ui::variants_ui::apply_show_edits(&mut self.show, &mut self.ui, edits);
             self.ui.json_stale = true;
         }
         // A variant choice the show has that the engine doesn't (made in the

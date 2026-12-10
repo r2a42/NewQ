@@ -301,12 +301,16 @@ fn another_shows_sets_are_taken_with_their_own_choices() {
     f.take_show_variants(&edited);
     f.follow_show_choices(&edited);
     assert_eq!(f.choice_in(&edited, set), Some(a_second));
-    // Another show: the same ids, other sets.
-    let mut b = Show::default();
-    let b_set = b.add_variant_set();
-    b.variants[0].name = "Session".into();
-    b.variants[0].choices[0].name = "Morning".into();
-    assert_eq!(b_set, set);
+    // Renamed only: kept (a rename on the primary switches nothing back).
+    let mut renamed = edited.clone();
+    renamed.variants[0].name = "Lingua".into();
+    f.take_show_variants(&renamed);
+    f.follow_show_choices(&renamed);
+    assert_eq!(f.choice_in(&renamed, set), Some(a_second));
+    // Another show: the same set id, its choices numbered otherwise.
+    let b = another_show();
+    assert_eq!(b.variants[0].id, set);
+    assert!(b.variants[0].choice(a_second).is_some());
     f.take_show_variants(&b);
     f.follow_show_choices(&b);
     assert_eq!(f.choice_in(&b, set), b.active_choice(set));
@@ -364,4 +368,67 @@ fn a_follower_takes_the_primarys_choices_from_its_heartbeat() {
     assert_eq!(f.choice_in(&show, set), Some(en));
     f.take_choices(&show, &[(set, fr), (set + 100, 1)], 0.0);
     assert_eq!(f.choice_in(&show, set), Some(fr));
+}
+
+/// Another show whose set has the same id and whose choices include id 3
+/// (French in the first), with choice 6 in use: numbered otherwise.
+fn another_show() -> Show {
+    let mut b = Show::default();
+    let set = b.add_variant_set();
+    for _ in 0..3 {
+        b.add_variant_choice(set);
+    }
+    for gone in [2, 4, 5] {
+        assert!(b.remove_variant_choice(set, gone));
+    }
+    assert!(b.choose(set, 6));
+    b.variants[0].name = "Session".into();
+    b
+}
+
+/// Review 2, item 2: the shared times of switches made here move with the
+/// clock (`net_shift_shared`), and go when it is let go.
+#[test]
+fn switch_times_move_with_the_shared_clock() {
+    let mut show = Show::default();
+    let set = show.add_variant_set();
+    let [en, fr] = [0, 1].map(|i| show.variants[0].choices[i].id);
+    let mut f = Engine::for_tests();
+    f.net_set_mode(NetMode::Follower);
+    f.follow_show_choices(&show);
+    f.tick_shared(&show, 1000.0);
+    f.set_choice(&show, set, fr);
+    f.net_shift_shared(-990.0);
+    // The switch was at 10 now: a heartbeat stamped at 11 is newer.
+    f.take_choices(&show, &[(set, en)], 11.0);
+    assert_eq!(f.choice_in(&show, set), Some(en));
+    // Let go of the clock: no switch time is kept.
+    f.tick_shared(&show, 20.0);
+    f.set_choice(&show, set, fr);
+    f.net_leave_shared();
+    f.take_choices(&show, &[(set, en)], 0.0);
+    assert_eq!(f.choice_in(&show, set), Some(en));
+}
+
+/// Review 2: the ids numbered afresh past the last (the set found by its new
+/// id), and the engine's choices taken afresh with them.
+#[test]
+fn numbered_afresh_the_set_is_found_and_the_engine_follows() {
+    let mut show = Show::default();
+    let first = show.add_variant_set();
+    let set = show.add_variant_set();
+    show.remove_variant_set(first);
+    let fr = show.variants[0].choices[1].id;
+    assert!(show.choose(set, fr));
+    let mut e = Engine::for_tests();
+    e.follow_show_choices(&show);
+    assert_eq!(e.choice_in(&show, set), Some(fr));
+    show.variant_high = Some(u32::MAX);
+    let added = show.add_variant_set_choice_for_test(set);
+    let s = &show.variants[0];
+    assert_ne!(s.id, set, "numbered afresh");
+    assert_eq!(s.choices.len(), 3, "added to its set: {added:?}");
+    e.follow_show_choices(&show);
+    assert_eq!(e.choice_in(&show, s.id), show.active_choice(s.id));
+    assert_eq!(s.choice_name(e.choice_in(&show, s.id).unwrap()), "Choice B");
 }

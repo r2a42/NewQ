@@ -398,14 +398,42 @@ pub(crate) fn switch(
 /// reads as changed), but it is no step in the undo history, nor does it
 /// clear what can be redone: a switch is operating, like moving the playhead.
 pub(crate) fn taken(show: &mut Show, st: &mut UiState, set: u32, choice: u32) {
+    // An edit the history hasn't seen yet (a control cue's Arm in the same
+    // pass) stays a step of its own: the switch then rides with it, and an
+    // undo of it keeps the choice all the same (`keep_choices`).
+    let seen = st.history.started()
+        && serde_json::to_string(show)
+            .ok()
+            .is_some_and(|before| st.history.is_current(&before));
     if !show.choose(set, choice) {
         return;
     }
     st.json_stale = true;
-    if st.history.started()
-        && let Ok(json) = serde_json::to_string(show)
-    {
+    if seen && let Ok(json) = serde_json::to_string(show) {
         st.history.absorb(json);
+    }
+}
+
+/// What control cues asked of the show this pass (`Engine::take_show_edits`):
+/// the edits first (an Arm is a step to undo), then the switches, which are
+/// none (`taken`).
+pub(crate) fn apply_show_edits(
+    show: &mut Show,
+    st: &mut UiState,
+    edits: Vec<crate::engine::ShowEdit>,
+) {
+    use crate::engine::ShowEdit;
+    let (switches, others): (Vec<ShowEdit>, Vec<ShowEdit>) = edits
+        .into_iter()
+        .partition(|e| matches!(e, ShowEdit::Choose(..)));
+    for e in others {
+        e.apply(show);
+        st.json_stale = true;
+    }
+    for e in switches {
+        if let ShowEdit::Choose(set, choice) = e {
+            taken(show, st, set, choice);
+        }
     }
 }
 
@@ -413,7 +441,10 @@ pub(crate) fn taken(show: &mut Show, st: &mut UiState, set: u32, choice: u32) {
 /// choices in use `now` has (of the sets and choices `back` has too).
 /// Whether any differed.
 pub(crate) fn keep_choices(now: &Show, back: &mut Show) -> bool {
-    let mut changed = false;
+    // (An id given since the step is never given again.)
+    let high = back.variant_high;
+    back.keep_variant_high_of(now);
+    let mut changed = back.variant_high != high;
     for (set, choice) in now.choices_in_use() {
         changed |= back.choose(set, choice);
     }

@@ -2108,7 +2108,7 @@ impl<'de> Deserialize<'de> for Cue {
             Some(obj)
                 if obj
                     .get("variants")
-                    .is_some_and(|raw| CueVariants::deserialize(raw).is_err()) =>
+                    .is_some_and(|raw| Option::<CueVariants>::deserialize(raw).is_err()) =>
             {
                 let raw = obj.remove("variants").unwrap_or_default();
                 let kind = obj.get("kind").cloned().unwrap_or_default();

@@ -118,10 +118,30 @@ impl Engine {
     /// show's copy: the show takes a switch once it is done here
     /// (`ShowEdit::Choose`), so a primary and its followers never read
     /// different choices while a switch is on its way.
+    ///
+    /// A choice of a set or choice the show no longer has (taken out, or
+    /// brought back by an undo with another in use) is let go first, and
+    /// sets numbered otherwise (another show, ids numbered afresh) are taken
+    /// afresh (`take_show_variants`): the engine never plays a choice the show
+    /// can't name.
     pub fn follow_show_choices(&mut self, show: &Show) {
+        self.take_show_variants(show);
+        let known = |set: &u32, choice: &u32| {
+            show.variant_set(*set)
+                .is_some_and(|s| s.choice(*choice).is_some())
+        };
+        self.chosen.retain(|set, choice| known(set, choice));
+        let chosen = &self.chosen;
+        self.switched_at.retain(|set, _| chosen.contains_key(set));
         for (set, choice) in show.choices_in_use() {
             self.chosen.entry(set).or_insert(choice);
         }
+    }
+
+    /// The shared times of the switches made here are of a clock this
+    /// computer no longer follows (it took control, or stepped down).
+    pub fn forget_switch_times(&mut self) {
+        self.switched_at.clear();
     }
 
     /// A follower, in step with the primary: the choices it plays
@@ -152,19 +172,21 @@ impl Engine {
         self.variant_shape = None;
     }
 
-    /// A follower took a show from the primary: if its variant sets aren't
-    /// the ones the engine's choices are for (another show: its ids name
-    /// other sets), the choices are forgotten and taken from it afresh
-    /// (`follow_show_choices`), and the heartbeat puts them right. A show
-    /// edited (a cue moved, a switch written in) keeps them, so a switch on
-    /// its way is never undone by the copy that went before it.
+    /// The show's variant sets as numbered: if they aren't the ones the
+    /// engine's choices are for (another show taken from the primary, sets
+    /// or choices added or taken out, ids numbered afresh), the choices are
+    /// forgotten and taken from it afresh (`follow_show_choices`), and on a
+    /// follower the heartbeat puts them right. Only the ids count: a set or
+    /// choice renamed, or a show otherwise edited (a switch written in),
+    /// keeps them, so a switch on its way is never undone by the copy that
+    /// went before it.
     pub fn take_show_variants(&mut self, show: &Show) {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         for s in &show.variants {
-            (s.id, &s.name).hash(&mut h);
+            s.id.hash(&mut h);
             for c in &s.choices {
-                (c.id, &c.name).hash(&mut h);
+                c.id.hash(&mut h);
             }
         }
         let shape = h.finish();
