@@ -266,20 +266,152 @@ fn a_loop_of_short_stingers_keeps_going_round() {
         g.looping = true;
     });
     let mut e = engine(1);
+    e.set_log_tap(true);
     e.fire(&show, g);
     let mut log = on(&e, &kids);
     let mut t = 0.0;
+    // At a real frame rate: each child starts and ends between two looks.
     while t < 3.0 {
-        e.tick(&show, 0.01);
-        t += 0.01;
+        e.tick(&show, 1.0 / 60.0);
+        t += 1.0 / 60.0;
         for k in on(&e, &kids) {
             if log.last() != Some(&k) {
                 log.push(k);
             }
         }
     }
-    assert!(playing(&e, g), "still going round");
+    assert!(playing(&e, g), "still going round: {:?}", e.take_problems());
     assert!(log.len() > 10, "{log:?}");
+}
+
+#[test]
+fn a_frame_stall_doesnt_end_a_loop() {
+    // One 0.2 s sting, ticked at 60 Hz with a 0.25 s stall now and then.
+    let mut show = Show::default();
+    let (g, _) = group(&mut show, &[0.2], |g| {
+        g.mode = GroupMode::Playlist;
+        g.looping = true;
+    });
+    let mut e = engine(1);
+    e.set_log_tap(true);
+    e.fire(&show, g);
+    for _ in 0..40 {
+        for dt in [0.016, 0.25, 0.016] {
+            e.tick(&show, dt);
+        }
+    }
+    assert!(playing(&e, g), "still going round");
+    assert!(e.take_problems().is_empty());
+}
+
+#[test]
+fn a_loop_of_a_send_with_a_pre_wait_goes_round() {
+    // "Send every second": a send cue (no length) with a 1 s pre-wait.
+    use crate::show::{OscOut, SendTarget};
+    let mut show = Show::default();
+    let (g, _) = group(&mut show, &[], |g| {
+        g.mode = GroupMode::Playlist;
+        g.looping = true;
+    });
+    let mut c = show.make_cue(CueType::Send, None, show.cues.len());
+    if let CueKind::Send(s) = &mut c.kind {
+        s.target = SendTarget::Osc(OscOut {
+            address: "/tick".into(),
+            ..OscOut::default()
+        });
+    }
+    c.pre_wait = 1.0;
+    c.parent = Some(g);
+    show.cues.push(c);
+    let mut e = engine(1);
+    e.set_log_tap(true);
+    e.fire(&show, g);
+    for _ in 0..(60 * 5 + 30) {
+        e.tick(&show, 1.0 / 60.0);
+    }
+    assert!(playing(&e, g), "{:?}", e.take_problems());
+    assert_eq!(e.outbox.sent().len(), 5, "one a second");
+}
+
+#[test]
+fn a_go_to_a_child_of_an_entered_group_puts_the_playhead_there() {
+    let mut show = Show::default();
+    let (_g, kids) = group(&mut show, &[30.0, 30.0, 30.0], |g| {
+        g.mode = GroupMode::Enter
+    });
+    let mut go_to = show.make_cue(CueType::Control, None, show.cues.len());
+    if let CueKind::Control(c) = &mut go_to.kind {
+        c.action = ControlAction::GoTo;
+        c.target = Some(kids[2]);
+    }
+    let gid = go_to.id;
+    show.cues.push(go_to);
+    let mut e = engine(1);
+    e.fire(&show, gid);
+    assert_eq!(e.playhead, Some(kids[2]));
+    e.go(&show);
+    assert_eq!(on(&e, &kids), vec![kids[2]]);
+}
+
+#[test]
+fn the_cues_got_ready_ahead_go_as_go_does_into_an_entered_group() {
+    // A auto-continues into G (enter) [1 auto-continue, 2, 3]: one GO on A
+    // starts A, 1 and 2.
+    let mut show = Show::default();
+    let a = wait_cue(&mut show, 30.0);
+    show.cues[0].continue_mode = ContinueMode::AutoContinue;
+    let (g, kids) = group(&mut show, &[30.0, 30.0, 30.0], |g| {
+        g.mode = GroupMode::Enter
+    });
+    let k0 = show.cue_index(kids[0]).unwrap();
+    show.cues[k0].continue_mode = ContinueMode::AutoContinue;
+    let ai = show.cue_index(a).unwrap();
+    let chain: Vec<CueId> = show.go_chain(ai).map(|i| show.cues[i].id).collect();
+    assert_eq!(chain, vec![a, g, kids[0], kids[1]]);
+    let mut e = engine(1);
+    e.playhead = Some(a);
+    e.go(&show);
+    assert_eq!(on(&e, &kids), vec![kids[0], kids[1]]);
+    assert_eq!(e.playhead, Some(kids[2]));
+}
+
+#[test]
+fn an_empty_enter_group_in_a_chain_says_the_chain_stops() {
+    let mut show = Show::default();
+    let a = wait_cue(&mut show, 30.0);
+    show.cues[0].continue_mode = ContinueMode::AutoContinue;
+    let (g, kids) = group(&mut show, &[30.0], |g| g.mode = GroupMode::Enter);
+    let ki = show.cue_index(kids[0]).unwrap();
+    show.cues[ki].armed = false;
+    let after = wait_cue(&mut show, 30.0);
+    let mut e = engine(1);
+    e.set_log_tap(true);
+    e.playhead = Some(a);
+    e.go(&show);
+    assert!(!playing(&e, g) && !playing(&e, after));
+    let said: Vec<String> = e.take_log_tap().into_iter().map(|l| l.1).collect();
+    assert!(
+        said.iter().any(|m| m.contains("what led to it stops here")),
+        "{said:?}"
+    );
+    // The playhead goes past it.
+    assert_eq!(e.playhead, Some(after));
+}
+
+#[test]
+fn a_mode_changed_from_enter_takes_the_playhead_to_the_group() {
+    let mut show = Show::default();
+    let (g, kids) = group(&mut show, &[30.0, 30.0], |g| g.mode = GroupMode::Enter);
+    let mut e = engine(1);
+    e.playhead = Some(kids[1]);
+    e.keep_playheads_on_stops(&show);
+    assert_eq!(e.playhead, Some(kids[1]));
+    let gi = show.cue_index(g).unwrap();
+    if let CueKind::Group(gc) = &mut show.cues[gi].kind {
+        gc.mode = GroupMode::Playlist;
+    }
+    e.sync_lists(&show);
+    assert_eq!(e.playhead, Some(g));
 }
 
 #[test]
@@ -493,6 +625,10 @@ fn a_heartbeat_carries_the_draws_and_a_follower_takes_them() {
     }
     assert_eq!(f.draws().count(g), 50);
     assert!(doubts.is_empty());
+    // Still ahead of a primary that hasn't moved: a draw it never made. Its
+    // counts are taken back.
+    f.net_correct(&show, &back, 11.75, &mut doubts);
+    assert_eq!(f.draws().count(g), primary.draws().count(g));
     // Behind with the same seed: the primary's count (per group, the most).
     f.draws.counts.insert(g, 1);
     let other = CueId(999);

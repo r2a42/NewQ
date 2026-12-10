@@ -1211,8 +1211,10 @@ stays on the computer until you send it yourself.
   group, and for a random or shuffled group which child plays next):
   - *Start all together* and *Play in order*, as above.
   - *Play in order* with **Loop**: after the last child it starts again from the first,
-    until it is stopped (Stop, a fade-out, *Stop all*). A loop whose children take no
-    time at all (only memos or sends) stops after one pass and says so.
+    until it is stopped (Stop, a fade-out, *Stop all*). A pass counts each child's whole
+    time and the pre-wait of each that started; one under a tenth of a second in all
+    (only memos or sends with no pre-wait, or files that can't start) stops the loop
+    after that pass, and it says so.
   - *Play in order* with **Shuffle**: the children play in a new order each time the group
     starts, and each time a loop goes round; the same child never plays twice in a row,
     across a loop's join too. A crossfade into the next child follows the shuffled order.
@@ -1222,7 +1224,8 @@ stays on the computer until you send it yourself.
     the last child the playhead leaves the group. Clicking a child puts the playhead on it,
     and Next/Previous step through the children; a collapsed group's row shows the playhead
     while it is on a hidden child. The group's own Continue isn't followed (greyed in the
-    inspector): its children's are.
+    inspector): its children's are. An empty (or all disarmed) one starts nothing, and what
+    led to it stops there.
   - **Start one at random**: each time the group is started, one child, picked at random;
     tick **Don't repeat until all have played** to have every child once before any again
     (never the same twice in a row). Without it a child can come up twice running.

@@ -1147,7 +1147,10 @@ pub fn moments(show: &crate::show::Show, clip: impl Fn(&Path) -> Option<Clip>) -
                     }
                     _ => sets.push((label(c), things, stops)),
                 }
-                chained = c.armed && c.continue_mode == ContinueMode::AutoContinue;
+                // (A "start first and enter" group's own continue isn't followed.)
+                chained = c.armed
+                    && c.continue_mode == ContinueMode::AutoContinue
+                    && !matches!(&c.kind, CueKind::Group(g) if g.mode == GroupMode::Enter);
             }
         }
         for (at, set, stops) in sets {

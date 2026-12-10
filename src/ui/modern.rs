@@ -62,17 +62,17 @@ fn next_cue<'a>(show: &'a Show, engine: &Engine) -> Option<&'a Cue> {
     show.go_from(at).map(|i| &show.cues[i])
 }
 
-/// Up to `n` armed top-level cues that follow `after` in its list.
-fn upcoming(show: &Show, after: CueId, n: usize) -> Vec<&Cue> {
+/// Up to `n` cues the GOs after `after` fire, in its list: each past what the
+/// one before continues into (`Show::chain_end`), through a "start first and
+/// enter" group's children (`Show::next_go`).
+pub(super) fn upcoming(show: &Show, after: CueId, n: usize) -> Vec<&Cue> {
     let mut out = Vec::new();
     let mut at = show.cue_index(after);
     while out.len() < n {
-        let Some(i) = at.and_then(|i| show.next_top(i)) else {
+        let Some(i) = at.and_then(|i| show.next_go(show.chain_end(i))) else {
             break;
         };
-        if show.cues[i].armed {
-            out.push(&show.cues[i]);
-        }
+        out.push(&show.cues[i]);
         at = Some(i);
     }
     out

@@ -5683,22 +5683,30 @@ impl Show {
     /// the playhead on the `next_go` of it.
     pub fn chain_end(&self, idx: usize) -> usize {
         let mut e = idx;
-        loop {
-            if self.is_enter_group(e) {
-                let end = self.block_end(e);
-                match ((e + 1)..end).find(|&i| self.cues[i].armed) {
-                    Some(first) => {
-                        e = first;
-                        continue;
-                    }
-                    None => return e,
-                }
-            }
-            match self.next_go(e) {
-                Some(n) if self.cues[e].continue_mode.continues() => e = n,
-                _ => return e,
-            }
+        while let Some(n) = self.chain_next(e) {
+            e = n;
         }
+        e
+    }
+
+    /// The cue firing the one at `idx` starts next through its continue
+    /// (`chain_end`'s step): a "start first and enter" group's first armed
+    /// child, else `next_go` when it continues.
+    pub fn chain_next(&self, idx: usize) -> Option<usize> {
+        if self.is_enter_group(idx) {
+            let end = self.block_end(idx);
+            return ((idx + 1)..end).find(|&i| self.cues[i].armed);
+        }
+        if self.cues[idx].continue_mode.continues() {
+            return self.next_go(idx);
+        }
+        None
+    }
+
+    /// The cues firing the one at `idx` starts, in order (it first), as GO
+    /// and continues go (`chain_next`): what is got ready ahead of a GO.
+    pub fn go_chain(&self, idx: usize) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(Some(idx), move |&i| self.chain_next(i))
     }
 
     /// A group's children that will run, in order.

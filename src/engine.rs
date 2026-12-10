@@ -114,9 +114,9 @@ const REVEAL_TIMEOUT: f64 = 3.0;
 const ENDED_LATE_MAX: f64 = 0.05;
 
 /// A looping playlist whose children played less than this in all in a
-/// pass (seconds: each child's own time, summed; a pre-wait or a cue that
-/// never started counts nothing) ends instead of going round, or it would
-/// every tick.
+/// pass (seconds: each child's whole time where it ended, and the pre-wait of
+/// each that started; one that failed or never started counts nothing) ends
+/// instead of going round, or it would every tick.
 const MIN_LOOP_PASS: f64 = 0.1;
 /// How long the shared time a cue ended at is kept for what it leads to (a
 /// group's next child, seen at the next tick).
@@ -483,10 +483,10 @@ pub struct GroupState {
     /// A playlist whose children are in a new order each pass (`children`
     /// is this pass's order).
     shuffled: bool,
-    /// A looping playlist: how long each child of this pass has been seen
-    /// playing (its own time, the most seen): a pass whose children played
-    /// under `MIN_LOOP_PASS` in all doesn't go round again.
-    played: Vec<(CueId, f64)>,
+    /// A looping playlist: how long this pass's children have played in all
+    /// (`Engine::credit_loop`): a pass under `MIN_LOOP_PASS` doesn't go round
+    /// again.
+    played: f64,
 }
 
 /// What GO will do now (`Engine::go_plan`): what `Engine::go` does, for the
@@ -2158,11 +2158,22 @@ impl Engine {
         // The draws of groups that are gone (the show network's state stays
         // small; every computer prunes the same).
         self.draws.counts.retain(|id, _| show.cue(*id).is_some());
+        self.keep_playheads_on_stops(show);
         if !show.has_list(self.active_list) {
             self.active_list = 0;
             self.playhead = Self::first_in_list(show, 0);
         }
         self.timeline_sync(show);
+    }
+
+    /// A playhead on a child stays there only inside a "start first and
+    /// enter" group (`Show::playhead_for`): after a group's mode changed, an
+    /// undo, a cue moved, it goes to its group.
+    pub fn keep_playheads_on_stops(&mut self, show: &Show) {
+        self.playhead = self.playhead.map(|p| show.playhead_for(p));
+        for p in self.list_playheads.values_mut() {
+            *p = p.map(|id| show.playhead_for(id));
+        }
     }
 
     /// Take the playheads away, leaving none, to put back later (a test show
@@ -2590,7 +2601,8 @@ impl Engine {
                 }
             }
             ControlAction::GoTo => {
-                let top = show.top_id(target);
+                // (A child of a "start first and enter" group keeps it.)
+                let top = show.playhead_for(target);
                 let list = show.cue(top).map_or(0, |c| c.list);
                 if list == self.active_list {
                     self.playhead = Some(top);
@@ -3693,6 +3705,8 @@ impl Engine {
         }
         active.extra_hold = self.started_early.remove(&cue.id).unwrap_or(0.0);
         let mut ok = true;
+        // It couldn't start (its file, an empty group): not counted as played.
+        let mut failed = false;
         let mut begun = None;
         active.own_layer = show.own_layers;
         // A child with a pre-wait (or a lead-in) comes in by itself, later, and
@@ -3766,6 +3780,7 @@ impl Engine {
                     Err(e) => {
                         self.problem(format!("Cue {} ({}): {e}", cue.number, cue.name));
                         ok = false;
+                        failed = true;
                     }
                     Ok(p) => {
                         if let Some(w) = &p.warning {
@@ -4224,6 +4239,15 @@ impl Engine {
                 };
                 if children.is_empty() {
                     ok = false; // nothing to wait for
+                    failed = true;
+                    // Its own continue isn't followed: what led here stops.
+                    if g.mode == GroupMode::Enter {
+                        self.log(format!(
+                            "Cue {} ({}): \"start first and enter\" with no armed child: \
+                             nothing starts, and what led to it stops here",
+                            cue.number, cue.name
+                        ));
+                    }
                 } else {
                     active.duration = match g.mode {
                         GroupMode::Random => show
@@ -4263,12 +4287,17 @@ impl Engine {
                         deck,
                         looping: g.loops(),
                         shuffled: g.shuffles(),
-                        played: Vec::new(),
+                        played: 0.0,
                     });
                 }
             }
             // Never started: `start_with` turns it away first.
             CueKind::Unknown(_) => ok = false,
+        }
+        // Started (its action ran, instant or not): its pre-wait counts
+        // towards a looping playlist's pass.
+        if !failed && !at.part_way() && !at.hold {
+            self.credit_loop(id, cue.pre_wait);
         }
         if ok {
             if let (Some(_), Some(clip)) = (at.run, clip) {
@@ -4575,6 +4604,8 @@ impl Engine {
         // (their next is this pass's, not the list's).
         let shuffled_next = self.shuffled_crossfades(show);
         let mut follow = Vec::new();
+        // The cues that came to their end this tick and their whole time.
+        let mut credits: Vec<(CueId, f64)> = Vec::new();
         // Ticking by a shared clock: the cues that came to their end, and the
         // shared time they got there.
         let mut ended: Vec<(CueId, f64)> = Vec::new();
@@ -4807,7 +4838,7 @@ impl Engine {
                                     && !media.is_some_and(|m| m.hold_last_frame);
                                 a.held = true;
                                 let end = ended_at(a, shared, on_clock);
-                                completed_follow(a, cue, end, &mut follow);
+                                completed_follow(a, cue, end, &mut follow, &mut credits);
                             } else {
                                 completed = true;
                             }
@@ -5087,7 +5118,7 @@ impl Engine {
                 if let Some(end) = end {
                     ended.push((a.cue_id, end));
                 }
-                completed_follow(a, cue, end, &mut follow);
+                completed_follow(a, cue, end, &mut follow, &mut credits);
             }
 
             if a.started && !paused {
@@ -5276,12 +5307,15 @@ impl Engine {
                 if let Some(end) = end.filter(|_| !a.over_by_clock) {
                     ended.push((a.cue_id, end));
                 }
-                completed_follow(a, cue, end, &mut follow);
+                completed_follow(a, cue, end, &mut follow, &mut credits);
                 return false;
             }
             true
         });
         note(&mut turn);
+        for (child, t) in credits {
+            self.credit_loop(child, t);
+        }
         self.seeks += seeks_done.get();
         self.keeping.add(keeping);
         self.slowest_cue = slowest.get();
@@ -5320,7 +5354,7 @@ impl Engine {
                     self.net_ended.insert(a.cue_id, end);
                 }
                 let cue = show.cue(a.cue_id);
-                completed_follow(&mut a, cue, end, &mut follow);
+                completed_follow(&mut a, cue, end, &mut follow, &mut Vec::new());
             }
         }
         // What follows a cue starts where it ended by the shared clock, the
@@ -5463,6 +5497,12 @@ impl Engine {
         &self.draws
     }
 
+    /// The groups' random state, to change (tests).
+    #[cfg(test)]
+    pub fn draws_mut(&mut self) -> &mut draws::Draws {
+        &mut self.draws
+    }
+
     /// Give the groups' random draws this seed (tests).
     #[cfg(test)]
     pub fn set_draw_seed(&mut self, seed: u64) {
@@ -5540,6 +5580,26 @@ impl Engine {
         show.armed_children(group).iter().map(|c| c.id).collect()
     }
 
+    /// Count `t` seconds a child played (its whole time where it ended, or
+    /// its pre-wait once it started) into the pass of the looping playlist
+    /// playing it, if any: a pass under `MIN_LOOP_PASS` in all doesn't go
+    /// round again.
+    fn credit_loop(&mut self, child: CueId, t: f64) {
+        if !(t > 0.0) {
+            return;
+        }
+        for a in &mut self.active {
+            if let ActiveKind::Group(g) = &mut a.kind
+                && g.looping
+                && !a.stopping
+                && g.children.contains(&child)
+            {
+                g.played += t;
+                return;
+            }
+        }
+    }
+
     /// This pass's order of a shuffled playlist's children (`armed`, in the
     /// list's order), the group's next pass taken (`engine/draws.rs`).
     /// `join`: a loop's pass, which mustn't start with the child the last
@@ -5564,8 +5624,6 @@ impl Engine {
         // Looping playlists past their last child: (instance, group, how long
         // the pass took, the group's time, where its last child ended).
         let mut rounds = Vec::new();
-        // Looping playlists' children playing: (group instance, child, its time).
-        let mut seen: Vec<(u64, CueId, f64)> = Vec::new();
         let ended = |id: &CueId| self.sync.and(self.net_ended.get(id).copied());
         for a in &self.active {
             let ActiveKind::Group(g) = &a.kind else {
@@ -5602,17 +5660,6 @@ impl Engine {
                 continue;
             }
             if g.children.iter().any(|c| self.is_running(*c)) {
-                // (Only a child started: not one in its pre-wait or still
-                // waiting for its file.)
-                if g.looping {
-                    for c in self
-                        .active
-                        .iter()
-                        .filter(|c| c.started && g.children.contains(&c.cue_id))
-                    {
-                        seen.push((a.instance, c.cue_id, c.elapsed));
-                    }
-                }
                 continue;
             }
             // A timeline group is over only while its run is running, once
@@ -5627,24 +5674,8 @@ impl Engine {
                     to_fire.push((a.instance, child, before.and_then(ended)));
                 }
                 // A looping playlist past its last child goes round.
-                None if g.looping => {
-                    let total: f64 = g.played.iter().map(|p| p.1).sum();
-                    rounds.push((a.instance, a.cue_id, total, last_ended()))
-                }
+                None if g.looping => rounds.push((a.instance, a.cue_id, g.played, last_ended())),
                 _ => done.push((a.instance, last_ended())),
-            }
-        }
-        for (instance, child, t) in seen {
-            if let Some(ActiveKind::Group(g)) = self
-                .active
-                .iter_mut()
-                .find(|a| a.instance == instance)
-                .map(|a| &mut a.kind)
-            {
-                match g.played.iter_mut().find(|p| p.0 == child) {
-                    Some(p) => p.1 = p.1.max(t),
-                    None => g.played.push((child, t)),
-                }
             }
         }
         for (instance, group, played, due) in rounds {
@@ -5686,7 +5717,7 @@ impl Engine {
             {
                 g.children = children;
                 g.next = 0;
-                g.played.clear();
+                g.played = 0.0;
             }
             to_fire.push((instance, first, due));
         }
@@ -5780,10 +5811,10 @@ impl Engine {
             // The cue an auto-follow will fire when this one ends.
             if !a.followed
                 && let Some(i) = show.cue_index(a.cue_id)
-                && show.cues[i].parent.is_none()
+                && show.playhead_stop(i)
                 && !show.is_enter_group(i)
                 && show.cues[i].continue_mode == ContinueMode::AutoFollow
-                && let Some(next) = show.next_armed_top(i)
+                && let Some(next) = show.next_go(i)
             {
                 if show.cues[next].kind.preloads() {
                     wanted.push(show.cues[next].id);
@@ -5838,9 +5869,12 @@ impl Engine {
             .and_then(|p| show.cue_index(p))
             .and_then(|i| show.go_from(i))
         {
+            // As GO goes: into an entered group by its first child, along
+            // what each continues into (`Show::go_chain`).
+            let mut chain = show.go_chain(idx).skip(1);
             loop {
                 let cue = &show.cues[idx];
-                if cue.kind.preloads() {
+                if cue.kind.preloads() && !wanted.contains(&cue.id) {
                     wanted.push(cue.id);
                 }
                 // A group at the playhead: the children that start with it.
@@ -5859,15 +5893,9 @@ impl Engine {
                         }
                     }
                 }
-                // (As GO goes: through an entered group's children. Such a
-                // group's own continue is never followed.)
-                let next = show.next_go(idx);
-                match next {
+                match chain.next() {
                     Some(n)
-                        if cue.continue_mode.continues()
-                            && !show.is_enter_group(idx)
-                            && wanted.len() - group_children_wanted(&wanted, show)
-                                < MAX_PRELOAD =>
+                        if wanted.len() - group_children_wanted(&wanted, show) < MAX_PRELOAD =>
                     {
                         idx = n
                     }
@@ -6360,11 +6388,16 @@ fn completed_follow(
     cue: Option<&Cue>,
     end: Option<f64>,
     follow: &mut Vec<(CueId, Option<f64>)>,
+    credits: &mut Vec<(CueId, f64)>,
 ) {
     if a.followed || a.stopping {
         return;
     }
     a.followed = true;
+    // Its whole time, for a looping playlist it is a child of (`credit_loop`).
+    // (No more than its length: the tick that sees it end may be past it.)
+    let t = a.duration.map_or(a.elapsed, |d| d.min(a.elapsed));
+    credits.push((a.cue_id, t.max(0.0)));
     if cue.is_some_and(|c| c.continue_mode == ContinueMode::AutoFollow) {
         follow.push((a.cue_id, end));
     }

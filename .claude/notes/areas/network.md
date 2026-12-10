@@ -474,7 +474,10 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
   `draws_correct` takes it at the first heartbeat compared and after that only when this computer
   is behind (another seed, or a group the primary drew more) at two heartbeats in a row with the
   same state there (`DrawDoubts`); with the same seed it takes the most of each count, never
-  stepping back, so a draw made here a tick before a heartbeat isn't undone. A draws doubt isn't
+  stepping back, so a draw made here a tick before a heartbeat isn't undone; ahead of a primary
+  state that stood unchanged for `STEADY_BEATS` heartbeats (`DrawDoubts::ahead`) is a draw the
+  primary never made, and its counts are taken (`play_tests.rs`
+  `a_follower_ahead_of_the_primarys_draws_comes_back_to_them`). A draws doubt isn't
   in `NetCorrection::is_empty` (nothing on screen differs). Only draws to come change (R21). A backup that takes control
   keeps the state it took. Known gap: a GO done before the follower's first compared heartbeat
   draws with its own seed (a follower that has just joined); `net_correct` then stops the wrong
