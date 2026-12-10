@@ -1216,7 +1216,7 @@ impl Builder {
     ) -> CueId {
         let mut c = self
             .show
-            .make_cue(ty, file.map(Path::to_path_buf), self.show.cues.len());
+            .plain_cue(ty, file.map(Path::to_path_buf), self.show.cues.len());
         c.name = name.into();
         c.parent = parent;
         if let Some(m) = c.kind.media_mut() {
@@ -1258,6 +1258,8 @@ const START: f64 = 5.0;
 pub fn build(original: &Show, media_files: &Media, hosting: Result<(), String>) -> Plan {
     let mut show = original.clone();
     show.cues.clear();
+    // (Its cues are its own: the user's templates never shape them.)
+    show.templates.clear();
     show.lists.clear();
     show.main_list_name = None;
     show.name = "Test Mode: full check".into();
@@ -4450,6 +4452,19 @@ mod tests {
         );
         assert_eq!(osc_address(b"#bundle\0"), None);
         assert_eq!(osc_address(b"no end"), None);
+    }
+
+    #[test]
+    fn the_full_checks_cues_never_take_the_users_templates() {
+        let original = crate::testmode::plan::template_tests::spoiled_by_templates();
+        let show = build(&original, &media_for_plan(), Err("no".into())).show;
+        assert!(show.templates.is_empty(), "the test show has no templates");
+        for c in &show.cues {
+            assert_ne!(c.pre_wait, 9.37, "{}", c.name);
+            if let Some(m) = c.kind.media() {
+                assert_ne!(m.layer, 77, "{}", c.name);
+            }
+        }
     }
 
     fn media_for_plan() -> Media {

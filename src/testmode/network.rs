@@ -195,6 +195,8 @@ pub fn build(
 ) -> Built {
     let mut show = original.clone();
     show.cues.clear();
+    // (Its cues are its own: the user's templates never shape them.)
+    show.templates.clear();
     show.lists.clear();
     show.main_list_name = None;
     show.name = SHOW_NAME.into();
@@ -271,7 +273,7 @@ pub fn build(
                 parent: Option<CueId>,
                 tweak: &mut dyn FnMut(&mut Cue)|
      -> CueId {
-        let mut c = show.make_cue(ty, file, show.cues.len());
+        let mut c = show.plain_cue(ty, file, show.cues.len());
         c.name = name.into();
         c.parent = parent;
         c.list = 0;

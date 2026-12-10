@@ -63,7 +63,7 @@ impl<'a> Builder<'a> {
         parent: Option<CueId>,
         tweak: impl FnOnce(&mut Cue),
     ) -> CueId {
-        let mut c = self.show.make_cue(ty, file, self.show.cues.len());
+        let mut c = self.show.plain_cue(ty, file, self.show.cues.len());
         c.name = name.into();
         c.parent = parent;
         c.list = self.list;
@@ -523,6 +523,8 @@ pub fn build_decode(
 ) -> Built {
     let mut show = original.clone();
     show.cues.clear();
+    // (Its cues are its own: the user's templates never shape them.)
+    show.templates.clear();
     show.lists.clear();
     show.main_list_name = None;
     let notes = use_displays(&mut show, displays);
@@ -598,6 +600,8 @@ pub fn build_ceiling(
     use super::ceiling::Load;
     let mut show = original.clone();
     show.cues.clear();
+    // (Its cues are its own: the user's templates never shape them.)
+    show.templates.clear();
     show.lists.clear();
     show.main_list_name = None;
     // Each layer its own: a cue replaces only its own layer.
@@ -704,6 +708,8 @@ pub fn build_with_as(
 ) -> Built {
     let mut show = original.clone();
     show.cues.clear();
+    // (Its cues are its own: the user's templates never shape them.)
+    show.templates.clear();
     show.lists.clear();
     show.main_list_name = None;
     let notes = use_displays_as(&mut show, displays, mirror);
@@ -1181,7 +1187,7 @@ fn round_again(built: &mut Built) {
     }
     let mut c = built
         .show
-        .make_cue(CueType::Control, None, built.show.cues.len());
+        .plain_cue(CueType::Control, None, built.show.cues.len());
     c.name = "Round again".into();
     if let CueKind::Control(ct) = &mut c.kind {
         ct.action = ControlAction::Start;
@@ -1557,6 +1563,8 @@ pub fn build_timeline(
     use crate::show::{PauseFreeze, TimelineKey, TimelinePoint};
     let mut show = original.clone();
     show.cues.clear();
+    // (Its cues are its own: the user's templates never shape them.)
+    show.templates.clear();
     show.lists.clear();
     show.main_list_name = None;
     let notes = use_displays_as(&mut show, displays, false);
@@ -3189,5 +3197,62 @@ mod tests {
             "{:?}",
             b.notes
         );
+    }
+}
+
+/// Test Mode builds its own cues: the user's templates never reach them.
+#[cfg(test)]
+pub(crate) mod template_tests {
+    use super::*;
+    use crate::show::{CueKind, GroupMode};
+
+    /// A show whose user templates would spoil any cue built from them:
+    /// every kind disarmed, held back 9 s and looping.
+    pub(crate) fn spoiled_by_templates() -> Show {
+        let mut show = Show::default();
+        for ty in crate::show::props::TEMPLATE_KINDS {
+            show.new_template(ty);
+            let t = show.template_mut(ty).unwrap();
+            t.armed = false;
+            t.pre_wait = 9.37;
+            if let Some(m) = t.kind.media_mut() {
+                m.loop_media = true;
+                m.layer = 77;
+            }
+            if let CueKind::Group(g) = &mut t.kind {
+                g.mode = GroupMode::Playlist;
+            }
+        }
+        show
+    }
+
+    fn untouched(show: &Show) {
+        assert!(show.templates.is_empty(), "the test show has no templates");
+        for c in &show.cues {
+            assert_ne!(c.pre_wait, 9.37, "{}", c.name);
+            if let Some(m) = c.kind.media() {
+                assert_ne!(m.layer, 77, "{}", c.name);
+            }
+        }
+    }
+
+    #[test]
+    fn test_modes_cues_never_take_the_users_templates() {
+        let original = spoiled_by_templates();
+        untouched(&build_decode(&original, std::path::Path::new("x.mp4"), 4, &[]).show);
+        let res = HashMap::new();
+        for level in [Level::Short] {
+            let b = build_with_as(
+                &original,
+                level,
+                &res,
+                &[],
+                &SoundChoice::default(),
+                false,
+                false,
+            );
+            untouched(&b.show);
+            untouched(&build_timeline(&original, level, &res, &[], &SoundChoice::default()).show);
+        }
     }
 }

@@ -168,6 +168,7 @@ pub fn fitting_track(
     // What a cue of that type is made with in this show (its display, layer 0).
     let mut probe_show = Show {
         outputs: show.outputs.clone(),
+        templates: show.templates.clone(),
         ..Show::default()
     };
     let natural = model::track_of(&probe_show.make_cue(ty, None, 0));

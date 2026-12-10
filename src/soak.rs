@@ -158,7 +158,7 @@ pub fn build(media: &Path, short: bool) -> Show {
         parent: Option<CueId>,
         tweak: impl FnOnce(&mut Cue),
     ) -> CueId {
-        let mut c = show.make_cue(ty, file, show.cues.len());
+        let mut c = show.plain_cue(ty, file, show.cues.len());
         c.name = name.into();
         c.parent = parent;
         tweak(&mut c);

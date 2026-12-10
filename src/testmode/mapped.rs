@@ -254,7 +254,7 @@ fn moving_for(
         );
         return None;
     };
-    let mut cue = show.make_cue(crate::show::CueType::Screen, None, show.cues.len());
+    let mut cue = show.plain_cue(crate::show::CueType::Screen, None, show.cues.len());
     cue.name = "Screen moving (test)".into();
     cue.armed = false;
     if let crate::show::CueKind::Screen(c) = &mut cue.kind {

@@ -6134,7 +6134,8 @@ impl Show {
         if self.is_group(idx) || self.cues[idx].parent.is_some() {
             return None;
         }
-        let mut group = self.make_cue(CueType::Group, None, idx);
+        // (Timing unchanged: the group template doesn't reach a wrap.)
+        let mut group = self.plain_cue(CueType::Group, None, idx);
         group.list = self.cues[idx].list;
         group.name = format!("Group of {}", self.cues[idx].name);
         group.pre_wait = std::mem::take(&mut self.cues[idx].pre_wait);
