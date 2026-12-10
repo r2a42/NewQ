@@ -515,7 +515,7 @@ impl ShowAssembly {
 pub fn read_show(json: &str) -> serde_json::Result<(Show, usize)> {
     let mut show: Show = serde_json::from_str(json)?;
     show.sanitize_stage();
-    let unknown = show.cues.iter().filter(|c| !c.kind.is_known()).count();
+    let unknown = show.cues.iter().filter(|c| !c.kind.plays_here()).count();
     Ok((show, unknown))
 }
 

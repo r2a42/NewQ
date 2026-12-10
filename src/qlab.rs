@@ -665,7 +665,7 @@ pub fn cue_value(w: &mut World, c: &Cue, key: &str) -> Option<Value> {
         "armed" => json!(c.armed),
         "isrunning" => json!(running(w, c.id).0),
         "ispaused" => json!(running(w, c.id).1),
-        "isbroken" => json!(!c.kind.is_known()),
+        "isbroken" => json!(!c.kind.plays_here()),
         "duration" => {
             let d = w.engine.cue_duration(w.show, c).flatten().unwrap_or(0.0);
             json!(if d.is_finite() { d } else { 0.0 })

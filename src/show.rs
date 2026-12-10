@@ -2263,6 +2263,14 @@ impl CueKind {
         !matches!(self, CueKind::Unknown(_))
     }
     /// For a cue this NewQ can't read, what to say of it in the cue list.
+    /// Whether this NewQ plays it: a kind it knows, and not a group in a
+    /// mode a later NewQ made (`GroupMode::Other`). What the "can't play here"
+    /// counts and QLab's `isBroken` read.
+    pub fn plays_here(&self) -> bool {
+        self.is_known()
+            && !matches!(self, CueKind::Group(g) if matches!(g.mode, GroupMode::Other(_)))
+    }
+
     pub fn unknown_note(&self) -> Option<String> {
         let CueKind::Unknown(raw) = self else {
             return None;
@@ -4382,6 +4390,10 @@ pub struct GroupCue {
     /// A random group: no child is picked again until every child has been.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_repeat: bool,
+    /// What a later NewQ wrote in a group that this one doesn't know (a new
+    /// mode's settings), kept as it was and written back; nothing when empty.
+    #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl GroupCue {

@@ -313,7 +313,7 @@ fn a_random_group_started_by_a_cue_in_a_playlist_plays_inside_it() {
 }
 
 #[test]
-fn a_group_in_a_newer_neqs_mode_is_kept_and_never_played() {
+fn a_group_in_a_newer_newqs_mode_is_kept_and_never_played() {
     let mut show = Show::default();
     let (g, kids) = group(&mut show, &[1.0, 1.0], |g| g.mode = GroupMode::Playlist);
     let json = serde_json::to_string(&show).unwrap();
@@ -327,6 +327,15 @@ fn a_group_in_a_newer_neqs_mode_is_kept_and_never_played() {
     assert_eq!(back.children(g).len(), 2);
     // Written back as it was read.
     assert_eq!(serde_json::to_string(&back).unwrap(), newer);
+    assert!(!back.cue(g).unwrap().kind.plays_here());
+    // The new mode's own settings are kept too, and it counts as a cue that
+    // can't play here (the follower's and the file's notes, QLab's isBroken).
+    // (A field it doesn't know is written after the ones it does.)
+    let with = newer.replace(r#""collapsed":false}"#, r#""collapsed":false,"turns":3}"#);
+    assert_ne!(with, newer);
+    let (read, unknown) = crate::net::play::read_show(&with).unwrap();
+    assert_eq!(unknown, 1);
+    assert_eq!(serde_json::to_string(&read).unwrap(), with);
     // Not played as another mode: not at all; a child on its own still is.
     let mut e = engine(1);
     e.set_log_tap(true);
