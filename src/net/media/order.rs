@@ -92,6 +92,13 @@ impl Ranked {
         let Some(c) = show.cue(id) else {
             return;
         };
+        // Its mask file (`show::masks`) goes with it.
+        if let Some(f) = c.kind.media().and_then(|m| m.mask.file()) {
+            let text = paths::path_text(f);
+            if self.seen.insert(paths::path_key(&text)) {
+                self.out.push(text);
+            }
+        }
         let Some(m) = c.kind.linked_media() else {
             return;
         };

@@ -201,9 +201,75 @@ pub fn missing_files(show: &Show) -> Vec<PathBuf> {
             .filter(|m| !m.is_file()),
     );
     v.extend(show.mpcdi_paths().into_iter().filter(|m| !m.is_file()));
+    v.extend(mask_paths(show).into_iter().filter(|m| !m.is_file()));
     v.sort();
     v.dedup();
     v
+}
+
+/// Every mask file the cues and templates name (`show::masks`), each once:
+/// the cues' first, in their order.
+pub fn mask_paths(show: &Show) -> Vec<PathBuf> {
+    let mut v = show.mask_paths();
+    v.extend(show.template_mask_paths());
+    v
+}
+
+/// Of `mask_paths`, those in `gone` (the control window's check).
+pub fn mask_missing_among(show: &Show, gone: &HashSet<PathBuf>) -> Vec<PathBuf> {
+    mask_paths(show)
+        .into_iter()
+        .filter(|f| gone.contains(f))
+        .collect()
+}
+
+/// The cues (and templates) using each mask file, in words, in the show's
+/// order: one row per file in the Media manager.
+pub fn mask_files(show: &Show) -> Vec<(PathBuf, Vec<String>)> {
+    mask_paths(show)
+        .into_iter()
+        .map(|f| {
+            let uses = |c: &&crate::show::Cue| {
+                c.kind
+                    .media()
+                    .is_some_and(|m| m.mask.file() == Some(&f))
+            };
+            let mut names: Vec<String> = show
+                .cues
+                .iter()
+                .filter(uses)
+                .map(|c| format!("{} {}", c.number, c.name).trim().to_string())
+                .collect();
+            names.extend(
+                show.templates
+                    .iter()
+                    .filter(uses)
+                    .map(|t| format!("the {} template", t.kind.cue_type().label())),
+            );
+            (f, names)
+        })
+        .collect()
+}
+
+/// Point every cue and template whose mask file moved at its new place.
+/// How many cues changed.
+pub fn apply_masks(show: &mut Show, moved: &HashMap<PathBuf, PathBuf>) -> usize {
+    let mut n = 0;
+    let cues = show.cues.len();
+    for (i, c) in show
+        .cues
+        .iter_mut()
+        .chain(show.templates.iter_mut())
+        .enumerate()
+    {
+        if let Some(f) = c.kind.media_mut().and_then(|m| m.mask.file_mut())
+            && let Some(new) = moved.get(f)
+        {
+            *f = new.clone();
+            n += usize::from(i < cues);
+        }
+    }
+    n
 }
 
 /// Point the venue at its model's new place, if it moved, and with it the
@@ -398,6 +464,8 @@ pub struct Linked {
     pub displays: usize,
     /// Cue templates (a text template's font file).
     pub templates: usize,
+    /// Cues using a mask file (`show::masks`).
+    pub masks: usize,
 }
 
 impl Linked {
@@ -417,12 +485,30 @@ impl Linked {
                 format!("{w} and {t}")
             };
         }
+        if self.masks > 0 {
+            let m = if self.masks == 1 {
+                "1 cue's mask file".to_string()
+            } else {
+                format!("{} cues' mask files", self.masks)
+            };
+            w = if self.cues == 0
+                && !self.venue
+                && self.screens == 0
+                && self.displays == 0
+                && self.templates == 0
+            {
+                m
+            } else {
+                format!("{w} and {m}")
+            };
+        }
         w
     }
 
     /// Whether one thing changed ("uses" rather than "use").
     pub fn one(&self) -> bool {
-        self.cues + usize::from(self.venue) + self.screens + self.displays + self.templates == 1
+        self.cues + usize::from(self.venue) + self.screens + self.displays + self.templates + self.masks
+            == 1
     }
 }
 
@@ -442,12 +528,14 @@ pub fn relink(show: &mut Show, moved: &HashMap<PathBuf, PathBuf>) -> Linked {
     let venue = apply_venue(show, moved);
     let screens = apply_screens(show, moved);
     let displays = apply_mpcdi(show, moved);
+    let masks = apply_masks(show, moved);
     Linked {
         cues,
         venue,
         screens,
         displays,
         templates,
+        masks,
     }
 }
 
@@ -985,6 +1073,7 @@ pub fn collect_files(show: &Show) -> Vec<PathBuf> {
         .filter(|f| !f.as_os_str().is_empty())
         .collect();
     files.extend(show.mpcdi_paths());
+    files.extend(mask_paths(show));
     files.sort();
     files.dedup();
     files
@@ -1533,6 +1622,7 @@ mod tests {
                 screens: 2,
                 displays: 0,
                 templates: 0,
+                masks: 0,
             }
         );
         assert_eq!(linked.words(), "the venue model and 2 screens' models");
@@ -2264,6 +2354,61 @@ mod tests {
         assert!(d.join("together/wall.mpcdi").is_file());
         assert_eq!(apply_mpcdi(&mut show, &got.moved), 2);
         assert_eq!(show.mpcdi_paths(), vec![d.join("together/wall.mpcdi")]);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// A mask file (`show::masks`) is the show's media as a cue's file is:
+    /// listed once with its cues (and a template's), missing, found again,
+    /// relinked, collected; it travels in the manifest.
+    #[test]
+    fn mask_files_are_listed_once_found_relinked_collected_and_travel() {
+        let d = dir("masks");
+        let old = d.join("old/masks/oval.png");
+        let mut show = show_with(&[d.join("a.mp4"), d.join("b.mp4")]);
+        for c in show.cues.iter_mut().take(2) {
+            c.kind.media_mut().unwrap().mask.picture =
+                Some(crate::show::MaskPicture::file(old.clone()));
+        }
+        show.cues[0].number = "1".into();
+        show.cues[0].name = "Sky".into();
+        show.cues[1].number = "2".into();
+        show.cues[1].name = "Sea".into();
+        let mut t = show.make_cue(crate::show::CueType::Image, None, 0);
+        t.kind.media_mut().unwrap().mask.picture =
+            Some(crate::show::MaskPicture::file(d.join("old/masks/t.png")));
+        show.templates.push(t);
+        assert_eq!(show.mask_paths(), vec![old.clone()]);
+        assert_eq!(
+            mask_files(&show),
+            vec![
+                (old.clone(), vec!["1 Sky".to_string(), "2 Sea".to_string()]),
+                (d.join("old/masks/t.png"), vec!["the Image template".to_string()]),
+            ]
+        );
+        assert!(missing_files(&show).contains(&old));
+        let gone: HashSet<PathBuf> = [old.clone()].into_iter().collect();
+        assert_eq!(mask_missing_among(&show, &gone), vec![old.clone()]);
+        // In the manifest the other computers fetch, as the cues' own files.
+        assert!(crate::net::store::manifest::media_paths(&show).contains(&old));
+        // Found again by name in another folder, and relinked.
+        touch(&d.join("new/oval.png"), "a mask");
+        touch(&d.join("new/t.png"), "a template's mask");
+        let found = search_all(&d.join("new"), &missing_files(&show));
+        let linked = relink(&mut show, &found);
+        assert_eq!(linked.masks, 2);
+        assert!(linked.words().ends_with("2 cues' mask files"), "{}", linked.words());
+        let new = d.join("new/oval.png");
+        assert_eq!(show.mask_paths(), vec![new.clone()]);
+        assert_eq!(show.template_mask_paths(), vec![d.join("new/t.png")]);
+        // Collected as a cue's file is.
+        let progress = Arc::new(AtomicUsize::new(0));
+        let files = collect_files(&show);
+        assert!(files.contains(&new) && files.contains(&d.join("new/t.png")));
+        let got = collect(&d.join("together"), &mask_paths(&show), &progress);
+        assert_eq!(got.copied, 2);
+        assert_eq!(apply_masks(&mut show, &got.moved), 2);
+        assert_eq!(show.mask_paths(), vec![d.join("together/oval.png")]);
+        assert_eq!(show.template_mask_paths(), vec![d.join("together/t.png")]);
         std::fs::remove_dir_all(&d).ok();
     }
 

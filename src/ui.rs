@@ -187,6 +187,11 @@ pub enum DialogFor {
     MpcdiFile(OutputId),
     /// Where the displays' MPCDI file, missing from here, is now.
     LocateMpcdi(PathBuf),
+    /// A mask picture for this cue (or template): *Blend and mask ▸ Mask
+    /// picture ▸ Choose…*.
+    MaskFile(CueId),
+    /// Where the cues' mask file, missing from here, is now.
+    LocateMask(PathBuf),
     /// One picture of an image sequence, for a new cue of the whole
     /// sequence (*Cue ▸ Add ▸ Image sequence…*).
     AddSequence,
@@ -218,6 +223,8 @@ impl DialogFor {
             DialogFor::RecordFolder(id) => Action::SetRecordFolder(id, path),
             DialogFor::MpcdiFile(id) => Action::UseMpcdi(id, path),
             DialogFor::LocateMpcdi(old) => Action::RelinkMpcdi(old, path),
+            DialogFor::MaskFile(id) => Action::SetMaskFile(id, path),
+            DialogFor::LocateMask(old) => Action::RelinkMask(old, path),
             DialogFor::AddSequence | DialogFor::AddSequenceFolder => Action::AddSequenceFrom(path),
         }
     }
@@ -973,6 +980,7 @@ impl UiState {
             + relink::screen_missing_among(show, &self.screen_sides, &self.missing).len()
             + relink::mpcdi_missing_among(show, &self.missing).len()
             + relink::templates_missing_among(show, &self.missing).len()
+            + relink::mask_missing_among(show, &self.missing).len()
     }
 
     /// Treat `show` as the one on disk, for the unsaved-changes mark (used
@@ -1170,6 +1178,10 @@ enum Action {
     RelinkScreenModel(PathBuf, PathBuf),
     /// The displays' MPCDI file `.0` is now at `.1`.
     RelinkMpcdi(PathBuf, PathBuf),
+    /// The cues' (and templates') mask file `.0` is now at `.1`.
+    RelinkMask(PathBuf, PathBuf),
+    /// A cue's (or template's) mask picture is this file.
+    SetMaskFile(CueId, PathBuf),
     /// Read the MPCDI file chosen for a display (on a thread), then use it.
     UseMpcdi(OutputId, PathBuf),
     /// A display's MPCDI file (None: stop using one).
@@ -1346,6 +1358,8 @@ impl Action {
                 | Action::RelinkVenue(_)
                 | Action::RelinkScreenModel(..)
                 | Action::RelinkMpcdi(..)
+                | Action::RelinkMask(..)
+                | Action::SetMaskFile(..)
                 | Action::UseMpcdi(..)
                 | Action::SetMpcdi(..)
                 | Action::CollectMedia(_)
@@ -4238,6 +4252,16 @@ fn start_dialog(st: &mut UiState, show: &Show, purpose: DialogFor) {
             .add_filter("MPCDI", &["mpcdi"])
             .add_filter("All files", &["*"])
             .pick_file(),
+        DialogFor::MaskFile(_) => rfd::FileDialog::new()
+            .set_title("A mask picture (white shows the cue)")
+            .add_filter("Pictures", &["png", "jpg", "jpeg"])
+            .add_filter("All files", &["*"])
+            .pick_file(),
+        DialogFor::LocateMask(_) => rfd::FileDialog::new()
+            .set_title("Where is the mask picture now?")
+            .add_filter("Pictures", &["png", "jpg", "jpeg"])
+            .add_filter("All files", &["*"])
+            .pick_file(),
         DialogFor::CollectMedia => {
             let mut dialog = rfd::FileDialog::new().set_title("Copy the media into…");
             if let Some(dir) = show_dir {
@@ -4312,6 +4336,8 @@ fn refresh_missing(ctx: &egui::Context, show: &Show, st: &mut UiState) {
     let sides = st.screen_sides.clone();
     // The displays' MPCDI files.
     files.extend(show.mpcdi_paths());
+    // The cues' and templates' mask files.
+    files.extend(relink::mask_paths(show));
     let (tx, rx) = std::sync::mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("missing-check".into())
@@ -4895,6 +4921,9 @@ fn media_window(
             // The templates' files (a text template's font).
             let template_files = relink::template_files(show);
             let templates_gone = relink::templates_missing_among(show, &st.missing);
+            // The cues' and templates' mask files.
+            let mask_files = relink::mask_files(show);
+            let masks_gone = relink::mask_missing_among(show, &st.missing);
             // What the search of the computer has found so far, best match first.
             let found = st.search.as_ref().map(|s| s.state());
             // What can be looked for: the cues' files and the models.
@@ -4909,6 +4938,7 @@ fn media_window(
                 );
                 v.extend(mpcdi_gone.iter().cloned());
                 v.extend(templates_gone.iter().cloned());
+                v.extend(masks_gone.iter().cloned());
                 v.sort();
                 v.dedup();
                 v
@@ -4917,12 +4947,14 @@ fn media_window(
                 + venue_files.len()
                 + screen_files
                 + mpcdi_files.len()
-                + template_files.len();
+                + template_files.len()
+                + mask_files.len();
             let all_missing = missing.len()
                 + venue_gone.len()
                 + screens_gone.len()
                 + mpcdi_gone.len()
-                + templates_gone.len();
+                + templates_gone.len()
+                + masks_gone.len();
             let suggested = found
                 .as_ref()
                 .map(|f| relink::suggestions(&f.hits, &wanted))
@@ -5186,6 +5218,9 @@ fn media_window(
                         for (f, displays) in &mpcdi_files {
                             mpcdi_file_row(ui, f, displays, st, &suggested, actions);
                         }
+                        for (f, cues) in &mask_files {
+                            mask_file_row(ui, f, cues, st, &suggested, actions);
+                        }
                     });
             });
         });
@@ -5281,6 +5316,73 @@ fn venue_rows(
 /// The media window's rows for a model file the 3D stage's screens are made
 /// of: the model (found again like a cue's file), then the files it reads
 /// beside it, which can only be put back beside it.
+/// The media window's row for a mask file the cues `cues` use (and
+/// templates): found again like a cue's file.
+fn mask_file_row(
+    ui: &mut Ui,
+    f: &PathBuf,
+    cues: &[String],
+    st: &UiState,
+    suggested: &HashMap<PathBuf, Vec<PathBuf>>,
+    actions: &mut Vec<Action>,
+) {
+    let gone = st.missing.contains(f);
+    ui.label(if gone {
+        RichText::new("⚠").color(STOP_RED)
+    } else {
+        RichText::new("✔").color(GO_GREEN)
+    });
+    ui.vertical(|ui| {
+        ui.set_min_width(420.0);
+        ui.add(egui::Label::new(mask_file_words(cues)).truncate());
+        let color = if gone {
+            STOP_RED
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        ui.add(
+            egui::Label::new(RichText::new(f.display().to_string()).small().color(color))
+                .truncate(),
+        );
+        if gone && let Some(best) = suggested.get(f).and_then(|o| o.first()) {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!("Suggested: {}", best.display()))
+                        .small()
+                        .color(GO_GREEN),
+                )
+                .truncate(),
+            );
+        }
+    });
+    ui.horizontal(|ui| {
+        if gone {
+            if let Some(best) = suggested.get(f).and_then(|o| o.first())
+                && ui
+                    .button("Use suggestion")
+                    .on_hover_text(best.display().to_string())
+                    .clicked()
+            {
+                actions.push(Action::RelinkMask(f.clone(), best.clone()));
+            }
+            if ui.button("Locate…").clicked() {
+                actions.push(Action::AskFile(DialogFor::LocateMask(f.clone())));
+            }
+        }
+    });
+    ui.end_row();
+}
+
+/// What a mask file's row in the Media manager says it is.
+fn mask_file_words(cues: &[String]) -> String {
+    let names = cues
+        .iter()
+        .map(|n| format!("\u{201c}{n}\u{201d}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("The mask picture of {names}")
+}
+
 /// The media window's row for an MPCDI file the displays `displays` use:
 /// found again like a cue's file.
 fn mpcdi_file_row(
@@ -15371,6 +15473,35 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
                 && relink::apply_venue(show, &HashMap::from([(old, new.clone())]))
             {
                 st.media_note = format!("Linked the venue model to {}.", new.display());
+            }
+        }
+        Action::RelinkMask(old, new) => {
+            let n = relink::apply_masks(show, &HashMap::from([(old, new.clone())]));
+            if n > 0 {
+                st.media_note = format!(
+                    "Linked {} to {}.",
+                    relink::Linked {
+                        masks: n,
+                        ..Default::default()
+                    }
+                    .words(),
+                    new.display()
+                );
+            }
+        }
+        Action::SetMaskFile(id, file) => {
+            if let Some(c) = show
+                .cues
+                .iter_mut()
+                .chain(show.templates.iter_mut())
+                .find(|c| c.id == id)
+                && let Some(m) = c.kind.media_mut()
+            {
+                let keep = m.mask.picture.take();
+                m.mask.picture = Some(crate::show::MaskPicture {
+                    from: crate::show::MaskFrom::File(file),
+                    ..keep.unwrap_or_else(|| crate::show::MaskPicture::file(PathBuf::new()))
+                });
             }
         }
         Action::RelinkMpcdi(old, new) => {
