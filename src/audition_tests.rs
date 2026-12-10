@@ -927,3 +927,48 @@ fn the_audition_device_is_checked_again_once_open_before_anything_plays() {
     assert!(a.refused().is_some(), "not looked at once open");
     assert!(!a.is_active(), "it played on the house's card");
 }
+
+/// A random group or a shuffled playlist auditioned draws from the audition's
+/// own engine: the show's random state (its next pick, which a show network
+/// shares) is as it was.
+#[test]
+fn auditioning_a_random_group_leaves_the_shows_draws_alone() {
+    use crate::show::GroupMode;
+    let mut show = Show::default();
+    let mut ids = Vec::new();
+    for mode in [GroupMode::Random, GroupMode::Playlist] {
+        let mut g = show.make_cue(CueType::Group, None, show.cues.len());
+        if let CueKind::Group(gc) = &mut g.kind {
+            gc.mode = mode;
+            gc.shuffle = true;
+        }
+        let gid = g.id;
+        show.cues.push(g);
+        for _ in 0..4 {
+            let mut c = show.make_cue(CueType::Wait, None, show.cues.len());
+            if let CueKind::Wait(w) = &mut c.kind {
+                w.duration = 0.2;
+            }
+            c.parent = Some(gid);
+            show.cues.push(c);
+        }
+        ids.push(gid);
+    }
+    let house = Engine::for_tests();
+    let before = house.draws().clone();
+    let next: Vec<_> = ids.iter().map(|g| house.group_next(&show, *g)).collect();
+    let mut a = Audition::with_engine(Engine::for_audition(None, AudioOut::disabled()), None);
+    for _ in 0..5 {
+        for g in &ids {
+            a.cue(&show, &house, None, *g);
+        }
+        for _ in 0..100 {
+            a.tick(&show, &house, 1, 0, 0.01);
+        }
+    }
+    let drew = a.engine().map(|e| e.draws().counts.values().sum::<u64>());
+    assert!(drew.is_some_and(|n| n >= 10), "the audition drew: {drew:?}");
+    assert_eq!(house.draws(), &before);
+    let after: Vec<_> = ids.iter().map(|g| house.group_next(&show, *g)).collect();
+    assert_eq!(after, next, "the show's next picks are unchanged");
+}
