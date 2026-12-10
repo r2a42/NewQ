@@ -53,6 +53,47 @@ impl Side {
     }
 }
 
+/// A test's shared clock, which the test moves (CLAUDE.md, Timing tests): a
+/// step a pass, never ahead of the wall clock, so real FFmpeg and the
+/// decoders have had at least that time. A runner that oversleeps leaves it
+/// behind; it never jumps, so no tick sees an end later than a step and a
+/// frame (a stall past `ENDED_LATE_MAX` rightly starts what follows at the
+/// tick that saw it: flaky-tests.md, 10 Dec).
+struct Clock {
+    t0: Instant,
+    now: f64,
+}
+
+impl Clock {
+    fn new() -> Clock {
+        Clock {
+            t0: Instant::now(),
+            now: 0.0,
+        }
+    }
+
+    /// Wall seconds since it began: for a test's limits, never its ticks.
+    fn wall(&self) -> f64 {
+        self.t0.elapsed().as_secs_f64()
+    }
+
+    /// Moves it `by` and waits until the wall clock has caught up.
+    fn step(&mut self, by: f64) -> f64 {
+        self.now += by;
+        let ahead = self.now - self.wall();
+        if ahead > 0.0 {
+            std::thread::sleep(Duration::from_secs_f64(ahead));
+        }
+        self.now
+    }
+}
+
+/// The runner stalling (the test thread asleep for `secs` of wall time): the
+/// test's clock goes on from where it was.
+fn stall(secs: f64) {
+    std::thread::sleep(Duration::from_secs_f64(secs));
+}
+
 fn cue(show: &mut Show, ty: CueType, file: &std::path::Path) -> CueId {
     let c = show.make_cue(ty, Some(file.to_path_buf()), show.cues.len());
     let id = c.id;
@@ -76,8 +117,7 @@ fn a_sound_that_starts_late_on_one_computer_catches_up_and_the_pictures_never_di
     let mut p = Side::new(&ff, 512);
     let mut f = Side::new(&ff, 480);
     p.began = Some(0.0);
-    let t0 = Instant::now();
-    let shared = || t0.elapsed().as_secs_f64();
+    let mut clock = Clock::new();
     for s in [&mut p, &mut f] {
         s.e.tick_shared(&show, 0.0);
         s.e.load_ahead(&show, sound);
@@ -86,25 +126,23 @@ fn a_sound_that_starts_late_on_one_computer_catches_up_and_the_pictures_never_di
     // Got ready (a command's lead allows for it); then both fire at one
     // shared time.
     while !(p.e.prepared.len() >= 2 && f.e.prepared.len() >= 2) {
-        assert!(shared() < 30.0, "the cues were never got ready");
-        std::thread::sleep(Duration::from_millis(10));
-        let now = shared();
+        assert!(clock.wall() < 30.0, "the cues were never got ready");
+        let now = clock.step(0.01);
         for s in [&mut p, &mut f] {
             s.play_to(now);
             s.e.tick_shared(&show, now);
         }
     }
-    let fire_at = shared() + 0.3;
+    let fire_at = clock.now + 0.3;
     let late_by = 0.12;
     let mut fired = false;
-    // When the loop really fired (a busy machine's loop wakes later than
-    // asked, and the primary's card has been playing all along).
-    let mut fired_wall = None;
+    // When the loop really fired (the first step of the clock at or past
+    // `fire_at`; the primary's card has been playing all along).
+    let mut fired_now = None;
     let mut checked = 0;
     let mut doubts = net::NetCorrection::default();
     loop {
-        std::thread::sleep(Duration::from_millis(4));
-        let now = shared();
+        let now = clock.step(0.004);
         if !fired && now >= fire_at {
             for s in [&mut p, &mut f] {
                 s.e.tick_shared(&show, fire_at);
@@ -112,7 +150,7 @@ fn a_sound_that_starts_late_on_one_computer_catches_up_and_the_pictures_never_di
                 s.e.fire(&show, video);
             }
             fired = true;
-            fired_wall = Some(now);
+            fired_now = Some(now);
         }
         if fired && f.began.is_none() && now >= fire_at + late_by {
             f.began = Some(now);
@@ -122,7 +160,7 @@ fn a_sound_that_starts_late_on_one_computer_catches_up_and_the_pictures_never_di
             s.e.tick_shared(&show, now);
         }
         if !fired || now < fire_at + 1.5 {
-            assert!(now < fire_at + 30.0, "the cues never started");
+            assert!(clock.wall() < fire_at + 30.0, "the cues never started");
             continue;
         }
         // Both have played a second and more.
@@ -160,19 +198,19 @@ fn a_sound_that_starts_late_on_one_computer_catches_up_and_the_pictures_never_di
         let skipped = reached(&f, sound) - f.card.frames as f64 / RATE;
         // (It skips each time it is more than `SOUND_SLACK` behind, so up to
         // that is left when its card begins. How late the card really began
-        // is measured: a busy machine's loop wakes later than asked.)
+        // is measured: at the clock's step at or past it.)
         let late = f.began.expect("its card began") - fire_at;
         assert!(late >= late_by, "{late}");
         assert!(
             skipped > late - SOUND_SLACK - 0.005 && skipped < late + 0.02,
             "the follower's sound skipped {skipped:.3} s, its card {late:.3} s late"
         );
-        // The primary's card played on while its loop overslept `fire_at`:
+        // The primary's card played on to the step that fired, past `fire_at`:
         // its sound begins that much behind, and is left so up to
         // `SOUND_SLACK` (beyond it, it skips back to within it). It never
         // runs ahead.
         let p_skipped = reached(&p, sound) - (p.card.frames as f64 / RATE - fire_at);
-        let p_late = (fired_wall.expect("fired") - fire_at).min(SOUND_SLACK);
+        let p_late = (fired_now.expect("fired") - fire_at).min(SOUND_SLACK);
         assert!(
             p_skipped > -p_late - 0.02 && p_skipped < 0.02,
             "the primary's sound is {p_skipped:.3} s from its card, its loop {p_late:.3} s late"
@@ -264,8 +302,7 @@ fn a_chain_of_films_and_sounds_starts_each_cue_together_at_any_frame_rate() {
     show.cues.push(w);
     let mut p = Side::new(&ff, 512);
     let mut f = Side::new(&ff, 480);
-    let t0 = Instant::now();
-    let shared = || t0.elapsed().as_secs_f64();
+    let mut clock = Clock::new();
     p.began = Some(0.0);
     f.began = Some(0.0);
     for s in [&mut p, &mut f] {
@@ -273,15 +310,14 @@ fn a_chain_of_films_and_sounds_starts_each_cue_together_at_any_frame_rate() {
         s.e.load_ahead(&show, ids[0]);
     }
     while p.e.prepared.is_empty() || f.e.prepared.is_empty() {
-        assert!(shared() < 30.0, "the first cue was never got ready");
-        std::thread::sleep(Duration::from_millis(10));
-        let now = shared();
+        assert!(clock.wall() < 30.0, "the first cue was never got ready");
+        let now = clock.step(0.01);
         for s in [&mut p, &mut f] {
             s.play_to(now);
             s.e.tick_shared(&show, now);
         }
     }
-    let fire_at = shared() + 0.2;
+    let fire_at = clock.now + 0.2;
     // (side, its frame rate, its next tick, whether it has done the GO)
     let mut sides = [
         (p, 60.0, fire_at, false),
@@ -290,10 +326,21 @@ fn a_chain_of_films_and_sounds_starts_each_cue_together_at_any_frame_rate() {
     // Each cue's anchor on each side, as first seen (the timeline group's
     // clock's after the cues').
     let mut anchors: Vec<[Option<f64>; 2]> = vec![[None, None]; ids.len() + 1];
+    let mut stalled = false;
     while anchors.iter().any(|a| a.iter().any(Option::is_none)) {
-        std::thread::sleep(Duration::from_millis(1));
-        let now = shared();
-        assert!(now < fire_at + 60.0, "the chain never reached its end");
+        let now = clock.step(0.001);
+        // The runner stalls between the follower's tick that sees the first
+        // cue end (at 1.507 s: its tick at 1.510) and the primary's (1.517).
+        // On the wall clock the primary saw it 0.15 s late and began the
+        // next cue then, the follower where it ended.
+        if !stalled && now > fire_at + 1.512 {
+            stalled = true;
+            stall(0.15);
+        }
+        assert!(
+            clock.wall() < fire_at + 60.0,
+            "the chain never reached its end"
+        );
         for (k, (s, hz, next, went)) in sides.iter_mut().enumerate() {
             if now < *next {
                 continue;
@@ -372,8 +419,7 @@ fn what_follows_a_cue_seen_100_ms_past_its_end_starts_from_its_beginning() {
     let sound = cue(&mut show, CueType::Audio, &tone);
     let mut p = Side::new(&ff, 512);
     let mut f = Side::new(&ff, 480);
-    let t0 = Instant::now();
-    let shared = || t0.elapsed().as_secs_f64();
+    let mut clock = Clock::new();
     p.began = Some(0.0);
     f.began = Some(0.0);
     for s in [&mut p, &mut f] {
@@ -382,24 +428,22 @@ fn what_follows_a_cue_seen_100_ms_past_its_end_starts_from_its_beginning() {
         s.e.load_ahead(&show, sound);
     }
     while !(p.e.prepared.len() >= 2 && f.e.prepared.len() >= 2) {
-        assert!(shared() < 30.0, "the cues were never got ready");
-        std::thread::sleep(Duration::from_millis(10));
-        let now = shared();
+        assert!(clock.wall() < 30.0, "the cues were never got ready");
+        let now = clock.step(0.01);
         for s in [&mut p, &mut f] {
             s.play_to(now);
             s.e.tick_shared(&show, now);
         }
     }
-    let fire_at = shared() + 0.2;
+    let fire_at = clock.now + 0.2;
     let end = fire_at + 0.6;
     let seen = end + 0.1;
     let mut sides = [(p, 60.0, fire_at, false), (f, 165.0, fire_at, false)];
     // The tick at which each side saw the end.
     let mut saw: [Option<f64>; 2] = [None, None];
     loop {
-        std::thread::sleep(Duration::from_millis(1));
-        let now = shared();
-        assert!(now < fire_at + 30.0, "what follows never started");
+        let now = clock.step(0.001);
+        assert!(clock.wall() < fire_at + 30.0, "what follows never started");
         if now >= seen + 0.8 {
             break;
         }
@@ -425,7 +469,7 @@ fn what_follows_a_cue_seen_100_ms_past_its_end_starts_from_its_beginning() {
             }
         }
     }
-    let now = shared();
+    let now = clock.now;
     for (k, (s, ..)) in sides.iter_mut().enumerate() {
         let saw = saw[k].expect("what follows began");
         assert!(saw >= seen, "{}", saw - seen);
@@ -494,24 +538,28 @@ fn what_follows_a_sound_played_twice_starts_after_both_passes() {
     let after = w.id;
     show.cues.push(w);
     let mut s = Side::new(&ff, 512);
-    let t0 = Instant::now();
-    let shared = || t0.elapsed().as_secs_f64();
+    let mut clock = Clock::new();
     s.began = Some(0.0);
     s.e.tick_shared(&show, 0.0);
     s.e.load_ahead(&show, sound);
     while s.e.prepared.is_empty() {
-        assert!(shared() < 30.0, "never got ready");
-        std::thread::sleep(Duration::from_millis(10));
-        let now = shared();
+        assert!(clock.wall() < 30.0, "never got ready");
+        let now = clock.step(0.01);
         s.play_to(now);
         s.e.tick_shared(&show, now);
     }
-    let fire_at = shared() + 0.1;
+    let fire_at = clock.now + 0.1;
     let mut fired = false;
+    let mut stalled = false;
     let at = loop {
-        std::thread::sleep(Duration::from_millis(4));
-        let now = shared();
-        assert!(now < fire_at + 20.0, "what follows never started");
+        let now = clock.step(0.004);
+        // The runner stalls as the second pass ends: on the wall clock what
+        // follows began at the tick after the stall.
+        if !stalled && now > fire_at + 0.79 {
+            stalled = true;
+            stall(0.15);
+        }
+        assert!(clock.wall() < fire_at + 20.0, "what follows never started");
         s.play_to(now);
         if !fired && now >= fire_at {
             s.e.tick_shared(&show, fire_at);
@@ -559,8 +607,7 @@ fn a_sound_that_plays_on_other_computers_is_playing_here_and_never_restarted() {
     assert!(f.e.audio.is_elsewhere(None));
     f.e.set_log_tap(true);
     p.began = Some(0.0);
-    let t0 = Instant::now();
-    let shared = || t0.elapsed().as_secs_f64();
+    let mut clock = Clock::new();
     for s in [&mut p, &mut f] {
         s.e.tick_shared(&show, 0.0);
         s.e.load_ahead(&show, sound);
@@ -569,15 +616,14 @@ fn a_sound_that_plays_on_other_computers_is_playing_here_and_never_restarted() {
     // (The follower's film; its sound, refused before item 32's fix, wasn't
     // got ready at all.)
     while !(p.e.prepared.len() >= 2 && !f.e.prepared.is_empty()) {
-        assert!(shared() < 30.0, "the cues were never got ready");
-        std::thread::sleep(Duration::from_millis(10));
-        let now = shared();
+        assert!(clock.wall() < 30.0, "the cues were never got ready");
+        let now = clock.step(0.01);
         for s in [&mut p, &mut f] {
             s.play_to(now);
             s.e.tick_shared(&show, now);
         }
     }
-    let fire_at = shared() + 0.2;
+    let fire_at = clock.now + 0.2;
     let mut fired = false;
     let mut doubts = net::NetCorrection::default();
     let mut fixed: Vec<String> = Vec::new();
@@ -589,8 +635,7 @@ fn a_sound_that_plays_on_other_computers_is_playing_here_and_never_restarted() {
     // seek).
     let until = fire_at + 6.0;
     loop {
-        std::thread::sleep(Duration::from_millis(4));
-        let now = shared();
+        let now = clock.step(0.004);
         if !fired && now >= fire_at {
             for s in [&mut p, &mut f] {
                 s.e.tick_shared(&show, fire_at);
@@ -651,7 +696,7 @@ fn a_sound_that_plays_on_other_computers_is_playing_here_and_never_restarted() {
         "put right: {fixed:?}; missing here at {missing_at:.2?} s"
     );
     // It plays here in silence: no sound of its own to compare.
-    let fs = f.e.net_state(shared());
+    let fs = f.e.net_state(clock.now);
     assert!(fs.cues.iter().all(|c| c.cue != sound || c.sound.is_none()));
     let problems = f.e.take_problems();
     assert!(
@@ -741,7 +786,7 @@ fn a_cue_started_to_match_the_primary_that_goes_again_is_not_started_over_and_ov
 /// after), and was "put right" every lap. Ticking by a shared clock, a film
 /// is over where the clock takes it to its length, on every computer.
 ///
-/// The shared clock is the test's own (`step`): one that followed the wall
+/// The shared clock is the test's own (`Clock`): one that followed the wall
 /// clock jumped when a runner stalled, and an end seen more than
 /// `ENDED_LATE_MAX` late is rightly placed at the tick that saw it
 /// (`net_chain_tests.rs::what_follows_a_cue_seen_to_end_after_a_stall_…`), so
@@ -800,33 +845,21 @@ fn the_timeline_group_after_a_film_starts_together_with_and_without_its_sound() 
     let mut p = Side::new(&ff, 512);
     let mut f = Side::new(&ff, 480);
     f.e.audio = AudioOut::disabled();
-    // The shared clock is the test's: it moves `by` a pass and never runs
-    // ahead of the wall clock, so FFmpeg and the cards have had the time; a
-    // runner that oversleeps leaves it behind, never makes it jump.
-    let t0 = Instant::now();
-    let wall = || t0.elapsed().as_secs_f64();
-    let step = |now: &mut f64, by: f64| {
-        *now += by;
-        let ahead = *now - wall();
-        if ahead > 0.0 {
-            std::thread::sleep(Duration::from_secs_f64(ahead));
-        }
-    };
-    let mut now = 0.0;
+    let mut clock = Clock::new();
     p.began = Some(0.0);
     for s in [&mut p, &mut f] {
         s.e.tick_shared(&show, 0.0);
         s.e.load_ahead(&show, clip_a);
     }
     while p.e.prepared.is_empty() || f.e.prepared.is_empty() {
-        assert!(wall() < 30.0, "the first film was never got ready");
-        step(&mut now, 0.01);
+        assert!(clock.wall() < 30.0, "the first film was never got ready");
+        let now = clock.step(0.01);
         for s in [&mut p, &mut f] {
             s.play_to(now);
             s.e.tick_shared(&show, now);
         }
     }
-    let fire_at = now + 0.2;
+    let fire_at = clock.now + 0.2;
     let mut sides = [(p, fire_at, false), (f, fire_at + 0.0071, false)];
     // What follows the first group, on each side: the second group's cue
     // and clock, and the wait after it.
@@ -835,15 +868,15 @@ fn the_timeline_group_after_a_film_starts_together_with_and_without_its_sound() 
     let mut stalled = false;
     while anchors.iter().any(|a| a.iter().any(Option::is_none)) {
         assert!(
-            wall() < fire_at + 30.0,
+            clock.wall() < fire_at + 30.0,
             "the chain never reached its end: {anchors:?}"
         );
-        step(&mut now, 0.001);
+        let now = clock.step(0.001);
         // A runner stalling as the first film ends (the 10 Dec failure was
         // one of 0.11 s): the clock goes on from where it was.
         if !stalled && now > fire_at + len - 0.02 {
             stalled = true;
-            std::thread::sleep(Duration::from_millis(150));
+            stall(0.15);
         }
         for (k, (s, next, went)) in sides.iter_mut().enumerate() {
             if now < *next {
