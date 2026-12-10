@@ -740,6 +740,13 @@ fn a_cue_started_to_match_the_primary_that_goes_again_is_not_started_over_and_ov
 /// out together: a picture is done a frame before its end, a sound a buffer
 /// after), and was "put right" every lap. Ticking by a shared clock, a film
 /// is over where the clock takes it to its length, on every computer.
+///
+/// The shared clock is the test's own (`step`): one that followed the wall
+/// clock jumped when a runner stalled, and an end seen more than
+/// `ENDED_LATE_MAX` late is rightly placed at the tick that saw it
+/// (`net_chain_tests.rs::what_follows_a_cue_seen_to_end_after_a_stall_…`), so
+/// the second group began 0.11 s late on both computers alike (macOS CI, 10
+/// Dec). The test stalls there itself to keep it so.
 #[test]
 fn the_timeline_group_after_a_film_starts_together_with_and_without_its_sound() {
     use crate::show::{ContinueMode, CueKind, GroupMode, Transition};
@@ -793,35 +800,51 @@ fn the_timeline_group_after_a_film_starts_together_with_and_without_its_sound() 
     let mut p = Side::new(&ff, 512);
     let mut f = Side::new(&ff, 480);
     f.e.audio = AudioOut::disabled();
+    // The shared clock is the test's: it moves `by` a pass and never runs
+    // ahead of the wall clock, so FFmpeg and the cards have had the time; a
+    // runner that oversleeps leaves it behind, never makes it jump.
     let t0 = Instant::now();
-    let shared = || t0.elapsed().as_secs_f64();
+    let wall = || t0.elapsed().as_secs_f64();
+    let step = |now: &mut f64, by: f64| {
+        *now += by;
+        let ahead = *now - wall();
+        if ahead > 0.0 {
+            std::thread::sleep(Duration::from_secs_f64(ahead));
+        }
+    };
+    let mut now = 0.0;
     p.began = Some(0.0);
     for s in [&mut p, &mut f] {
         s.e.tick_shared(&show, 0.0);
         s.e.load_ahead(&show, clip_a);
     }
     while p.e.prepared.is_empty() || f.e.prepared.is_empty() {
-        assert!(shared() < 30.0, "the first film was never got ready");
-        std::thread::sleep(Duration::from_millis(10));
-        let now = shared();
+        assert!(wall() < 30.0, "the first film was never got ready");
+        step(&mut now, 0.01);
         for s in [&mut p, &mut f] {
             s.play_to(now);
             s.e.tick_shared(&show, now);
         }
     }
-    let fire_at = shared() + 0.2;
+    let fire_at = now + 0.2;
     let mut sides = [(p, fire_at, false), (f, fire_at + 0.0071, false)];
     // What follows the first group, on each side: the second group's cue
     // and clock, and the wait after it.
     let key = TimelineKey::Group(second);
     let mut anchors = [[None::<f64>; 2]; 3];
+    let mut stalled = false;
     while anchors.iter().any(|a| a.iter().any(Option::is_none)) {
-        std::thread::sleep(Duration::from_millis(1));
-        let now = shared();
         assert!(
-            now < fire_at + 30.0,
+            wall() < fire_at + 30.0,
             "the chain never reached its end: {anchors:?}"
         );
+        step(&mut now, 0.001);
+        // A runner stalling as the first film ends (the 10 Dec failure was
+        // one of 0.11 s): the clock goes on from where it was.
+        if !stalled && now > fire_at + len - 0.02 {
+            stalled = true;
+            std::thread::sleep(Duration::from_millis(150));
+        }
         for (k, (s, next, went)) in sides.iter_mut().enumerate() {
             if now < *next {
                 continue;
