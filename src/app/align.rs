@@ -1034,6 +1034,7 @@ fn whole(texture: Arc<LayerTexture>, size: (u32, u32)) -> OutputGroup {
             transform: crate::show::LayerTransform::default(),
             color: ColorAdjust::default(),
             fx: Default::default(),
+            mix: Default::default(),
         }],
         geometry: Geometry {
             canvas: size,

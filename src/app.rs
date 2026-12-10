@@ -2617,6 +2617,7 @@ impl App {
             transform: LayerTransform::default(),
             color: ColorAdjust::default(),
             fx: Default::default(),
+            mix: Default::default(),
         }
     }
 
@@ -3033,6 +3034,7 @@ impl App {
                     transform: LayerTransform::default(),
                     color: ColorAdjust::default(),
                     fx: Default::default(),
+                    mix: Default::default(),
                 });
             }
             // The test pattern is drawn at the canvas's shape, so its circles
@@ -3095,6 +3097,7 @@ impl App {
                     transform,
                     color: ColorAdjust::default(),
                     fx: Default::default(),
+                    mix: Default::default(),
                 });
             }
             if pattern_changed {
@@ -5202,6 +5205,7 @@ fn picture_layers(
             transform: l.transform,
             color: l.color,
             fx: l.fx,
+            mix: Default::default(),
         });
     }
     layers
@@ -5796,6 +5800,7 @@ fn whole_layer(texture: Arc<LayerTexture>) -> OutputLayer {
         transform: LayerTransform::default(),
         color: ColorAdjust::default(),
         fx: Default::default(),
+        mix: Default::default(),
     }
 }
 
@@ -5825,6 +5830,7 @@ fn held_layers(
                 transform: l.transform,
                 color: l.color,
                 fx: l.fx,
+                mix: Default::default(),
             })
         })
         .collect()
@@ -5920,6 +5926,7 @@ fn card_group(texture: Arc<LayerTexture>, size: (u32, u32)) -> OutputGroup {
             transform: LayerTransform::default(),
             color: ColorAdjust::default(),
             fx: Default::default(),
+            mix: Default::default(),
         }],
         geometry: Geometry {
             canvas: size,

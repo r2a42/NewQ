@@ -226,6 +226,7 @@ fn run(o: Options) -> Result<(), String> {
                     transform: LayerTransform::default(),
                     color: ColorAdjust::default(),
                     fx: Default::default(),
+                    mix: &crate::layer_mix::PLAIN,
                 })
                 .collect();
             if !layers.is_empty() {

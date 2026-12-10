@@ -851,6 +851,7 @@ pub fn stage_trial(
             transform: LayerTransform::default(),
             color: ColorAdjust::default(),
             fx: crate::fx::VideoFx::default(),
+            mix: Default::default(),
         }],
         geometry: Geometry {
             canvas: FEED,

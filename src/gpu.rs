@@ -489,6 +489,9 @@ struct LayerUniform {
     /// (see [`VideoFx`]).
     fx0: [f32; 4],
     fx1: [f32; 4],
+    /// The blend mode and masks (`layer_mix::MixUniform`): read only by the
+    /// mix pipelines (`layer_mix::MixKit`), never by the plain one.
+    mix: crate::layer_mix::MixUniform,
     /// The mesh, last, so a layer with none (or a small one) writes only
     /// what it uses (`LayerUniform::used`): where the mesh's columns and
     /// rows lie across the picture,
@@ -532,7 +535,13 @@ pub fn mesh_cells(lines: usize) -> u32 {
     }
 }
 
-const SHADER: &str = r#"
+/// The compositor's shader up to its fragment entry point: the uniform, the
+/// bindings of group 0, the vertex stage and `shade` (a layer's colour and
+/// alpha, not yet multiplied). `SHADER` ends it with the plain `fs`;
+/// `layer_mix::MIX_SHADER` with the one that blends and masks.
+macro_rules! shader_head {
+    () => {
+        r#"
 struct Params {
     rect: vec4<f32>,
     opacity: f32,
@@ -571,6 +580,19 @@ struct Params {
     // (vignette, softness, texel width, texel height).
     fx0: vec4<f32>,
     fx1: vec4<f32>,
+    // The blend mode and masks (layer_mix.rs): (blend, shape, mask picture,
+    // its texture's kind), the shape, (feather, inverts, channel), the track
+    // matte's place (two rows, its opacity), its part of its texture, and its
+    // YUV rows. Only the mix pipelines read them.
+    mix: vec4<u32>,
+    shape: vec4<f32>,
+    mflags: vec4<f32>,
+    mm0: vec4<f32>,
+    mm1: vec4<f32>,
+    muvr: vec4<f32>,
+    mr: vec4<f32>,
+    mg: vec4<f32>,
+    mb: vec4<f32>,
     // The mesh, last (only what is used is written).
     mx: array<vec4<f32>, 9>,
     my: array<vec4<f32>, 9>,
@@ -729,8 +751,9 @@ fn layer_at(uv: vec2<f32>) -> vec4<f32> {
                            vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
 
-@fragment
-fn fs(in: VOut) -> @location(0) vec4<f32> {
+// The layer's colour and its alpha (opacity and key in it), not yet
+// multiplied: the plain `fs` multiplies, the mix pass blends and masks first.
+fn shade(in: VOut) -> vec4<f32> {
     // Layers that overhang the canvas (fill/crop) must not show outside the pinned shape.
     if (any(in.canvas < vec2<f32>(0.0)) || any(in.canvas > vec2<f32>(1.0))) {
         discard;
@@ -802,9 +825,23 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         rgb = rgb * (1.0 - p.fx1.x * t * t * (3.0 - 2.0 * t));
     }
     let a = rgba.a * key_a * p.opacity;
-    return vec4<f32>(rgb * a, a);
+    return vec4<f32>(rgb, a);
 }
-"#;
+"#
+    };
+}
+pub(crate) use shader_head;
+
+const SHADER: &str = concat!(
+    shader_head!(),
+    r#"
+@fragment
+fn fs(in: VOut) -> @location(0) vec4<f32> {
+    let o = shade(in);
+    return vec4<f32>(o.rgb * o.a, o.a);
+}
+"#
+);
 
 /// Where a layer draws once its fit, crop and transform are applied.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -982,6 +1019,9 @@ pub struct Compositor {
     shader: wgpu::ShaderModule,
     sampler: wgpu::Sampler,
     dummy: wgpu::TextureView,
+    /// Blend modes and masks (`layer_mix`): its pipelines are made only at
+    /// the first blended or masked layer.
+    pub mix: crate::layer_mix::MixKit,
 }
 
 impl Compositor {
@@ -1053,12 +1093,14 @@ impl Compositor {
                 view_formats: &[],
             })
             .create_view(&Default::default());
+        let mix = crate::layer_mix::MixKit::new(device, &layout, &sampler, &dummy);
         Compositor {
             layout,
             pipeline_layout,
             shader,
             sampler,
             dummy,
+            mix,
         }
     }
 
@@ -2121,6 +2163,9 @@ pub struct LayerTexture {
     /// 10-bit video for a 16-bit display (`deep.rs`). (A 16-bit target,
     /// `new_target_deep`, is told by its format: `is_deep_target`.)
     wide: bool,
+    /// Its planes as a mask picture (`layer_mix`, group 1): made when it
+    /// first masks a layer (a mask file's picture, a track matte).
+    mask: std::sync::OnceLock<wgpu::BindGroup>,
     /// When a picture was last written into it, by `WRITES` (0: never). An
     /// output window compares what it draws with what it drew last by these
     /// (`render::Shot`): a stamp from one counter for every texture, so a
@@ -2463,7 +2508,42 @@ impl LayerTexture {
             filled: std::sync::atomic::AtomicBool::new(false),
             stamp: std::sync::atomic::AtomicU64::new(0),
             wide: false,
+            mask: std::sync::OnceLock::new(),
         }
+    }
+
+    /// How the compositor's shader reads it (`layer_at`'s mode).
+    pub(crate) fn sample_mode(&self) -> u32 {
+        match &self.planes {
+            Planes::Yuv(_) => 1,
+            Planes::Bc(_, HapFormat::Dxt5YCoCg) => 2,
+            // An uploaded half-float picture (an EXR's), not a 16-bit
+            // target drawn into (those hold no light past white).
+            Planes::Rgba(_) if self.is_float() => 3,
+            _ => 0,
+        }
+    }
+
+    /// Its YUV to RGB rows (a film's; unused for RGBA).
+    pub(crate) fn rows(&self) -> [[f32; 4]; 3] {
+        if self.wide {
+            yuv_rows_10(self.matrix)
+        } else {
+            yuv_rows(self.matrix)
+        }
+    }
+
+    /// Its planes as a mask picture's bind group (`layer_mix`), made once.
+    pub(crate) fn mask_group(&self, layout: &wgpu::BindGroupLayout) -> &wgpu::BindGroup {
+        self.mask.get_or_init(|| {
+            let v = &self.maker.views;
+            crate::layer_mix::mask_group(
+                &self.maker.device,
+                layout,
+                &self.maker.sampler,
+                [&v[0], &v[1], &v[2]],
+            )
+        })
     }
 
     /// Run `f` on `slot`'s uniform buffer, bind group and cell count, making
@@ -2550,6 +2630,7 @@ impl LayerTexture {
         geometry: &Geometry,
         opacity: f32,
         look: &Look,
+        mix: &crate::layer_mix::LayerMix,
         past_white: bool,
     ) {
         let Look {
@@ -2558,11 +2639,7 @@ impl LayerTexture {
             color,
             fx,
         } = look;
-        let rows = if self.wide {
-            yuv_rows_10(self.matrix)
-        } else {
-            yuv_rows(self.matrix)
-        };
+        let rows = self.rows();
         let (kc, ks) = color
             .key
             .as_ref()
@@ -2576,14 +2653,7 @@ impl LayerTexture {
         let u = LayerUniform {
             rect: place.rect,
             opacity,
-            mode: match &self.planes {
-                Planes::Yuv(_) => 1,
-                Planes::Bc(_, HapFormat::Dxt5YCoCg) => 2,
-                // An uploaded half-float picture (an EXR's), not a 16-bit
-                // target drawn into (those hold no light past white).
-                Planes::Rgba(_) if self.is_float() => 3,
-                _ => 0,
-            },
+            mode: self.sample_mode(),
             key_on: u32::from(color.key.is_some()),
             past_white: u32::from(past_white),
             r: rows[0],
@@ -2605,6 +2675,7 @@ impl LayerTexture {
                 1.0 / self.width.max(1) as f32,
                 1.0 / self.height.max(1) as f32,
             ],
+            mix: crate::layer_mix::MixUniform::of(mix, geometry.canvas),
             mx,
             my,
             mesh: points,
@@ -2652,6 +2723,8 @@ pub struct DrawLayer<'a> {
     pub transform: LayerTransform,
     pub color: ColorAdjust,
     pub fx: VideoFx,
+    /// Its blend mode and masks (`layer_mix::PLAIN` for none).
+    pub mix: &'a crate::layer_mix::LayerMix,
 }
 
 /// Where an output's picture (its canvas) lands on a screen.
@@ -2744,6 +2817,7 @@ impl Gpu {
                         color: l.color,
                         fx: l.fx,
                     },
+                    l.mix,
                     past_white,
                 );
             }
@@ -2766,33 +2840,21 @@ impl Gpu {
             Some((_, s)) => &s.view,
             None => target,
         };
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("composite"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: drawn_into,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(pipeline);
-            for l in groups.iter().flat_map(|g| &g.layers) {
-                if l.opacity > 0.0 {
-                    l.texture.draw(slot, &mut pass);
+        // Layers that use Normal and no mask record exactly what they did
+        // before blend modes; a blended one draws its frame through a
+        // scratch picture (`layer_mix`).
+        let layers: Vec<&DrawLayer> = groups
+            .iter()
+            .flat_map(|g| &g.layers)
+            .filter(|l| l.opacity > 0.0)
+            .collect();
+        self.compositor
+            .mix
+            .record(&mut encoder, pipeline, slot, drawn_into, &layers, |pass| {
+                if let Some(b) = blend {
+                    b.record(pass);
                 }
-            }
-            if let Some(b) = blend {
-                b.record(&mut pass);
-            }
-        }
+            });
         if let Some((b, scratch)) = &lift {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("black-level lift"),
@@ -3199,6 +3261,7 @@ mod tests {
                 transform: LayerTransform::default(),
                 color: *color,
                 fx: VideoFx::default(),
+                mix: &crate::layer_mix::PLAIN,
             }],
             geometry: Geometry {
                 canvas: size,
@@ -3370,6 +3433,7 @@ mod tests {
                 transform: LayerTransform::default(),
                 color: ColorAdjust::default(),
                 fx,
+                mix: &crate::layer_mix::PLAIN,
             }],
             geometry,
         }];
@@ -4010,6 +4074,12 @@ mod tests {
         written_for_direct3d_and_metal(BLEND_SHADER, "the fade");
         written_for_direct3d_and_metal(MAP_BLEND_SHADER, "the fade with a blend map");
         written_for_direct3d_and_metal(LIFT_SHADER, "the black-level lift");
+        written_for_direct3d_and_metal(SHADER, "the compositor");
+        written_for_direct3d_and_metal(
+            crate::layer_mix::MIX_SHADER,
+            "the compositor with blend modes and masks",
+        );
+        written_for_direct3d_and_metal(crate::layer_mix::BLIT_SHADER, "the blended picture's blit");
         written_for_direct3d_and_metal(LIGHT_SHADER, "the fade with a light match");
         written_for_direct3d_and_metal(COLOUR_SHADER, "the colour match's pass");
         written_for_direct3d_and_metal(SHADER, "the compositor");
@@ -4255,6 +4325,7 @@ mod tests {
                 transform: LayerTransform::default(),
                 color: ColorAdjust::default(),
                 fx: VideoFx::default(),
+                mix: Default::default(),
             }],
             geometry: Geometry {
                 canvas: (1920, 1080),
@@ -4709,6 +4780,7 @@ mod tests {
                         transform: LayerTransform::default(),
                         color: ColorAdjust::default(),
                         fx: VideoFx::default(),
+                        mix: &crate::layer_mix::PLAIN,
                     })
                     .collect(),
                 geometry: identity_geometry(SIZE),

@@ -34,6 +34,7 @@ mod freeze;
 mod fx;
 mod gpu;
 mod history;
+mod layer_mix;
 mod live_text;
 mod logging;
 mod ltc;
