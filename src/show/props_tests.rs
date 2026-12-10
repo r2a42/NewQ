@@ -370,3 +370,238 @@ fn every_kind_can_have_a_template_and_new_cues_take_it() {
     }
     assert_eq!(show.templates.len(), TEMPLATE_KINDS.len());
 }
+
+#[test]
+fn a_clock_template_never_makes_a_plain_text_a_clock() {
+    let (mut show, _) = show_with(&[]);
+    let clock = show.make_cue(CueType::Clock, None, 0);
+    show.set_template(&clock);
+    let plain = show.make_cue(CueType::Text, None, 0);
+    let CueKind::Text(t) = &plain.kind else {
+        panic!()
+    };
+    assert!(t.source.is_static(), "{:?}", t.source);
+    assert_eq!(t.text, TextCue::new(None).text);
+    let timer = show.make_cue(CueType::Timer, None, 0);
+    let CueKind::Text(t) = &timer.kind else {
+        panic!()
+    };
+    assert!(matches!(t.source, TextSource::Timer { .. }));
+}
+
+#[test]
+fn what_is_a_cues_own_never_goes_into_a_template_or_out_of_one() {
+    let (mut show, _) = show_with(&[]);
+    // A control cue on a timeline, a video trimmed, with a later NewQ's field.
+    let mut c = show.plain_cue(CueType::Control, None, 0);
+    if let CueKind::Control(k) = &mut c.kind {
+        k.timeline = Some(crate::timeline::TimelineKey::List(7));
+        k.clips = vec![CueId(42)];
+        k.at = Some(crate::timeline::TimelinePoint::Time(3.0));
+        k.loop_from = Some(crate::timeline::TimelinePoint::Time(1.0));
+    }
+    c.extra.insert("later".into(), serde_json::json!(1));
+    show.set_template(&c);
+    let t = show.template(CueType::Control).unwrap();
+    let CueKind::Control(k) = &t.kind else {
+        panic!()
+    };
+    assert!(k.timeline.is_none() && k.clips.is_empty() && k.at.is_none() && k.loop_from.is_none());
+    assert!(t.extra.is_empty());
+    let mut v = show.plain_cue(CueType::Video, None, 0);
+    {
+        let m = v.kind.media_mut().unwrap();
+        m.start = 2.0;
+        m.end = Some(5.0);
+    }
+    show.set_template(&v);
+    let m = show.template(CueType::Video).unwrap().kind.media().unwrap();
+    assert_eq!((m.start, m.end), (0.0, None), "a trim is the file's");
+    let mut img = show.plain_cue(CueType::Image, None, 0);
+    img.kind.media_mut().unwrap().end = Some(8.0);
+    show.set_template(&img);
+    let m = show.template(CueType::Image).unwrap().kind.media().unwrap();
+    assert_eq!(
+        m.end,
+        Some(8.0),
+        "a picture's hold time can be a template's"
+    );
+    // A template written by hand with them is guarded on the way out too.
+    let t = show.template_mut(CueType::Video).unwrap();
+    t.extra.insert("later".into(), serde_json::json!(1));
+    t.kind.media_mut().unwrap().end = Some(5.0);
+    let made = show.make_cue(CueType::Video, None, 0);
+    assert!(made.extra.is_empty());
+    assert_eq!(made.kind.media().unwrap().end, None);
+    let t = show.template_mut(CueType::Control).unwrap();
+    if let CueKind::Control(k) = &mut t.kind {
+        k.clips = vec![CueId(42)];
+    }
+    let made = show.make_cue(CueType::Control, None, 0);
+    let CueKind::Control(k) = &made.kind else {
+        panic!()
+    };
+    assert!(k.clips.is_empty());
+}
+
+#[test]
+fn a_timeline_clips_place_is_no_templates_pre_wait() {
+    let (mut show, _) = show_with(&[]);
+    let slot = show.insert_slot(None, true, 0);
+    let g = crate::timeline::edit::new_timeline_group(&mut show, slot);
+    let mut clip = show.plain_cue(CueType::Video, None, show.cues.len());
+    clip.parent = Some(g);
+    clip.pre_wait = 12.0;
+    show.cues.push(clip.clone());
+    show.set_template(&clip);
+    assert_eq!(show.template(CueType::Video).unwrap().pre_wait, 0.0);
+}
+
+#[test]
+fn a_new_camera_and_sound_input_keep_their_own_device() {
+    let (mut show, _) = show_with(&[]);
+    let mut cam = show.plain_cue(CueType::Camera, None, 0);
+    if let CueKind::Camera(c) = &mut cam.kind {
+        c.device = "Studio cam".into();
+        c.width = 640;
+        c.mode_code = "x".into();
+        c.sound_input = Some("Mic".into());
+        c.sound = true;
+    }
+    show.set_template(&cam);
+    let made = show.make_cue(CueType::Camera, None, 0);
+    let CueKind::Camera(c) = &made.kind else {
+        panic!()
+    };
+    let plain = CameraCue::new(None);
+    assert_eq!(
+        (c.device.as_str(), c.width),
+        (plain.device.as_str(), plain.width)
+    );
+    assert_eq!(c.mode_code, plain.mode_code);
+    assert_eq!(c.sound_input, None);
+    assert!(c.sound, "the rest is the template's");
+    let mut live = show.plain_cue(CueType::LiveAudio, None, 0);
+    if let CueKind::LiveAudio(l) = &mut live.kind {
+        l.device = Some("Desk".into());
+    }
+    show.set_template(&live);
+    let made = show.make_cue(CueType::LiveAudio, None, 0);
+    let CueKind::LiveAudio(l) = &made.kind else {
+        panic!()
+    };
+    assert_eq!(l.device, None);
+}
+
+#[test]
+fn pasting_from_another_show_keeps_the_targets_routing_even_with_ids_both_have() {
+    let (mut show, ids) = show_with(&[CueType::Video]);
+    let second = show.outputs[1].id;
+    let out = show.audio_outputs[0].id;
+    let bus = show.audio_buses[0].id;
+    let mut from = show.cue(ids[0]).unwrap().clone();
+    {
+        let m = from.kind.media_mut().unwrap();
+        m.output = Some(second);
+        m.audio_output = Some(out);
+        m.audio_bus = Some(bus);
+        m.audio_channel = 4;
+        m.matrix = vec![Crosspoint {
+            from: 0,
+            to: 3,
+            db: 0.0,
+        }];
+        m.layer = 6;
+        m.volume_db = -9.0;
+    }
+    let was = media(&show, ids[0]).clone();
+    let other = Source {
+        same_show: false,
+        timed: false,
+    };
+    show.paste_properties_from(
+        &from,
+        &ids,
+        &[PropGroup::Geometry, PropGroup::Levels],
+        other,
+    );
+    let m = media(&show, ids[0]);
+    assert_eq!(m.output, was.output);
+    assert_eq!(m.audio_output, was.audio_output);
+    assert_eq!(m.audio_bus, was.audio_bus);
+    assert_eq!(m.audio_channel, was.audio_channel);
+    assert_eq!(m.matrix, was.matrix);
+    assert_eq!((m.layer, m.volume_db), (6, -9.0), "the rest is pasted");
+    // From this show: all of it.
+    let here = Source {
+        same_show: true,
+        timed: false,
+    };
+    show.paste_properties_from(&from, &ids, &[PropGroup::Geometry, PropGroup::Levels], here);
+    let m = media(&show, ids[0]);
+    assert_eq!(
+        (m.output, m.audio_bus, m.audio_channel),
+        (Some(second), Some(bus), 4)
+    );
+}
+
+#[test]
+fn pasting_effects_keeps_those_the_source_cannot_have() {
+    let (mut show, ids) = show_with(&[CueType::Image, CueType::Video]);
+    let (image, video) = (ids[0], ids[1]);
+    if let Some(m) = show.cues[1].kind.media_mut() {
+        m.effects = vec![Effect::new(EffectKind::AUDIO[0])];
+    }
+    let mut from = show.cue(image).unwrap().clone();
+    from.kind.media_mut().unwrap().effects = vec![Effect::new(EffectKind::VIDEO[0])];
+    show.paste_properties(&from, &[video], &[PropGroup::Effects]);
+    let kinds: Vec<bool> = media(&show, video)
+        .effects
+        .iter()
+        .map(|e| e.kind.is_sound())
+        .collect();
+    assert_eq!(
+        kinds,
+        [false, true],
+        "the picture's pasted, the video's sound effect kept"
+    );
+}
+
+#[test]
+fn triggers_leave_a_clips_and_a_slides_place_and_a_childs_continue() {
+    let (mut show, ids) = show_with(&[CueType::Video]);
+    let slot = show.insert_slot(None, true, 0);
+    let g = crate::timeline::edit::new_timeline_group(&mut show, slot);
+    let mut clip = show.plain_cue(CueType::Video, None, show.cues.len());
+    clip.parent = Some(g);
+    clip.pre_wait = 12.0;
+    let clip_id = clip.id;
+    show.cues.push(clip);
+    let mut from = show.cue(ids[0]).unwrap().clone();
+    from.pre_wait = 3.0;
+    from.continue_mode = ContinueMode::AutoFollow;
+    from.cart = true;
+    show.paste_properties(&from, &[clip_id], &[PropGroup::Triggers]);
+    let c = show.cue(clip_id).unwrap();
+    assert_eq!(c.pre_wait, 12.0, "its place on the timeline");
+    assert_eq!(
+        c.continue_mode,
+        ContinueMode::DoNotContinue,
+        "a child's continue is its group's"
+    );
+    assert!(c.cart, "the rest is pasted");
+    // From a clip: its place is no pre-wait for a cue in a list.
+    let from = show.cue(clip_id).unwrap().clone();
+    show.paste_properties(&from, &ids, &[PropGroup::Triggers]);
+    assert_eq!(show.cue(ids[0]).unwrap().pre_wait, 0.0);
+}
+
+#[test]
+fn templates_that_are_not_a_list_dont_stop_a_show_loading() {
+    let (show, _) = show_with(&[CueType::Video]);
+    let mut v = serde_json::to_value(&show).unwrap();
+    v["templates"] = serde_json::json!(5);
+    let back: Show = serde_json::from_value(v).expect("it loads");
+    assert!(back.templates.is_empty());
+    assert_eq!(back.cues.len(), 1);
+}
