@@ -3056,11 +3056,12 @@ pub(crate) fn cue_target_text(show: &Show, c: &Cue) -> String {
             }
         }
         CueKind::Group(g) => {
+            // The mode first: the column is narrow.
             let n = show.children(c.id).len();
             format!(
-                "{n} cue{} · {}",
-                if n == 1 { "" } else { "s" },
-                group_mode_words(g)
+                "{} · {n} cue{}",
+                group_mode_words(g),
+                if n == 1 { "" } else { "s" }
             )
         }
     }
@@ -3077,13 +3078,18 @@ fn marks_playhead(show: &Show, playhead: Option<CueId>, c: &Cue) -> bool {
                 .is_some_and(|p| p.parent == Some(c.id))
 }
 
-/// A group's mode in a few words, with its ticks: "play in order, shuffle,
-/// loop", "random, no repeats" (the cue list's target column is narrow).
+/// A group's mode in a word or two, with its ticks: "in order, shuffle,
+/// loop", "random, no repeats" (the cue list's target column is narrow; the
+/// inspector has the whole name).
 fn group_mode_words(g: &crate::show::GroupCue) -> String {
     let mut words = match g.mode {
-        GroupMode::Random => "random".to_string(),
-        m => m.label().to_lowercase(),
-    };
+        GroupMode::Timeline => "all together",
+        GroupMode::Playlist => "in order",
+        GroupMode::Enter => "enter",
+        GroupMode::Random => "random",
+        GroupMode::Other(_) => "a newer NewQ's mode",
+    }
+    .to_string();
     for (on, word) in [
         (g.shuffles(), "shuffle"),
         (g.loops(), "loop"),
@@ -3105,12 +3111,12 @@ fn group_target_text(show: &Show, engine: &Engine, c: &Cue) -> String {
         CueKind::Group(g) if g.draws() => {
             match engine.group_next(show, c.id).and_then(|id| show.cue(id)) {
                 Some(next) => {
-                    // The mode first (a shuffled playlist goes without "play in
-                    // order"), so the narrow column shows both.
-                    // (Its number alone, and no "no repeats": the inspector has both.)
+                    // The mode first (a shuffled playlist without "in order"),
+                    // then the next child's number alone, so the narrow
+                    // column shows both; the inspector has the rest.
                     let words = match g.mode {
                         GroupMode::Random => "random".to_string(),
-                        _ => group_mode_words(g).replace("play in order, ", ""),
+                        _ => group_mode_words(g).replace("in order, ", ""),
                     };
                     format!("{words} · next {}", next.number)
                 }
@@ -16789,6 +16795,33 @@ mod tests {
         }
         apply(Action::Select(kids[2]), &mut show, &mut e, &mut st);
         assert_eq!(e.playhead, Some(g));
+    }
+
+    #[test]
+    fn a_groups_line_in_the_cue_list_says_its_mode_first_and_short() {
+        let (mut show, _, g, kids, _) = enter_show();
+        let e = Engine::for_tests();
+        let line = |show: &Show| group_target_text(show, &e, show.cue(g).unwrap());
+        assert_eq!(line(&show), "enter · 3 cues");
+        let set = |show: &mut Show, f: &dyn Fn(&mut crate::show::GroupCue)| {
+            if let CueKind::Group(gc) = &mut show.cues[1].kind {
+                f(gc);
+            }
+        };
+        set(&mut show, &|g| g.mode = GroupMode::Playlist);
+        assert_eq!(line(&show), "in order · 3 cues");
+        set(&mut show, &|g| g.looping = true);
+        assert_eq!(line(&show), "in order, loop · 3 cues");
+        set(&mut show, &|g| g.shuffle = true);
+        let next = e.group_next(&show, g).unwrap();
+        let n = &show.cue(next).unwrap().number;
+        assert_eq!(line(&show), format!("shuffle, loop · next {n}"));
+        set(&mut show, &|g| g.mode = GroupMode::Random);
+        assert!(line(&show).starts_with("random · next "));
+        assert!(kids.contains(&e.group_next(&show, g).unwrap()));
+        let other: crate::show::GroupMode = serde_json::from_str(r#""Spiral""#).unwrap();
+        set(&mut show, &|g| g.mode = other);
+        assert_eq!(line(&show), "a newer NewQ's mode · 3 cues");
     }
 
     #[test]

@@ -419,7 +419,7 @@ mixer's load, `media-and-streams.md`'s area).
   isn't a slide show) or *Don't repeat until all have played* (Random), and *Next* (`FormCx::
   group_next`, `Engine::group_next`) when it draws or loops; the cue list's group line is
   `group_target_text` (for a random or shuffled group "random · next 2.2", "shuffle, loop · next
-  1.3": the column is narrow; else `cue_target_text`'s "3 cues · mode, ticks"). A slide show's Mode
+  1.3": the column is narrow; else `cue_target_text`'s "enter · 3 cues", "in order, loop · 3 cues", `group_mode_words`). A slide show's Mode
   offers only the first two modes. Sections inside a tab are `inspector::section` headings, not
   collapsing headers. Test `every_control_drawn_before_the_tabs_is_in_some_tab` compares every
   text each fixture's tabs draw with `inspector/before_tabs.txt`, written from the one long form
