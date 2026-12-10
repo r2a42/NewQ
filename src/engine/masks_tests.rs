@@ -87,6 +87,31 @@ fn a_mask_file_is_read_and_follows_the_cue_and_edits_show_at_once() {
     );
 }
 
+/// The first time a cue is on its display it already has its blend mode
+/// and shape mask: never a frame in Normal or unmasked at GO.
+#[test]
+fn a_cue_is_blended_and_masked_from_its_first_frame() {
+    let mut e = Engine::for_tests();
+    let mut show = Show::default();
+    let out = show.outputs[0].id;
+    let id = shape_cue(&mut show);
+    {
+        let m = show.cue_mut(id).unwrap().kind.media_mut().unwrap();
+        m.blend = BlendMode::Difference;
+        m.mask.shape = Some(MaskShape::default());
+    }
+    e.fire(&show, id);
+    let t0 = Instant::now();
+    while e.layers(out).is_empty() {
+        assert!(t0.elapsed() < Duration::from_secs(10), "never up");
+        std::thread::sleep(Duration::from_millis(1));
+        e.tick(&show, 0.001);
+    }
+    let layers = e.layers(out);
+    assert_eq!(layers[0].mix.blend, BlendMode::Difference);
+    assert!(layers[0].mix.mask.shape.is_some());
+}
+
 #[test]
 fn a_mask_file_that_cant_be_read_is_said_and_shows_nothing_through_it() {
     let mut e = Engine::for_tests();

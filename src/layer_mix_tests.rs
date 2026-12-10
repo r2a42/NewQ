@@ -421,6 +421,41 @@ fn a_luma_or_alpha_mask_picture_masks_as_its_light_or_alpha_says() {
     }
 }
 
+/// A luma mask from a PNG file, read as the engine reads one
+/// (`engine::masks::read_mask`) and drawn: a ramp across the picture.
+#[test]
+fn a_luma_mask_from_a_png_file_masks_as_its_light_says() {
+    let Some(gpu) = gpu() else { return };
+    let dir = std::env::temp_dir().join(format!("newq_mask_png_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("ramp.png");
+    image::RgbaImage::from_fn(SIZE.0, SIZE.1, |x, _| {
+        let v = (x * 4) as u8;
+        image::Rgba([v, v, v, 255])
+    })
+    .save(&path)
+    .unwrap();
+    let img = crate::engine::masks::read_mask(&path).unwrap();
+    let mask = Arc::new(LayerTexture::new_rgba(&gpu, img.width, img.height));
+    mask.upload_rgba(&gpu.queue, &img.data);
+    let white = picture(&gpu, SIZE, |_, _| [255, 255, 255, 255]);
+    let mix = LayerMix {
+        picture: Some(MaskSource {
+            from: MaskTexture::Own(mask),
+            alpha: false,
+            invert: false,
+        }),
+        ..Default::default()
+    };
+    let px = draw(&gpu, EIGHT, vec![layer(&white, 1.0, &mix)]);
+    for x in [0, 10, 31, 50, 63] {
+        let want = (x * 4) as f32 / 255.0;
+        let got = at(&px, x, 20)[0];
+        assert!((got - want).abs() <= 1.5 / 255.0, "x {x}: {got} vs {want}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn a_track_matte_masks_where_the_matte_is_drawn_at_its_opacity() {
     let Some(gpu) = gpu() else { return };

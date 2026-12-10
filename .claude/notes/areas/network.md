@@ -497,3 +497,11 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
   On a follower its media is found as the show engine's is (R20): `cards::local_file`/`local_media`
   take the app's finder (`net::media::finder`) whatever the engine's net mode, so a partial file is
   never played by an audition either. Not tried on a real follower.
+
+## Mask files (blend and mask, Dec 2026)
+
+  A cue's mask file (`show::masks`) is show media: `manifest::listed_paths` (so `media_paths` and
+  `media_paths_lean`) takes `Show::mask_paths`, and `order.rs` puts it beside its cue. A follower
+  reads it only once the finder says it is here and whole (`engine/masks.rs`, R20); until then the
+  cue shows nothing through it (never unmasked); nothing waits for the primary (R21). Not done:
+  `net_media::cue_mark` marks only the cue's own file, not a mask file a computer still lacks.
