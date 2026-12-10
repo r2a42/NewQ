@@ -844,8 +844,10 @@ pub(super) fn media_field_parts(m: &MediaCue) -> usize {
         motion: _,
         effects: _, // Effects
         color: _,
+        blend: _,
+        mask: _, // Effects (a track matte's cue only within one show)
     } = m;
-    35
+    37
 }
 
 #[cfg(test)]

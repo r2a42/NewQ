@@ -24,6 +24,8 @@ pub mod buses;
 pub mod faders;
 pub mod props;
 pub mod text_style;
+pub mod masks;
+pub use masks::{BlendMode, CueMask, MaskChannel, MaskFrom, MaskPicture, MaskKind, MaskShape};
 pub use faders::{MidiFader, ValueTarget};
 pub use text_style::{TextBox, TextFont, TextOutline, TextSpan};
 pub mod room;
@@ -31,6 +33,8 @@ pub use room::{Panning, PartMove, Place, PlaceTarget, Placed, Speaker};
 #[cfg(test)]
 mod pictures_tests;
 pub use buses::{AudioBus, BusId, Duck, EqBand, EqKind, Limiter, Processing};
+#[cfg(test)]
+mod masks_tests;
 #[cfg(test)]
 mod precision_tests;
 #[cfg(test)]
@@ -2938,6 +2942,18 @@ pub struct MediaCue {
     /// Colour correction and chroma key (visual cues).
     #[serde(default, skip_serializing_if = "ColorAdjust::is_default")]
     pub color: ColorAdjust,
+    /// How the picture meets what is under it on its display (`show::masks`).
+    /// Unwritten at Normal.
+    #[serde(default, skip_serializing_if = "BlendMode::is_normal")]
+    pub blend: BlendMode,
+    /// Its shape mask and mask picture (`show::masks`). Unwritten without;
+    /// one written in a way this NewQ can't read is none.
+    #[serde(
+        default,
+        skip_serializing_if = "CueMask::is_empty",
+        deserialize_with = "compat::lenient"
+    )]
+    pub mask: CueMask,
     #[serde(default)]
     pub volume_db: f32,
     /// In point, seconds.
@@ -3110,6 +3126,8 @@ impl MediaCue {
             motion: Motion::default(),
             transform: LayerTransform::default(),
             color: ColorAdjust::default(),
+            blend: BlendMode::Normal,
+            mask: CueMask::default(),
             volume_db: 0.0,
             start: 0.0,
             end: None,
@@ -5344,6 +5362,12 @@ impl Show {
                 *p = base.join(&*p);
             }
         }
+        // Cues' and templates' mask files, as a cue's file.
+        for p in show.mask_paths_mut() {
+            if p.is_relative() {
+                *p = base.join(&*p);
+            }
+        }
         show.normalize_groups();
         show.normalize_lists();
         show.relay_slides();
@@ -5398,6 +5422,11 @@ impl Show {
             }
         }
         for p in copy.mpcdi_paths_mut() {
+            if let Ok(rel) = p.strip_prefix(base) {
+                *p = rel.to_path_buf();
+            }
+        }
+        for p in copy.mask_paths_mut() {
             if let Ok(rel) = p.strip_prefix(base) {
                 *p = rel.to_path_buf();
             }
