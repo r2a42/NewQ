@@ -1,0 +1,2015 @@
+//! Arranging pictures on the preview (WATCHOUT's stage, QLab's video surface
+//! editor): the selected cues' pictures get an outline with eight handles, a
+//! centre and a rotate handle on every display they play on, drawn from the
+//! cue's stored geometry (`MediaCue::transform`) whether it plays or not (a
+//! dashed ghost when it doesn't). Drag inside to move, a corner to scale
+//! keeping the shape (Shift frees it), an edge to scale one way, with Alt
+//! (Option) a side to crop it; snapping to the display's edges and middle
+//! and to the other pictures up there (Ctrl/Cmd: none). The wheel zooms
+//! about the pointer, a middle drag (or a drag on nothing) pans, F or *Fit*
+//! fits the display again. Nothing of it in Show mode.
+//!
+//! The maths is pure (`Placed`, `ViewMap`, `View`, the drags and `snap`) and
+//! tested against the compositor's own `gpu::fit_rect`/`gpu::layer_placement`.
+//! Everything is worked in display pixels: the pixels of the picture a
+//! display's layers are laid out on (`PreviewOutput::picture`), y down.
+
+use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
+
+use super::{UiState, theme, within};
+use crate::engine::{Engine, LayerSource};
+use crate::gpu::Homography;
+use crate::show::{CueId, CueKind, Fit, LayerTransform, OutputId, Show};
+
+// ----- The maths ---------------------------------------------------------------
+
+/// The least a picture is scaled to by a drag (it never flips by a drag).
+pub(crate) const LEAST_SCALE: f32 = 0.01;
+/// The most of the picture a crop leaves out (`gpu::layer_placement`'s limit).
+pub(crate) const MOST_CROP: f32 = 0.99;
+/// The most a drag crops from one side (the inspector's own limit, so it
+/// never puts a dragged crop back).
+pub(crate) const SIDE_CROP: f32 = 0.95;
+/// How near (screen points) a snap takes hold.
+pub(crate) const SNAP_REACH: f32 = 8.0;
+/// How near (screen points) a handle is taken.
+pub(crate) const GRIP_REACH: f32 = 7.0;
+/// How far the rotate handle stands off the top edge (screen points).
+pub(crate) const ROTATE_STICK: f32 = 22.0;
+/// How far (screen points) a press moves before it is a drag, not a click.
+pub(crate) const CLICK_SLOP: f32 = 2.0;
+/// The zoom's limits: out to a quarter, in to eight times (fewer on a big
+/// preview: `most_zoom`).
+pub(crate) const LEAST_ZOOM: f32 = 0.25;
+pub(crate) const MOST_ZOOM: f32 = 8.0;
+/// The largest a zoomed picture is drawn, in pixels (a viewport must stay well
+/// inside the GPU's limits, `set_viewport`).
+const MOST_ZOOMED_PX: f32 = 6000.0;
+
+fn finite(v: f32, or: f32) -> f32 {
+    if v.is_finite() { v } else { or }
+}
+
+/// A scale that can be divided by: a number, and not nearly 0.
+fn usable_scale(v: f32) -> f32 {
+    let v = finite(v, 1.0);
+    if v.abs() < 1e-4 {
+        if v < 0.0 { -1e-4 } else { 1e-4 }
+    } else {
+        v
+    }
+}
+
+/// The crop the compositor uses: left, top, right, bottom, each a number from
+/// 0, the pair across (and down) leaving at least 1 % (`gpu::layer_placement`).
+pub(crate) fn sane_crop(t: &LayerTransform) -> [f32; 4] {
+    let cl = within(finite(t.crop[0], 0.0), 0.0, MOST_CROP);
+    let ct = within(finite(t.crop[1], 0.0), 0.0, MOST_CROP);
+    let cr = within(finite(t.crop[2], 0.0), 0.0, MOST_CROP - cl);
+    let cb = within(finite(t.crop[3], 0.0), 0.0, MOST_CROP - ct);
+    [cl, ct, cr, cb]
+}
+
+/// The size (display pixels) a `source`-sized picture is fitted to on a
+/// `display`-sized display, before its scale and crop: `gpu::fit_rect`.
+pub(crate) fn fitted_size(source: (u32, u32), display: (u32, u32), fit: Fit) -> Vec2 {
+    let r = crate::gpu::fit_rect(source, display, fit.here());
+    vec2(
+        (r[2] - r[0]) * 0.5 * display.0.max(1) as f32,
+        (r[1] - r[3]) * 0.5 * display.1.max(1) as f32,
+    )
+}
+
+/// A side of a picture's box: x and y each -1 (left, top), 0 (middle) or 1
+/// (right, bottom). A corner has both, an edge one.
+pub(crate) type Side = (i8, i8);
+
+/// The corners, then the edges.
+pub(crate) const SIDES: [Side; 8] = [
+    (-1, -1),
+    (1, -1),
+    (1, 1),
+    (-1, 1),
+    (0, -1),
+    (1, 0),
+    (0, 1),
+    (-1, 0),
+];
+
+/// What a press takes hold of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Grip {
+    Move,
+    Side(Side),
+    Rotate,
+}
+
+/// A picture placed on its display: where the compositor draws it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Placed {
+    /// The display's size in pixels.
+    pub display: Vec2,
+    /// The picture's fitted size (`fitted_size`).
+    pub fitted: Vec2,
+    pub t: LayerTransform,
+}
+
+impl Placed {
+    pub fn new(source: (u32, u32), display: (u32, u32), fit: Fit, t: LayerTransform) -> Placed {
+        Placed {
+            display: vec2(display.0.max(1) as f32, display.1.max(1) as f32),
+            fitted: fitted_size(source, display, fit),
+            t,
+        }
+    }
+
+    fn scale(&self) -> Vec2 {
+        vec2(usable_scale(self.t.scale_x), usable_scale(self.t.scale_y))
+    }
+
+    fn sin_cos(&self) -> (f32, f32) {
+        finite(self.t.rotation, 0.0).to_radians().sin_cos()
+    }
+
+    /// Whether it stands straight (snapping of sides is only for those).
+    pub fn upright(&self) -> bool {
+        finite(self.t.rotation, 0.0).rem_euclid(360.0).abs() < 1e-3
+    }
+
+    /// The point scale and rotation turn about: the middle of the uncropped
+    /// picture, moved by the position.
+    pub fn origin(&self) -> Pos2 {
+        pos2(
+            self.display.x * (0.5 + finite(self.t.x, 0.0)),
+            self.display.y * (0.5 + finite(self.t.y, 0.0)),
+        )
+    }
+
+    /// The cropped picture about its origin, unscaled and unturned.
+    pub fn local(&self) -> Rect {
+        let [cl, ct, cr, cb] = sane_crop(&self.t);
+        let (fw, fh) = (self.fitted.x, self.fitted.y);
+        Rect::from_min_max(
+            pos2(-fw / 2.0 + fw * cl, -fh / 2.0 + fh * ct),
+            pos2(fw / 2.0 - fw * cr, fh / 2.0 - fh * cb),
+        )
+    }
+
+    /// A local vector, scaled and turned.
+    fn turn(&self, l: Vec2) -> Vec2 {
+        let s = self.scale();
+        let (sn, cs) = self.sin_cos();
+        let (u, v) = (l.x * s.x, l.y * s.y);
+        vec2(cs * u - sn * v, sn * u + cs * v)
+    }
+
+    /// A display vector, turned back (still scaled).
+    fn unturn(&self, d: Vec2) -> Vec2 {
+        let (sn, cs) = self.sin_cos();
+        vec2(cs * d.x + sn * d.y, -sn * d.x + cs * d.y)
+    }
+
+    /// A local point on the display.
+    pub fn at(&self, l: Pos2) -> Pos2 {
+        self.origin() + self.turn(l.to_vec2())
+    }
+
+    /// A display point in local terms.
+    pub fn back(&self, p: Pos2) -> Pos2 {
+        let d = self.unturn(p - self.origin());
+        let s = self.scale();
+        pos2(d.x / s.x, d.y / s.y)
+    }
+
+    /// The local point of a side (its middle for an edge, (0, 0) the centre).
+    pub fn side_local(&self, side: Side) -> Pos2 {
+        let r = self.local();
+        let pick = |k: i8, lo: f32, hi: f32| match k {
+            -1 => lo,
+            1 => hi,
+            _ => (lo + hi) / 2.0,
+        };
+        pos2(
+            pick(side.0, r.min.x, r.max.x),
+            pick(side.1, r.min.y, r.max.y),
+        )
+    }
+
+    /// Top-left, top-right, bottom-right, bottom-left (of the picture's own
+    /// sides: a mirrored picture has them the other way round).
+    pub fn corners(&self) -> [Pos2; 4] {
+        [(-1, -1), (1, -1), (1, 1), (-1, 1)].map(|s| self.at(self.side_local(s)))
+    }
+
+    pub fn centre(&self) -> Pos2 {
+        self.at(self.side_local((0, 0)))
+    }
+
+    pub fn contains(&self, p: Pos2) -> bool {
+        self.local().contains(self.back(p))
+    }
+
+    /// The upright box round it.
+    pub fn bounds(&self) -> Rect {
+        let c = self.corners();
+        let mut r = Rect::from_min_max(c[0], c[0]);
+        for p in &c[1..] {
+            r.extend_with(*p);
+        }
+        r
+    }
+}
+
+/// The place `l` (local) ends at, keeping `anchor` (local) where it is, for
+/// scale `s`: the transform with that scale and the position that keeps it.
+fn anchored(p: &Placed, anchor: Pos2, s: Vec2) -> LayerTransform {
+    let f = p.at(anchor);
+    let mut q = *p;
+    q.t.scale_x = s.x;
+    q.t.scale_y = s.y;
+    let o = f - q.turn(anchor.to_vec2());
+    let mut t = q.t;
+    t.x = o.x / p.display.x - 0.5;
+    t.y = o.y / p.display.y - 0.5;
+    t
+}
+
+/// A scale kept on the side of 0 it was on, at least `LEAST_SCALE` from it.
+fn keep_sign(v: f32, was: f32) -> f32 {
+    let sign = if was < 0.0 { -1.0 } else { 1.0 };
+    let v = finite(v, was) * sign;
+    sign * v.max(LEAST_SCALE)
+}
+
+/// A drag under way: the picture as it was and where it was taken (display pixels).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Start {
+    pub placed: Placed,
+    pub grab: Pos2,
+}
+
+/// Moved by the pointer's travel.
+pub(crate) fn moved(s: &Start, p: Pos2) -> LayerTransform {
+    let mut t = s.placed.t;
+    let d = p - s.grab;
+    t.x = finite(t.x, 0.0) + d.x / s.placed.display.x;
+    t.y = finite(t.y, 0.0) + d.y / s.placed.display.y;
+    t
+}
+
+/// The scale a side dragged to `p` asks for, keeping the opposite side
+/// where it is; on a corner with `keep_aspect`, the picture's shape too.
+fn scale_for(s: &Start, side: Side, p: Pos2, keep_aspect: bool) -> Vec2 {
+    let pl = &s.placed;
+    let b = pl.side_local(side);
+    let a = pl.side_local((-side.0, -side.1));
+    let moved_to = pl.at(b) + (p - s.grab);
+    let d = pl.unturn(moved_to - pl.at(a));
+    let s0 = pl.scale();
+    let (wx, wy) = (b.x - a.x, b.y - a.y);
+    let mut sc = s0;
+    if side.0 != 0 && wx.abs() > 1e-3 {
+        sc.x = d.x / wx;
+    }
+    if side.1 != 0 && wy.abs() > 1e-3 {
+        sc.y = d.y / wy;
+    }
+    if keep_aspect && side.0 != 0 && side.1 != 0 {
+        let d0 = vec2(s0.x * wx, s0.y * wy);
+        let len = d0.length_sq();
+        if len > 1e-6 {
+            let k = d.dot(d0) / len;
+            let k = finite(k, 1.0).max(LEAST_SCALE / s0.x.abs().min(s0.y.abs()).max(1e-4));
+            sc = s0 * k;
+        }
+    }
+    vec2(keep_sign(sc.x, s0.x), keep_sign(sc.y, s0.y))
+}
+
+/// Scaled by a side dragged to `p` (a corner keeps the shape with
+/// `keep_aspect`; an edge scales one way).
+#[cfg(test)]
+pub(crate) fn scaled(s: &Start, side: Side, p: Pos2, keep_aspect: bool) -> LayerTransform {
+    let a = s.placed.side_local((-side.0, -side.1));
+    anchored(&s.placed, a, scale_for(s, side, p, keep_aspect))
+}
+
+/// Cropped by a side dragged to `p`: the picture stays, the side moves in or
+/// out (never past the other side, never out past the picture's own edge).
+pub(crate) fn cropped(s: &Start, side: Side, p: Pos2) -> LayerTransform {
+    let pl = &s.placed;
+    let d = pl.unturn(p - s.grab);
+    let sc = pl.scale();
+    let b = pl.side_local(side);
+    let to = pos2(b.x + d.x / sc.x, b.y + d.y / sc.y);
+    crop_to(pl, side, to)
+}
+
+/// The crop that puts `side`'s edge(s) at the local point `to`.
+fn crop_to(pl: &Placed, side: Side, to: Pos2) -> LayerTransform {
+    let mut t = pl.t;
+    let [cl, ct, cr, cb] = sane_crop(&t);
+    let (fw, fh) = (pl.fitted.x.max(1e-3), pl.fitted.y.max(1e-3));
+    let mut c = [cl, ct, cr, cb];
+    match side.0 {
+        -1 => c[0] = within((to.x + fw / 2.0) / fw, 0.0, SIDE_CROP.min(MOST_CROP - cr)),
+        1 => c[2] = within((fw / 2.0 - to.x) / fw, 0.0, SIDE_CROP.min(MOST_CROP - cl)),
+        _ => {}
+    }
+    match side.1 {
+        -1 => c[1] = within((to.y + fh / 2.0) / fh, 0.0, SIDE_CROP.min(MOST_CROP - cb)),
+        1 => c[3] = within((fh / 2.0 - to.y) / fh, 0.0, SIDE_CROP.min(MOST_CROP - ct)),
+        _ => {}
+    }
+    t.crop = c;
+    t
+}
+
+/// Turned by the pointer's travel round the centre; `step` (Shift) keeps it
+/// to whole steps, `snap` pulls it to the nearest quarter turn within 4°.
+pub(crate) fn rotated(s: &Start, p: Pos2, step: Option<f32>, snap: bool) -> LayerTransform {
+    let pl = &s.placed;
+    let c = pl.centre();
+    let angle = |q: Pos2| (q.y - c.y).atan2(q.x - c.x).to_degrees();
+    let mut turn = angle(p) - angle(s.grab);
+    if turn > 180.0 {
+        turn -= 360.0;
+    } else if turn <= -180.0 {
+        turn += 360.0;
+    }
+    let mut r = finite(pl.t.rotation, 0.0) + finite(turn, 0.0);
+    if let Some(step) = step.filter(|s| *s > 0.0) {
+        r = (r / step).round() * step;
+    } else if snap {
+        let quarter = (r / 90.0).round() * 90.0;
+        if (r - quarter).abs() < 4.0 {
+            r = quarter;
+        }
+    }
+    while r > 360.0 {
+        r -= 360.0;
+    }
+    while r < -360.0 {
+        r += 360.0;
+    }
+    // About the centre of the picture as cropped: turning moves the origin
+    // so that the picture's middle stays put.
+    let mut q = *pl;
+    q.t.rotation = r;
+    let keep = pl.side_local((0, 0));
+    let o = c - q.turn(keep.to_vec2());
+    q.t.x = o.x / pl.display.x - 0.5;
+    q.t.y = o.y / pl.display.y - 0.5;
+    q.t
+}
+
+/// The nearest of `values` to one of `targets` within `reach`: how far to
+/// shift to meet it, and the target met.
+pub(crate) fn snap(values: &[f32], targets: &[f32], reach: f32) -> Option<(f32, f32)> {
+    let mut best: Option<(f32, f32)> = None;
+    for v in values {
+        for t in targets {
+            let d = t - v;
+            if d.is_finite() && d.abs() <= reach && best.is_none_or(|(b, _)| d.abs() < b.abs()) {
+                best = Some((d, *t));
+            }
+        }
+    }
+    best
+}
+
+/// Lines a picture can snap to, across (x) and down (y): the display's edges
+/// and middle, and each of `others`' edges and middle.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Targets {
+    pub x: Vec<f32>,
+    pub y: Vec<f32>,
+}
+
+impl Targets {
+    pub fn new(display: Vec2, others: &[Rect]) -> Targets {
+        let mut t = Targets {
+            x: vec![0.0, display.x / 2.0, display.x],
+            y: vec![0.0, display.y / 2.0, display.y],
+        };
+        for r in others {
+            t.x.extend([r.min.x, r.center().x, r.max.x]);
+            t.y.extend([r.min.y, r.center().y, r.max.y]);
+        }
+        t
+    }
+}
+
+/// The guide lines drawn while a drag is snapped: an x across, a y down.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Guides {
+    pub x: Option<f32>,
+    pub y: Option<f32>,
+}
+
+/// A move, snapped: the box's edges or middle to the nearest line in reach.
+pub(crate) fn snapped_move(
+    s: &Start,
+    p: Pos2,
+    targets: &Targets,
+    reach: f32,
+) -> (LayerTransform, Guides) {
+    let t = moved(s, p);
+    let b = Placed { t, ..s.placed }.bounds();
+    let mut g = Guides::default();
+    let mut out = t;
+    if let Some((d, at)) = snap(&[b.min.x, b.center().x, b.max.x], &targets.x, reach) {
+        out.x += d / s.placed.display.x;
+        g.x = Some(at);
+    }
+    if let Some((d, at)) = snap(&[b.min.y, b.center().y, b.max.y], &targets.y, reach) {
+        out.y += d / s.placed.display.y;
+        g.y = Some(at);
+    }
+    (out, g)
+}
+
+/// A scale, snapped (upright pictures only): the side being dragged to the
+/// nearest line in reach; a corner keeping its shape meets the nearer one.
+pub(crate) fn snapped_scale(
+    s: &Start,
+    side: Side,
+    p: Pos2,
+    keep_aspect: bool,
+    targets: &Targets,
+    reach: f32,
+) -> (LayerTransform, Guides) {
+    let pl = &s.placed;
+    let sc = scale_for(s, side, p, keep_aspect);
+    let a = pl.side_local((-side.0, -side.1));
+    let b = pl.side_local(side);
+    let plain = anchored(pl, a, sc);
+    if !pl.upright() {
+        return (plain, Guides::default());
+    }
+    let f = pl.at(a);
+    let now = Placed { t: plain, ..*pl }.at(b);
+    let hit_x = (side.0 != 0)
+        .then(|| snap(&[now.x], &targets.x, reach))
+        .flatten();
+    let hit_y = (side.1 != 0)
+        .then(|| snap(&[now.y], &targets.y, reach))
+        .flatten();
+    let s0 = pl.scale();
+    let (wx, wy) = (b.x - a.x, b.y - a.y);
+    let mut g = Guides::default();
+    let mut out = sc;
+    let corner = keep_aspect && side.0 != 0 && side.1 != 0;
+    if corner {
+        // The nearer of the two, the other following the shape.
+        let use_x = match (hit_x, hit_y) {
+            (Some((dx, _)), Some((dy, _))) => dx.abs() <= dy.abs(),
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => return (plain, g),
+        };
+        let k = if use_x {
+            let (_, at) = hit_x.unwrap_or_default();
+            g.x = Some(at);
+            (at - f.x) / (s0.x * wx)
+        } else {
+            let (_, at) = hit_y.unwrap_or_default();
+            g.y = Some(at);
+            (at - f.y) / (s0.y * wy)
+        };
+        if k.is_finite() && k > 0.0 {
+            out = vec2(keep_sign(s0.x * k, s0.x), keep_sign(s0.y * k, s0.y));
+        } else {
+            return (plain, Guides::default());
+        }
+    } else {
+        if let Some((_, at)) = hit_x
+            && wx.abs() > 1e-3
+        {
+            out.x = keep_sign((at - f.x) / wx, s0.x);
+            g.x = Some(at);
+        }
+        if let Some((_, at)) = hit_y
+            && wy.abs() > 1e-3
+        {
+            out.y = keep_sign((at - f.y) / wy, s0.y);
+            g.y = Some(at);
+        }
+    }
+    (anchored(pl, a, out), g)
+}
+
+/// A crop, snapped (upright pictures only): the side being cut to the
+/// nearest line in reach.
+pub(crate) fn snapped_crop(
+    s: &Start,
+    side: Side,
+    p: Pos2,
+    targets: &Targets,
+    reach: f32,
+) -> (LayerTransform, Guides) {
+    let pl = &s.placed;
+    let plain = cropped(s, side, p);
+    if !pl.upright() {
+        return (plain, Guides::default());
+    }
+    let now = Placed { t: plain, ..*pl }.at(Placed { t: plain, ..*pl }.side_local(side));
+    let mut g = Guides::default();
+    let sc = pl.scale();
+    let o = pl.origin();
+    let mut to = Placed { t: plain, ..*pl }.side_local(side);
+    if side.0 != 0
+        && let Some((_, at)) = snap(&[now.x], &targets.x, reach)
+    {
+        to.x = (at - o.x) / sc.x;
+        g.x = Some(at);
+    }
+    if side.1 != 0
+        && let Some((_, at)) = snap(&[now.y], &targets.y, reach)
+    {
+        to.y = (at - o.y) / sc.y;
+        g.y = Some(at);
+    }
+    if g == Guides::default() {
+        return (plain, g);
+    }
+    (crop_to(&Placed { t: plain, ..*pl }, side, to), g)
+}
+
+/// The readout while dragging: where the picture's box is and how big, in
+/// display pixels (its top-left as if it weren't turned), with its turn and
+/// crop when it has them.
+pub(crate) fn readout(pl: &Placed) -> String {
+    let r = pl.local();
+    let s = pl.scale();
+    let o = pl.origin();
+    let (x0, x1) = (o.x + s.x * r.min.x, o.x + s.x * r.max.x);
+    let (y0, y1) = (o.y + s.y * r.min.y, o.y + s.y * r.max.y);
+    let mut out = format!(
+        "X {:.0}  Y {:.0}  W {:.0}  H {:.0}",
+        x0.min(x1),
+        y0.min(y1),
+        (x1 - x0).abs(),
+        (y1 - y0).abs()
+    );
+    let rot = finite(pl.t.rotation, 0.0);
+    if rot.abs() > 1e-3 {
+        out.push_str(&format!("  {rot:.1}°"));
+    }
+    let c = sane_crop(&pl.t);
+    if c.iter().any(|v| *v > 0.0) {
+        let (w, h) = (pl.fitted.x * s.x.abs(), pl.fitted.y * s.y.abs());
+        out.push_str(&format!(
+            "  Crop L {:.0} T {:.0} R {:.0} B {:.0}",
+            c[0] * w,
+            c[1] * h,
+            c[2] * w,
+            c[3] * h
+        ));
+    }
+    out
+}
+
+/// Between the preview (screen points) and the display's pixels: the
+/// picture's rect on screen, and the display's corner pin (or the part of a
+/// bigger picture it shows), which the preview draws through.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ViewMap {
+    pub rect: Rect,
+    pub display: Vec2,
+    warp: Homography,
+    back: Homography,
+}
+
+impl ViewMap {
+    /// None when the warp can't be undone (a corner pin folded flat).
+    pub fn new(rect: Rect, display: (u32, u32), warp: Homography) -> Option<ViewMap> {
+        let m = |r: usize| [warp[r][0] as f64, warp[r][1] as f64, warp[r][2] as f64];
+        let inv = crate::calib::linalg::inverse(&[m(0), m(1), m(2)])?;
+        let row = |r: usize| [inv[r][0] as f32, inv[r][1] as f32, inv[r][2] as f32, 0.0];
+        (rect.width() > 0.0 && rect.height() > 0.0).then_some(ViewMap {
+            rect,
+            display: vec2(display.0.max(1) as f32, display.1.max(1) as f32),
+            warp,
+            back: [row(0), row(1), row(2)],
+        })
+    }
+
+    pub fn to_view(self, p: Pos2) -> Pos2 {
+        let [u, v] = crate::gpu::project(&self.warp, p.x / self.display.x, p.y / self.display.y);
+        self.rect.min + vec2(u * self.rect.width(), v * self.rect.height())
+    }
+
+    pub fn to_display(self, q: Pos2) -> Pos2 {
+        let u = (q.x - self.rect.min.x) / self.rect.width();
+        let v = (q.y - self.rect.min.y) / self.rect.height();
+        let [x, y] = crate::gpu::project(&self.back, u, v);
+        pos2(x * self.display.x, y * self.display.y)
+    }
+
+    /// Display pixels to a screen point (near enough for reaches).
+    pub fn px_per_point(&self) -> f32 {
+        self.display.x / self.rect.width().max(1e-3)
+    }
+}
+
+/// A preview's zoom and pan (per preview, not saved).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct View {
+    pub zoom: f32,
+    /// The picture's centre from where it is when fitted, in points.
+    pub pan: Vec2,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        View {
+            zoom: 1.0,
+            pan: Vec2::ZERO,
+        }
+    }
+}
+
+impl View {
+    pub fn is_fit(&self) -> bool {
+        *self == View::default()
+    }
+
+    /// The picture's rect, fitted to `fit` at zoom 1.
+    pub fn rect(&self, fit: Rect) -> Rect {
+        Rect::from_center_size(fit.center() + self.pan, fit.size() * self.zoom)
+    }
+
+    /// Zoomed by `factor` about `at`, which stays over the same spot of the
+    /// picture (unless the zoom's limits stop it).
+    pub fn zoom_at(self, fit: Rect, at: Pos2, factor: f32, most: f32) -> View {
+        let z = within(
+            self.zoom * finite(factor, 1.0),
+            LEAST_ZOOM,
+            most.max(LEAST_ZOOM),
+        );
+        let c = fit.center() + self.pan;
+        let k = z / self.zoom.max(1e-6);
+        let c2 = at - (at - c) * k;
+        View {
+            zoom: z,
+            pan: c2 - fit.center(),
+        }
+        .kept(fit)
+    }
+
+    pub fn panned(self, by: Vec2, fit: Rect) -> View {
+        View {
+            pan: self.pan + by,
+            ..self
+        }
+        .kept(fit)
+    }
+
+    /// The picture always over the middle of the preview.
+    fn kept(self, fit: Rect) -> View {
+        let half = fit.size() * self.zoom / 2.0;
+        View {
+            zoom: self.zoom,
+            pan: vec2(
+                within(self.pan.x, -half.x, half.x),
+                within(self.pan.y, -half.y, half.y),
+            ),
+        }
+    }
+}
+
+/// The most a preview of `fit` may be zoomed: `MOST_ZOOM`, less where the
+/// picture would be drawn more than `MOST_ZOOMED_PX` across.
+pub(crate) fn most_zoom(fit: Rect, pixels_per_point: f32) -> f32 {
+    let side = fit.width().max(fit.height()) * pixels_per_point.max(0.1);
+    within(MOST_ZOOMED_PX / side.max(1.0), 1.0, MOST_ZOOM)
+}
+
+/// The grip nearest `p` within `reach` among `points` (in order: the first
+/// of equals wins), else a move if `inside`.
+pub(crate) fn grip_at(points: &[(Grip, Pos2)], inside: bool, p: Pos2, reach: f32) -> Option<Grip> {
+    let mut best: Option<(Grip, f32)> = None;
+    for (g, at) in points {
+        let d = at.distance(p);
+        if d <= reach && best.is_none_or(|(_, b)| d < b) {
+            best = Some((*g, d));
+        }
+    }
+    best.map(|(g, _)| g).or(inside.then_some(Grip::Move))
+}
+
+// ----- What is on the displays ----------------------------------------------------
+
+/// A cue with a picture, as gathered at the start of a frame (`gather`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Seen {
+    pub id: CueId,
+    /// The displays it is on: playing there, or (not playing) would be.
+    pub displays: Vec<OutputId>,
+    /// Its picture's size (None: its home display's, a text's or shape's).
+    pub source: Option<(u32, u32)>,
+    /// Where it is up, and its place in the stack there (higher on top).
+    pub up: Vec<(OutputId, usize)>,
+    pub selected: bool,
+    /// Its position, scale or turn has keyframes (they lead while it plays).
+    pub moving: bool,
+}
+
+/// A drag on a preview.
+#[derive(Clone, Debug)]
+struct Drag {
+    host: u8,
+    display: OutputId,
+    what: DragWhat,
+}
+
+#[derive(Clone, Debug)]
+enum DragWhat {
+    /// The pictures (`cue`, the one taken, first) with their starts.
+    Pictures {
+        grip: Grip,
+        crop: bool,
+        starts: Vec<(CueId, Start)>,
+        /// Where it was pressed (screen): a click that hardly moves moves nothing.
+        from: Pos2,
+    },
+    /// The view, from where the pointer was.
+    Pan { last: Pos2 },
+}
+
+/// Everything the previews keep for arranging pictures.
+#[derive(Default)]
+pub struct PreviewEdit {
+    pub(crate) seen: Vec<Seen>,
+    views: std::collections::HashMap<u8, View>,
+    drag: Option<Drag>,
+    /// The preview clicked last: the arrow keys nudge its pictures.
+    pub(crate) focus: Option<u8>,
+    /// When each preview was last drawn (in any window, so not egui's own
+    /// time): the arrows stop nudging for one that has gone out of sight.
+    drawn_at: std::collections::HashMap<u8, std::time::Instant>,
+    /// The zoomed preview the pointer is over: Space pans it, not GO.
+    pub(crate) space_pans: Option<u8>,
+    /// A picture clicked: select its cue (`take_actions`).
+    pick: Option<CueId>,
+    /// A drag just ended: the undo history closes it (`take_done`).
+    done: bool,
+    /// The snap lines and readout of the drag under way (drawn by its preview).
+    guides: Guides,
+    pub(crate) readout: Option<String>,
+}
+
+impl PreviewEdit {
+    pub fn dragging(&self) -> bool {
+        matches!(
+            &self.drag,
+            Some(Drag {
+                what: DragWhat::Pictures { .. },
+                ..
+            })
+        )
+    }
+
+    pub(crate) fn view(&self, host: u8) -> View {
+        self.views.get(&host).copied().unwrap_or_default()
+    }
+
+    /// Let go of closed previews' zoom.
+    pub(crate) fn retain_hosts(&mut self, kept: impl Fn(u8) -> bool) {
+        self.views.retain(|h, _| kept(*h));
+        self.drawn_at.retain(|h, _| kept(*h));
+        if self.space_pans.is_some_and(|h| !kept(h)) {
+            self.space_pans = None;
+        }
+        if self.focus.is_some_and(|h| !kept(h)) {
+            self.focus = None;
+        }
+    }
+
+    /// A drag that ended since the last call (the history closes the step).
+    pub(crate) fn take_done(&mut self) -> bool {
+        std::mem::take(&mut self.done)
+    }
+}
+
+/// The picture cues that can be arranged: those with a picture (not sound).
+pub(crate) fn has_picture(kind: &CueKind) -> bool {
+    matches!(
+        kind,
+        CueKind::Video(_)
+            | CueKind::Image(_)
+            | CueKind::Text(_)
+            | CueKind::Shape(_)
+            | CueKind::Shader(_)
+            | CueKind::Camera(_)
+    )
+}
+
+/// Note what is up on each display and what is selected (each frame, before
+/// the previews are drawn: they have no engine).
+pub(crate) fn gather(show: &Show, engine: &mut Engine, st: &mut UiState) {
+    let pe = &mut st.preview_edit;
+    let now = std::time::Instant::now();
+    let seen_lately = |h: u8| {
+        pe.drawn_at
+            .get(&h)
+            .is_some_and(|t| now.saturating_duration_since(*t).as_secs_f32() < 1.0)
+    };
+    if pe.focus.is_some_and(|h| !seen_lately(h)) {
+        pe.focus = None;
+    }
+    if pe.space_pans.is_some_and(|h| !seen_lately(h)) || st.show_mode {
+        pe.space_pans = None;
+    }
+    let selected = st.selection(show);
+    let mut seen: Vec<Seen> = Vec::new();
+    for o in &show.outputs {
+        for (place, l) in engine.layers(o.id).iter().enumerate() {
+            let Some(a) = engine.active.iter().find(|a| a.instance == l.instance) else {
+                continue;
+            };
+            let source = match &l.source {
+                LayerSource::Video(v) => Some((v.width, v.height)),
+                LayerSource::Image(img, _) => Some((img.width, img.height)),
+                LayerSource::Shader(_) => None,
+                LayerSource::Solid(_) => continue,
+            };
+            let id = a.cue_id;
+            let Some(cue) = show.cue(id).filter(|c| has_picture(&c.kind)) else {
+                continue;
+            };
+            // A text or shape is drawn at its home display's size.
+            let source = match cue.kind {
+                CueKind::Text(_) | CueKind::Shape(_) => None,
+                _ => source,
+            };
+            match seen.iter_mut().find(|s| s.id == id) {
+                Some(s) => s.up.push((o.id, place)),
+                None => seen.push(Seen {
+                    id,
+                    displays: Vec::new(),
+                    source,
+                    up: vec![(o.id, place)],
+                    selected: false,
+                    moving: false,
+                }),
+            }
+        }
+    }
+    for id in &selected {
+        if seen.iter().any(|s| s.id == *id) {
+            continue;
+        }
+        let Some(cue) = show.cue(*id).filter(|c| has_picture(&c.kind)) else {
+            continue;
+        };
+        let source = match &cue.kind {
+            CueKind::Video(m) | CueKind::Image(m) => match engine.media_probe(m) {
+                crate::media::ProbeState::Ready(info) => info.video.map(|v| (v.width, v.height)),
+                _ => None,
+            },
+            CueKind::Camera(c) if c.width > 0 && c.height > 0 => Some((c.width, c.height)),
+            _ => None,
+        };
+        seen.push(Seen {
+            id: *id,
+            displays: Vec::new(),
+            source,
+            up: Vec::new(),
+            selected: false,
+            moving: false,
+        });
+    }
+    for s in &mut seen {
+        s.selected = selected.contains(&s.id);
+        if let Some(m) = show.cue(s.id).and_then(|c| c.kind.media()) {
+            s.displays = m.displays(show);
+            s.moving = m.motion.x.is_some()
+                || m.motion.y.is_some()
+                || m.motion.scale_x.is_some()
+                || m.motion.scale_y.is_some()
+                || m.motion.rotation.is_some();
+        }
+    }
+    st.preview_edit.seen = seen;
+}
+
+/// The actions the previews asked for this frame (a picture clicked selects its cue).
+pub(crate) fn take_actions(st: &mut UiState, actions: &mut Vec<super::Action>) {
+    if let Some(id) = st.preview_edit.pick.take()
+        && st.selected != Some(id)
+    {
+        actions.push(super::Action::Select(id));
+    }
+}
+
+/// Whether the arrow keys nudge pictures now: a preview was clicked last, not
+/// in Show mode, and a picture cue is selected.
+pub(crate) fn nudges(show: &Show, st: &UiState) -> bool {
+    st.preview_edit.focus.is_some()
+        && may_edit(st)
+        && st
+            .selection(show)
+            .iter()
+            .any(|id| show.cue(*id).is_some_and(|c| has_picture(&c.kind)))
+}
+
+/// Whether pictures may be arranged here: not in Show mode, a test or on a
+/// computer that follows another.
+pub(crate) fn may_edit(st: &UiState) -> bool {
+    !st.show_mode && !st.test_locked && !super::network::locked(st)
+}
+
+/// Move the selected pictures by `d` display pixels (the arrow keys).
+pub(crate) fn nudge(show: &mut Show, st: &UiState, d: Vec2) {
+    let sizes: Vec<(OutputId, (u32, u32))> =
+        st.previews.iter().map(|p| (p.id, p.picture)).collect();
+    for id in st.selection(show) {
+        let Some(cue) = show.cue(id) else { continue };
+        if !has_picture(&cue.kind) {
+            continue;
+        }
+        let home = cue
+            .kind
+            .media()
+            .and_then(|m| m.displays(show).first().copied());
+        let size = home
+            .and_then(|h| sizes.iter().find(|(o, _)| *o == h).map(|(_, s)| *s))
+            .unwrap_or((1920, 1080));
+        if let Some(m) = show
+            .cues
+            .iter_mut()
+            .find(|c| c.id == id)
+            .and_then(|c| c.kind.media_mut())
+        {
+            m.transform.x = finite(m.transform.x, 0.0) + d.x / size.0.max(1) as f32;
+            m.transform.y = finite(m.transform.y, 0.0) + d.y / size.1.max(1) as f32;
+        }
+    }
+}
+
+// ----- On a preview -------------------------------------------------------------
+
+/// The rect the picture of host `host` is drawn in: `fit` zoomed and panned
+/// (fitted in Show mode).
+pub(crate) fn picture_rect(st: &UiState, host: u8, fit: Rect) -> Rect {
+    if st.show_mode {
+        return fit;
+    }
+    st.preview_edit.view(host).rect(fit)
+}
+
+/// What a preview passes for its display.
+pub(crate) struct OnDisplay {
+    pub host: u8,
+    pub display: OutputId,
+    /// The pixels its layers are laid out on (`PreviewOutput::picture`).
+    pub picture: (u32, u32),
+    pub warp: Homography,
+    /// It is mesh-warped: no handles (they wouldn't lie on the picture).
+    pub meshed: bool,
+    /// The black bars round the picture: the preview's whole area.
+    pub bars: Rect,
+    /// The picture fitted, unzoomed.
+    pub fit: Rect,
+}
+
+/// The cue's placement on `d`, from its stored geometry.
+fn placed_on(show: &Show, s: &Seen, d: &OnDisplay, home: (u32, u32)) -> Option<Placed> {
+    let m = show.cue(s.id)?.kind.media()?;
+    Some(Placed::new(
+        s.source.unwrap_or(home),
+        d.picture,
+        m.fit,
+        m.transform,
+    ))
+}
+
+fn home_size(st: &UiState, show: &Show, s: &Seen) -> (u32, u32) {
+    let home = show
+        .cue(s.id)
+        .and_then(|c| c.kind.media())
+        .and_then(|m| m.displays(show).first().copied());
+    st.previews
+        .iter()
+        .find(|p| Some(p.id) == home)
+        .map_or((1920, 1080), |p| p.picture)
+}
+
+/// Draw the outlines and handles over a preview's picture and take the mouse
+/// for them, the zoom and the pan. After the picture is drawn.
+pub(crate) fn overlay(ui: &mut Ui, show: &mut Show, st: &mut UiState, d: &OnDisplay) {
+    st.preview_edit
+        .drawn_at
+        .insert(d.host, std::time::Instant::now());
+    let editable = may_edit(st);
+    let zoomable = !st.show_mode;
+    let view = st.preview_edit.view(d.host);
+    let rect = if zoomable { view.rect(d.fit) } else { d.fit };
+    let Some(map) = ViewMap::new(rect, d.picture, d.warp) else {
+        return;
+    };
+    #[cfg(test)]
+    ui.data_mut(|m| m.insert_temp(super::test_key("preview_edit_rect", d.host), rect));
+    let ppp = ui.ctx().pixels_per_point();
+    let id = ui.id().with(("preview_edit", d.host));
+    let area = ui.interact(d.bars, id, Sense::click_and_drag());
+    let (pointer, pressed, middle, mods, down, middle_down) = ui.input(|i| {
+        (
+            i.pointer.interact_pos(),
+            i.pointer.primary_pressed(),
+            i.pointer.button_pressed(egui::PointerButton::Middle),
+            i.modifiers,
+            i.pointer.primary_down(),
+            i.pointer.middle_down(),
+        )
+    });
+    let over = pointer.is_some_and(|p| d.bars.contains(p)) && ui.rect_contains_pointer(d.bars);
+    // Space pans a zoomed preview the pointer is over (`keyboard` then
+    // doesn't GO); anywhere else, or fitted, Space is GO as ever.
+    if zoomable && over && !view.is_fit() {
+        st.preview_edit.space_pans = Some(d.host);
+    } else if st.preview_edit.space_pans == Some(d.host) {
+        st.preview_edit.space_pans = None;
+    }
+    let space =
+        st.preview_edit.space_pans == Some(d.host) && ui.input(|i| i.key_down(egui::Key::Space));
+    // A press anywhere else takes the arrow keys away from this preview.
+    if (pressed || middle) && !over && st.preview_edit.focus == Some(d.host) {
+        st.preview_edit.focus = None;
+    }
+
+    // The pictures on this display: those up (bottom to top) and the
+    // selected ones that aren't (ghosts, under them).
+    let mut here: Vec<(Seen, Placed, Option<usize>)> = Vec::new();
+    if !d.meshed {
+        for s in &st.preview_edit.seen {
+            let up = s.up.iter().find(|(o, _)| *o == d.display).map(|(_, k)| *k);
+            if up.is_none() && !(s.selected && s.displays.contains(&d.display)) {
+                continue;
+            }
+            let home = home_size(st, show, s);
+            if let Some(p) = placed_on(show, s, d, home) {
+                here.push((s.clone(), p, up));
+            }
+        }
+    }
+    here.sort_by_key(|(_, _, up)| up.map_or(-1, |k| k as i64));
+
+    // Zoom (the wheel, a pinch) about the pointer.
+    if zoomable && over {
+        let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+        let factor = pinch * (scroll * 0.0025).exp();
+        if (factor - 1.0).abs() > 1e-4
+            && let Some(p) = pointer
+        {
+            let v = view.zoom_at(d.fit, p, factor, most_zoom(d.fit, ppp));
+            st.preview_edit.views.insert(d.host, v);
+            ui.input_mut(|i| {
+                i.smooth_scroll_delta = Vec2::ZERO;
+            });
+            ui.ctx().request_repaint();
+        }
+        let typing = ui.ctx().egui_wants_keyboard_input();
+        if !typing && ui.input_mut(|i| super::fresh_key(i, egui::Modifiers::NONE, egui::Key::F)) {
+            st.preview_edit.views.remove(&d.host);
+        }
+    }
+
+    // A press: a handle of a selected picture, a picture, or nothing (a pan).
+    let reach = GRIP_REACH;
+    let at_press = |here: &[(Seen, Placed, Option<usize>)], p: Pos2| -> Option<(CueId, Grip)> {
+        // Handles of the selected pictures, the top one's first.
+        for (s, pl, _) in here.iter().rev().filter(|(s, _, _)| s.selected) {
+            let pts = grip_points(pl, &map);
+            let inside = false;
+            if let Some(g) = grip_at(&pts, inside, p, reach) {
+                return Some((s.id, g));
+            }
+        }
+        // The picture under the pointer, topmost first.
+        here.iter()
+            .rev()
+            .find(|(_, pl, _)| pl.contains(map.to_display(p)))
+            .map(|(s, _, _)| (s.id, Grip::Move))
+    };
+    if (pressed || middle) && over && area.hovered() {
+        let p = pointer.unwrap_or_default();
+        if zoomable && (pressed || middle) {
+            st.preview_edit.focus = Some(d.host);
+        }
+        let hit = if middle || space || !editable {
+            None
+        } else {
+            at_press(&here, p)
+        };
+        match hit {
+            Some((cue, grip)) => {
+                // What a drag takes: a handle its picture; inside, every
+                // selected picture here (or the one clicked, now selected).
+                let picked_selected = here.iter().any(|(s, _, _)| s.id == cue && s.selected);
+                if !picked_selected {
+                    st.preview_edit.pick = Some(cue);
+                }
+                let grab = map.to_display(p);
+                let mut starts: Vec<(CueId, Start)> = Vec::new();
+                for (s, pl, _) in &here {
+                    let take = s.id == cue || (grip == Grip::Move && picked_selected && s.selected);
+                    if take {
+                        starts.push((s.id, Start { placed: *pl, grab }));
+                    }
+                }
+                starts.sort_by_key(|(id, _)| *id != cue);
+                let crop = mods.alt && matches!(grip, Grip::Side(_));
+                // What came before is a step of its own.
+                st.history.end_burst();
+                st.preview_edit.drag = Some(Drag {
+                    host: d.host,
+                    display: d.display,
+                    what: DragWhat::Pictures {
+                        grip,
+                        crop,
+                        starts,
+                        from: p,
+                    },
+                });
+            }
+            None if zoomable => {
+                st.preview_edit.drag = Some(Drag {
+                    host: d.host,
+                    display: d.display,
+                    what: DragWhat::Pan { last: p },
+                });
+            }
+            None => {}
+        }
+    }
+
+    // The drag under way (this preview's).
+    let mine = st
+        .preview_edit
+        .drag
+        .as_ref()
+        .is_some_and(|g| g.host == d.host && g.display == d.display);
+    if mine {
+        let held = down || middle_down;
+        let p = pointer;
+        let drag = st.preview_edit.drag.clone();
+        if let (Some(drag), Some(p)) = (drag, p) {
+            match drag.what {
+                DragWhat::Pan { last } => {
+                    let v = st.preview_edit.view(d.host).panned(p - last, d.fit);
+                    st.preview_edit.views.insert(d.host, v);
+                    if let Some(Drag {
+                        what: DragWhat::Pan { last },
+                        ..
+                    }) = &mut st.preview_edit.drag
+                    {
+                        *last = p;
+                    }
+                }
+                DragWhat::Pictures {
+                    grip,
+                    crop,
+                    starts,
+                    from,
+                } if editable && from.distance(p) > CLICK_SLOP => {
+                    let snapping = !(mods.command || mods.ctrl);
+                    let at = map.to_display(p);
+                    let others: Vec<Rect> = here
+                        .iter()
+                        .filter(|(s, _, up)| {
+                            up.is_some() && !starts.iter().any(|(id, _)| *id == s.id)
+                        })
+                        .map(|(_, pl, _)| pl.bounds())
+                        .collect();
+                    let targets = Targets::new(map.display, &others);
+                    let reach = if snapping {
+                        SNAP_REACH * map.px_per_point()
+                    } else {
+                        -1.0
+                    };
+                    let (first, _) = starts[0];
+                    let s0 = starts[0].1;
+                    let (t, guides) = match grip {
+                        Grip::Move => snapped_move(&s0, at, &targets, reach),
+                        Grip::Side(side) if crop => snapped_crop(&s0, side, at, &targets, reach),
+                        Grip::Side(side) => {
+                            let keep = side.0 == 0 || side.1 == 0 || !mods.shift;
+                            snapped_scale(&s0, side, at, keep, &targets, reach)
+                        }
+                        Grip::Rotate => (
+                            rotated(&s0, at, mods.shift.then_some(15.0), snapping),
+                            Guides::default(),
+                        ),
+                    };
+                    // The others taken along move as far as the first.
+                    let shift = vec2(t.x - s0.placed.t.x, t.y - s0.placed.t.y);
+                    for (cue, s) in &starts {
+                        let new = if *cue == first {
+                            t
+                        } else {
+                            let mut o = s.placed.t;
+                            o.x += shift.x;
+                            o.y += shift.y;
+                            o
+                        };
+                        if let Some(m) = show
+                            .cues
+                            .iter_mut()
+                            .find(|c| c.id == *cue)
+                            .and_then(|c| c.kind.media_mut())
+                            && m.transform != new
+                        {
+                            m.transform = new;
+                        }
+                    }
+                    st.preview_edit.guides = guides;
+                    let now = Placed { t, ..s0.placed };
+                    let mut words = readout(&now);
+                    if here.iter().any(|(s, _, _)| s.id == first && s.moving) {
+                        words.push_str("  (keyframed: the keyframes lead while it plays)");
+                    }
+                    st.preview_edit.readout = Some(words);
+                    st.json_stale = true;
+                }
+                DragWhat::Pictures { .. } => {}
+            }
+        }
+        ui.ctx().request_repaint();
+        if !held {
+            if st.preview_edit.dragging() {
+                st.preview_edit.done = true;
+            }
+            st.preview_edit.drag = None;
+            st.preview_edit.guides = Guides::default();
+            st.preview_edit.readout = None;
+        }
+    }
+
+    // Draw: outlines (ghosts dashed), handles on the selected, the guides.
+    let painter = ui.painter_at(d.bars);
+    let hover = pointer.filter(|_| over && editable && st.preview_edit.drag.is_none());
+    let hovered_cue = hover.and_then(|p| at_press(&here, p));
+    for (s, pl, up) in &here {
+        let pts: Vec<Pos2> = pl.corners().iter().map(|c| map.to_view(*c)).collect();
+        let mut ring = pts.clone();
+        ring.push(pts[0]);
+        if s.selected && editable {
+            let stroke = Stroke::new(1.5, theme::ACCENT);
+            if up.is_some() {
+                painter.add(egui::Shape::line(ring.clone(), stroke));
+            } else {
+                // Not up: a ghost of where it will be.
+                painter.add(egui::Shape::convex_polygon(
+                    pts.clone(),
+                    theme::ACCENT.gamma_multiply(0.08),
+                    Stroke::NONE,
+                ));
+                painter.extend(egui::Shape::dashed_line(&ring, stroke, 6.0, 4.0));
+            }
+            // The rotate handle's stick, the centre, the handles.
+            let top = map.to_view(pl.at(pl.side_local((0, -1))));
+            let rot = rotate_view(pl, &map);
+            painter.line_segment([top, rot], Stroke::new(1.0, theme::ACCENT));
+            painter.circle(rot, 4.0, theme::BG, Stroke::new(1.5, theme::ACCENT));
+            let c = map.to_view(pl.centre());
+            painter.line_segment([c - vec2(5.0, 0.0), c + vec2(5.0, 0.0)], stroke);
+            painter.line_segment([c - vec2(0.0, 5.0), c + vec2(0.0, 5.0)], stroke);
+            for side in SIDES {
+                let q = map.to_view(pl.at(pl.side_local(side)));
+                let size = if side.0 != 0 && side.1 != 0 { 8.0 } else { 6.0 };
+                painter.rect(
+                    Rect::from_center_size(q, Vec2::splat(size)),
+                    1.0,
+                    Color32::WHITE,
+                    Stroke::new(1.0, theme::ACCENT),
+                    egui::StrokeKind::Middle,
+                );
+            }
+        } else if hovered_cue.is_some_and(|(c, _)| c == s.id) {
+            painter.add(egui::Shape::line(
+                ring,
+                Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.7)),
+            ));
+        }
+    }
+    if mine
+        || st
+            .preview_edit
+            .drag
+            .as_ref()
+            .is_some_and(|g| g.host == d.host)
+    {
+        let g = st.preview_edit.guides;
+        let stroke = Stroke::new(1.0, theme::STANDBY);
+        // A guide on the preview's own edge (the display's, fitted) is drawn
+        // just inside it, where it can be seen.
+        let near_in = |v: f32, lo: f32, hi: f32| {
+            if (v - lo).abs() < 1.5 {
+                lo + 1.0
+            } else if (v - hi).abs() < 1.5 {
+                hi - 1.0
+            } else {
+                v
+            }
+        };
+        let keep = |p: Pos2| {
+            pos2(
+                near_in(p.x, d.bars.min.x, d.bars.max.x),
+                near_in(p.y, d.bars.min.y, d.bars.max.y),
+            )
+        };
+        if let Some(x) = g.x {
+            let a = keep(map.to_view(pos2(x, -map.display.y)));
+            let b = keep(map.to_view(pos2(x, 2.0 * map.display.y)));
+            painter.line_segment([a, b], stroke);
+        }
+        if let Some(y) = g.y {
+            let a = keep(map.to_view(pos2(-map.display.x, y)));
+            let b = keep(map.to_view(pos2(2.0 * map.display.x, y)));
+            painter.line_segment([a, b], stroke);
+        }
+        if let Some(text) = &st.preview_edit.readout {
+            chip(
+                &painter,
+                d.bars.left_bottom() + vec2(6.0, -6.0),
+                egui::Align2::LEFT_BOTTOM,
+                text,
+            );
+        }
+    }
+    #[cfg(test)]
+    ui.data_mut(|m| {
+        m.insert_temp(
+            super::test_key("preview_edit_guides", d.host),
+            st.preview_edit.guides,
+        );
+        // Each box drawn with handles: its cue, its corners on screen, up or a ghost.
+        let boxes: Vec<(CueId, [Pos2; 4], bool)> = here
+            .iter()
+            .filter(|(s, _, _)| s.selected && editable)
+            .map(|(s, pl, up)| (s.id, pl.corners().map(|c| map.to_view(c)), up.is_some()))
+            .collect();
+        m.insert_temp(super::test_key("preview_edit_boxes", d.host), boxes);
+    });
+
+    // The pointer's shape says what a press takes.
+    if let Some((_, g)) = hovered_cue {
+        ui.ctx().set_cursor_icon(cursor_for(g, mods.alt));
+    }
+    if let Some(Drag {
+        what: DragWhat::Pictures { grip, crop, .. },
+        host,
+        ..
+    }) = &st.preview_edit.drag
+        && *host == d.host
+    {
+        ui.ctx().set_cursor_icon(match grip {
+            Grip::Move => egui::CursorIcon::Grabbing,
+            g => cursor_for(*g, *crop),
+        });
+    }
+
+    // The zoom, and Fit, at the bottom right (while zoomed, or pointed at; not
+    // while a picture is dragged: its readout is there).
+    if zoomable && !st.preview_edit.dragging() && (!st.preview_edit.view(d.host).is_fit() || over) {
+        zoom_chip(ui, st, d);
+    }
+}
+
+fn rotate_view(pl: &Placed, map: &ViewMap) -> Pos2 {
+    let top = map.to_view(pl.at(pl.side_local((0, -1))));
+    let c = map.to_view(pl.centre());
+    let away = top - c;
+    let up = if away.length() > 1e-3 {
+        away.normalized()
+    } else {
+        vec2(0.0, -1.0)
+    };
+    top + up * ROTATE_STICK
+}
+
+/// The handles of a picture on the preview, in the order they are taken.
+fn grip_points(pl: &Placed, map: &ViewMap) -> Vec<(Grip, Pos2)> {
+    let mut pts = vec![(Grip::Rotate, rotate_view(pl, map))];
+    for side in SIDES {
+        pts.push((Grip::Side(side), map.to_view(pl.at(pl.side_local(side)))));
+    }
+    pts
+}
+
+fn cursor_for(g: Grip, crop: bool) -> egui::CursorIcon {
+    use egui::CursorIcon as C;
+    match g {
+        Grip::Move => C::Grab,
+        Grip::Rotate => C::Alias,
+        Grip::Side(_) if crop => C::Crosshair,
+        Grip::Side((x, y)) if x == y => C::ResizeNwSe,
+        Grip::Side((x, y)) if x == -y => C::ResizeNeSw,
+        Grip::Side((0, _)) => C::ResizeVertical,
+        Grip::Side(_) => C::ResizeHorizontal,
+    }
+}
+
+/// A line of small text on a dark chip.
+fn chip(painter: &egui::Painter, at: Pos2, align: egui::Align2, text: &str) -> Rect {
+    let galley = painter.layout_no_wrap(
+        text.to_string(),
+        egui::FontId::proportional(theme::size::CAPTION),
+        theme::TEXT_STRONG,
+    );
+    let r = align.anchor_size(at, galley.size()).expand2(vec2(6.0, 3.0));
+    painter.rect_filled(r, 4.0, Color32::from_black_alpha(190));
+    painter.galley(r.min + vec2(6.0, 3.0), galley, theme::TEXT_STRONG);
+    r
+}
+
+/// The zoom readout (a double-click fits) and *Fit*.
+fn zoom_chip(ui: &mut Ui, st: &mut UiState, d: &OnDisplay) {
+    let view = st.preview_edit.view(d.host);
+    let painter = ui.painter_at(d.bars);
+    let corner = d.bars.right_bottom() - vec2(8.0, 7.0);
+    let fit_id = ui.id().with(("preview_fit", d.host));
+    let pct_id = ui.id().with(("preview_zoom", d.host));
+    // Lit while pointed at (as last frame saw it).
+    let lit = |id: egui::Id| ui.ctx().read_response(id).is_some_and(|r| r.hovered());
+    let fit_r = chip_lit(
+        &painter,
+        corner,
+        egui::Align2::RIGHT_BOTTOM,
+        "Fit",
+        lit(fit_id),
+    );
+    let pct_r = chip_lit(
+        &painter,
+        pos2(fit_r.min.x - 4.0, corner.y),
+        egui::Align2::RIGHT_BOTTOM,
+        &format!("{:.0}%", view.zoom * 100.0),
+        lit(pct_id),
+    );
+    let fit = ui
+        .interact(fit_r, fit_id, Sense::click())
+        .on_hover_text("Fit the display in the preview again (F)");
+    let pct = ui.interact(pct_r, pct_id, Sense::click()).on_hover_text(
+        "The preview's zoom. The wheel zooms about the pointer; drag the middle button, or \
+         on nothing, to pan; double-click here or press F to fit the display again.",
+    );
+    #[cfg(test)]
+    ui.data_mut(|m| {
+        m.insert_temp(
+            super::test_key("preview_edit_fit", d.host),
+            (fit.rect, pct.rect),
+        )
+    });
+    if fit.clicked() || pct.double_clicked() {
+        st.preview_edit.views.remove(&d.host);
+    }
+}
+
+fn chip_lit(painter: &egui::Painter, at: Pos2, align: egui::Align2, text: &str, lit: bool) -> Rect {
+    let r = chip(painter, at, align, text);
+    if lit {
+        painter.rect_stroke(
+            r,
+            4.0,
+            Stroke::new(1.0, theme::ACCENT),
+            egui::StrokeKind::Inside,
+        );
+    }
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gpu::{IDENTITY, fit_rect, layer_placement};
+
+    fn near(a: Pos2, b: Pos2, what: &str) {
+        assert!(
+            (a.x - b.x).abs() < 0.05 && (a.y - b.y).abs() < 0.05,
+            "{what}: {a:?} != {b:?}"
+        );
+    }
+
+    /// The corners as the compositor draws them, in display pixels.
+    fn compositor_corners(
+        source: (u32, u32),
+        display: (u32, u32),
+        fit: Fit,
+        t: &LayerTransform,
+    ) -> [Pos2; 4] {
+        let p = layer_placement(fit_rect(source, display, fit), display, t);
+        let [x0, y0, x1, y1] = p.rect;
+        let px = |x: f32, y: f32| {
+            let nx = p.xf[0][0] * x + p.xf[0][1] * y + p.xf[0][2];
+            let ny = p.xf[1][0] * x + p.xf[1][1] * y + p.xf[1][2];
+            pos2(
+                (nx + 1.0) / 2.0 * display.0 as f32,
+                (1.0 - ny) / 2.0 * display.1 as f32,
+            )
+        };
+        [px(x0, y0), px(x1, y0), px(x1, y1), px(x0, y1)]
+    }
+
+    fn transforms() -> Vec<LayerTransform> {
+        let t = LayerTransform::default;
+        vec![
+            t(),
+            LayerTransform {
+                x: 0.1,
+                y: -0.2,
+                ..t()
+            },
+            LayerTransform {
+                scale_x: 0.5,
+                scale_y: 0.25,
+                ..t()
+            },
+            LayerTransform {
+                rotation: 30.0,
+                ..t()
+            },
+            LayerTransform {
+                crop: [0.1, 0.2, 0.05, 0.3],
+                ..t()
+            },
+            LayerTransform {
+                scale_x: -0.7,
+                scale_y: 0.6,
+                rotation: -45.0,
+                x: 0.2,
+                crop: [0.2, 0.0, 0.1, 0.1],
+                ..t()
+            },
+            LayerTransform {
+                scale_x: 1.3,
+                scale_y: -1.1,
+                rotation: 200.0,
+                y: 0.3,
+                crop: [0.0, 0.4, 0.0, 0.1],
+                ..t()
+            },
+            // A crop past what the compositor allows is cut as it cuts it.
+            LayerTransform {
+                crop: [0.8, 0.0, 0.7, 2.0],
+                ..t()
+            },
+        ]
+    }
+
+    #[test]
+    fn the_box_lies_where_the_compositor_draws_the_picture() {
+        for source in [(1920, 1080), (1080, 1920), (640, 480)] {
+            for display in [(1920, 1080), (1024, 768), (1080, 1920), (3840, 1080)] {
+                for fit in Fit::ALL {
+                    for t in transforms() {
+                        let pl = Placed::new(source, display, fit, t);
+                        let want = compositor_corners(source, display, fit, &t);
+                        for (k, (a, b)) in pl.corners().iter().zip(want).enumerate() {
+                            near(
+                                *a,
+                                b,
+                                &format!("{source:?} on {display:?} {fit:?} {t:?} corner {k}"),
+                            );
+                        }
+                        // And back again.
+                        let c = pl.corners()[2];
+                        let l = pl.back(c);
+                        near(pl.at(l), c, "back and forth");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_crop_is_never_negative_or_inverted() {
+        let bad = LayerTransform {
+            crop: [f32::NAN, -0.5, 1.5, f32::INFINITY],
+            ..Default::default()
+        };
+        let c = sane_crop(&bad);
+        assert_eq!(c, [0.0, 0.0, MOST_CROP, 0.0]);
+        let pl = Placed::new(
+            (100, 100),
+            (100, 100),
+            Fit::Stretch,
+            LayerTransform::default(),
+        );
+        let s = Start {
+            placed: pl,
+            grab: pos2(100.0, 50.0),
+        };
+        // The right edge dragged far past the left one: the inspector's most.
+        let t = cropped(&s, (1, 0), pos2(-500.0, 50.0));
+        assert!((t.crop[2] - SIDE_CROP).abs() < 1e-5, "{:?}", t.crop);
+        // And out past the picture's edge: no crop, never a negative one.
+        let t = cropped(&s, (1, 0), pos2(900.0, 50.0));
+        assert_eq!(t.crop[2], 0.0);
+        // With the left already cut, the right can't pass it.
+        let mut cut = pl;
+        cut.t.crop[0] = 0.6;
+        let s = Start {
+            placed: cut,
+            grab: pos2(100.0, 50.0),
+        };
+        let t = cropped(&s, (1, 0), pos2(0.0, 50.0));
+        assert!(
+            (t.crop[0] + t.crop[2] - MOST_CROP).abs() < 1e-5,
+            "{:?}",
+            t.crop
+        );
+        // Cropping leaves the rest of the picture where it was.
+        let pl = Placed::new(
+            (200, 100),
+            (400, 200),
+            Fit::Contain,
+            LayerTransform {
+                rotation: 30.0,
+                scale_x: 0.5,
+                scale_y: 0.5,
+                ..Default::default()
+            },
+        );
+        let grab = pl.at(pl.side_local((-1, -1)));
+        let s = Start { placed: pl, grab };
+        let t = cropped(&s, (-1, -1), grab + vec2(10.0, 10.0));
+        let after = Placed { t, ..pl };
+        near(after.corners()[2], pl.corners()[2], "the opposite corner");
+        assert!(t.crop[0] > 0.0 && t.crop[1] > 0.0);
+    }
+
+    #[test]
+    fn a_move_goes_as_far_as_the_pointer() {
+        let pl = Placed::new(
+            (1920, 1080),
+            (1920, 1080),
+            Fit::Contain,
+            LayerTransform::default(),
+        );
+        let s = Start {
+            placed: pl,
+            grab: pos2(500.0, 500.0),
+        };
+        let t = moved(&s, pos2(596.0, 554.0));
+        assert!((t.x - 96.0 / 1920.0).abs() < 1e-6 && (t.y - 54.0 / 1080.0).abs() < 1e-6);
+        let after = Placed { t, ..pl };
+        near(after.corners()[0], pos2(96.0, 54.0), "top left");
+    }
+
+    #[test]
+    fn a_corner_scales_keeping_the_shape_and_the_opposite_corner() {
+        for t in transforms().into_iter().take(7) {
+            let pl = Placed::new((1600, 900), (1920, 1080), Fit::Contain, t);
+            let br = pl.at(pl.side_local((1, 1)));
+            let s = Start {
+                placed: pl,
+                grab: br,
+            };
+            let p = br + vec2(37.0, -11.0);
+            let t2 = scaled(&s, (1, 1), p, true);
+            let after = Placed { t: t2, ..pl };
+            near(
+                after.corners()[0],
+                pl.corners()[0],
+                &format!("{t:?}: the opposite corner stays"),
+            );
+            let ratio0 = pl.t.scale_x / pl.t.scale_y;
+            assert!(
+                (t2.scale_x / t2.scale_y - ratio0).abs() < 1e-4,
+                "{t:?}: the shape is kept"
+            );
+            // Shift frees it: the corner goes where the pointer is.
+            let t3 = scaled(&s, (1, 1), p, false);
+            near(
+                Placed { t: t3, ..pl }.at(pl.side_local((1, 1))),
+                p,
+                &format!("{t:?}: free"),
+            );
+            near(
+                Placed { t: t3, ..pl }.corners()[0],
+                pl.corners()[0],
+                "free: opposite stays",
+            );
+        }
+        // An edge scales one way only.
+        let pl = Placed::new(
+            (100, 100),
+            (200, 100),
+            Fit::Contain,
+            LayerTransform::default(),
+        );
+        let r = pl.at(pl.side_local((1, 0)));
+        let t = scaled(
+            &Start {
+                placed: pl,
+                grab: r,
+            },
+            (1, 0),
+            r + vec2(50.0, 30.0),
+            true,
+        );
+        assert!((t.scale_x - 1.5).abs() < 1e-5 && t.scale_y == 1.0, "{t:?}");
+        near(
+            Placed { t, ..pl }.corners()[0],
+            pl.corners()[0],
+            "the left edge stays",
+        );
+        // Dragged past the other side, it stops small, never flips.
+        let t = scaled(
+            &Start {
+                placed: pl,
+                grab: r,
+            },
+            (1, 0),
+            r - vec2(400.0, 0.0),
+            true,
+        );
+        assert!((t.scale_x - LEAST_SCALE).abs() < 1e-6, "{t:?}");
+        let t = scaled(
+            &Start {
+                placed: pl,
+                grab: r,
+            },
+            (1, 1),
+            pos2(-400.0, -400.0),
+            true,
+        );
+        assert!(
+            t.scale_x > 0.0 && t.scale_y > 0.0 && t.scale_x.is_finite(),
+            "{t:?}"
+        );
+        // A scale of 0 or no number is no panic and no NaN.
+        let zero = Placed {
+            t: LayerTransform {
+                scale_x: 0.0,
+                scale_y: f32::NAN,
+                ..Default::default()
+            },
+            ..pl
+        };
+        let t = scaled(
+            &Start {
+                placed: zero,
+                grab: r,
+            },
+            (1, 1),
+            r + vec2(5.0, 5.0),
+            true,
+        );
+        assert!(
+            t.scale_x.is_finite() && t.scale_y.is_finite() && t.x.is_finite(),
+            "{t:?}"
+        );
+    }
+
+    #[test]
+    fn a_turn_follows_the_pointer_about_the_middle() {
+        let pl = Placed::new(
+            (100, 100),
+            (1000, 1000),
+            Fit::Stretch,
+            LayerTransform {
+                scale_x: 0.2,
+                scale_y: 0.2,
+                ..Default::default()
+            },
+        );
+        let c = pl.centre();
+        let s = Start {
+            placed: pl,
+            grab: c + vec2(100.0, 0.0),
+        };
+        let t = rotated(&s, c + vec2(0.0, 100.0), None, false);
+        assert!((t.rotation - 90.0).abs() < 1e-3, "{t:?}");
+        // Near a quarter turn it snaps there, unless snapping is off.
+        let t = rotated(&s, c + vec2(100.0, 5.0), None, true);
+        assert_eq!(t.rotation, 0.0);
+        let t = rotated(&s, c + vec2(100.0, 5.0), None, false);
+        assert!(t.rotation > 2.0);
+        // Shift: whole 15° steps.
+        let t = rotated(&s, c + vec2(100.0, 40.0), Some(15.0), true);
+        assert_eq!(t.rotation % 15.0, 0.0);
+        // A cropped picture turns about its own middle.
+        let cut = Placed {
+            t: LayerTransform {
+                crop: [0.5, 0.0, 0.0, 0.0],
+                ..pl.t
+            },
+            ..pl
+        };
+        let c = cut.centre();
+        let s = Start {
+            placed: cut,
+            grab: c + vec2(100.0, 0.0),
+        };
+        let t = rotated(&s, c + vec2(0.0, 100.0), None, false);
+        near(Placed { t, ..cut }.centre(), c, "the middle stays");
+    }
+
+    #[test]
+    fn snapping_takes_the_nearest_line_in_reach() {
+        assert_eq!(snap(&[10.0, 50.0], &[0.0, 100.0], 8.0), None);
+        assert_eq!(snap(&[3.0, 50.0], &[0.0, 100.0], 8.0), Some((-3.0, 0.0)));
+        assert_eq!(
+            snap(&[95.0, 101.0], &[0.0, 100.0], 8.0),
+            Some((-1.0, 100.0))
+        );
+        assert_eq!(
+            snap(&[3.0], &[0.0], -1.0),
+            None,
+            "a reach under 0 never snaps"
+        );
+        let display = vec2(1920.0, 1080.0);
+        let other = Rect::from_min_max(pos2(1000.0, 100.0), pos2(1400.0, 400.0));
+        let targets = Targets::new(display, &[other]);
+        let pl = Placed::new(
+            (1920, 1080),
+            (1920, 1080),
+            Fit::Contain,
+            LayerTransform {
+                scale_x: 0.25,
+                scale_y: 0.25,
+                ..Default::default()
+            },
+        );
+        // A quarter-size picture moved so its left edge is 5 px from the other's right.
+        let s = Start {
+            placed: pl,
+            grab: pl.centre(),
+        };
+        let b = pl.bounds();
+        let to = pl.centre() + vec2(1405.0 - b.min.x, 0.0);
+        let (t, g) = snapped_move(&s, to, &targets, 8.0);
+        assert_eq!(g.x, Some(1400.0));
+        near(
+            Placed { t, ..pl }.bounds().min,
+            pos2(1400.0, b.min.y),
+            "snapped to the other's edge",
+        );
+        // The centre lines too (its middle is already on them).
+        assert_eq!(g.y, Some(540.0));
+        // Without snapping it goes where it was put.
+        let (t, g) = snapped_move(&s, to, &targets, -1.0);
+        assert_eq!(g, Guides::default());
+        near(
+            Placed { t, ..pl }.bounds().min,
+            pos2(1405.0, b.min.y),
+            "free",
+        );
+        // An edge scaled near the display's right edge meets it.
+        let r = pl.at(pl.side_local((1, 0)));
+        let s = Start {
+            placed: pl,
+            grab: r,
+        };
+        let (t, g) = snapped_scale(&s, (1, 0), pos2(1915.0, r.y), true, &targets, 8.0);
+        assert_eq!(g.x, Some(1920.0));
+        near(
+            Placed { t, ..pl }.at(pl.side_local((1, 0))),
+            pos2(1920.0, r.y),
+            "edge at the display's edge",
+        );
+        // A corner keeping its shape meets the nearer line, the other follows.
+        let br = pl.at(pl.side_local((1, 1)));
+        let s = Start {
+            placed: pl,
+            grab: br,
+        };
+        let (t, g) = snapped_scale(&s, (1, 1), pos2(1397.0, 786.0), true, &targets, 8.0);
+        assert_eq!(g.x, Some(1400.0));
+        assert!((t.scale_x - t.scale_y).abs() < 1e-5);
+        let c = Placed { t, ..pl }.at(pl.side_local((1, 1)));
+        assert!((c.x - 1400.0).abs() < 0.05, "the corner on the line: {c:?}");
+        // A crop's side meets the display's middle.
+        let l = pl.at(pl.side_local((-1, 0)));
+        let s = Start {
+            placed: pl,
+            grab: l,
+        };
+        let (t, g) = snapped_crop(&s, (-1, 0), pos2(963.0, l.y), &targets, 8.0);
+        assert_eq!(g.x, Some(960.0));
+        near(
+            Placed { t, ..pl }.at(Placed { t, ..pl }.side_local((-1, 0))),
+            pos2(960.0, l.y),
+            "crop at the middle",
+        );
+    }
+
+    #[test]
+    fn the_readout_says_where_in_display_pixels() {
+        let pl = Placed::new(
+            (1920, 1080),
+            (1920, 1080),
+            Fit::Contain,
+            LayerTransform {
+                x: 0.25,
+                scale_x: 0.5,
+                scale_y: 0.5,
+                ..Default::default()
+            },
+        );
+        assert_eq!(readout(&pl), "X 960  Y 270  W 960  H 540");
+        let cut = Placed {
+            t: LayerTransform {
+                rotation: 12.5,
+                crop: [0.1, 0.0, 0.0, 0.5],
+                ..pl.t
+            },
+            ..pl
+        };
+        assert_eq!(
+            readout(&cut),
+            "X 1056  Y 270  W 864  H 270  12.5°  Crop L 96 T 0 R 0 B 270"
+        );
+    }
+
+    #[test]
+    fn preview_and_display_points_map_both_ways_with_zoom_and_a_corner_pin() {
+        let fit = Rect::from_min_size(pos2(100.0, 50.0), vec2(800.0, 450.0));
+        for view in [
+            View::default(),
+            View {
+                zoom: 2.5,
+                pan: vec2(-120.0, 40.0),
+            },
+        ] {
+            for warp in [
+                IDENTITY,
+                crate::gpu::corner_pin(&[[0.1, 0.05], [0.95, 0.0], [0.9, 1.0], [0.0, 0.9]]),
+            ] {
+                let map = ViewMap::new(view.rect(fit), (1920, 1080), warp).unwrap();
+                for p in [pos2(0.0, 0.0), pos2(1920.0, 1080.0), pos2(400.0, 900.0)] {
+                    let q = map.to_view(p);
+                    let back = map.to_display(q);
+                    assert!((back - p).length() < 0.05, "{p:?} -> {q:?} -> {back:?}");
+                }
+            }
+        }
+        let map = ViewMap::new(fit, (1920, 1080), IDENTITY).unwrap();
+        near(
+            map.to_view(pos2(1920.0, 1080.0)),
+            fit.max,
+            "the display's far corner",
+        );
+        assert!((map.px_per_point() - 2.4).abs() < 1e-4);
+        // A pin folded flat can't be undone: no handles, no panic.
+        let flat = [[0.0; 4]; 3];
+        assert!(ViewMap::new(fit, (1920, 1080), flat).is_none());
+    }
+
+    #[test]
+    fn the_wheel_zooms_about_the_pointer_within_limits() {
+        let fit = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 450.0));
+        let v = View::default();
+        let at = pos2(600.0, 100.0);
+        let map0 = ViewMap::new(v.rect(fit), (1920, 1080), IDENTITY).unwrap();
+        let under = map0.to_display(at);
+        let z = v.zoom_at(fit, at, 2.0, MOST_ZOOM);
+        assert_eq!(z.zoom, 2.0);
+        let map1 = ViewMap::new(z.rect(fit), (1920, 1080), IDENTITY).unwrap();
+        near(
+            map1.to_display(at),
+            under,
+            "the same spot stays under the pointer",
+        );
+        assert_eq!(v.zoom_at(fit, at, 1000.0, MOST_ZOOM).zoom, MOST_ZOOM);
+        assert_eq!(v.zoom_at(fit, at, 0.0001, MOST_ZOOM).zoom, LEAST_ZOOM);
+        assert_eq!(v.zoom_at(fit, at, f32::NAN, MOST_ZOOM).zoom, 1.0);
+        // A big preview zooms less far: the picture stays a size the GPU draws.
+        assert!(most_zoom(Rect::from_min_size(Pos2::ZERO, vec2(2000.0, 1000.0)), 2.0) < 2.0);
+        assert_eq!(
+            most_zoom(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 225.0)), 1.0),
+            MOST_ZOOM
+        );
+        // A pan keeps the picture over the middle.
+        let p = View {
+            zoom: 2.0,
+            pan: Vec2::ZERO,
+        }
+        .panned(vec2(5000.0, -5000.0), fit);
+        assert_eq!(p.pan, vec2(800.0, -450.0));
+        assert!(View::default().is_fit() && !p.is_fit());
+    }
+
+    #[test]
+    fn a_handle_is_taken_before_the_picture_under_it() {
+        let pts = [
+            (Grip::Rotate, pos2(50.0, -20.0)),
+            (Grip::Side((-1, -1)), pos2(0.0, 0.0)),
+            (Grip::Side((0, -1)), pos2(50.0, 0.0)),
+        ];
+        assert_eq!(
+            grip_at(&pts, true, pos2(3.0, 2.0), 7.0),
+            Some(Grip::Side((-1, -1)))
+        );
+        assert_eq!(
+            grip_at(&pts, true, pos2(50.0, -18.0), 7.0),
+            Some(Grip::Rotate)
+        );
+        assert_eq!(grip_at(&pts, true, pos2(30.0, 30.0), 7.0), Some(Grip::Move));
+        assert_eq!(grip_at(&pts, false, pos2(30.0, 30.0), 7.0), None);
+    }
+}

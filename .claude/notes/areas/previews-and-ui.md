@@ -346,3 +346,37 @@ mixer's load, `media-and-streams.md`'s area).
   audition too. The menu's Audition puts the playhead and selection back only if they are still
   what its right click made them (a GO meanwhile stays). `audition_note` is cleared by the next
   audition action.
+
+## `src/ui/preview_edit.rs`: arranging pictures on the preview (0.44)
+
+  WATCHOUT's stage / QLab's surface editor on a Single preview (`output_previews`, so the classic
+  Preview pane, the new interface's Editor picture and Operator view; not Multiview tiles, the 3D
+  view, a display whose corners are being lined up, nor a mesh-warped display). Pure maths, tested
+  against `gpu::fit_rect` + `gpu::layer_placement` (every fit, crop, turn, mirror, non-square
+  display): `Placed` (a picture on its display in display pixels, y down: scale and turn about the
+  uncropped centre, as the compositor), `moved`/`scaled`/`cropped`/`rotated` and their `snapped_*`
+  (`Targets`: display edges and middle, the other pictures up; reach `SNAP_REACH` points; sides
+  snap only on an upright picture), `sane_crop` (the compositor's limits, `within`), `readout`,
+  `ViewMap` (preview ↔ display through `PreviewOutput::warp`, so a corner pin or a part-of display
+  works), `View` (zoom/pan per host, `UiState::preview_edit.views`, dropped by
+  `note_preview_panes`, never saved; `most_zoom` keeps the drawn picture under 6000 px). Wiring:
+  `gather` (in `draw`, before the panes: what is up where via `Engine::layers` + `active`, the
+  selection's source sizes from the probe; text/shape use the home display's size), `overlay`
+  (after the picture is drawn), `take_actions` (a click selects via `Action::Select`, in `draw`
+  and `draw_popout`), `nudges`/`Action::NudgePicture` (arrows after a click in a preview,
+  `focus`; `keyboard()` takes them before ↑/↓ select), F fits. Edits go straight into
+  `MediaCue::transform` (the engine reads it each tick, so a playing cue follows). Undo: a press
+  ends the burst before, `History::hold` keeps it open while held, `take_done` closes it after the
+  release frame's JSON is seen (`acted || dragged` in `draw`). Off (no handles, no zoom) in Show
+  mode; handles also off in a test and on a follower (`may_edit`). Pan: a middle drag, a drag on
+  nothing, or Space held while dragging, which only while the pointer is over a zoomed preview
+  (`space_pans`, set by `overlay`, read by `keyboard()`, which then swallows Space instead of GO;
+  never in Show mode, where there is no zoom). `focus`/`space_pans` lapse when their preview
+  hasn't been drawn for a second (`drawn_at`, an `Instant`: pop-outs have their own egui clocks).
+  A drag crops each side at most `SIDE_CROP` (the inspector's 0.95). The governor: a zoomed picture is drawn through
+  `preview::callback_sized` (its paced picture made at the fitted size, so zooming neither
+  enlarges nor re-composites it out of turn), clipped to the bars. Tests: the module's own (maths)
+  and `ui/preview_edit_tests.rs` (mouse, both interfaces: move by the pointer's travel as one undo
+  step with a pause mid-drag, corner keeps aspect / Shift / Alt crops, snap and Ctrl, Show mode,
+  ghost then up, click selects, wheel zoom, F, arrows, a playing picture follows live, Space-drag
+  pans only over a zoomed preview, a popped-out preview's drag and arrows undo as steps).
