@@ -1219,7 +1219,10 @@ stays on the computer until you send it yourself.
   - **Start first and enter** (as QLab's): GO starts the first child and the playhead goes
     into the group, onto the next child; each GO then starts the next one (a child's
     auto-continue and auto-follow lead on to the next child, as in the list), and after
-    the last child the playhead leaves the group. Clicking a child puts the playhead on it.
+    the last child the playhead leaves the group. Clicking a child puts the playhead on it,
+    and Next/Previous step through the children; a collapsed group's row shows the playhead
+    while it is on a hidden child. The group's own Continue isn't followed (greyed in the
+    inspector): its children's are.
   - **Start one at random**: each time the group is started, one child, picked at random;
     tick **Don't repeat until all have played** to have every child once before any again
     (never the same twice in a row). Without it a child can come up twice running.

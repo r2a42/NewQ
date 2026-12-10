@@ -26,7 +26,10 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   `DoNotContinue`, nothing (neither `is_video` nor `is_sound`) and grey. `GroupMode::Other(Kept)`
   (0.46; before, an unknown mode made the cue `Unknown`): the group stays a group with its
   children, and is never played (`Engine::cant_play` and `start_with` refuse it; `cue_duration`
-  0; Test Mode's ceiling skips it); its children still fire on their own. `Cue::extra` and
+  0; Test Mode's ceiling skips it); its children still fire on their own. `GroupCue::extra`
+  (flattened, unwritten when empty) keeps such a mode's own fields; `CueKind::plays_here` (known and
+  not a group of a later mode) is what the "can't play here" counts (`ui/newer_file.rs`,
+  `net::play::read_show`), `start_with` and QLab's `isBroken` read. `Cue::extra` and
   `Show::extra` (`#[serde(flatten)]`) keep unknown fields; fields deeper in a known cue (a
   `MediaCue`'s, an output's) are still dropped. `compat::lenient`/`lenient_vec` read as the
   default the few kinds outside a cue that aren't kept (`wait_cards`, an output's `stream`, a
@@ -87,31 +90,44 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   Draws (`engine/draws.rs`, pure): every choice is SplitMix64 of (seed, group id, count, n):
   `pick` (Random; `no_repeat` = rounds of `order`), `order` (a pass's Fisher-Yates; a pass never
   starts with the child the last ended with: the first is swapped with a middle one, never the
-  last, so no chain back through the passes; two children keep pass 0's order). `Draws { seed,
+  last, so no chain back through the passes; two children keep pass 0's order; `join` false, a
+  shuffle that doesn't loop, is each pass's own shuffle). The draws are of the armed children at
+  the time: arming, disarming or adding a child part way through a no-repeat round can repeat
+  one or leave one out in that round. `Draws { seed,
   counts }` on `Engine::draws`: a random group's count is how many times it was fired, a shuffled
   playlist's how many passes it began. The seed is `Draws::fresh()` per `Engine::with_parts` (a
-  new order each run), 0 in `for_tests` (`set_draw_seed`). It travels in the heartbeat
+  new order each run), 0 in `for_tests` (`set_draw_seed`); `sync_lists` lets go of the counts
+  of groups no longer in the show. It travels in the heartbeat
   (`network.md`); `take_list_state`/`restore_list_state` put it aside for Test Mode; the audition
   is its own engine. `group_first` (what firing would start: the pick, the next pass's first, the
   first), `group_next` (playing: this pass's next, or a loop's next pass's first) for the cue
   list, the inspector and preloading (`starts_with`, `playing_next`).
   Engine: the `Group` arm of `start_with` makes `GroupState::children` the pass's order (Random:
   `[pick]`, `active.duration` the pick's; shuffled: `shuffled()`), with `looping`, `shuffled`,
-  `pass_began`; `advance_groups` fires `in_turn` groups' next child, and past a looping one's last
+  `played`; `advance_groups` fires `in_turn` groups' next child, and past a looping one's last
   (`rounds`) takes the children afresh (shuffled again), `next = 0`, fires the first where the
-  last ended (`chain_backdate`) — or ends it when no child of the pass was seen playing
-  `MIN_LOOP_PASS` (0.1 s) (`GroupState::child_began`/`longest`: children of no length, or that
-  can't start, however many) and says so. A crossfade into the next child follows the pass's order
+  last ended (`chain_backdate`) — or ends it when its children's own times this pass add up to
+  under `MIN_LOOP_PASS` (0.1 s) (`GroupState::played`: each child's most `elapsed` seen while
+  started; a pre-wait or a cue that never starts counts nothing, so cues of no length or that
+  can't start end it however many; short stingers that add up keep it going) and says so. A crossfade into the next child follows the pass's order
   (`crossfade_next`, `shuffled_crossfades` for the auto fade-out; `crossfade_to` is the check;
   `crossfade_into_next` is None for a shuffled group, so `cue_duration` counts no overlap there).
   Stop, fade-out and Stop all remove the group first, so a loop never goes round again.
   `cue_duration`: a loop `Some(None)`; Random the children's length when all are equal; Enter
-  its first child's; Other 0. Enter: `Show::entered_group`, `go_from` (what GO fires from a
-  playhead, inside an entered group the first armed child from there), `next_go` (where GO goes
-  on: the next child; past the group's first child and its continue chain for the group itself);
-  `go_playhead`, `go_plan`, `Command::will_start`, the preload walk, the header's, the new
-  interface's and the web page's "next" use them; `fire_next` lets an entered group's child
-  continue to `next_go` (other children still never chain). Groups don't nest: a group inside a
+  its first child's; Other 0. Enter: `Show::entered_group`, `is_enter_group`, `go_from` (what GO
+  fires from a playhead, inside an entered group the first armed child from there), `next_go`
+  (the next place GO goes through: the next armed child, after the last the cue after the group),
+  `chain_end` (the last cue firing one starts through continues, into an entered group by its
+  first child): `go_playhead` puts the playhead on `next_go(chain_end(fired))`, so a chain that
+  leaves the group never leaves it on a cue already playing. Ruling: an entered group's own
+  continue is never followed (`fire_next` returns, the preload walks stop; kept in the file, the
+  inspector greys it with `ENTER_CONTINUE_WORDS`); its children's continues are, to `next_go`
+  (other groups' children still never chain). `go_plan`, `Command::will_start`, the preload
+  walk, the header's, the new interface's and the web page's "next" use them. In `ui.rs` the
+  playhead follows `Show::playhead_for` (keeps a child of an entered group, else its top cue:
+  select, moves, grouping, deletes) and Next/Previous `playhead_step` (through an entered group's
+  children, `playhead_stop`); collapsing keeps it, and `marks_playhead` marks a collapsed group's
+  row when it is on a hidden child. Groups don't nest: a group inside a
   playlist is a Start control cue. Tests: `engine/groups_tests.rs` (fixed ticks and seeds),
   `engine/draws.rs`, `net/play_tests.rs` (`World::with_group`), `audition_tests.rs`,
   `qlab/tests.rs`.

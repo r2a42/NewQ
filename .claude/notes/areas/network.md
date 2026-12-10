@@ -471,9 +471,11 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
   engine's `Draws` (seed + a count per group, `engine/draws.rs`): the same commands and ticks give
   the same choices, with no message. Each NewQ makes its own seed; `PlayState::draws` (lenient,
   an older NewQ neither sends nor reads it) carries the primary's, and `net_correct`'s
-  `draws_correct` takes it at the first heartbeat compared and after that only when it differed at
-  two heartbeats in a row with the same state there (`DrawDoubts`), so a draw made here a tick
-  before a heartbeat isn't undone. Only draws to come change (R21). A backup that takes control
+  `draws_correct` takes it at the first heartbeat compared and after that only when this computer
+  is behind (another seed, or a group the primary drew more) at two heartbeats in a row with the
+  same state there (`DrawDoubts`); with the same seed it takes the most of each count, never
+  stepping back, so a draw made here a tick before a heartbeat isn't undone. A draws doubt isn't
+  in `NetCorrection::is_empty` (nothing on screen differs). Only draws to come change (R21). A backup that takes control
   keeps the state it took. Known gap: a GO done before the follower's first compared heartbeat
   draws with its own seed (a follower that has just joined); `net_correct` then stops the wrong
   child and starts the primary's (a group is never restarted as a group: `restartable`). Tests:
