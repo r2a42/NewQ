@@ -65,6 +65,11 @@ and runs cross clippy only when the change touches a .rs file with platform cfgs
 Cargo.lock or build.rs. `CHECK_CARGO_ARGS` passes extra cargo arguments. `scripts/gh_wait.sh --for
 25m <cmd>` exits 4 with "still running" before a Monitor's 30-minute limit.
 
+Zips are unpacked with `unpack_zip` in `package_release.sh` (unzip, else 7-Zip): GitHub's Windows
+image dropped unzip in December 2026, which failed 0.44.0's Windows build after it was tagged, so
+it shipped as 0.44.1. A tag that failed in `Release` can't be rebuilt with a fix (`release.yml`
+checks the tag out, and sessions can't move tags): the fix ships as the next patch version.
+
 ### As it was before (kept word for word; the above wins where they differ)
 
 - CI runs fmt, clippy, tests and the real-media tests on Ubuntu, Windows and

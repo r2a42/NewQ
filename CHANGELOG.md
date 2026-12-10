@@ -6,7 +6,10 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
-## 0.44.0
+## 0.44.1
+
+- 0.44.0 was never published: its Windows download failed to build (GitHub's Windows build
+  machines no longer have the unzip tool). 0.44.1 is the same NewQ, with that fixed.
 
 - **Arrange pictures by hand on the preview.** Select a picture cue and grab it in the Preview:
   drag to move, a corner to scale (Shift stretches), an edge to scale one way, Alt (Option) to
