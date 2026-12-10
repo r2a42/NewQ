@@ -4269,24 +4269,56 @@ impl CameraCue {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum GroupMode {
     /// Every child is fired when the group is; a child's pre-wait is its
     /// offset from the start of the group.
     #[default]
     Timeline,
     /// The children play one after another: each is fired when the one
-    /// before it has finished.
+    /// before it has finished. `GroupCue::looping` starts it again after the
+    /// last; `GroupCue::shuffle` plays them in a new order each pass.
     Playlist,
+    /// The first child is fired and the playhead goes into the group, onto
+    /// the child after it: each GO then fires the next child, as QLab's
+    /// "Start first child and enter into group".
+    Enter,
+    /// One child, picked at random each time the group is fired
+    /// (`GroupCue::no_repeat`: none again until all have played).
+    Random,
+    /// One a newer NewQ wrote, kept as it was written (`show::compat`). The
+    /// group is never played here (its children still can be, each on its
+    /// own): this NewQ won't play it as a different mode.
+    #[serde(untagged)]
+    Other(Kept),
 }
 
 impl GroupMode {
-    pub const ALL: [GroupMode; 2] = [GroupMode::Timeline, GroupMode::Playlist];
+    pub const ALL: [GroupMode; 4] = [
+        GroupMode::Timeline,
+        GroupMode::Playlist,
+        GroupMode::Enter,
+        GroupMode::Random,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             GroupMode::Timeline => "Start all together",
             GroupMode::Playlist => "Play in order",
+            GroupMode::Enter => "Start first and enter",
+            GroupMode::Random => "Start one at random",
+            GroupMode::Other(_) => "A newer NewQ's (not played here)",
+        }
+    }
+
+    /// A word for the cue list.
+    pub fn short(self) -> &'static str {
+        match self {
+            GroupMode::Timeline => "Together",
+            GroupMode::Playlist => "In order",
+            GroupMode::Enter => "Enter",
+            GroupMode::Random => "Random",
+            GroupMode::Other(_) => "Newer",
         }
     }
 
@@ -4298,6 +4330,36 @@ impl GroupMode {
             GroupMode::Playlist => {
                 "Each child starts when the one before it finishes (after its own pre-wait)."
             }
+            GroupMode::Enter => {
+                "GO starts the first child and the playhead goes into the group: each GO then \
+                 starts the next child."
+            }
+            GroupMode::Random => {
+                "Each time the group is started, one of its children starts, picked at random."
+            }
+            GroupMode::Other(_) => {
+                "A mode a newer NewQ made. This NewQ doesn't play the group; its children can \
+                 still be started on their own."
+            }
+        }
+    }
+
+    /// One child after another (a playlist, or the one a random group picked):
+    /// the group fires the next when the one before has finished.
+    pub fn in_turn(self) -> bool {
+        matches!(self, GroupMode::Playlist | GroupMode::Random)
+    }
+
+    /// The number QLab's OSC `/cue/{id}/mode` has for it (QLab 5's OSC
+    /// dictionary: 1 start first and enter, 3 timeline, 4 start random, 6
+    /// playlist). None for one this NewQ doesn't know.
+    pub fn qlab_number(self) -> Option<u8> {
+        match self {
+            GroupMode::Enter => Some(1),
+            GroupMode::Timeline => Some(3),
+            GroupMode::Random => Some(4),
+            GroupMode::Playlist => Some(6),
+            GroupMode::Other(_) => None,
         }
     }
 }
@@ -4319,6 +4381,36 @@ pub struct GroupCue {
     /// `timeline::model::settle`), so an untouched group is written as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeline: Option<TimelineSettings>,
+    /// A "play in order" group: after the last child it starts again from
+    /// the first, until it is stopped. (Not a slide show's.)
+    #[serde(default, rename = "loop", skip_serializing_if = "std::ops::Not::not")]
+    pub looping: bool,
+    /// A "play in order" group: the children in a new order each time it
+    /// starts (and each pass of a loop), never the same child twice in a row
+    /// across a pass's join. (Not a slide show's.)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shuffle: bool,
+    /// A random group: no child is picked again until every child has been.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_repeat: bool,
+}
+
+impl GroupCue {
+    /// It goes round after its last child (a playlist that isn't a slide show).
+    pub fn loops(&self) -> bool {
+        self.looping && self.mode == GroupMode::Playlist && self.slides.is_none()
+    }
+
+    /// Its children in a new order each pass (a playlist that isn't a slide show).
+    pub fn shuffles(&self) -> bool {
+        self.shuffle && self.mode == GroupMode::Playlist && self.slides.is_none()
+    }
+
+    /// It draws from the engine's random state (`engine/draws.rs`), which the
+    /// show network shares.
+    pub fn draws(&self) -> bool {
+        self.mode == GroupMode::Random || self.shuffles()
+    }
 }
 
 /// What starts the next slide of a slide show.
@@ -5496,6 +5588,59 @@ impl Show {
     /// The next armed top-level cue after the block containing `idx`.
     pub fn next_armed_top(&self, idx: usize) -> Option<usize> {
         self.next_top(idx).and_then(|n| self.armed_top_from(n))
+    }
+
+    /// The "start first and enter" group the cue at `idx` is a child of: GO
+    /// can be on it (the playhead goes into such a group).
+    pub fn entered_group(&self, idx: usize) -> Option<usize> {
+        let g = self.cue_index(self.cues[idx].parent?)?;
+        matches!(&self.cues[g].kind, CueKind::Group(gc) if gc.mode == GroupMode::Enter)
+            .then_some(g)
+    }
+
+    /// The cue GO fires with the playhead at `idx`: inside a "start first and
+    /// enter" group, the first armed child from there (none left: the armed
+    /// cue after the group); else the first armed top-level cue from there.
+    pub fn go_from(&self, idx: usize) -> Option<usize> {
+        let Some(g) = self.entered_group(idx) else {
+            return self.armed_top_from(idx);
+        };
+        if self.cues[g].armed {
+            let end = self.block_end(g);
+            if let Some(i) = (idx..end).find(|&i| self.cues[i].armed) {
+                return Some(i);
+            }
+        }
+        self.next_armed_top(g)
+    }
+
+    /// The cue GO reaches after the one at `idx` (with the playhead going on
+    /// past it): the next armed child inside a "start first and enter" group,
+    /// for such a group itself the child after its first, and otherwise the
+    /// next armed top-level cue. A child's continue follows the same way.
+    pub fn next_go(&self, idx: usize) -> Option<usize> {
+        if let Some(g) = self.entered_group(idx) {
+            let end = self.block_end(g);
+            return ((idx + 1)..end)
+                .find(|&i| self.cues[i].armed)
+                .or_else(|| self.next_armed_top(g));
+        }
+        if self.cues[idx].parent.is_none()
+            && matches!(&self.cues[idx].kind, CueKind::Group(g) if g.mode == GroupMode::Enter)
+        {
+            // The group fires its first child: GO goes on from past it and
+            // the children it continues into.
+            let end = self.block_end(idx);
+            if let Some(mut c) = ((idx + 1)..end).find(|&i| self.cues[i].armed) {
+                while self.cues[c].continue_mode.continues()
+                    && let Some(n) = ((c + 1)..end).find(|&i| self.cues[i].armed)
+                {
+                    c = n;
+                }
+                return self.next_go(c);
+            }
+        }
+        self.next_armed_top(idx)
     }
 
     /// A group's children that will run, in order.

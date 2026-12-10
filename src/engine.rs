@@ -4,6 +4,9 @@
 mod buses;
 mod cards;
 mod displays;
+pub mod draws;
+#[cfg(test)]
+mod groups_tests;
 mod net;
 mod outside;
 mod place;
@@ -109,6 +112,10 @@ const REVEAL_TIMEOUT: f64 = 3.0;
 /// stopped, and what follows starts at the tick: placed further back, a sound
 /// would skip its beginning and a picture never show its first frames.
 const ENDED_LATE_MAX: f64 = 0.05;
+
+/// A looping playlist whose pass took less than this (seconds: its children
+/// have no length) ends instead of going round, or it would every tick.
+const MIN_LOOP_PASS: f64 = 0.1;
 /// How long the shared time a cue ended at is kept for what it leads to (a
 /// group's next child, seen at the next tick).
 const ENDED_KEPT: f64 = 1.0;
@@ -469,6 +476,14 @@ pub struct GroupState {
     next: usize,
     /// A slide show that advances on GO: GO and the remote step through it.
     deck: bool,
+    /// A playlist that starts again after its last child (`GroupCue::loops`).
+    looping: bool,
+    /// A playlist whose children are in a new order each pass (`children`
+    /// is this pass's order).
+    shuffled: bool,
+    /// The group's `elapsed` when this pass began: a looping pass that took
+    /// no time isn't gone round again (it would every tick).
+    pass_began: f64,
 }
 
 /// What GO will do now (`Engine::go_plan`): what `Engine::go` does, for the
@@ -1081,12 +1096,19 @@ const PROBE_LIMIT: Duration = Duration::from_secs(30);
 fn crossfade_into_next(show: &Show, cue: &Cue) -> Option<(CueId, f64)> {
     let group = show.cue(cue.parent?)?;
     match &group.kind {
-        CueKind::Group(g) if g.mode == GroupMode::Playlist && g.slides.is_none() => {}
+        // (A shuffled one's next is the engine's: `Engine::crossfade_next`.)
+        CueKind::Group(g) if g.mode == GroupMode::Playlist && g.slides.is_none() && !g.shuffle => {}
         _ => return None,
     }
     let kids = show.armed_children(group.id);
     let at = kids.iter().position(|c| c.id == cue.id)?;
     let next = kids.get(at + 1)?;
+    crossfade_to(show, cue, next).map(|t| (next.id, t))
+}
+
+/// How long `next` crossfades in over `cue` when it follows it in a "play in
+/// order" group, if it does.
+fn crossfade_to(show: &Show, cue: &Cue, next: &Cue) -> Option<f64> {
     // A child with a wait of its own comes in by itself, after it.
     if next.pre_wait > 0.0 {
         return None;
@@ -1107,7 +1129,13 @@ fn crossfade_into_next(show: &Show, cue: &Cue) -> Option<(CueId, f64)> {
         && here.layer == m.layer
         && m.transition == Transition::Crossfade
         && m.fade_in > 0.0)
-        .then_some((next.id, m.fade_in))
+        .then_some(m.fade_in)
+}
+
+/// A "start first and enter" group at the top of the list: GO goes into it.
+fn entering(show: &Show, idx: usize) -> bool {
+    show.cues[idx].parent.is_none()
+        && matches!(&show.cues[idx].kind, CueKind::Group(g) if g.mode == GroupMode::Enter)
 }
 
 /// Whether a cue's length is a time it is held for (`MediaCue::end`), which
@@ -1236,6 +1264,7 @@ pub struct ListState {
     list_playheads: HashMap<u32, Option<CueId>>,
     paused: bool,
     runs: timeline::Runs,
+    draws: draws::Draws,
 }
 
 pub enum CueStatus {
@@ -1381,6 +1410,9 @@ pub struct Engine {
     would_send: Vec<(CueId, String)>,
     /// Values set from outside gliding on playing cues (`engine/outside.rs`).
     outside: outside::Glides,
+    /// The random choices of groups: the seed and each group's count
+    /// (`engine/draws.rs`). A follower takes the primary's.
+    draws: draws::Draws,
 }
 
 /// Where the shared clock was at the last `Engine::tick_shared`.
@@ -1496,6 +1528,7 @@ impl Engine {
             audition: false,
             would_send: Vec::new(),
             outside: outside::Glides::default(),
+            draws: draws::Draws::default(),
         }
     }
 
@@ -1576,6 +1609,7 @@ impl Engine {
             audition: false,
             would_send: Vec::new(),
             outside: outside::Glides::default(),
+            draws: draws::Draws::fresh(),
         }
     }
 
@@ -1887,8 +1921,33 @@ impl Engine {
             // Slide show: the slides are timed to end together with the last.
             CueKind::Group(g) if g.slides.is_some_and(|s| s.advance == Advance::OnGo) => Some(None),
             CueKind::Group(g) if g.slides.is_some() => Some(Some(show.slides_length(cue.id))),
+            // (A newer NewQ's mode doesn't play here: it takes no time.)
+            CueKind::Group(g) if matches!(g.mode, GroupMode::Other(_)) => Some(Some(0.0)),
+            // Round until it is stopped.
+            CueKind::Group(g) if g.loops() && !show.armed_children(cue.id).is_empty() => {
+                Some(None)
+            }
+            CueKind::Group(g) if matches!(g.mode, GroupMode::Random | GroupMode::Enter) => {
+                // Random: the one picked, known only when all are as long.
+                // Enter: the first child (the rest are GO's).
+                let children = show.armed_children(cue.id);
+                let take = if g.mode == GroupMode::Enter { 1 } else { children.len() };
+                let mut length = None;
+                for child in children.iter().take(take) {
+                    let Some(d) = self.cue_duration(show, child)? else {
+                        return Some(None);
+                    };
+                    let t = child.pre_wait + d;
+                    if length.is_some_and(|l: f64| (l - t).abs() > 1e-6) {
+                        return Some(None);
+                    }
+                    length = Some(t);
+                }
+                Some(Some(length.unwrap_or(0.0)))
+            }
             CueKind::Group(g) => {
-                // Timeline: until the last child ends. Playlist: all of them in turn.
+                // Timeline: until the last child ends. Playlist: all of them in
+                // turn (a shuffled one in any order: no crossfade is counted).
                 let mut total = 0.0_f64;
                 let children = show.armed_children(cue.id);
                 for (i, child) in children.iter().enumerate() {
@@ -1897,15 +1956,14 @@ impl Engine {
                     };
                     // A timeline's clip that waits for its fade-in plays its
                     // content after its lead-in.
-                    let lead = match g.mode {
-                        GroupMode::Timeline => timeline::lead_of(show, child),
-                        GroupMode::Playlist => 0.0,
+                    let together = g.mode == GroupMode::Timeline;
+                    let lead = if together {
+                        timeline::lead_of(show, child)
+                    } else {
+                        0.0
                     };
                     let t = child.pre_wait + lead + d;
-                    total = match g.mode {
-                        GroupMode::Timeline => total.max(t),
-                        GroupMode::Playlist => total + t,
-                    };
+                    total = if together { total.max(t) } else { total + t };
                     // A video that crossfades over the one before it starts that
                     // much early and can't be held longer to make up for it.
                     if g.mode == GroupMode::Playlist
@@ -2003,17 +2061,11 @@ impl Engine {
             return GoPlan::Timeline { key, does, then };
         }
         GoPlan::Cue(
-            self.playhead_top(show)
-                .and_then(|i| show.armed_top_from(i))
+            self.playhead
+                .and_then(|id| show.cue_index(id))
+                .and_then(|i| show.go_from(i))
                 .map(|i| show.cues[i].id),
         )
-    }
-
-    /// The top-level cue the playhead is on (or in), by its index.
-    fn playhead_top(&self, show: &Show) -> Option<usize> {
-        self.playhead
-            .and_then(|id| show.cue_index(id))
-            .map(|i| show.top_index(i))
     }
 
     /// Fire the cue at the playhead and move the playhead past its continue chain.
@@ -2048,23 +2100,25 @@ impl Engine {
         }) {
             return;
         }
-        let Some(here) = self.playhead_top(show) else {
+        let Some(here) = self.playhead.and_then(|id| show.cue_index(id)) else {
             self.log("GO: no cue at the playhead");
             return;
         };
         // Disarmed cues are passed over, as if they weren't in the list.
-        let Some(idx) = show.armed_top_from(here) else {
+        let Some(idx) = show.go_from(here) else {
             self.log("GO: every cue from the playhead on is disarmed");
             return;
         };
-        // Children never take the playhead: it moves over whole groups.
+        // The playhead moves over whole groups, but into a "start first and
+        // enter" group (onto the child after its first): `Show::next_go`.
         let mut end = idx;
         while show.cues[end].continue_mode.continues()
-            && let Some(next) = show.next_armed_top(end)
+            && !entering(show, end)
+            && let Some(next) = show.next_go(end)
         {
             end = next;
         }
-        self.playhead = show.next_armed_top(end).map(|i| show.cues[i].id);
+        self.playhead = show.next_go(end).map(|i| show.cues[i].id);
         log::info!("GO {} ({})", show.cues[idx].number, show.cues[idx].name);
         self.fire(show, show.cues[idx].id);
     }
@@ -2123,6 +2177,7 @@ impl Engine {
             list_playheads: std::mem::take(&mut self.list_playheads),
             paused: self.paused,
             runs: self.take_runs(),
+            draws: std::mem::replace(&mut self.draws, draws::Draws::fresh()),
         }
     }
 
@@ -2131,6 +2186,7 @@ impl Engine {
         self.active_list = state.active_list;
         self.list_playheads = state.list_playheads;
         self.runs = state.runs;
+        self.draws = state.draws;
         self.set_paused(state.paused);
     }
 
@@ -2294,10 +2350,17 @@ impl Engine {
     /// Whether `id` is a cue this NewQ can't read (`CueKind::Unknown`), saying
     /// so: it is never played here.
     fn cant_play(&mut self, show: &Show, id: CueId) -> bool {
-        let Some(note) = show
-            .cue(id)
-            .and_then(|c| c.kind.unknown_note().map(|n| (c, n)))
-        else {
+        let Some(note) = show.cue(id).and_then(|c| {
+            let newer_group = match &c.kind {
+                CueKind::Group(g) if matches!(g.mode, GroupMode::Other(_)) => Some(
+                    "a group in a mode a newer NewQ made: not played here (its children can be \
+                     started on their own)"
+                        .to_string(),
+                ),
+                _ => None,
+            };
+            newer_group.or_else(|| c.kind.unknown_note()).map(|n| (c, n))
+        }) else {
             return false;
         };
         let (cue, note) = note;
@@ -2341,7 +2404,17 @@ impl Engine {
             return;
         };
         // Nor do the clips of a timeline list: the timeline times them.
-        if show.cues[i].parent.is_some() || timeline::on_a_timeline_list(show, after) {
+        if timeline::on_a_timeline_list(show, after) {
+            return;
+        }
+        // The children of a "start first and enter" group continue as GO
+        // goes through them (`Show::next_go`); other children never do.
+        if show.cues[i].parent.is_some() {
+            if show.entered_group(i).is_some()
+                && let Some(next) = show.next_go(i)
+            {
+                self.fire(show, show.cues[next].id);
+            }
             return;
         }
         if let Some(next) = show.next_armed_top(i) {
@@ -3502,7 +3575,9 @@ impl Engine {
         };
         // (Every way of starting a cue comes here: a group's children, a
         // timeline's clips, a network command.)
-        if !original.kind.is_known() {
+        if !original.kind.is_known()
+            || matches!(&original.kind, CueKind::Group(g) if matches!(g.mode, GroupMode::Other(_)))
+        {
             self.cant_play(show, id);
             return;
         }
@@ -4134,17 +4209,39 @@ impl Engine {
                 }
             }
             CueKind::Group(g) => {
-                let children: Vec<CueId> = show.armed_children(id).iter().map(|c| c.id).collect();
+                // The children this pass plays, in the order they play: a
+                // random group's one pick, a shuffled playlist's order.
+                let armed: Vec<CueId> = show.armed_children(id).iter().map(|c| c.id).collect();
+                let children: Vec<CueId> = match g.mode {
+                    _ if armed.is_empty() => armed,
+                    GroupMode::Random => {
+                        let k = self.draws.take(id);
+                        draws::pick(self.draws.seed, id, k, armed.len(), g.no_repeat)
+                            .map(|i| vec![armed[i]])
+                            .unwrap_or_default()
+                    }
+                    _ if g.shuffles() => self.shuffled(id, &armed),
+                    _ => armed,
+                };
                 if children.is_empty() {
                     ok = false; // nothing to wait for
                 } else {
-                    active.duration = self.cue_duration(show, &cue).flatten();
+                    active.duration = match g.mode {
+                        GroupMode::Random => show
+                            .cue(children[0])
+                            .and_then(|c| Some(c.pre_wait + self.cue_duration(show, c)??)),
+                        _ => self.cue_duration(show, &cue).flatten(),
+                    };
                     // A slide show that advances on GO starts with its first slide.
                     let deck = g.slides.is_some_and(|s| s.advance == Advance::OnGo);
                     let first = match g.mode {
                         _ if deck => 1,
                         GroupMode::Timeline => children.len(),
-                        GroupMode::Playlist => 1,
+                        // (One of a newer NewQ's never gets here: `cant_play`.)
+                        GroupMode::Playlist
+                        | GroupMode::Random
+                        | GroupMode::Enter
+                        | GroupMode::Other(_) => 1,
                     };
                     if g.mode == GroupMode::Timeline && !deck && g.slides.is_none() {
                         // A timeline: its run starts the children on its clock
@@ -4165,6 +4262,9 @@ impl Engine {
                         children,
                         next: first,
                         deck,
+                        looping: g.loops(),
+                        shuffled: g.shuffles(),
+                        pass_began: 0.0,
                     });
                 }
             }
@@ -4472,6 +4572,9 @@ impl Engine {
         } else {
             self.advance_groups(show)
         };
+        // The crossfades into the next child of the shuffled playlists playing
+        // (their next is this pass's, not the list's).
+        let shuffled_next = self.shuffled_crossfades(show);
         let mut follow = Vec::new();
         // Ticking by a shared clock: the cues that came to their end, and the
         // shared time they got there.
@@ -5079,7 +5182,12 @@ impl Engine {
                     && !crossed
                     && m.fade_out > 0.0
                     && !cue
-                        .and_then(|c| crossfade_into_next(show, c))
+                        .and_then(|c| {
+                            shuffled_next
+                                .get(&c.id)
+                                .copied()
+                                .or_else(|| crossfade_into_next(show, c))
+                        })
                         .is_some_and(|(next, t)| {
                             // The next picture's crossfade fades this one: not before it
                             // has begun, and not for good if it is very late.
@@ -5320,6 +5428,115 @@ impl Engine {
                 .any(|a| a.cue_id == id && !a.held && !a.over_by_clock)
     }
 
+    /// The child after `cue` in the playing group `g` and how long it
+    /// crossfades in over it, if it does: in this pass's order for a shuffled
+    /// playlist, the list's for one in order (`crossfade_into_next`).
+    fn crossfade_next(&self, show: &Show, g: &GroupState, cue: &Cue) -> Option<(CueId, f64)> {
+        if !g.shuffled {
+            return crossfade_into_next(show, cue);
+        }
+        let at = g.children.iter().position(|c| *c == cue.id)?;
+        let next = show.cue(*g.children.get(at + 1)?)?;
+        crossfade_to(show, cue, next).map(|t| (next.id, t))
+    }
+
+    /// `crossfade_next` for every child of a shuffled playlist playing.
+    fn shuffled_crossfades(&self, show: &Show) -> HashMap<CueId, (CueId, f64)> {
+        let mut out = HashMap::new();
+        for a in &self.active {
+            if let ActiveKind::Group(g) = &a.kind
+                && g.shuffled
+                && !a.stopping
+            {
+                for c in g.children.iter().filter_map(|c| show.cue(*c)) {
+                    if let Some(x) = self.crossfade_next(show, g, c) {
+                        out.insert(c.id, x);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The child a group fired now would start first: a random group's next
+    /// pick, a shuffled playlist's next pass's first, the first of the others
+    /// (None for "start all together", which starts them all, or an empty
+    /// group). Known before it is fired: the draws are the seed's and count's.
+    pub fn group_first(&self, show: &Show, group: CueId) -> Option<CueId> {
+        let CueKind::Group(g) = &show.cue(group)?.kind else {
+            return None;
+        };
+        let armed = show.armed_children(group);
+        let count = self.draws.count(group);
+        let at = match g.mode {
+            GroupMode::Random => draws::pick(self.draws.seed, group, count, armed.len(), g.no_repeat)?,
+            GroupMode::Playlist if g.shuffles() => {
+                *draws::order(self.draws.seed, group, count, armed.len()).first()?
+            }
+            GroupMode::Playlist | GroupMode::Enter => 0,
+            GroupMode::Timeline | GroupMode::Other(_) => return None,
+        };
+        armed.get(at).map(|c| c.id)
+    }
+
+    /// The child a group plays next: while it plays, its next in this pass
+    /// (or a looping one's next pass's first); else what it would start
+    /// first (`group_first`). For the cue list's "next" and getting it ready.
+    pub fn group_next(&self, show: &Show, group: CueId) -> Option<CueId> {
+        let playing = self.active.iter().rev().find_map(|a| match &a.kind {
+            ActiveKind::Group(g) if a.cue_id == group && !a.stopping => Some((a, g)),
+            _ => None,
+        });
+        match playing {
+            Some((a, g)) if g.mode == GroupMode::Playlist => self.playing_next(show, a, g),
+            // A random group playing has played its pick: the next is the next draw's.
+            _ => self.group_first(show, group),
+        }
+    }
+
+    /// The next child of a playlist playing.
+    fn playing_next(&self, show: &Show, a: &ActiveCue, g: &GroupState) -> Option<CueId> {
+        if let Some(&c) = g.children.get(g.next) {
+            return Some(c);
+        }
+        if !g.looping {
+            return None;
+        }
+        self.group_first(show, a.cue_id)
+    }
+
+    /// The children a group fired now would start at once.
+    fn starts_with(&self, show: &Show, group: CueId) -> Vec<CueId> {
+        let Some(CueKind::Group(g)) = show.cue(group).map(|c| &c.kind) else {
+            return Vec::new();
+        };
+        if g.slides.is_some_and(|s| s.advance == Advance::OnGo) || g.mode != GroupMode::Timeline {
+            // (A slide show's first slide, and the next of one on GO; the
+            // others' first or pick.)
+            let deck = g.slides.is_some_and(|s| s.advance == Advance::OnGo);
+            return match g.slides {
+                Some(_) => show
+                    .armed_children(group)
+                    .iter()
+                    .take(if deck { 2 } else { 1 })
+                    .map(|c| c.id)
+                    .collect(),
+                None => self.group_first(show, group).into_iter().collect(),
+            };
+        }
+        show.armed_children(group).iter().map(|c| c.id).collect()
+    }
+
+    /// This pass's order of a shuffled playlist's children (`armed`, in the
+    /// list's order), the group's next pass taken (`engine/draws.rs`).
+    fn shuffled(&mut self, group: CueId, armed: &[CueId]) -> Vec<CueId> {
+        let pass = self.draws.take(group);
+        draws::order(self.draws.seed, group, pass, armed.len())
+            .into_iter()
+            .map(|i| armed[i])
+            .collect()
+    }
+
     /// Fire the next child of every playlist whose current child has finished.
     /// Returns the groups (instances) whose children have all finished.
     /// Ticking by a shared clock, each is placed at the shared time it was due
@@ -5329,6 +5546,9 @@ impl Engine {
         let mut done = Vec::new();
         let mut to_fire = Vec::new();
         let mut early = Vec::new();
+        // Looping playlists past their last child: (instance, group, how long
+        // the pass took, the group's time, where its last child ended).
+        let mut rounds = Vec::new();
         let ended = |id: &CueId| self.sync.and(self.net_ended.get(id).copied());
         for a in &self.active {
             let ActiveKind::Group(g) = &a.kind else {
@@ -5341,7 +5561,7 @@ impl Engine {
                 && let Some(&next) = g.children.get(g.next)
                 && let Some(&current) = g.next.checked_sub(1).and_then(|n| g.children.get(n))
                 && let Some((aimed, t)) =
-                    show.cue(current).and_then(|c| crossfade_into_next(show, c))
+                    show.cue(current).and_then(|c| self.crossfade_next(show, g, c))
                 && aimed == next
                 && let Some(c) = self.active.iter().find(|c| {
                     c.cue_id == current
@@ -5368,16 +5588,65 @@ impl Engine {
             if !self.timeline_group_may_end(a.instance) {
                 continue;
             }
+            let last_ended = || g.children.iter().filter_map(ended).reduce(f64::max);
             match g.children.get(g.next) {
-                Some(&child) if g.mode == GroupMode::Playlist => {
+                Some(&child) if g.mode.in_turn() => {
                     let before = g.next.checked_sub(1).and_then(|n| g.children.get(n));
                     to_fire.push((a.instance, child, before.and_then(ended)));
                 }
-                _ => done.push((
+                // A looping playlist past its last child goes round.
+                None if g.looping => rounds.push((
                     a.instance,
-                    g.children.iter().filter_map(ended).reduce(f64::max),
+                    a.cue_id,
+                    a.elapsed - g.pass_began,
+                    a.elapsed,
+                    last_ended(),
                 )),
+                _ => done.push((a.instance, last_ended())),
             }
+        }
+        for (instance, group, took, elapsed, due) in rounds {
+            // Its children now (the show may have changed), in this pass's order.
+            let (armed, shuffle) = match show.cue(group).map(|c| &c.kind) {
+                Some(CueKind::Group(gc)) if gc.loops() => (
+                    show.armed_children(group)
+                        .iter()
+                        .map(|c| c.id)
+                        .collect::<Vec<_>>(),
+                    gc.shuffles(),
+                ),
+                _ => (Vec::new(), false),
+            };
+            if armed.is_empty() || took < MIN_LOOP_PASS {
+                if !armed.is_empty() {
+                    let name = show
+                        .cue(group)
+                        .map_or_else(String::new, |c| format!("{} ({})", c.number, c.name));
+                    self.problem(format!(
+                        "Cue {name}: a pass of the loop took no time, so it doesn't go round \
+                         again (its children have no length: give one a pre-wait or a length)"
+                    ));
+                }
+                done.push((instance, due));
+                continue;
+            }
+            let children = if shuffle {
+                self.shuffled(group, &armed)
+            } else {
+                armed
+            };
+            let first = children[0];
+            if let Some(ActiveKind::Group(g)) = self
+                .active
+                .iter_mut()
+                .find(|a| a.instance == instance)
+                .map(|a| &mut a.kind)
+            {
+                g.children = children;
+                g.next = 0;
+                g.pass_began = elapsed;
+            }
+            to_fire.push((instance, first, due));
         }
         // A held cue started early is held that much longer, so it ends when it
         // would have and the group keeps its timing (a video can't be: see
@@ -5484,13 +5753,13 @@ impl Engine {
                 if let CueKind::Group(g) = &show.cues[next].kind {
                     let room =
                         MAX_PRELOAD_CHILDREN.saturating_sub(group_children_wanted(&wanted, show));
-                    for child in show.armed_children(show.cues[next].id).into_iter().take(
-                        if g.mode == GroupMode::Playlist {
-                            1
-                        } else {
-                            room
-                        },
-                    ) {
+                    let starts = self.starts_with(show, show.cues[next].id);
+                    for child in show
+                        .armed_children(show.cues[next].id)
+                        .into_iter()
+                        .filter(|c| starts.contains(&c.id))
+                        .take(room)
+                    {
                         if child.kind.preloads()
                             && timeline::starts_soon(g, child)
                             && !wanted.contains(&child.id)
@@ -5513,10 +5782,12 @@ impl Engine {
                     }
                 }
             }
-            // The child a playlist will play next.
+            // The child a playlist will play next (a looping one's next
+            // pass's first too).
             if let ActiveKind::Group(g) = &a.kind
                 && g.mode == GroupMode::Playlist
-                && let Some(&next) = g.children.get(g.next)
+                && !a.stopping
+                && let Some(next) = self.playing_next(show, a, g)
                 && show.cue(next).is_some_and(|c| c.kind.preloads())
             {
                 wanted.push(next);
@@ -5525,7 +5796,7 @@ impl Engine {
         if let Some(mut idx) = self
             .playhead
             .and_then(|p| show.cue_index(p))
-            .and_then(|i| show.armed_top_from(i))
+            .and_then(|i| show.go_from(i))
         {
             loop {
                 let cue = &show.cues[idx];
@@ -5534,12 +5805,12 @@ impl Engine {
                 }
                 // A group at the playhead: the children that start with it.
                 if let CueKind::Group(g) = &cue.kind {
-                    let mode = g.mode;
-                    let deck = g.slides.is_some_and(|s| s.advance == Advance::OnGo);
-                    for (n, child) in show.armed_children(cue.id).into_iter().enumerate() {
-                        if (mode == GroupMode::Playlist && n > 0) || (deck && n > 1) {
-                            break;
-                        }
+                    let starts = self.starts_with(show, cue.id);
+                    for child in show
+                        .armed_children(cue.id)
+                        .into_iter()
+                        .filter(|c| starts.contains(&c.id))
+                    {
                         if child.kind.preloads()
                             && timeline::starts_soon(g, child)
                             && group_children_wanted(&wanted, show) < MAX_PRELOAD_CHILDREN

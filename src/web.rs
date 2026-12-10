@@ -387,7 +387,7 @@ pub fn snapshot_json(show: &Show, engine: &mut Engine) -> String {
     let next = engine
         .playhead
         .and_then(|id| show.cue_index(id))
-        .and_then(|i| show.armed_top_from(i))
+        .and_then(|i| show.go_from(i))
         .map(|i| &show.cues[i]);
     use std::fmt::Write as _;
     // Written out by hand: with thousands of cues this runs a few times a

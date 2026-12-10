@@ -2307,7 +2307,7 @@ fn transport(
             // The cue GO will fire: disarmed cues at the playhead are passed over.
             let at_playhead = engine.playhead.and_then(|id| show.cue_index(id));
             let next = at_playhead
-                .and_then(|i| show.armed_top_from(i))
+                .and_then(|i| show.go_from(i))
                 .map(|i| &show.cues[i]);
             let standing = if show.lists.is_empty() {
                 "Standing by".to_string()

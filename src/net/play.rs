@@ -167,8 +167,7 @@ impl Command {
             Command::Fire { cue } => Some(*cue),
             Command::Go { playhead, .. } | Command::GoPlayhead { playhead, .. } => playhead
                 .and_then(|p| show.cue_index(p))
-                .map(|i| show.top_index(i))
-                .and_then(|i| show.armed_top_from(i))
+                .and_then(|i| show.go_from(i))
                 .map(|i| show.cues[i].id),
             _ => None,
         }

@@ -59,7 +59,7 @@ fn next_cue<'a>(show: &'a Show, engine: &Engine) -> Option<&'a Cue> {
         return None;
     }
     let at = engine.playhead.and_then(|id| show.cue_index(id))?;
-    show.armed_top_from(at).map(|i| &show.cues[i])
+    show.go_from(at).map(|i| &show.cues[i])
 }
 
 /// Up to `n` armed top-level cues that follow `after` in its list.
