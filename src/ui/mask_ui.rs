@@ -9,6 +9,9 @@ use crate::show::{BlendMode, MaskChannel, MaskFrom, MaskKind, MaskPicture, MaskS
 /// The section's heading.
 pub(super) const HEADING: &str = "Blend and mask";
 
+/// The track matte's cue before one is picked.
+pub(super) const CHOOSE: &str = "Choose a cue…";
+
 /// What a track matte does, said where one is chosen.
 pub(super) const MATTE_WORDS: &str = "The chosen cue's picture, where it is on the display, \
      masks this one, and isn't shown itself while it does. It must play on the same display; \
@@ -156,7 +159,16 @@ fn picture_rows(
     template: bool,
     actions: &mut Vec<Action>,
 ) {
-    let was = Comes::of(picture.as_ref());
+    // "Another cue" chosen but no cue yet: none is taken until one is
+    // picked (kept in egui's memory: nothing is written to the show).
+    let choosing_id = egui::Id::new(("matte_choosing", cue_id.0));
+    let choosing =
+        picture.is_none() && ui.data(|d| d.get_temp::<bool>(choosing_id).unwrap_or(false));
+    let was = if choosing {
+        Comes::Cue
+    } else {
+        Comes::of(picture.as_ref())
+    };
     let mut from = was;
     egui::Grid::new(("mask_picture", cue_id.0))
         .num_columns(2)
@@ -177,13 +189,31 @@ fn picture_rows(
             ui.end_row();
             if from != was {
                 *picture = match from {
-                    Comes::None | Comes::Other => None,
+                    Comes::None | Comes::Other | Comes::Cue => None,
                     Comes::File => Some(MaskPicture::file(PathBuf::new())),
-                    Comes::Cue => pictures.first().map(|(id, _)| MaskPicture::cue(*id)),
                 };
+                ui.data_mut(|d| d.insert_temp(choosing_id, from == Comes::Cue));
                 if from == Comes::File {
                     actions.push(Action::AskFile(DialogFor::MaskFile(cue_id)));
                 }
+            }
+            if from == Comes::Cue && picture.is_none() {
+                ui.label("Cue");
+                let mut chosen = None;
+                egui::ComboBox::from_id_salt(("matte_cue", cue_id.0))
+                    .selected_text(CHOOSE)
+                    .show_ui(ui, |ui| {
+                        for (c, label) in pictures {
+                            if ui.selectable_label(false, label).clicked() {
+                                chosen = Some(*c);
+                            }
+                        }
+                    });
+                if let Some(c) = chosen {
+                    *picture = Some(MaskPicture::cue(c));
+                    ui.data_mut(|d| d.insert_temp(choosing_id, false));
+                }
+                ui.end_row();
             }
             let Some(p) = picture.as_mut() else {
                 return;

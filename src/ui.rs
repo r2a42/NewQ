@@ -10949,9 +10949,13 @@ impl FormCx {
             media_cues: cue_list(&|c| {
                 c.kind.media().is_some() || matches!(c.kind, CueKind::Group(_))
             }),
+            // (Not one that takes this cue as its own matte: two cues can't
+            // be each other's.)
             picture_cues: cue_list(&|c| {
                 c.id != cue.id
-                    && c.kind.media().is_some()
+                    && c.kind
+                        .media()
+                        .is_some_and(|m| m.mask.matte_cue() != Some(cue.id))
                     && crate::show::props::parts_of(c.kind.cue_type())
                         .contains(&crate::show::props::Part::Geometry)
                     && !matches!(c.kind, CueKind::Fade(_))

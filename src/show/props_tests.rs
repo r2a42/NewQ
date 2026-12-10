@@ -943,3 +943,31 @@ fn a_pasted_track_matte_follows_its_cue() {
     let heads = show.paste_cues(&one, None, 0, false, false);
     assert!(media(&show, heads[0]).mask.picture.is_none());
 }
+
+/// A paste never makes a cue its own track matte, nor two cues each
+/// other's: the target keeps the mask picture it had.
+#[test]
+fn a_paste_makes_no_track_matte_cycle() {
+    let (mut show, ids) = show_with(&[CueType::Image, CueType::Video, CueType::Image]);
+    let (a, b, c) = (ids[0], ids[1], ids[2]);
+    // A takes B; pasting "takes A" onto B would make them each other's.
+    show.cue_mut(a)
+        .unwrap()
+        .kind
+        .media_mut()
+        .unwrap()
+        .mask
+        .picture = Some(MaskPicture::cue(b));
+    let mut from = show.cue(c).unwrap().clone();
+    from.kind.media_mut().unwrap().mask.picture = Some(MaskPicture::cue(a));
+    show.paste_properties(&from, &[b, c], &[PropGroup::Effects]);
+    assert!(
+        media(&show, b).mask.picture.is_none(),
+        "B keeps its own (none)"
+    );
+    assert_eq!(media(&show, c).mask.matte_cue(), Some(a), "C may take A");
+    // Pasting "takes C" onto C: never its own matte.
+    from.kind.media_mut().unwrap().mask.picture = Some(MaskPicture::cue(c));
+    show.paste_properties(&from, &[c], &[PropGroup::Effects]);
+    assert_eq!(media(&show, c).mask.matte_cue(), Some(a));
+}
