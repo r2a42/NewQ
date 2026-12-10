@@ -773,6 +773,70 @@ pub(crate) struct Seen {
     /// Up, but not where its stored geometry puts it: a fade cue, an outside
     /// value or keyframes hold it now.
     pub held: bool,
+    /// Its shape mask (`show::masks`), drawn and dragged on a selected
+    /// picture: its middle moves it, its corner sizes it.
+    pub mask: Option<crate::show::MaskShape>,
+}
+
+/// Where a picture's shape mask is, in the picture's local terms (`Placed::
+/// local`'s): its middle and half its size (the compositor's sums:
+/// `layer_mix::MixUniform::of`).
+pub(crate) fn mask_local(pl: &Placed, m: &crate::show::MaskShape) -> (Pos2, Vec2) {
+    let [x, y, w, h, _] = m.safe();
+    let (fw, fh) = (pl.fitted.x, pl.fitted.y);
+    (pos2(x * fw, y * fh), vec2(w / 2.0 * fw, h / 2.0 * fh))
+}
+
+/// The mask's outline on the display: a rectangle's four corners, or an
+/// ellipse as 48 points.
+pub(crate) fn mask_outline(pl: &Placed, m: &crate::show::MaskShape) -> Vec<Pos2> {
+    let (c, r) = mask_local(pl, m);
+    match m.kind {
+        crate::show::MaskKind::Rectangle => [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+            .iter()
+            .map(|(sx, sy)| pl.at(c + vec2(sx * r.x, sy * r.y)))
+            .collect(),
+        _ => (0..48)
+            .map(|i| {
+                let a = i as f32 / 48.0 * std::f32::consts::TAU;
+                pl.at(c + vec2(a.cos() * r.x, a.sin() * r.y))
+            })
+            .collect(),
+    }
+}
+
+/// The mask's handles on the display: its middle, and the corner of its box
+/// (bottom right, as the picture's own sides go).
+pub(crate) fn mask_grips(pl: &Placed, m: &crate::show::MaskShape) -> [Pos2; 2] {
+    let (c, r) = mask_local(pl, m);
+    [pl.at(c), pl.at(c + r)]
+}
+
+/// The mask after a drag of its middle (`corner` false: moved by the
+/// pointer's travel) or its corner (sized about its middle to the pointer),
+/// from `grab` to `at` (display points), kept to what is drawn.
+pub(crate) fn mask_dragged(
+    start: &crate::show::MaskShape,
+    pl: &Placed,
+    corner: bool,
+    grab: Pos2,
+    at: Pos2,
+) -> crate::show::MaskShape {
+    let (fw, fh) = (pl.fitted.x.max(1e-3), pl.fitted.y.max(1e-3));
+    let mut m = start.clone();
+    if corner {
+        let (c, _) = mask_local(pl, start);
+        let d = pl.back(at) - c;
+        m.width = 2.0 * d.x.abs() / fw;
+        m.height = 2.0 * d.y.abs() / fh;
+    } else {
+        let d = pl.back(at) - pl.back(grab);
+        m.x = start.x + d.x / fw;
+        m.y = start.y + d.y / fh;
+    }
+    let [x, y, w, h, f] = m.safe();
+    (m.x, m.y, m.width, m.height, m.feather) = (x, y, w, h, f);
+    m
 }
 
 /// A drag on a preview.
@@ -804,6 +868,17 @@ enum DragWhat {
     },
     /// The view, from where the pointer was (`moved` as above).
     Pan { last: Pos2, from: Pos2, moved: bool },
+    /// A picture's shape mask: its middle, or its corner (`corner`).
+    Mask {
+        cue: CueId,
+        corner: bool,
+        start: crate::show::MaskShape,
+        placed: Placed,
+        /// Where it was taken (display).
+        grab: Pos2,
+        from: Pos2,
+        moved: bool,
+    },
 }
 
 /// Everything the previews keep for arranging pictures.
@@ -838,7 +913,7 @@ impl PreviewEdit {
         matches!(
             &self.drag,
             Some(Drag {
-                what: DragWhat::Pictures { .. },
+                what: DragWhat::Pictures { .. } | DragWhat::Mask { .. },
                 ..
             })
         )
@@ -971,6 +1046,7 @@ pub(crate) fn gather(show: &Show, engine: &mut Engine, st: &mut UiState) {
                     moving: false,
                     fit: Some(l.fit),
                     held,
+                    mask: None,
                 }),
             }
         }
@@ -1002,12 +1078,14 @@ pub(crate) fn gather(show: &Show, engine: &mut Engine, st: &mut UiState) {
             moving: false,
             fit,
             held: false,
+            mask: None,
         });
     }
     for s in &mut seen {
         s.selected = selected.contains(&s.id);
         if let Some(m) = show.cue(s.id).and_then(|c| c.kind.media()) {
             s.displays = m.displays(show);
+            s.mask = m.mask.shape.clone().filter(|s| s.draws());
             s.moving = m.motion.x.is_some()
                 || m.motion.y.is_some()
                 || m.motion.scale_x.is_some()
@@ -1259,17 +1337,58 @@ pub(crate) fn overlay(ui: &mut Ui, show: &mut Show, st: &mut UiState, d: &OnDisp
             .find(|(_, pl, _)| pl.contains(map.to_display(p)))
             .map(|(s, _, _)| (s.id, Grip::Move))
     };
+    // A selected picture's shape mask handles: its middle and corner.
+    let mask_at = |here: &[(Seen, Placed, Option<usize>)], p: Pos2| {
+        here.iter()
+            .rev()
+            .filter(|(s, _, _)| s.selected)
+            .find_map(|(s, pl, _)| {
+                let m = s.mask.as_ref()?;
+                let [mid, corner] = mask_grips(pl, m).map(|q| map.to_view(q));
+                if corner.distance(p) <= reach {
+                    Some((s.id, true, m.clone(), *pl))
+                } else if mid.distance(p) <= reach {
+                    Some((s.id, false, m.clone(), *pl))
+                } else {
+                    None
+                }
+            })
+    };
     if (pressed || middle) && over && area.hovered() {
         let p = pointer.unwrap_or_default();
         st.preview_edit.pressed_on = true;
         if zoomable && (pressed || middle) {
             st.preview_edit.focus = Some(d.host);
         }
-        let hit = if middle || !editable {
+        let mask_hit = if middle || !editable {
+            None
+        } else {
+            mask_at(&here, p)
+        };
+        let hit = if middle || !editable || mask_hit.is_some() {
             None
         } else {
             at_press(&here, p)
         };
+        let took_mask = mask_hit.is_some();
+        if let Some((cue, corner, start, placed)) = mask_hit {
+            st.history.end_burst();
+            st.preview_edit.drag = Some(Drag {
+                host: d.host,
+                display: d.display,
+                what: DragWhat::Mask {
+                    cue,
+                    corner,
+                    start,
+                    placed,
+                    grab: map.to_display(p),
+                    from: p,
+                    moved: false,
+                },
+                epoch: st.show_epoch,
+                missed: 0,
+            });
+        }
         match hit {
             Some((cue, grip)) => {
                 // What a drag takes: a handle its picture; inside, every
@@ -1305,7 +1424,7 @@ pub(crate) fn overlay(ui: &mut Ui, show: &mut Show, st: &mut UiState, d: &OnDisp
                     missed: 0,
                 });
             }
-            None if zoomable => {
+            None if zoomable && !took_mask => {
                 st.preview_edit.drag = Some(Drag {
                     host: d.host,
                     display: d.display,
@@ -1344,7 +1463,9 @@ pub(crate) fn overlay(ui: &mut Ui, show: &mut Show, st: &mut UiState, d: &OnDisp
         // Past the slop once, it follows from then on.
         if let (Some(g), Some(p)) = (&mut st.preview_edit.drag, p) {
             match &mut g.what {
-                DragWhat::Pan { from, moved, .. } | DragWhat::Pictures { from, moved, .. } => {
+                DragWhat::Pan { from, moved, .. }
+                | DragWhat::Pictures { from, moved, .. }
+                | DragWhat::Mask { from, moved, .. } => {
                     *moved |= from.distance(p) > CLICK_SLOP;
                 }
             }
@@ -1439,6 +1560,35 @@ pub(crate) fn overlay(ui: &mut Ui, show: &mut Show, st: &mut UiState, d: &OnDisp
                     st.json_stale = true;
                 }
                 DragWhat::Pictures { .. } => {}
+                DragWhat::Mask {
+                    cue,
+                    corner,
+                    start,
+                    placed,
+                    grab,
+                    moved: true,
+                    ..
+                } if editable => {
+                    let new = mask_dragged(&start, &placed, corner, grab, map.to_display(p));
+                    if let Some(m) = show
+                        .cues
+                        .iter_mut()
+                        .find(|c| c.id == cue)
+                        .and_then(|c| c.kind.media_mut())
+                        && m.mask.shape.as_ref() != Some(&new)
+                    {
+                        st.preview_edit.readout = Some(format!(
+                            "Mask: middle {:+.1}%, {:+.1}%  size {:.1}% × {:.1}%",
+                            new.x * 100.0,
+                            new.y * 100.0,
+                            new.width * 100.0,
+                            new.height * 100.0
+                        ));
+                        m.mask.shape = Some(new);
+                        st.json_stale = true;
+                    }
+                }
+                DragWhat::Mask { .. } => {}
             }
         }
         ui.ctx().request_repaint();
@@ -1492,6 +1642,29 @@ pub(crate) fn overlay(ui: &mut Ui, show: &mut Show, st: &mut UiState, d: &OnDisp
                 ring,
                 Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.7)),
             ));
+        }
+        // A selected picture's shape mask: its outline, dashed, and its
+        // middle and corner handles.
+        if s.selected
+            && editable
+            && let Some(m) = &s.mask
+        {
+            let mut outline: Vec<Pos2> =
+                mask_outline(pl, m).into_iter().map(|q| map.to_view(q)).collect();
+            if let Some(first) = outline.first().copied() {
+                outline.push(first);
+            }
+            let stroke = Stroke::new(1.5, theme::STANDBY);
+            painter.extend(egui::Shape::dashed_line(&outline, stroke, 5.0, 3.0));
+            let [mid, corner] = mask_grips(pl, m).map(|q| map.to_view(q));
+            painter.circle(mid, 4.5, Color32::WHITE, Stroke::new(1.0, theme::STANDBY));
+            painter.rect(
+                Rect::from_center_size(corner, Vec2::splat(7.0)),
+                3.5,
+                Color32::WHITE,
+                Stroke::new(1.0, theme::STANDBY),
+                egui::StrokeKind::Middle,
+            );
         }
     }
     if mine
@@ -2282,5 +2455,52 @@ mod tests {
         );
         assert_eq!(grip_at(&pts, true, pos2(30.0, 30.0), 7.0), Some(Grip::Move));
         assert_eq!(grip_at(&pts, false, pos2(30.0, 30.0), 7.0), None);
+    }
+    /// A shape mask's handles lie where the compositor draws its middle and
+    /// its box's corner, however the picture is moved, scaled, turned and
+    /// cropped; dragging its middle moves it as far as the pointer, its
+    /// corner sizes it to the pointer.
+    #[test]
+    fn a_masks_handles_follow_its_picture_and_drag_as_far_as_the_pointer() {
+        use crate::show::{MaskKind, MaskShape};
+        let shape = MaskShape {
+            kind: MaskKind::Rectangle,
+            x: 0.1,
+            y: -0.2,
+            width: 0.4,
+            height: 0.3,
+            ..Default::default()
+        };
+        for t in transforms() {
+            let pl = Placed::new((640, 360), (1920, 1080), Fit::Contain, t);
+            if !sane_transform(&t) || pl.scale().x.abs() < 0.3 || pl.scale().y.abs() < 0.3 {
+                continue;
+            }
+            // The middle: the picture's uv (0.6, 0.3) where the compositor puts it.
+            let [mid, corner] = mask_grips(&pl, &shape);
+            let uv_at = |u: f32, v: f32| {
+                pl.at(pos2((u - 0.5) * pl.fitted.x, (v - 0.5) * pl.fitted.y))
+            };
+            near(mid, uv_at(0.6, 0.3), "middle");
+            near(corner, uv_at(0.8, 0.45), "corner");
+            // Moved by the pointer's travel.
+            let to = mid + vec2(37.0, -12.0);
+            let moved = mask_dragged(&shape, &pl, false, mid, to);
+            near(mask_grips(&pl, &moved)[0], to, "moved middle");
+            assert!((moved.width - shape.width).abs() < 1e-6);
+            // Sized to the pointer, about its middle.
+            let to = corner + vec2(20.0, 15.0);
+            let sized = mask_dragged(&shape, &pl, true, corner, to);
+            near(mask_grips(&pl, &sized)[0], mid, "kept middle");
+            near(mask_grips(&pl, &sized)[1], to, "sized corner");
+            // An ellipse's outline goes through its box's sides' middles.
+            let ellipse = MaskShape {
+                kind: MaskKind::Ellipse,
+                ..shape.clone()
+            };
+            let ring = mask_outline(&pl, &ellipse);
+            near(ring[0], uv_at(0.8, 0.3), "ellipse's right");
+            near(ring[12], uv_at(0.6, 0.45), "ellipse's bottom");
+        }
     }
 }

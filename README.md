@@ -1571,6 +1571,53 @@ stays on the computer until you send it yourself.
   picture); a corner-pinned one does, on the pinned picture. A cue whose
   position, scale or turn has keyframes is arranged by its steady values (the
   keyframes lead while it plays, and the readout says so).
+- **Blend modes and masks:** the *Blend and mask* section of the *Effects* tab of
+  any cue with a picture (video, image, text, shape, camera, NDI, stream, shader,
+  slides).
+  - **Blend mode:** how the picture meets everything under it on its display, in
+    layer order. *Normal* (as before), *Add* (its light added: flares, sparks,
+    anything on black), *Subtract*, *Multiply* (darkens by its colour, white
+    leaves what is under it: shadows, gobos), *Screen* (lightens by its colour,
+    black leaves it: like two projectors on one screen), *Overlay*, *Lighten*,
+    *Darken* and *Difference*. Opacity, fade-ins, fade-outs and crossfades work
+    with every mode: a Multiply fading in darkens a little more each frame, an
+    Add brings its light in. The sums are on the picture as the display shows it
+    (sRGB values, as Photoshop, After Effects and QLab blend by default), and a
+    16-bit display gives the same picture as an 8-bit one, only smoother.
+  - **Shape mask:** tick *Shape mask* for a rectangle or ellipse the picture shows
+    through, with its middle, size and *Soft edge* (a feather as wide across as
+    down), and *Invert* to show the picture outside it instead. The mask is in the
+    picture's own frame: it moves, scales, turns and crops with the picture,
+    keyframes and all. With the cue selected, the preview draws the mask's
+    outline dashed with two handles: drag the round one to move the mask, the
+    square one to size it.
+  - **Mask picture:** a still picture file (PNG or JPEG) stretched over the cue's
+    picture: where it is white the cue shows, where it is black it doesn't (or
+    choose *Alpha*: opaque shows, see-through hides); *Invert* swaps them. The
+    file is show media like any cue's file: it is copied to the other computers of
+    a show network, the Media manager lists it, finds it when it is missing and
+    copies it with *Copy all media into a folder*. Until the file is read (on a
+    display computer, until it has arrived) nothing of the cue shows, rather than
+    all of it.
+  - **Track matte:** choose *Another cue (track matte)* and a cue: that cue's
+    picture, where it is on the same display, masks this one (by its light or
+    alpha, as above, and at its opacity, so fading the matte cue fades the reveal),
+    and is not drawn itself while it does. A moving video makes a moving mask. If
+    the matte cue isn't playing on that display, nothing of this cue shows (all of
+    it, inverted). The matte's own colour, effects and masks aren't used: its
+    picture, placement and opacity are.
+  - A cue in Normal with no mask is drawn exactly as before, at the same cost. A
+    masked cue costs a little more where it is drawn; each blended cue costs one
+    copy of its display's picture a frame (a blended cue reads what is under it).
+    Blend modes and masks show on the displays, the previews, the 3D stage's
+    screens, mapped projectors and streams alike, and every computer of a show
+    network draws them the same. They are pasted with *Effects* in *Paste
+    properties* (a track matte only within one show) and kept in cue templates
+    (with a mask picture's file; never a track matte). A show from an older NewQ
+    opens unchanged; a newer NewQ's blend mode or mask kind is kept and drawn
+    here as Normal or as no mask.
+  - Not yet: keyframing a mask (it follows the picture's own keyframes), a mask
+    on a sub display or a display as a whole.
 - **Remote control (OSC and MIDI):** turn these on on the *OSC* and *MIDI* pages of
   the settings; they are saved in the show. Both are off until you
   enable them, because anyone who can reach the OSC port on your network can

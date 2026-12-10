@@ -437,3 +437,37 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   `ui/text_cue_tests.rs`, `engine/text_tests.rs` (a font arriving redraws once, a timer held
   still and restyled, dead drawing threads), `relink.rs` (`a_text_cues_font_file_is_…`,
   `a_text_templates_font_file_is_…`), `bulk_edit.rs`, `ui.rs` (`a_font_file_given_to_a_text_…`).
+
+## Blend modes and masks (`src/show/masks.rs`, `src/engine/masks.rs`; Dec 2026)
+
+  Model: `MediaCue::blend` (`BlendMode`: Normal default and unwritten, Add, Subtract, Multiply,
+  Screen, Overlay, Lighten, Darken, Difference, `Other(Kept)` drawn as Normal: `here()`, `code()`)
+  and `MediaCue::mask` (`CueMask`, unwritten when empty, read by `compat::lenient`: `shape:
+  Option<MaskShape>` { `kind: MaskKind` Rectangle/Ellipse/`Other(Kept)` (masks nothing), x, y
+  (middle from the picture's middle, shares), width, height, feather (share of the shorter side),
+  invert }, `picture: Option<MaskPicture>` { `from: MaskFrom` File(path)/Cue(id)/`Other(Kept)`,
+  `channel: MaskChannel` Luma/Alpha/`Other(Kept)` (luma here), invert }; each struct has a
+  flattened `extra`, so a later NewQ's fields are kept (not only its kinds)). `MaskShape::safe`
+  (finite, within `MASK_MOST_*`). Mask files: `Show::mask_paths` (cues', once),
+  `mask_paths_mut` (cues and templates: relative on save, absolute on load),
+  `template_mask_paths`. Paste properties: blend and masks are **Effects** (the picture's look; the
+  mask file with them, as a text's font file is its Style; a track matte only `same_show`, else the
+  target keeps its own picture); `strip_own` drops a track matte (a cue's own) and keeps a mask
+  file; `paste_cues` maps a matte to the pasted cue, keeps it within the show, drops it from
+  another. `media_field_parts` gives both a part. Tests: `show/masks_tests.rs` (old show loads
+  and saves byte for byte, defaults unwritten, a newer NewQ's mode/kinds/fields kept and drawn as
+  none, an unreadable mask is none and the cue plays, safe numbers, relative paths),
+  `props_tests.rs`.
+  Engine: `ActiveCue::mix` (`CueMix { blend, mask, image: MaskImage }`, on the ActiveCue so a card
+  turning into a film keeps it), followed each tick in the media block (`CueMix::follow`) for
+  Video and Image kinds; `MaskImage` looks the file up through the finder by generation
+  (`font_now`'s way, R20: not read before `Local::Here`), reads it on a "mask-reader" thread
+  (`read_mask`: the `image` crate, PNG/JPEG, at most `MASK_MOST` 4096 either way), says a failed
+  read once as a problem and tries again after 5 s. Not ready = nothing shows through it.
+  `LayerRef` has `cue`, `mix`, `matte` (the instance of its track matte here) and `is_matte`
+  (`find_mattes`, after the sort: the latest instance of the named cue on this display; a cue
+  can't be its own). Tests: `engine/masks_tests.rs` (read and followed live, unreadable said, on
+  its way not read until here, a matte found and kept off).
+  Network (`network.md`): mask files are in `manifest::listed_paths` (via `Show::mask_paths`) and
+  in the media order beside their cue (`order.rs`), so they travel as any cue's file; the
+  cue list's not-everywhere mark (`net_media::cue_mark`) still looks at the cue's own file only.

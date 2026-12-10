@@ -433,3 +433,22 @@ mixer's load, `media-and-streams.md`'s area).
   them into Copy/Paste properties by `i.modifiers.alt`; a Paste arrives only while the system
   clipboard holds text, so the menus' *Copy properties* put some there. While the dialog is open (`State::is_pasting`), `keyboard` turns Esc into CancelPaste and gates every edit (copy, cut, paste, Delete, A, Ctrl+D, arrows; timeline `keys::handle` returns) while GO, Space, P, hotkeys and the presenter's keys run (Ctrl+Alt+X never touches the clipboard). `load_into`, `took_synced_show`, `set_show_mode(true)` and `begin_test` call `close_dialog`; the copy is kept across shows. It keeps its epoch, `props::timed` and whether it is a child, passed to `paste_properties_from` as `Source`; `end_test` re-stamps a copy made in the user's show (`TestStash::epoch`), and `took_synced_show` marks it `foreign` (no epoch bump). The dialog draws in the window that asked (`UiState::drawing_in`, set by `draw_popout`; the main window takes it if that pop-out is gone). A template hides a camera's and a sound input's device (they are each cue's own). Tests in
   `ui/inspector/tests.rs` (both interfaces drawn whole).
+
+## Blend and mask in the inspector and on the preview (Dec 2026)
+
+  `ui/mask_ui.rs`: `section` (heading `HEADING` "Blend and mask") at the end of the Effects tab
+  for every kind with a picture (`media_inspector`, after Colour and key): Blend mode (a combo,
+  each with `BlendMode::words`), Shape mask (tick; shape, middle, size, soft edge, invert),
+  Mask picture (None / A picture file (asks `DialogFor::MaskFile` → `Action::SetMaskFile`, on a
+  cue or a template) / Another cue (track matte), `FormCx::picture_cues`, never on a template),
+  Masks by (light/alpha), Invert; `MATTE_WORDS`, `FILE_WORDS`. Media manager: `mask_file_row`
+  (`relink::mask_files`, `DialogFor::LocateMask` → `Action::RelinkMask`), counted in
+  `missing_count`, the missing check and the Media page. Preview (`preview_edit.rs`): `Seen::mask`
+  (a selected picture's drawable shape); its outline dashed (`mask_outline`) with a round middle
+  and a square corner handle (`mask_grips`), taken before the picture's own handles;
+  `DragWhat::Mask` moves it by the pointer's travel or sizes it about its middle
+  (`mask_dragged`, in the picture's frame through `Placed::back`), one undo step like a
+  picture's drag (`dragging()` counts it). A preview with a blended or masked layer always draws
+  through its paced picture (`OutputPreview::mixes`, `full_pace`), governed as before. Tests:
+  `ui/mask_ui_tests.rs` (both interfaces, by mouse, scrolling the tab), `preview_edit.rs`'s
+  `a_masks_handles_follow_its_picture_…`.

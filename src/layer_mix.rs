@@ -391,6 +391,7 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 /// What is under a blended layer, in the CPU's sums: `s` the layer's colour
 /// (not multiplied by its alpha), `a` its alpha (opacity, fades and masks
 /// in it), `u` what is under it. The shader's `fs` does the same.
+#[cfg(test)]
 pub fn reference(mode: BlendMode, s: [f32; 3], a: f32, u: [f32; 3]) -> [f32; 3] {
     let s = s.map(|v| v.clamp(0.0, 1.0));
     let u = u.map(|v| v.clamp(0.0, 1.0));
@@ -427,6 +428,7 @@ pub fn reference(mode: BlendMode, s: [f32; 3], a: f32, u: [f32; 3]) -> [f32; 3] 
 
 /// How much a shape mask lets through at `uv` of a `size`-pixel picture, in
 /// the CPU's sums (the shader's `shape_cover`).
+#[cfg(test)]
 pub fn shape_reference(shape: &MaskShape, size: (u32, u32), uv: [f32; 2]) -> f32 {
     let u = MixUniform::of(
         &LayerMix {
@@ -582,6 +584,7 @@ impl MixKit {
 
     /// How many pipelines and scratch pictures it has made (for the tests:
     /// none while nothing is blended or masked).
+    #[cfg(test)]
     pub fn made(&self) -> (usize, usize) {
         let p = self.pipelines.lock().map(|p| p.len()).unwrap_or(0);
         let s = self.scratch.lock().map(|s| s.len()).unwrap_or(0);

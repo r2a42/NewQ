@@ -228,6 +228,67 @@ fn a_displays_picture_is_on_its_screen_the_right_way_round() {
     );
 }
 
+/// A display's blended and masked layers reach its screen on the 3D stage:
+/// its feed is composited as the display is (`layer_mix`). White in
+/// Difference over the left half (a shape mask) turns red cyan and blue
+/// yellow there; the right half is as it was.
+#[test]
+fn a_displays_blend_modes_and_masks_are_on_its_screen() {
+    let Some(gpu) = gpu() else { return };
+    let (show, output, camera) = screen_show();
+    let scene = Arc::new(
+        show.stage3d
+            .scene(&show, None, crate::stage3d::LoadedModels::none()),
+    );
+    let picture = quarters(&gpu);
+    let white = Arc::new(LayerTexture::new_rgba(&gpu, 2, 2));
+    white.upload_rgba(&gpu.queue, &WHITE.repeat(4));
+    let mut feed = group(&picture, PICTURE);
+    let mut top = group(&white, PICTURE).layers.remove(0);
+    top.mix = crate::layer_mix::LayerMix {
+        blend: crate::show::BlendMode::Difference,
+        shape: Some(crate::show::MaskShape {
+            kind: crate::show::MaskKind::Rectangle,
+            x: -0.25,
+            width: 0.5,
+            height: 1.0,
+            feather: 0.0,
+            ..Default::default()
+        }),
+        picture: None,
+    };
+    feed.layers.push(top);
+    let size = (128, 72);
+    let target = Arc::new(LayerTexture::new_target(&gpu, size.0, size.1));
+    let job = StageJob {
+        feeds: vec![FeedJob {
+            output,
+            groups: vec![feed],
+            deep: false,
+            size: PICTURE,
+        }],
+        views: vec![ViewJob {
+            key: 1,
+            display: true,
+            target: target.clone(),
+            scene,
+            camera,
+            options: Options::default(),
+            lines: Default::default(),
+        }],
+        serial: 1,
+        ..StageJob::default()
+    };
+    let mut drawer = StageDrawer::new(&gpu);
+    drawer.draw(&gpu, &job, &mut || {});
+    let img = shown(&gpu, &[group(&target, size)], size);
+    let at = |x, y| pixel(&img, size, x, y);
+    assert!(near(at(0.36, 0.36), [0, 255, 255, 255]), "{:?}", at(0.36, 0.36));
+    assert!(near(at(0.36, 0.64), [255, 255, 0, 255]), "{:?}", at(0.36, 0.64));
+    assert!(near(at(0.64, 0.36), GREEN), "{:?}", at(0.64, 0.36));
+    assert!(near(at(0.64, 0.64), WHITE), "{:?}", at(0.64, 0.64));
+}
+
 /// Without its display's picture a screen is a dark panel (counted as
 /// missing), and a display that shows the stage is a picture all the same.
 #[test]

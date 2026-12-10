@@ -181,6 +181,7 @@ impl CueMask {
 
     /// Whether anything here masks the picture (one of a newer NewQ's
     /// kinds masks nothing here).
+    #[cfg(test)]
     pub fn masks(&self) -> bool {
         self.shape.as_ref().is_some_and(MaskShape::draws)
             || self.picture.as_ref().is_some_and(MaskPicture::draws)

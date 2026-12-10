@@ -719,3 +719,71 @@ restart and `adapters::look_every`.
   not; another show neither shows nor applies and starts again), `ui::tests::the_2d_apply_keeps_
   the_3d_part…`, `projector_tests::the_alignment_camera_…` (compat, kept whole, `shape_key`).
   Limits: pinhole camera, one camera, screens at home, venue light unused.
+
+## Blend modes and masks (`src/layer_mix.rs`, `layer_mix_tests.rs`; Dec 2026)
+
+  Model `show/masks.rs` (`show-and-engine.md`); engine `engine/masks.rs`; UI `ui/mask_ui.rs`
+  and the preview's mask handles (`previews-and-ui.md`). **Colour space (decided):** blended on
+  the picture as the compositor holds it, display-encoded (sRGB-curved) 0..1 values, at 8 bits
+  and at 16 (`deep.rs`'s `Rgba16Float` holds the same encoded values; only the HDR present pass
+  makes light of them): what Photoshop/AE/QLab/Watchout do by default, and a 50% grey Multiply
+  halves what the audience sees. Results clamped 0..1, so 16-bit = 8-bit, only finer (an EXR's
+  light past white under a blended layer is clipped there: documented).
+  **Formulas** (`reference`, the CPU's; the shader's `fs` in `MIX_SHADER`, `mix_tail!`): W3C
+  Compositing with opacity, `mix(u, B(s, u), a)` for Multiply, Screen, Overlay, Lighten, Darken,
+  Difference; Add and Subtract are `u ± s·a` (light added/taken: plus-lighter, so a fade fades the
+  light); `s` the layer's colour unmultiplied, `a` its alpha × opacity × masks, `u` under it.
+  **No fixed-function blending, on purpose:** a float target doesn't clamp (Add past 1, Subtract
+  below 0 before the edge blend and present pass), Min/Max aren't `mix` at partial alpha, and
+  Overlay/Difference can't be done; one path makes 8 and 16 bits the same.
+  **The common path is unchanged:** `LayerMix::is_plain` (Normal, no shape, no mask picture) draws
+  with the caller's plain pipeline; `MixKit::record`'s no-blend branch sets the plain pipeline
+  first and draws as `Gpu::composite` always did (one pass, the edge blend in it); nothing is made
+  (`MixKit::made() == (0, 0)`: test). The plain `fs` is `shade(in)` premultiplied: the same sums.
+  `LayerUniform::mix` (`MixUniform`, 144 bytes, before `mx`, so `used()` still cuts the mesh) is
+  written for every layer, read only by the mix pipelines.
+  **Masked layer (Normal):** the *over* pipeline (`MIX_SHADER`'s `fs`, premultiplied blending),
+  in the same pass: `cover` = shape × mask picture. Shape (`shape_cover`): in the picture's uv
+  (uncropped texture uv: it moves/scales/turns/crops with the cue), signed distance in the
+  picture's pixels (rectangle exact; ellipse `(1-k)·k/|∇|`, exact for a circle), feather
+  `smoothstep(-f/2, f/2, d)` with `f = max(feather·min(W, H), 1 px)`, invert. Mask picture
+  (`mask_at`, group 1 = three planes and a sampler: `LayerTexture::mask_group`, made once per
+  texture): `mix.z` 1 = at the cue's uv (a mask file's texture, stretched over the picture),
+  2 = at the canvas through `mm0/mm1` (a track matte: `canvas_to_picture` undoes the matte's
+  `layer_placement`, three points of an affine map; outside its rect 0; its `uvr`; × its
+  opacity), 3 = not there (0; 1 inverted). Light = BT.709 luma × alpha; Alpha = alpha; the
+  matte's texture mode (RGBA, YUV with its rows, Hap Q) as `layer_at`. A matte's colour, fx and
+  masks are not applied.
+  **Blended layer:** its frame goes through the slot's `Scratch` (picture: RENDER_ATTACHMENT +
+  COPY_SRC + TEXTURE_BINDING; copy: COPY_DST + TEXTURE_BINDING; per `(slot, format)`, kept while
+  used, let go after `KEEP_UNUSED` 10 s at the next ask, made again at a new size): layers under
+  the first blended one into the picture; per blended layer, `copy_texture_to_texture` picture →
+  copy, a pass that `Load`s the picture and draws the layer with the *read* pipeline (no fixed
+  blending: `textureLoad(under, pos)` of the copy, writes `mix`'s result and `a + d.a(1-a)`),
+  then the layers up to the next blended one; last, one pass into `drawn_into` (the target or
+  the lift's scratch): the *blit* (`BLIT_SHADER`), the layers above the last blended one, and
+  `after` (the edge blend). Cost: one full-frame copy per blended layer, one blit a frame, and
+  two target-sized textures per slot while one plays. One texture is drawn once a frame per
+  slot (one uniform per slot): a test drawing the same texture twice in one frame is wrong.
+  **Where it applies:** every `Gpu::composite(_past_white)` (windows at 8/16 bits, streams,
+  mapped/MPCDI canvases, the 3D stage's feeds: `stage_render_tests::a_displays_blend_modes_
+  and_masks_are_on_its_screen`) and paced previews (`OutputPreview::prepare_paced` records through
+  `PreviewCache::kit`). A preview straight into egui's pass can't read under a layer: one with a
+  mixed layer (`OutputPreview::mixes`) always takes the paced route, at `full_pace` while the
+  governor gives the full rate (its pace otherwise: governed as before).
+  **Shot:** `LayerShot::mix` (`LayerMix::shot`: blend, safe shape numbers, the mask texture's or
+  matte's stamp, placement and opacity), so a mask edit or a matte's new frame is a new picture.
+  **App** (`app.rs`): `Mixed::of` builds each `OutputLayer::mix` from `LayerRef::mix`; a mask
+  file's picture is uploaded into `textures` under `mask_key(instance)` (top bit; `instance_of`
+  in every `retain`), dropped when the cue no longer names a file; `Mixed::resolve` gives a track
+  matte's layer (`LayerRef::is_matte`, found by `engine::masks::find_mattes`: the latest instance
+  of the cue named, on the same display) to the layers that take it and leaves it out.
+  Tests (lavapipe): every mode × three colour pairs × opacity 1 and ½ at 8 and 16 bits within a
+  step of `reference`; plain draws make nothing and a mask over all is byte-identical; a stack
+  with two blended layers and plain ones between; a blended layer changes only where it is; four
+  shapes (feathered, hard, inverted) against `shape_reference` within 2 levels; luma/alpha/
+  inverted mask pictures; a missing one; a track matte at two opacities; a mask moved with its
+  picture; the matte's rows undo `layer_placement`; naga HLSL/MSL of `MIX_SHADER` and the blit.
+  Not done: a track matte's own effects; a mask per display or sub display; keyframes for the
+  mask (it follows the picture's own; a mask's numbers would need `Motion`-style tracks and the
+  timeline lanes, `timeline.md`: not straightforward, so left); measured only on lavapipe.
