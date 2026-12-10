@@ -466,14 +466,14 @@ impl Show {
         let ty = template_kind(ty);
         self.templates
             .iter()
-            .find(|t| t.kind.is_known() && t.kind.cue_type() == ty)
+            .find(|t| t.kind.plays_here() && t.kind.cue_type() == ty)
     }
 
     pub fn template_mut(&mut self, ty: CueType) -> Option<&mut Cue> {
         let ty = template_kind(ty);
         self.templates
             .iter_mut()
-            .find(|t| t.kind.is_known() && t.kind.cue_type() == ty)
+            .find(|t| t.kind.plays_here() && t.kind.cue_type() == ty)
     }
 
     /// Make `cue` the template for its kind (Make this cue the template):
@@ -481,7 +481,8 @@ impl Show {
     /// it alone) is left out.
     pub fn set_template(&mut self, cue: &Cue) {
         let ty = cue.kind.cue_type();
-        if !cue.kind.is_known() {
+        // (Nor a group in a later NewQ's mode: it can't play here.)
+        if !cue.kind.plays_here() {
             return;
         }
         let place = timed(self, cue);

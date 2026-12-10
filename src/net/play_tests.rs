@@ -2325,3 +2325,31 @@ fn a_shuffled_loop_plays_the_same_order_on_every_computer() {
         assert!(f.in_step, "computer {k} in step at the end");
     }
 }
+
+/// A follower that drew once more than the primary (a fire the primary never
+/// made) has the primary's counts again within two seconds, then picks as it
+/// does with nothing on screen put right.
+#[test]
+fn a_follower_ahead_of_the_primarys_draws_comes_back_to_them() {
+    use crate::show::GroupMode;
+    let mut w = World::new(1, Network::wired(), 23);
+    let (g, kids) = w.with_group(5, 1.0, |g| g.mode = GroupMode::Random);
+    w.acts(&[(4.5, Act::FireCue(g))]);
+    w.run(7.0);
+    assert_eq!(w.nodes[1].engine.draws(), w.nodes[0].engine.draws());
+    *w.nodes[1].engine.draws_mut().counts.entry(g).or_insert(0) += 1;
+    w.run(9.0);
+    assert_eq!(
+        w.nodes[1].engine.draws(),
+        w.nodes[0].engine.draws(),
+        "back to the primary's"
+    );
+    let before = w.nodes[1].follower.as_ref().unwrap().corrections;
+    w.acts(&[(9.5, Act::FireCue(g))]);
+    w.run(10.0);
+    let (p, f) = (w.kids_on(0, &kids), w.kids_on(1, &kids));
+    assert_eq!(p.len(), 1);
+    assert_eq!(f, p, "the same pick");
+    w.run(12.0);
+    assert_eq!(w.nodes[1].follower.as_ref().unwrap().corrections, before);
+}

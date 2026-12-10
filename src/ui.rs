@@ -1689,6 +1689,9 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
         st.json_at = now;
         st.json_stale = false;
     }
+    // An edit (a group's mode, a move) can leave the playhead on a child
+    // GO doesn't go through: it goes to its group.
+    engine.keep_playheads_on_stops(show);
     // A follower's show is the primary's: an edit made here (a field the
     // locked window let through) is put back at once.
     if locked
@@ -3067,6 +3070,17 @@ pub(crate) fn cue_target_text(show: &Show, c: &Cue) -> String {
     }
 }
 
+/// Whether the cue list's Continue column shows `c`'s continue: one that is
+/// followed (a top-level cue's, not a "start first and enter" group's; a
+/// child's only inside such a group).
+fn continue_shown(show: &Show, c: &Cue) -> bool {
+    match show.cue_index(c.id) {
+        Some(i) if show.is_enter_group(i) => false,
+        Some(i) if c.parent.is_some() => show.entered_group(i).is_some(),
+        _ => c.parent.is_none(),
+    }
+}
+
 /// Whether the cue list marks `c`'s row as the playhead's: it is there, or
 /// `c` is a collapsed group with the playhead on one of its hidden children
 /// (a "start first and enter" group GO went into).
@@ -3796,7 +3810,9 @@ fn cue_list(
                     COL_CONTINUE,
                     0.0,
                     match c.continue_mode {
-                        _ if c.parent.is_some() => "",
+                        // (A "start first and enter" group's own isn't
+                        // followed; its children's are.)
+                        _ if !continue_shown(show, c) => "",
                         ContinueMode::DoNotContinue => "",
                         ContinueMode::AutoContinue => "⏩ auto",
                         ContinueMode::AutoFollow => "⏭ follow",
@@ -5584,7 +5600,7 @@ fn cue_context_menu(
         actions.push(Action::Inspector(inspector::Do::AskPasteProperties));
         ui.close();
     }
-    if c.kind.is_known() {
+    if c.kind.plays_here() {
         let r = ui
             .button("Make this cue the template for its kind")
             .on_hover_text(format!(
@@ -16795,6 +16811,36 @@ mod tests {
         }
         apply(Action::Select(kids[2]), &mut show, &mut e, &mut st);
         assert_eq!(e.playhead, Some(g));
+    }
+
+    #[test]
+    fn the_then_list_and_the_continue_column_go_through_an_entered_group() {
+        let (mut show, a, g, kids, b) = enter_show();
+        let ids = |v: Vec<&Cue>| v.into_iter().map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(modern::upcoming(&show, kids[0], 6)),
+            vec![kids[1], kids[2], b]
+        );
+        assert_eq!(
+            ids(modern::upcoming(&show, a, 6)),
+            vec![g, kids[1], kids[2], b]
+        );
+        // The group's own continue isn't shown (nor followed); its children's are.
+        for id in [g, kids[0]] {
+            let i = show.cue_index(id).unwrap();
+            show.cues[i].continue_mode = ContinueMode::AutoContinue;
+        }
+        assert!(!continue_shown(&show, show.cue(g).unwrap()));
+        assert!(continue_shown(&show, show.cue(kids[0]).unwrap()));
+        assert!(continue_shown(&show, show.cue(a).unwrap()));
+        // A group in a later NewQ's mode can't be made a template.
+        let other: GroupMode = serde_json::from_str(r#""Spiral""#).unwrap();
+        if let CueKind::Group(gc) = &mut show.cues[1].kind {
+            gc.mode = other;
+        }
+        let before = show.templates.len();
+        show.set_template(&show.cues[1].clone());
+        assert_eq!(show.templates.len(), before);
     }
 
     #[test]

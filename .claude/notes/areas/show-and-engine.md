@@ -106,10 +106,13 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   `[pick]`, `active.duration` the pick's; shuffled: `shuffled()`), with `looping`, `shuffled`,
   `played`; `advance_groups` fires `in_turn` groups' next child, and past a looping one's last
   (`rounds`) takes the children afresh (shuffled again), `next = 0`, fires the first where the
-  last ended (`chain_backdate`) — or ends it when its children's own times this pass add up to
-  under `MIN_LOOP_PASS` (0.1 s) (`GroupState::played`: each child's most `elapsed` seen while
-  started; a pre-wait or a cue that never starts counts nothing, so cues of no length or that
-  can't start end it however many; short stingers that add up keep it going) and says so. A crossfade into the next child follows the pass's order
+  last ended (`chain_backdate`) — or ends it when its children's times this pass add up to
+  under `MIN_LOOP_PASS` (0.1 s) and says so. `GroupState::played` is summed by `credit_loop`:
+  each child's whole time where it comes to its end (`completed_follow`'s `credits`, its
+  `elapsed` capped at its length, so a frame stall or a child that starts and ends between two
+  ticks counts in full), and the pre-wait of each child that started (`start_with`, its action
+  ran, instant cues too: a "send every second" loop goes round); one that failed or never
+  started counts nothing. A crossfade into the next child follows the pass's order
   (`crossfade_next`, `shuffled_crossfades` for the auto fade-out; `crossfade_to` is the check;
   `crossfade_into_next` is None for a shuffled group, so `cue_duration` counts no overlap there).
   Stop, fade-out and Stop all remove the group first, so a loop never goes round again.
@@ -118,12 +121,20 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   fires from a playhead, inside an entered group the first armed child from there), `next_go`
   (the next place GO goes through: the next armed child, after the last the cue after the group),
   `chain_end` (the last cue firing one starts through continues, into an entered group by its
-  first child): `go_playhead` puts the playhead on `next_go(chain_end(fired))`, so a chain that
+  first child; its step `chain_next`, the whole chain `go_chain`, which the preload's playhead
+  walk follows; the auto-follow preload takes an entered child's `next_go` too): `go_playhead` puts the playhead on `next_go(chain_end(fired))`, so a chain that
   leaves the group never leaves it on a cue already playing. Ruling: an entered group's own
   continue is never followed (`fire_next` returns, the preload walks stop; kept in the file, the
   inspector greys it with `ENTER_CONTINUE_WORDS`); its children's continues are, to `next_go`
   (other groups' children still never chain). `go_plan`, `Command::will_start`, the preload
-  walk, the header's, the new interface's and the web page's "next" use them. In `ui.rs` the
+  walk, the header's, the new interface's and the web page's "next" use them, the Operator
+  view's THEN list (`modern::upcoming`: `next_go(chain_end(i))`), a GoTo control cue
+  (`playhead_for`), and Test Mode's ceiling (an entered group's own continue doesn't chain). An
+  entered group with no armed child logs that the chain stops there. `Engine::
+  keep_playheads_on_stops` (each drawn frame and `sync_lists`) moves a playhead off a child that
+  is no longer an entered group's (a mode change, an undo). The cue list's Continue column
+  (`continue_shown`) leaves out an entered group's own continue and shows its children's.
+  Templates take only a cue that `plays_here`. In `ui.rs` the
   playhead follows `Show::playhead_for` (keeps a child of an entered group, else its top cue:
   select, moves, grouping, deletes) and Next/Previous `playhead_step` (through an entered group's
   children, `playhead_stop`); collapsing keeps it, and `marks_playhead` marks a collapsed group's

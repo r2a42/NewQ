@@ -134,6 +134,9 @@ struct DrawDoubts {
     taken: bool,
     /// The primary's at the last heartbeat, when it differed from this one's.
     differ: Option<super::draws::Draws>,
+    /// This computer ahead of the primary's state (same seed): that state and
+    /// the heartbeats in a row it has stood unchanged.
+    ahead: Option<(super::draws::Draws, u32)>,
 }
 
 impl Engine {
@@ -145,15 +148,32 @@ impl Engine {
     fn draws_correct(&mut self, s: &PlayState, doubts: &mut DrawDoubts) -> Option<String> {
         let theirs = s.draws.as_ref()?;
         // Behind the primary: another seed, or a group it has drawn more.
-        // (Ahead with the same seed is a draw here the primary's heartbeat
-        // hasn't said yet: never stepped back.)
         let behind = theirs.seed != self.draws.seed
             || theirs.counts.iter().any(|(g, n)| *n > self.draws.count(*g));
         if !behind {
             doubts.taken = true;
             doubts.differ = None;
-            return None;
+            // Ahead with the same seed is, for a moment, a draw here the
+            // primary's heartbeat hasn't said yet: not stepped back. Ahead of
+            // a primary that hasn't moved for `STEADY_BEATS` heartbeats is a
+            // draw the primary never made: its counts are taken.
+            if *theirs == self.draws {
+                doubts.ahead = None;
+                return None;
+            }
+            let beats = match &doubts.ahead {
+                Some((d, n)) if d == theirs => n + 1,
+                _ => 1,
+            };
+            if beats < STEADY_BEATS {
+                doubts.ahead = Some((theirs.clone(), beats));
+                return None;
+            }
+            doubts.ahead = None;
+            self.draws = theirs.clone();
+            return Some("the groups' random choices put back to the primary's".to_string());
         }
+        doubts.ahead = None;
         if doubts.taken && doubts.differ.as_ref() != Some(theirs) {
             doubts.differ = Some(theirs.clone());
             return None;
