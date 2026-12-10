@@ -487,31 +487,38 @@ pub fn read_mask(path: &Path) -> Result<RgbaImage, String> {
 
 /// Find each layer's track matte among the layers of one display (bottom to
 /// top): the latest instance of the cue it names, which is then another
-/// layer's matte and not drawn. A cue can't be its own matte; two cues that
-/// name each other (a show file can hold that) are neither's matte (said at
-/// GO, `matte_trouble`). A matte showing a card (its file not here yet)
-/// counts as not there, and isn't drawn either; a layer showing a card still
-/// keeps its matte off the display.
+/// layer's matte and not drawn. Cues in a ring (a cue naming itself, two
+/// naming each other, or more round: a show file can hold that) are drawn
+/// plain, none of them a matte (`LayerRef::matte_cycle`; said at GO,
+/// `matte_trouble`). A matte showing a card (its file not here yet) counts
+/// as not there, and isn't drawn either; a layer showing a card still keeps
+/// its matte off the display.
 pub fn find_mattes(layers: &mut [LayerRef<'_>]) {
-    let names = |l: &LayerRef<'_>| l.mix.mask.matte_cue().filter(|m| *m != l.cue);
+    let names = |l: &LayerRef<'_>| l.mix.mask.matte_cue();
     if !layers.iter().any(|l| names(l).is_some()) {
         return;
     }
-    // Who names whom; cycles of two are left out.
+    // Who names whom, and who is in a ring.
     let pairs: Vec<(CueId, CueId)> = layers
         .iter()
         .filter_map(|l| Some((l.cue, names(l)?)))
         .collect();
-    let cycle = |a: CueId, b: CueId| pairs.contains(&(b, a));
+    let next = |c: CueId| pairs.iter().find(|p| p.0 == c).map(|p| p.1);
+    let ringed: Vec<CueId> = pairs
+        .iter()
+        .filter(|(a, b)| crate::show::masks::would_cycle_by(next, *a, *b))
+        .map(|p| p.0)
+        .collect();
     let wants: Vec<CueId> = pairs
         .iter()
-        .filter(|(a, b)| !cycle(*a, *b))
+        .filter(|(a, b)| !ringed.contains(a) && !ringed.contains(b))
         .map(|p| p.1)
         .collect();
     let found: Vec<Option<u64>> = layers
         .iter()
         .map(|l| {
-            let m = names(l).filter(|m| !cycle(l.cue, *m))?;
+            // (A cue of a ring is drawn plain: no one's matte.)
+            let m = names(l).filter(|m| !ringed.contains(&l.cue) && !ringed.contains(m))?;
             layers
                 .iter()
                 .filter(|o| o.cue == m && !o.carded)
@@ -521,23 +528,28 @@ pub fn find_mattes(layers: &mut [LayerRef<'_>]) {
         .collect();
     for (l, m) in layers.iter_mut().zip(found) {
         l.matte = m;
-        l.is_matte = wants.contains(&l.cue);
+        l.matte_cycle = ringed.contains(&l.cue);
+        l.is_matte = !l.matte_cycle && wants.contains(&l.cue);
     }
 }
 
 /// What is wrong with a cue's track matte, said at GO: a cue that isn't in
-/// the show, or one that takes this cue as its matte (neither masks).
+/// the show, or a ring of mattes it is in (drawn plain).
 pub fn matte_trouble(show: &Show, cue: &Cue) -> Option<String> {
     let m = cue.kind.media()?.mask.matte_cue()?;
     let Some(matte) = show.cue(m) else {
         return Some("its track matte cue isn't in the show any more: nothing of it shows".into());
     };
-    let back = matte.kind.media().and_then(|mm| mm.mask.matte_cue());
-    (back == Some(cue.id) && m != cue.id).then(|| {
-        format!(
-            "it and cue {} take each other as track mattes: neither masks the other",
-            matte.number
-        )
+    show.matte_would_cycle(cue.id, m).then(|| {
+        if m == cue.id {
+            "it takes itself as its track matte: it is drawn without one".to_string()
+        } else {
+            format!(
+                "its track matte (cue {}) comes back round to it: the cues of that ring are \
+                 drawn without their track mattes",
+                matte.number
+            )
+        }
     })
 }
 

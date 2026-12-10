@@ -971,3 +971,37 @@ fn a_paste_makes_no_track_matte_cycle() {
     show.paste_properties(&from, &[c], &[PropGroup::Effects]);
     assert_eq!(media(&show, c).mask.matte_cue(), Some(a));
 }
+
+/// Nor a ring of three or more: A takes B, B takes C, and pasting "takes A"
+/// onto C is refused; the chooser's walk says the same.
+#[test]
+fn a_paste_closes_no_ring_of_three_track_mattes() {
+    let (mut show, ids) = show_with(&[CueType::Image, CueType::Video, CueType::Image]);
+    let (a, b, c) = (ids[0], ids[1], ids[2]);
+    show.cue_mut(a)
+        .unwrap()
+        .kind
+        .media_mut()
+        .unwrap()
+        .mask
+        .picture = Some(MaskPicture::cue(b));
+    show.cue_mut(b)
+        .unwrap()
+        .kind
+        .media_mut()
+        .unwrap()
+        .mask
+        .picture = Some(MaskPicture::cue(c));
+    assert!(show.matte_would_cycle(c, a));
+    assert!(
+        !show.matte_would_cycle(a, c),
+        "A taking C closes nothing new"
+    );
+    let mut from = show.cue(c).unwrap().clone();
+    from.kind.media_mut().unwrap().mask.picture = Some(MaskPicture::cue(a));
+    show.paste_properties(&from, &[c], &[PropGroup::Effects]);
+    assert!(
+        media(&show, c).mask.picture.is_none(),
+        "C keeps its own (none)"
+    );
+}

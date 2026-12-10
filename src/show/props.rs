@@ -516,13 +516,16 @@ impl Show {
                 )
             })
             .collect();
-        // Each cue's track matte as it is: a paste that would make a cue
-        // its own matte, or two cues each other's, leaves it as it was.
+        // Each cue's track matte as it is: a paste that would close a ring
+        // of mattes (a cue its own, two or more round) leaves it as it was.
         let mattes: HashMap<CueId, CueId> = self
             .cues
             .iter()
             .filter_map(|c| Some((c.id, c.kind.media()?.mask.matte_cue()?)))
             .collect();
+        let rings = |cue: CueId, target: CueId| {
+            super::masks::would_cycle_by(|c| mattes.get(&c).copied(), cue, target)
+        };
         let mut changed = 0;
         for cue in self.cues.iter_mut() {
             let Some(o) = onto.get(&cue.id) else {
@@ -536,7 +539,7 @@ impl Show {
             let id = cue.id;
             if let Some(m) = cue.kind.media_mut()
                 && let Some(t) = m.mask.matte_cue()
-                && (t == id || mattes.get(&t) == Some(&id))
+                && rings(id, t)
             {
                 m.mask.picture = before.flatten();
             }

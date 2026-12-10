@@ -682,7 +682,11 @@ fn a_resized_blended_preview_keeps_at_most_two_scratch_sizes() {
         }];
         let cmd = gpu.composite(&pipeline, Slot::Preview, &view, &groups, None);
         read(&gpu, &target, vec![cmd]);
-        assert!(gpu.compositor.mix.made().1 <= 2, "at {n}: {:?}", gpu.compositor.mix.made());
+        assert!(
+            gpu.compositor.mix.made().1 <= 2,
+            "at {n}: {:?}",
+            gpu.compositor.mix.made()
+        );
     }
     assert_eq!(gpu.compositor.mix.scratches_made(), 50, "each size drew");
 }
