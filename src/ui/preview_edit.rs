@@ -241,6 +241,18 @@ fn keep_sign(v: f32, was: f32) -> f32 {
     sign * v.max(LEAST_SCALE)
 }
 
+/// A transform fit to write: numbers, and within reach (a pin whose
+/// mapping runs off to infinity near its horizon can't throw a picture there).
+pub(crate) fn sane_transform(t: &LayerTransform) -> bool {
+    let ok = |v: f32, most: f32| v.is_finite() && v.abs() <= most;
+    ok(t.x, 100.0)
+        && ok(t.y, 100.0)
+        && ok(t.scale_x, 1000.0)
+        && ok(t.scale_y, 1000.0)
+        && ok(t.rotation, 1e6)
+        && t.crop.iter().all(|c| ok(*c, 1.0))
+}
+
 /// A drag under way: the picture as it was and where it was taken (display pixels).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Start {
@@ -346,11 +358,10 @@ pub(crate) fn rotated(s: &Start, p: Pos2, step: Option<f32>, snap: bool) -> Laye
             r = quarter;
         }
     }
-    while r > 360.0 {
-        r -= 360.0;
-    }
-    while r < -360.0 {
-        r += 360.0;
+    // (A huge turn from a file is brought round in one step: subtracting
+    // 360 at a time would never get there.)
+    if !(-360.0..=360.0).contains(&r) {
+        r = r.rem_euclid(360.0);
     }
     // About the centre of the picture as cropped: turning moves the origin
     // so that the picture's middle stays put.
@@ -533,7 +544,17 @@ pub(crate) fn snapped_crop(
     if g == Guides::default() {
         return (plain, g);
     }
-    (crop_to(&Placed { t: plain, ..*pl }, side, to), g)
+    let t = crop_to(&Placed { t: plain, ..*pl }, side, to);
+    // Cut short of the line by the crop's limit: no guide says it met it.
+    let after = Placed { t, ..*pl };
+    let edge = after.at(after.side_local(side));
+    if g.x.is_some_and(|x| (edge.x - x).abs() > 0.5) {
+        g.x = None;
+    }
+    if g.y.is_some_and(|y| (edge.y - y).abs() > 0.5) {
+        g.y = None;
+    }
+    (t, g)
 }
 
 /// The readout while dragging: where the picture's box is and how big, in
@@ -635,9 +656,13 @@ impl View {
         *self == View::default()
     }
 
-    /// The picture's rect, fitted to `fit` at zoom 1.
-    pub fn rect(&self, fit: Rect) -> Rect {
-        Rect::from_center_size(fit.center() + self.pan, fit.size() * self.zoom)
+    /// The picture's rect, fitted to `fit` at zoom 1, never zoomed past
+    /// `most` (`most_zoom`: a preview grown, or moved to a sharper screen,
+    /// since it was zoomed).
+    pub fn rect(&self, fit: Rect, most: f32) -> Rect {
+        let zoom = within(self.zoom, LEAST_ZOOM, most.max(LEAST_ZOOM));
+        let k = zoom / self.zoom.max(1e-6);
+        Rect::from_center_size(fit.center() + self.pan * k, fit.size() * zoom)
     }
 
     /// Zoomed by `factor` about `at`, which stays over the same spot of the
@@ -666,11 +691,24 @@ impl View {
         .kept(fit)
     }
 
-    /// The picture always over the middle of the preview.
+    /// The picture always over the middle of the preview; fitted (or
+    /// smaller), it stays in the middle: nothing to pan. A zoom that comes
+    /// back to within 1 % of fitted is fitted.
     fn kept(self, fit: Rect) -> View {
-        let half = fit.size() * self.zoom / 2.0;
+        let zoom = if (self.zoom - 1.0).abs() < 0.01 {
+            1.0
+        } else {
+            self.zoom
+        };
+        if zoom <= 1.0 {
+            return View {
+                zoom,
+                pan: Vec2::ZERO,
+            };
+        }
+        let half = fit.size() * zoom / 2.0;
         View {
-            zoom: self.zoom,
+            zoom,
             pan: vec2(
                 within(self.pan.x, -half.x, half.x),
                 within(self.pan.y, -half.y, half.y),
@@ -714,6 +752,12 @@ pub(crate) struct Seen {
     pub selected: bool,
     /// Its position, scale or turn has keyframes (they lead while it plays).
     pub moving: bool,
+    /// How it is fitted: as drawn when up (a text, shape or card is
+    /// stretched), else as it will be; None: its stored fit.
+    pub fit: Option<Fit>,
+    /// Up, but not where its stored geometry puts it: a fade cue, an outside
+    /// value or keyframes hold it now.
+    pub held: bool,
 }
 
 /// A drag on a preview.
@@ -722,6 +766,10 @@ struct Drag {
     host: u8,
     display: OutputId,
     what: DragWhat,
+    /// The show it began in (`UiState::show_epoch`): another show ends it.
+    epoch: u64,
+    /// Main frames in a row its preview wasn't drawn in.
+    missed: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -733,9 +781,12 @@ enum DragWhat {
         starts: Vec<(CueId, Start)>,
         /// Where it was pressed (screen): a click that hardly moves moves nothing.
         from: Pos2,
+        /// It has gone past `CLICK_SLOP`: from then on it follows the
+        /// pointer, back near where it began too.
+        moved: bool,
     },
-    /// The view, from where the pointer was.
-    Pan { last: Pos2 },
+    /// The view, from where the pointer was (`moved` as above).
+    Pan { last: Pos2, from: Pos2, moved: bool },
 }
 
 /// Everything the previews keep for arranging pictures.
@@ -749,8 +800,13 @@ pub struct PreviewEdit {
     /// When each preview was last drawn (in any window, so not egui's own
     /// time): the arrows stop nudging for one that has gone out of sight.
     drawn_at: std::collections::HashMap<u8, std::time::Instant>,
-    /// The zoomed preview the pointer is over: Space pans it, not GO.
-    pub(crate) space_pans: Option<u8>,
+    /// The previews drawn since the last `gather`.
+    drawn_since: Vec<u8>,
+    /// A press this frame landed on a preview (`end_frame`).
+    pressed_on: bool,
+    /// The cue a click on a picture selected (`take_actions`): that
+    /// selection keeps the arrows on the preview, any other gives them back.
+    from_pick: Option<CueId>,
     /// A picture clicked: select its cue (`take_actions`).
     pick: Option<CueId>,
     /// A drag just ended: the undo history closes it (`take_done`).
@@ -779,12 +835,22 @@ impl PreviewEdit {
     pub(crate) fn retain_hosts(&mut self, kept: impl Fn(u8) -> bool) {
         self.views.retain(|h, _| kept(*h));
         self.drawn_at.retain(|h, _| kept(*h));
-        if self.space_pans.is_some_and(|h| !kept(h)) {
-            self.space_pans = None;
+        if self.drag.as_ref().is_some_and(|g| !kept(g.host)) {
+            self.end_drag();
         }
         if self.focus.is_some_and(|h| !kept(h)) {
             self.focus = None;
         }
+    }
+
+    /// Let go of the drag under way (a pictures' drag closes its step).
+    fn end_drag(&mut self) {
+        if self.dragging() {
+            self.done = true;
+        }
+        self.drag = None;
+        self.guides = Guides::default();
+        self.readout = None;
     }
 
     /// A drag that ended since the last call (the history closes the step).
@@ -809,6 +875,7 @@ pub(crate) fn has_picture(kind: &CueKind) -> bool {
 /// Note what is up on each display and what is selected (each frame, before
 /// the previews are drawn: they have no engine).
 pub(crate) fn gather(show: &Show, engine: &mut Engine, st: &mut UiState) {
+    let epoch = st.show_epoch;
     let pe = &mut st.preview_edit;
     let now = std::time::Instant::now();
     let seen_lately = |h: u8| {
@@ -819,8 +886,24 @@ pub(crate) fn gather(show: &Show, engine: &mut Engine, st: &mut UiState) {
     if pe.focus.is_some_and(|h| !seen_lately(h)) {
         pe.focus = None;
     }
-    if pe.space_pans.is_some_and(|h| !seen_lately(h)) || st.show_mode {
-        pe.space_pans = None;
+    let any_drawn = pe.drawn_at.keys().any(|h| seen_lately(*h));
+    // A drag whose preview has gone (two main frames without it: a pop-out
+    // draws between them), or that began in another show, is over.
+    let drawn = std::mem::take(&mut pe.drawn_since);
+    if let Some(g) = &mut pe.drag {
+        g.missed = if drawn.contains(&g.host) {
+            0
+        } else {
+            g.missed.saturating_add(1)
+        };
+        if g.epoch != epoch || g.missed >= 2 {
+            pe.end_drag();
+        }
+    }
+    // Nothing to arrange in Show mode, nor with no preview in sight.
+    if st.show_mode || !any_drawn {
+        pe.seen.clear();
+        return;
     }
     let selected = st.selection(show);
     let mut seen: Vec<Seen> = Vec::new();
@@ -839,6 +922,8 @@ pub(crate) fn gather(show: &Show, engine: &mut Engine, st: &mut UiState) {
             let Some(cue) = show.cue(id).filter(|c| has_picture(&c.kind)) else {
                 continue;
             };
+            let stored = cue.kind.media().map(|m| m.transform);
+            let held = stored.is_some_and(|t| t != l.transform);
             // A text or shape is drawn at its home display's size.
             let source = match cue.kind {
                 CueKind::Text(_) | CueKind::Shape(_) => None,
@@ -853,6 +938,8 @@ pub(crate) fn gather(show: &Show, engine: &mut Engine, st: &mut UiState) {
                     up: vec![(o.id, place)],
                     selected: false,
                     moving: false,
+                    fit: Some(l.fit),
+                    held,
                 }),
             }
         }
@@ -872,6 +959,9 @@ pub(crate) fn gather(show: &Show, engine: &mut Engine, st: &mut UiState) {
             CueKind::Camera(c) if c.width > 0 && c.height > 0 => Some((c.width, c.height)),
             _ => None,
         };
+        // A text or shape is drawn at its home display's size and stretched
+        // over each display (`Engine`'s `Fit::Stretch`).
+        let fit = matches!(cue.kind, CueKind::Text(_) | CueKind::Shape(_)).then_some(Fit::Stretch);
         seen.push(Seen {
             id: *id,
             displays: Vec::new(),
@@ -879,6 +969,8 @@ pub(crate) fn gather(show: &Show, engine: &mut Engine, st: &mut UiState) {
             up: Vec::new(),
             selected: false,
             moving: false,
+            fit,
+            held: false,
         });
     }
     for s in &mut seen {
@@ -900,8 +992,27 @@ pub(crate) fn take_actions(st: &mut UiState, actions: &mut Vec<super::Action>) {
     if let Some(id) = st.preview_edit.pick.take()
         && st.selected != Some(id)
     {
+        st.preview_edit.from_pick = Some(id);
         actions.push(super::Action::Select(id));
     }
+}
+
+/// A cue is selected (`Action::Select`): by a click on its picture, the
+/// arrows stay with the preview; any other way, they go back to the list.
+pub(crate) fn selected(st: &mut UiState, id: CueId) {
+    if st.preview_edit.from_pick.take() != Some(id) {
+        st.preview_edit.focus = None;
+    }
+}
+
+/// After a window's panes (`draw`, `draw_popout`): a press in it that no
+/// preview took gives the arrows back to the cue list.
+pub(crate) fn end_frame(ctx: &egui::Context, st: &mut UiState) {
+    let pressed = ctx.input(|i| i.pointer.any_pressed());
+    if pressed && !st.preview_edit.pressed_on {
+        st.preview_edit.focus = None;
+    }
+    st.preview_edit.pressed_on = false;
 }
 
 /// Whether the arrow keys nudge pictures now: a preview was clicked last, not
@@ -953,11 +1064,13 @@ pub(crate) fn nudge(show: &mut Show, st: &UiState, d: Vec2) {
 
 /// The rect the picture of host `host` is drawn in: `fit` zoomed and panned
 /// (fitted in Show mode).
-pub(crate) fn picture_rect(st: &UiState, host: u8, fit: Rect) -> Rect {
+pub(crate) fn picture_rect(st: &UiState, host: u8, fit: Rect, pixels_per_point: f32) -> Rect {
     if st.show_mode {
         return fit;
     }
-    st.preview_edit.view(host).rect(fit)
+    st.preview_edit
+        .view(host)
+        .rect(fit, most_zoom(fit, pixels_per_point))
 }
 
 /// What a preview passes for its display.
@@ -981,7 +1094,7 @@ fn placed_on(show: &Show, s: &Seen, d: &OnDisplay, home: (u32, u32)) -> Option<P
     Some(Placed::new(
         s.source.unwrap_or(home),
         d.picture,
-        m.fit,
+        s.fit.unwrap_or(m.fit),
         m.transform,
     ))
 }
@@ -1003,16 +1116,21 @@ pub(crate) fn overlay(ui: &mut Ui, show: &mut Show, st: &mut UiState, d: &OnDisp
     st.preview_edit
         .drawn_at
         .insert(d.host, std::time::Instant::now());
+    st.preview_edit.drawn_since.push(d.host);
     let editable = may_edit(st);
     let zoomable = !st.show_mode;
     let view = st.preview_edit.view(d.host);
-    let rect = if zoomable { view.rect(d.fit) } else { d.fit };
+    let ppp = ui.ctx().pixels_per_point();
+    let rect = if zoomable {
+        view.rect(d.fit, most_zoom(d.fit, ppp))
+    } else {
+        d.fit
+    };
     let Some(map) = ViewMap::new(rect, d.picture, d.warp) else {
         return;
     };
     #[cfg(test)]
     ui.data_mut(|m| m.insert_temp(super::test_key("preview_edit_rect", d.host), rect));
-    let ppp = ui.ctx().pixels_per_point();
     let id = ui.id().with(("preview_edit", d.host));
     let area = ui.interact(d.bars, id, Sense::click_and_drag());
     let (pointer, pressed, middle, mods, down, middle_down) = ui.input(|i| {
@@ -1026,16 +1144,8 @@ pub(crate) fn overlay(ui: &mut Ui, show: &mut Show, st: &mut UiState, d: &OnDisp
         )
     });
     let over = pointer.is_some_and(|p| d.bars.contains(p)) && ui.rect_contains_pointer(d.bars);
-    // Space pans a zoomed preview the pointer is over (`keyboard` then
-    // doesn't GO); anywhere else, or fitted, Space is GO as ever.
-    if zoomable && over && !view.is_fit() {
-        st.preview_edit.space_pans = Some(d.host);
-    } else if st.preview_edit.space_pans == Some(d.host) {
-        st.preview_edit.space_pans = None;
-    }
-    let space =
-        st.preview_edit.space_pans == Some(d.host) && ui.input(|i| i.key_down(egui::Key::Space));
-    // A press anywhere else takes the arrow keys away from this preview.
+    // A press anywhere else takes the arrow keys away from this preview
+    // (one in another window: `end_frame`).
     if (pressed || middle) && !over && st.preview_edit.focus == Some(d.host) {
         st.preview_edit.focus = None;
     }
@@ -1096,10 +1206,11 @@ pub(crate) fn overlay(ui: &mut Ui, show: &mut Show, st: &mut UiState, d: &OnDisp
     };
     if (pressed || middle) && over && area.hovered() {
         let p = pointer.unwrap_or_default();
+        st.preview_edit.pressed_on = true;
         if zoomable && (pressed || middle) {
             st.preview_edit.focus = Some(d.host);
         }
-        let hit = if middle || space || !editable {
+        let hit = if middle || !editable {
             None
         } else {
             at_press(&here, p)
@@ -1132,14 +1243,23 @@ pub(crate) fn overlay(ui: &mut Ui, show: &mut Show, st: &mut UiState, d: &OnDisp
                         crop,
                         starts,
                         from: p,
+                        moved: false,
                     },
+                    epoch: st.show_epoch,
+                    missed: 0,
                 });
             }
             None if zoomable => {
                 st.preview_edit.drag = Some(Drag {
                     host: d.host,
                     display: d.display,
-                    what: DragWhat::Pan { last: p },
+                    what: DragWhat::Pan {
+                        last: p,
+                        from: p,
+                        moved: false,
+                    },
+                    epoch: st.show_epoch,
+                    missed: 0,
                 });
             }
             None => {}
@@ -1155,26 +1275,37 @@ pub(crate) fn overlay(ui: &mut Ui, show: &mut Show, st: &mut UiState, d: &OnDisp
     if mine {
         let held = down || middle_down;
         let p = pointer;
+        // Past the slop once, it follows from then on.
+        if let (Some(g), Some(p)) = (&mut st.preview_edit.drag, p) {
+            match &mut g.what {
+                DragWhat::Pan { from, moved, .. } | DragWhat::Pictures { from, moved, .. } => {
+                    *moved |= from.distance(p) > CLICK_SLOP;
+                }
+            }
+        }
         let drag = st.preview_edit.drag.clone();
         if let (Some(drag), Some(p)) = (drag, p) {
             match drag.what {
-                DragWhat::Pan { last } => {
-                    let v = st.preview_edit.view(d.host).panned(p - last, d.fit);
-                    st.preview_edit.views.insert(d.host, v);
-                    if let Some(Drag {
-                        what: DragWhat::Pan { last },
-                        ..
-                    }) = &mut st.preview_edit.drag
-                    {
-                        *last = p;
+                DragWhat::Pan { last, moved, .. } => {
+                    if moved {
+                        let v = st.preview_edit.view(d.host).panned(p - last, d.fit);
+                        st.preview_edit.views.insert(d.host, v);
+                        if let Some(Drag {
+                            what: DragWhat::Pan { last, .. },
+                            ..
+                        }) = &mut st.preview_edit.drag
+                        {
+                            *last = p;
+                        }
                     }
                 }
                 DragWhat::Pictures {
                     grip,
                     crop,
                     starts,
-                    from,
-                } if editable && from.distance(p) > CLICK_SLOP => {
+                    moved: true,
+                    ..
+                } if editable => {
                     let snapping = !(mods.command || mods.ctrl);
                     let at = map.to_display(p);
                     let others: Vec<Rect> = here
@@ -1215,11 +1346,12 @@ pub(crate) fn overlay(ui: &mut Ui, show: &mut Show, st: &mut UiState, d: &OnDisp
                             o.y += shift.y;
                             o
                         };
-                        if let Some(m) = show
-                            .cues
-                            .iter_mut()
-                            .find(|c| c.id == *cue)
-                            .and_then(|c| c.kind.media_mut())
+                        if sane_transform(&new)
+                            && let Some(m) = show
+                                .cues
+                                .iter_mut()
+                                .find(|c| c.id == *cue)
+                                .and_then(|c| c.kind.media_mut())
                             && m.transform != new
                         {
                             m.transform = new;
@@ -1230,6 +1362,11 @@ pub(crate) fn overlay(ui: &mut Ui, show: &mut Show, st: &mut UiState, d: &OnDisp
                     let mut words = readout(&now);
                     if here.iter().any(|(s, _, _)| s.id == first && s.moving) {
                         words.push_str("  (keyframed: the keyframes lead while it plays)");
+                    } else if here.iter().any(|(s, _, _)| s.id == first && s.held) {
+                        words.push_str(
+                            "  (a fade or an outside value holds it now: this sets where it \
+                             goes back to)",
+                        );
                     }
                     st.preview_edit.readout = Some(words);
                     st.json_stale = true;
@@ -1239,12 +1376,7 @@ pub(crate) fn overlay(ui: &mut Ui, show: &mut Show, st: &mut UiState, d: &OnDisp
         }
         ui.ctx().request_repaint();
         if !held {
-            if st.preview_edit.dragging() {
-                st.preview_edit.done = true;
-            }
-            st.preview_edit.drag = None;
-            st.preview_edit.guides = Guides::default();
-            st.preview_edit.readout = None;
+            st.preview_edit.end_drag();
         }
     }
 
@@ -1258,10 +1390,10 @@ pub(crate) fn overlay(ui: &mut Ui, show: &mut Show, st: &mut UiState, d: &OnDisp
         ring.push(pts[0]);
         if s.selected && editable {
             let stroke = Stroke::new(1.5, theme::ACCENT);
-            if up.is_some() {
+            if up.is_some() && !s.held {
                 painter.add(egui::Shape::line(ring.clone(), stroke));
             } else {
-                // Not up: a ghost of where it will be.
+                // Not up (or held elsewhere): a ghost of where it will be.
                 painter.add(egui::Shape::convex_polygon(
                     pts.clone(),
                     theme::ACCENT.gamma_multiply(0.08),
@@ -1350,7 +1482,13 @@ pub(crate) fn overlay(ui: &mut Ui, show: &mut Show, st: &mut UiState, d: &OnDisp
         let boxes: Vec<(CueId, [Pos2; 4], bool)> = here
             .iter()
             .filter(|(s, _, _)| s.selected && editable)
-            .map(|(s, pl, up)| (s.id, pl.corners().map(|c| map.to_view(c)), up.is_some()))
+            .map(|(s, pl, up)| {
+                (
+                    s.id,
+                    pl.corners().map(|c| map.to_view(c)),
+                    up.is_some() && !s.held,
+                )
+            })
             .collect();
         m.insert_temp(super::test_key("preview_edit_boxes", d.host), boxes);
     });
@@ -1940,7 +2078,7 @@ mod tests {
                 IDENTITY,
                 crate::gpu::corner_pin(&[[0.1, 0.05], [0.95, 0.0], [0.9, 1.0], [0.0, 0.9]]),
             ] {
-                let map = ViewMap::new(view.rect(fit), (1920, 1080), warp).unwrap();
+                let map = ViewMap::new(view.rect(fit, MOST_ZOOM), (1920, 1080), warp).unwrap();
                 for p in [pos2(0.0, 0.0), pos2(1920.0, 1080.0), pos2(400.0, 900.0)] {
                     let q = map.to_view(p);
                     let back = map.to_display(q);
@@ -1965,11 +2103,11 @@ mod tests {
         let fit = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 450.0));
         let v = View::default();
         let at = pos2(600.0, 100.0);
-        let map0 = ViewMap::new(v.rect(fit), (1920, 1080), IDENTITY).unwrap();
+        let map0 = ViewMap::new(v.rect(fit, MOST_ZOOM), (1920, 1080), IDENTITY).unwrap();
         let under = map0.to_display(at);
         let z = v.zoom_at(fit, at, 2.0, MOST_ZOOM);
         assert_eq!(z.zoom, 2.0);
-        let map1 = ViewMap::new(z.rect(fit), (1920, 1080), IDENTITY).unwrap();
+        let map1 = ViewMap::new(z.rect(fit, MOST_ZOOM), (1920, 1080), IDENTITY).unwrap();
         near(
             map1.to_display(at),
             under,
@@ -1992,6 +2130,72 @@ mod tests {
         .panned(vec2(5000.0, -5000.0), fit);
         assert_eq!(p.pan, vec2(800.0, -450.0));
         assert!(View::default().is_fit() && !p.is_fit());
+    }
+
+    #[test]
+    fn a_pinned_display_point_lands_where_the_pin_puts_it() {
+        let fit = Rect::from_min_size(pos2(100.0, 50.0), vec2(800.0, 450.0));
+        let pin = crate::gpu::corner_pin(&[[0.1, 0.05], [0.95, 0.0], [0.9, 1.0], [0.0, 0.9]]);
+        let map = ViewMap::new(fit, (1920, 1080), pin).unwrap();
+        near(
+            map.to_view(pos2(0.0, 0.0)),
+            pos2(100.0 + 80.0, 50.0 + 22.5),
+            "top left",
+        );
+        near(
+            map.to_view(pos2(1920.0, 1080.0)),
+            pos2(100.0 + 720.0, 50.0 + 450.0),
+            "bottom right",
+        );
+        near(
+            map.to_view(pos2(0.0, 1080.0)),
+            pos2(100.0, 50.0 + 405.0),
+            "bottom left",
+        );
+    }
+
+    #[test]
+    fn a_crop_cut_short_of_a_line_shows_no_guide() {
+        let pl = Placed::new(
+            (1920, 1080),
+            (1920, 1080),
+            Fit::Contain,
+            LayerTransform {
+                scale_x: 0.25,
+                scale_y: 0.25,
+                ..Default::default()
+            },
+        );
+        let other = Rect::from_min_max(pos2(1178.0, 0.0), pos2(1300.0, 100.0));
+        let targets = Targets::new(vec2(1920.0, 1080.0), &[other]);
+        let l = pl.at(pl.side_local((-1, 0)));
+        let s = Start {
+            placed: pl,
+            grab: l,
+        };
+        let (t, g) = snapped_crop(&s, (-1, 0), pos2(1172.0, l.y), &targets, 8.0);
+        assert!(t.crop[0] <= SIDE_CROP + 1e-6, "{t:?}");
+        assert_eq!(g.x, None, "the side stopped short of the line");
+    }
+
+    #[test]
+    fn a_huge_turn_from_a_file_is_brought_round_without_hanging() {
+        let pl = Placed::new(
+            (100, 100),
+            (1000, 1000),
+            Fit::Stretch,
+            LayerTransform {
+                rotation: 1e12,
+                ..Default::default()
+            },
+        );
+        let c = pl.centre();
+        let s = Start {
+            placed: pl,
+            grab: c + vec2(100.0, 0.0),
+        };
+        let t = rotated(&s, c + vec2(0.0, 100.0), None, false);
+        assert!(t.rotation.is_finite() && t.rotation.abs() <= 360.0, "{t:?}");
     }
 
     #[test]
