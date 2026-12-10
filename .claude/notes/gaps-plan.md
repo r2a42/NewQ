@@ -144,7 +144,8 @@ compositions, watched media folders, PosiStageNet, HTML layer.
 | 0.43 (released 7 Dec) | **Two-way OSC** (QLab-compatible replies and updates) and **cue values from outside** (OSC/MIDI faders to level, opacity, position). |
 | 0.44.1 (released 10 Dec; 0.44.0's Windows package failed, never published) | **Drag, scale and crop on the preview**, snapping, Shift/Ctrl, zoom to pointer, Frame All. |
 | 0.46 (released 10 Dec) | **Group modes**: Start first and enter, Start one at random (no repeat), Play in order with Loop and Shuffle; same pick on every computer. |
-| later | Fonts and rich text (built, in review); blend modes and masks; content variants; the rest of the ranked list. |
+| 0.47 (released 10 Dec) | **Fonts and styled text**: installed fonts or a show's font file (travels as media), styled words, outline, spacing and a box. |
+| later | blend modes and masks; content variants; the rest of the ranked list. |
 
 Paused after 0.43 at the owner's word (7 Dec). Next, in order: the inspector in tabs with cue
 templates and Paste Properties; drag, scale and crop on the preview; then the "later" row. Left
