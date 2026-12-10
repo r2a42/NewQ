@@ -408,6 +408,7 @@ impl Engine {
                     keep_time: true,
                 });
                 a.pass_len = p.pass_len;
+                a.course = p.course;
                 a.speed = p.speed;
             }
             PreparedKind::Audio(voice) => {
@@ -421,6 +422,7 @@ impl Engine {
                     keep_time: true,
                 });
                 a.pass_len = p.pass_len;
+                a.course = p.course;
                 a.speed = p.speed;
             }
             // Gone again meanwhile (a new version): the card stays.

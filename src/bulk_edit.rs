@@ -59,7 +59,7 @@ const WHOLE: &[&str] = &["also_on"];
 /// Playback settings that mean something different in each sort of cue (a
 /// picture's hold time is a video's out point): made only in cues of the same
 /// sort, so holding a picture for 5 s doesn't trim the videos picked with it.
-const SAME_KIND_ONLY: &[&str] = &["start", "end"];
+const SAME_KIND_ONLY: &[&str] = &["start", "end", "slice_markers", "envelope"];
 
 /// The kinds that are a `MediaCue` themselves; the others hold one as `media`.
 const MEDIA_KINDS: &[&str] = &["Video", "Image", "Audio"];

@@ -938,6 +938,7 @@ fn commands_and_heartbeats_go_over_the_session_and_back() {
             anchor: 9.0,
             stopping: false,
             sound: None,
+            left: Vec::new(),
         }],
         runs: vec![RunNow {
             key: TimelineKey::Group(CueId(5)),

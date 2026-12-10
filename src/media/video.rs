@@ -3,6 +3,7 @@
 use super::ffmpeg::{ColorMatrix, Ffmpeg, VideoInfo};
 use super::hap::{self, HapFormat};
 use super::playback::{Children, PassFeed, Playback};
+use super::slices::{Course, CourseFeed};
 use crate::speed::SpeedPlan;
 use anyhow::Result;
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded, unbounded};
@@ -409,6 +410,37 @@ impl VideoPlayer {
         deinterlace: bool,
         deep: bool,
     ) -> Result<VideoPlayer> {
+        Self::spawn_decoding_sliced(
+            ff,
+            path,
+            info,
+            start,
+            playback,
+            size,
+            rate,
+            speed,
+            deinterlace,
+            deep,
+            None,
+        )
+    }
+
+    /// `spawn_decoding`, played along a course of slices from a course time
+    /// (`media::slices`; `start` and `playback` are then not used) when given.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_decoding_sliced(
+        ff: &Ffmpeg,
+        path: &Path,
+        info: &VideoInfo,
+        start: f64,
+        playback: Playback,
+        size: (u32, u32),
+        rate: f64,
+        speed: Option<SpeedPlan>,
+        deinterlace: bool,
+        deep: bool,
+        sliced: Option<(Arc<Course>, f64)>,
+    ) -> Result<VideoPlayer> {
         let fps = info.fps;
         // A film of more than 8 bits for a 16-bit display: 10 bits a sample
         // (the compositor turns YUV to RGB on the card as for 8).
@@ -483,37 +515,27 @@ impl VideoPlayer {
         } else {
             format!("setpts=PTS/{rate:.6},")
         };
-        let make = {
+        // One decoder: the file from where `input` says, as far as `limit` says.
+        let command = Arc::new({
             let (ff, path) = (ff.clone(), path.to_path_buf());
             let path = match &sequence {
                 Some(_) => super::sequence::ffmpeg_path(&path).map_err(|e| anyhow::anyhow!(e))?,
                 None => path,
             };
-            // The first pass of a jump into a loop starts part way in.
-            let calls = std::sync::atomic::AtomicUsize::new(0);
             let linear = convert.is_some();
-            move || {
-                let first = calls.fetch_add(1, Ordering::Relaxed) == 0;
+            move |input: Vec<String>, limit: Vec<String>| {
                 let mut cmd = ff.command();
                 if let Some(seq) = &sequence {
                     cmd.args(super::sequence::input_args(seq));
                 }
-                cmd.args(if first {
-                    playback.first_input_args(start)
-                } else {
-                    playback.input_args(start)
-                });
+                cmd.args(input);
                 // (Stills are decoded on the processor: there is nothing for
                 // a hardware video decoder in a PNG.)
                 if sequence.is_none() {
                     cmd.args(hw_input_args(HW_DECODE.load(Ordering::Relaxed)));
                 }
                 cmd.arg("-i").arg(&path);
-                cmd.args(if first {
-                    playback.first_limit_args_at(rate)
-                } else {
-                    playback.limit_args_at(rate)
-                });
+                cmd.args(limit);
                 // (Asked of FFmpeg once, here on the reader thread.)
                 let deint = if deinterlace {
                     wanted_deinterlacer(&ff)
@@ -543,6 +565,37 @@ impl VideoPlayer {
                 }
                 cmd.arg("pipe:1");
                 cmd
+            }
+        });
+        if let Some((course, from)) = sliced {
+            let make = move |from: f64| command(super::slices::seek_args(from), Vec::new());
+            return Self::start_course(
+                course,
+                from,
+                make,
+                fps,
+                rate,
+                info.matrix,
+                size,
+                alpha,
+                deep || convert.as_ref().is_some_and(|c| c.float),
+                speed,
+                convert,
+            );
+        }
+        let make = {
+            // The first pass of a jump into a loop starts part way in.
+            let calls = std::sync::atomic::AtomicUsize::new(0);
+            move || {
+                let first = calls.fetch_add(1, Ordering::Relaxed) == 0;
+                if first {
+                    command(
+                        playback.first_input_args(start),
+                        playback.first_limit_args_at(rate),
+                    )
+                } else {
+                    command(playback.input_args(start), playback.limit_args_at(rate))
+                }
             }
         };
         // Looping passes are cut to an exact frame count so the timeline
@@ -581,33 +634,60 @@ impl VideoPlayer {
         rate: f64,
         speed: Option<SpeedPlan>,
     ) -> Result<VideoPlayer> {
+        Self::spawn_hap_sliced(ff, path, info, start, playback, rate, speed, None)
+    }
+
+    /// `spawn_hap`, played along a course of slices from a course time
+    /// (`media::slices`) when given.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_hap_sliced(
+        ff: &Ffmpeg,
+        path: &Path,
+        info: &VideoInfo,
+        start: f64,
+        playback: Playback,
+        rate: f64,
+        speed: Option<SpeedPlan>,
+        sliced: Option<(Arc<Course>, f64)>,
+    ) -> Result<VideoPlayer> {
         let (w, h) = info.coded;
         let fps = info.fps;
-        let make = {
+        let command = Arc::new({
             let (ff, path) = (ff.clone(), path.to_path_buf());
-            let calls = std::sync::atomic::AtomicUsize::new(0);
-            move || {
-                let first = calls.fetch_add(1, Ordering::Relaxed) == 0;
+            move |input: Vec<String>, limit: Vec<String>| {
                 let mut cmd = ff.command();
-                cmd.args(if first {
-                    playback.first_input_args(start)
-                } else {
-                    playback.input_args(start)
-                });
+                cmd.args(input);
                 cmd.arg("-i").arg(&path);
-                // The frames' own times are what is counted, so the limit is in the file's.
-                cmd.args(if first {
-                    playback.first_limit_args_at(1.0)
-                } else {
-                    playback.limit_args_at(1.0)
-                });
+                cmd.args(limit);
                 cmd.args([
                     "-map", "0:v:0", "-an", "-sn", "-dn", "-c:v", "copy", "-f", "rawvideo",
                     "pipe:1",
                 ]);
                 cmd
             }
+        });
+        let make = {
+            let command = command.clone();
+            let calls = std::sync::atomic::AtomicUsize::new(0);
+            move || {
+                let first = calls.fetch_add(1, Ordering::Relaxed) == 0;
+                // The frames' own times are what is counted, so the limit is in the file's.
+                if first {
+                    command(
+                        playback.first_input_args(start),
+                        playback.first_limit_args_at(1.0),
+                    )
+                } else {
+                    command(playback.input_args(start), playback.limit_args_at(1.0))
+                }
+            }
         };
+        // Along a course: frames counted in the file's time (Hap's speed is in
+        // the frames' times).
+        let sliced = sliced.map(|(course, from)| {
+            let make = move |from: f64| command(super::slices::seek_args(from), Vec::new());
+            (course, from, make)
+        });
         let children = Children::new();
         let error = Arc::new(Mutex::new(None));
         // Started by the reader thread (see `start`).
@@ -632,6 +712,61 @@ impl VideoPlayer {
                     *said.lock() = Some(super::audio::READER_PANICKED.into());
                     over.store(true, Ordering::Release);
                 });
+                let pts = |g: u64| match &speed {
+                    Some(p) => p.time_after(g as f64 / fps),
+                    None => g as f64 / (fps * rate),
+                };
+                if let Some((course, from, make)) = sliced {
+                    let mut feed =
+                        match CourseFeed::start(&children2, &error2, course, from, fps, make) {
+                            Ok(feed) => feed,
+                            Err(e) => {
+                                *error2.lock() = Some(format!("{e:#}"));
+                                eof2.store(true, Ordering::Release);
+                                return;
+                            }
+                        };
+                    let (mut packet, mut g) = (Vec::new(), 0u64);
+                    let mut failed = None;
+                    loop {
+                        let step = feed.step(&mut |out| match hap::read_frame(out, &mut packet) {
+                            Ok(Some(())) => true,
+                            Ok(None) => false,
+                            Err(e) => {
+                                failed = Some(format!("{e:#}"));
+                                false
+                            }
+                        });
+                        match step {
+                            super::slices::Step::End => break,
+                            // (The last picture stays up.)
+                            super::slices::Step::Held => {}
+                            super::slices::Step::Read => {
+                                let mut data = recycle_rx.try_recv().unwrap_or_default();
+                                if let Ok(format) = hap::decode_frame(
+                                    &packet,
+                                    hap::texture_len_of(&packet, w, h),
+                                    &mut data,
+                                ) {
+                                    let frame = VideoFrame {
+                                        pts: pts(g),
+                                        hap: Some(format),
+                                        data,
+                                    };
+                                    if tx.send(frame).is_err() {
+                                        return; // player dropped
+                                    }
+                                }
+                            }
+                        }
+                        g += 1;
+                    }
+                    if let Some(e) = failed {
+                        *error2.lock() = Some(e);
+                    }
+                    eof2.store(true, Ordering::Release);
+                    return;
+                }
                 let mut feed = match PassFeed::start(&children2, passes, &error2, make) {
                     Ok(feed) => feed,
                     Err(e) => {
@@ -639,10 +774,6 @@ impl VideoPlayer {
                         eof2.store(true, Ordering::Release);
                         return;
                     }
-                };
-                let pts = |g: u64| match &speed {
-                    Some(p) => p.time_after(g as f64 / fps),
-                    None => g as f64 / (fps * rate),
                 };
                 let (mut packet, mut bad) = (Vec::new(), 0u32);
                 let (mut base, mut first) = (0u64, true);
@@ -964,6 +1095,159 @@ impl VideoPlayer {
             period: 1.0 / 30.0,
             serial: 0,
             live,
+            frozen: false,
+            reader_done,
+            sound: None,
+        })
+    }
+
+    /// The reader of a decoded film along a course of slices (`start`'s
+    /// counterpart): `make(from)` decodes from `from` seconds into the file on,
+    /// at `fps` frames a second of the cue's time, `fps / rate` a second of
+    /// the course's. A pass whose decoder ends early holds its last picture.
+    #[allow(clippy::too_many_arguments)]
+    fn start_course(
+        course: Arc<Course>,
+        from: f64,
+        make: impl Fn(f64) -> std::process::Command + Send + 'static,
+        fps: f64,
+        rate: f64,
+        matrix: ColorMatrix,
+        size: (u32, u32),
+        rgba: bool,
+        deep: bool,
+        speed: Option<SpeedPlan>,
+        convert: Option<Convert>,
+    ) -> Result<VideoPlayer> {
+        let (w, h) = size;
+        let float = convert.as_ref().is_some_and(|c| c.float);
+        let children = Children::new();
+        let error = Arc::new(Mutex::new(None));
+        let (children2, error2) = (children.clone(), error.clone());
+        let sample = if deep { 2 } else { 1 };
+        let frame_len = sample
+            * if rgba {
+                (w * h * 4) as usize
+            } else {
+                (w * h + 2 * (w / 2) * (h / 2)) as usize
+            };
+        let (tx, rx) = bounded::<VideoFrame>(QUEUE_FRAMES);
+        let (recycle, recycle_rx) = unbounded::<Vec<u8>>();
+        let eof = Arc::new(AtomicBool::new(false));
+        let eof2 = eof.clone();
+        let reader_done = Arc::new(AtomicBool::new(false));
+        let reader_done2 = reader_done.clone();
+        // With a keyframed speed the file is decoded at its own speed.
+        let per_sec = if speed.is_some() { fps } else { fps / rate };
+        std::thread::Builder::new()
+            .name("video-reader".into())
+            .spawn(move || {
+                let _done = ReaderDone(reader_done2);
+                let (said, over) = (error2.clone(), eof2.clone());
+                let _said = crate::crash::OnPanic(move || {
+                    *said.lock() = Some(super::audio::READER_PANICKED.into());
+                    over.store(true, Ordering::Release);
+                });
+                let mut feed =
+                    match CourseFeed::start(&children2, &error2, course, from, per_sec, make) {
+                        Ok(feed) => feed,
+                        Err(e) => {
+                            *error2.lock() = Some(format!("{e:#}"));
+                            eof2.store(true, Ordering::Release);
+                            return;
+                        }
+                    };
+                let mut convert = convert.map(|c| (c, Vec::new()));
+                let mut read =
+                    |out: &mut std::process::ChildStdout, buf: &mut Vec<u8>| match &mut convert {
+                        None => out.read_exact(buf).is_ok(),
+                        Some((c, raw)) => {
+                            raw.resize(c.raw_len, 0);
+                            if out.read_exact(raw).is_err() {
+                                return false;
+                            }
+                            (c.f)(raw, buf);
+                            true
+                        }
+                    };
+                if let Some(plan) = speed {
+                    // As `read_at_speed`: the frame of the file each frame of
+                    // the cue's time wants, held or skipped to.
+                    let mut current = vec![0u8; frame_len];
+                    let mut held: Option<u64> = None;
+                    let mut j: u64 = 0;
+                    loop {
+                        let t = j as f64 / fps;
+                        let want = (plan.media_after(t) * fps).round().max(0.0) as u64;
+                        while held.is_none_or(|h| h < want) {
+                            match feed.step(&mut |out| read(out, &mut current)) {
+                                super::slices::Step::End => {
+                                    eof2.store(true, Ordering::Release);
+                                    return;
+                                }
+                                _ => held = Some(held.map_or(0, |h| h + 1)),
+                            }
+                        }
+                        let mut buf = recycle_rx
+                            .try_recv()
+                            .unwrap_or_else(|_| vec![0u8; frame_len]);
+                        buf.resize(frame_len, 0);
+                        buf.copy_from_slice(&current);
+                        if tx
+                            .send(VideoFrame {
+                                pts: t,
+                                hap: None,
+                                data: buf,
+                            })
+                            .is_err()
+                        {
+                            return; // player dropped
+                        }
+                        j += 1;
+                    }
+                }
+                let mut j: u64 = 0;
+                loop {
+                    let mut buf = recycle_rx
+                        .try_recv()
+                        .unwrap_or_else(|_| vec![0u8; frame_len]);
+                    buf.resize(frame_len, 0);
+                    match feed.step(&mut |out| read(out, &mut buf)) {
+                        super::slices::Step::End => break,
+                        // (Nothing is sent: the last picture stays up.)
+                        super::slices::Step::Held => {}
+                        super::slices::Step::Read => {
+                            let frame = VideoFrame {
+                                pts: j as f64 / fps,
+                                hap: None,
+                                data: buf,
+                            };
+                            if tx.send(frame).is_err() {
+                                return; // player dropped
+                            }
+                        }
+                    }
+                    j += 1;
+                }
+                eof2.store(true, Ordering::Release);
+            })?;
+        Ok(VideoPlayer {
+            width: w,
+            height: h,
+            rgba,
+            deep,
+            float,
+            matrix,
+            rx,
+            recycle,
+            children,
+            eof,
+            error,
+            current: None,
+            pending: None,
+            period: 1.0 / 30.0,
+            serial: 0,
+            live: false,
             frozen: false,
             reader_done,
             sound: None,

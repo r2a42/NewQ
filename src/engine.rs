@@ -11,7 +11,9 @@ mod net;
 mod outside;
 mod place;
 mod screens;
+mod slices;
 pub use screens::length as screen_cue_length;
+pub use slices::CourseNow;
 mod live;
 pub mod masks;
 #[cfg(test)]
@@ -535,6 +537,9 @@ struct StartAt {
     /// What a seek worked out for it: levels, held or not, and it cuts in
     /// together with the rest of the seek, whatever its transition says.
     chase: Option<crate::timeline::chase::Alive>,
+    /// The slices it has left (`media::slices`, the network's pairs): a cue
+    /// started part way on a follower plays the course the primary's does.
+    slices_left: Vec<[u32; 2]>,
 }
 
 impl StartAt {
@@ -721,6 +726,8 @@ pub struct ActiveCue {
     /// Its keyframed speed, if it has one: then `pass_len` is in the file's
     /// seconds (a pass is that long in the file, however long it takes).
     pub speed: Option<std::sync::Arc<crate::speed::SpeedMap>>,
+    /// Played as slices (`engine::slices`): its course. Then `pass_len` is None.
+    pub course: Option<CourseNow>,
     /// Set once a fade cue has moved the cue's geometry: it then keeps what that says.
     live_transform: Option<LiveTransform>,
     /// Set once a fade cue has moved its sound in the room (`engine/place.rs`).
@@ -922,6 +929,10 @@ impl ActiveCue {
         match &self.kind {
             ActiveKind::Video(v) if v.player.is_live() => None,
             ActiveKind::Video(_) | ActiveKind::Audio(_) if live_sound => None,
+            // Played as slices: all of it once its length is known.
+            ActiveKind::Video(_) | ActiveKind::Audio(_) if self.course.is_some() => {
+                self.duration.filter(|d| *d > 0.0)
+            }
             ActiveKind::Video(_) | ActiveKind::Audio(_) => {
                 if media.loop_media {
                     let pass = self.pass_len?;
@@ -1301,6 +1312,8 @@ enum PreparedKind {
 struct Prepared {
     /// How long one pass of a loop is, for jumping about in it.
     pass_len: Option<f64>,
+    /// Played as slices: its course (`engine::slices`).
+    course: Option<CourseNow>,
     speed: Option<std::sync::Arc<crate::speed::SpeedMap>>,
     cue_id: CueId,
     sig: PrepSig,
@@ -2042,6 +2055,11 @@ impl Engine {
                     Some(map) => map.time_for(map.media_at(lead) + file) - lead,
                     None => file / rate,
                 };
+                // As slices: their passes in all (None while one goes round until devamped).
+                if let Some(plan) = m.slice_plan(total, matches!(cue.kind, CueKind::Audio(_))) {
+                    let none = crate::media::slices::Leaves::default();
+                    return Some(plan.total(&none).map(cue_secs));
+                }
                 match m.playback(total) {
                     // Without an out point or a known length there's nothing to count.
                     Playback::Once { duration: None } => {
@@ -2640,6 +2658,11 @@ impl Engine {
             if !targets.contains(&a.cue_id) || a.stopping {
                 continue;
             }
+            // Played as slices: on to the next slice (`engine::slices`).
+            if let Some(went) = Self::devamp_course(a) {
+                hit |= went;
+                continue;
+            }
             let Some(len) = a.pass_len else { continue };
             // The end of the pass that is playing, in the cue's time.
             // (Counted from its lead-in, where its content began.)
@@ -2938,6 +2961,7 @@ impl Engine {
         // (A picture, or a sound kept in silence: only its time moves.)
         let is_image = matches!(a.kind, ActiveKind::Image(_) | ActiveKind::Wait);
         let mut file_from = 0.0;
+        let mut course = None;
         let (player, voice) = if is_image {
             (None, None)
         } else {
@@ -2948,8 +2972,16 @@ impl Engine {
                 ProbeState::Failed(e) => return Err(e.clone()),
                 ProbeState::Pending => return Err("still reading the file".into()),
             };
-            let p = self.prepare_from(&cue, &info, to, lead)?;
+            let leaves = self
+                .active
+                .iter()
+                .find(|a| a.instance == instance)
+                .and_then(|a| a.course.as_ref())
+                .map(|c| c.course.leaves())
+                .unwrap_or_default();
+            let p = self.prepare_left(&cue, &info, to, lead, &leaves)?;
             file_from = p.file_from;
+            course = p.course.clone();
             match p.kind {
                 PreparedKind::Video { player, voice } => (Some(player), voice),
                 PreparedKind::Audio(voice) => (None, Some(voice)),
@@ -2969,6 +3001,9 @@ impl Engine {
             a.elapsed = to;
             a.restart_auto_fade();
         } else {
+            if course.is_some() {
+                a.course = course;
+            }
             a.seeking = Some(Seek {
                 player,
                 voice,
@@ -3137,6 +3172,7 @@ impl Engine {
             return Ok(Prepared {
                 cue_id: cue.id,
                 pass_len: None,
+                course: None,
                 speed: None,
                 sig,
                 kind: PreparedKind::Video {
@@ -3196,6 +3232,7 @@ impl Engine {
         Ok(Prepared {
             cue_id: cue.id,
             pass_len: None,
+            course: None,
             speed: None,
             sig,
             kind: PreparedKind::Video {
@@ -3229,6 +3266,7 @@ impl Engine {
             return Ok(Prepared {
                 cue_id: cue.id,
                 pass_len: None,
+                course: None,
                 speed: None,
                 sig: PrepSig {
                     media: m.clone(),
@@ -3259,6 +3297,7 @@ impl Engine {
         Ok(Prepared {
             cue_id: cue.id,
             pass_len: None,
+            course: None,
             speed: None,
             sig: PrepSig {
                 media: m.clone(),
@@ -3273,6 +3312,19 @@ impl Engine {
             file_from: 0.0,
             shift: 0.0,
             lead: 0.0,
+        })
+    }
+
+    /// What a voice played along `course` from course time `from` is given.
+    fn sliced(
+        course: Option<&CourseNow>,
+        from: f64,
+        m: &MediaCue,
+    ) -> Option<crate::media::audio::Sliced> {
+        course.map(|c| crate::media::audio::Sliced {
+            course: c.course.clone(),
+            from,
+            envelope: m.envelope_curve(),
         })
     }
 
@@ -3325,6 +3377,26 @@ impl Engine {
         shift: f64,
         lead: f64,
     ) -> Result<Prepared, String> {
+        self.prepare_left(
+            cue,
+            info,
+            shift,
+            lead,
+            &crate::media::slices::Leaves::default(),
+        )
+    }
+
+    /// `prepare_from` for a cue whose slices (`media::slices`) have been left
+    /// as `leaves` say: a seek in one playing, or one started part way on a
+    /// follower.
+    fn prepare_left(
+        &self,
+        cue: &Cue,
+        info: &MediaInfo,
+        shift: f64,
+        lead: f64,
+        leaves: &crate::media::slices::Leaves,
+    ) -> Result<Prepared, String> {
         let ff = self.ff.as_ref().ok_or("ffmpeg not found")?;
         if cue
             .kind
@@ -3360,23 +3432,40 @@ impl Engine {
             None => (shifted.speed(), (shift - lead) * shifted.speed()),
         };
         let shift_file = shift_file.max(0.0);
-        let looping = shifted.loop_media && shifted.playback(info.duration).pass_len().is_some();
+        // Slices, or an envelope (`media::slices`): played along a course,
+        // whose time is the file's played from the in point.
+        let course = match &cue.kind {
+            CueKind::Audio(_) | CueKind::Video(_) => shifted
+                .slice_plan(info.duration, matches!(cue.kind, CueKind::Audio(_)))
+                .map(|plan| CourseNow {
+                    course: crate::media::slices::Course::new(plan, leaves.clone()),
+                    rate,
+                }),
+            _ => None,
+        };
+        let looping = course.is_none()
+            && shifted.loop_media
+            && shifted.playback(info.duration).pass_len().is_some();
         // A loop is jumped about in without moving its in point: the first
         // pass starts part way in and the ones after it are whole.
-        if !looping {
+        if !looping && course.is_none() {
             shifted.start += shift_file;
         }
         let m = &shifted;
         let mut playback = m.playback(info.duration);
-        let pass_len = playback.pass_len().map(|l| l / rate);
+        let pass_len = playback
+            .pass_len()
+            .filter(|_| course.is_none())
+            .map(|l| l / rate);
         if looping && shift_file > 0.0 {
             playback = playback.started_at(shift_file);
         }
-        let duration = match playback {
-            Playback::Once { duration } => {
+        let duration = match (&course, playback) {
+            (Some(c), _) => c.course.total().map(|t| (t - shift_file).max(0.0)),
+            (None, Playback::Once { duration }) => {
                 duration.or(info.duration.map(|d| (d - m.start).max(0.0)))
             }
-            pb => pb.total(None),
+            (None, pb) => pb.total(None),
         }
         .map(|d| match &speed {
             Some(p) => p.time_after(d),
@@ -3416,6 +3505,7 @@ impl Engine {
             return Ok(Prepared {
                 cue_id: cue.id,
                 pass_len,
+                course: course.clone(),
                 speed: speed.as_ref().map(|p| p.map.clone()),
                 sig,
                 kind: PreparedKind::Elsewhere,
@@ -3448,6 +3538,7 @@ impl Engine {
                 return Ok(Prepared {
                     cue_id: cue.id,
                     pass_len,
+                    course: course.clone(),
                     speed: speed.as_ref().map(|p| p.map.clone()),
                     sig,
                     kind,
@@ -3465,10 +3556,20 @@ impl Engine {
                 let vi = info.video.as_ref().ok_or("file has no video stream")?;
                 let size = video::decode_size((vi.width, vi.height), sig.size, m.fit == Fit::Cover);
                 // Hap goes to the graphics card as it is; anything else is decoded and scaled.
+                let along = course.as_ref().map(|c| (c.course.clone(), shift_file));
                 let player = if video::plays_as_hap(vi) {
-                    VideoPlayer::spawn_hap(ff, &file, vi, m.start, playback, rate, speed.clone())
+                    VideoPlayer::spawn_hap_sliced(
+                        ff,
+                        &file,
+                        vi,
+                        m.start,
+                        playback,
+                        rate,
+                        speed.clone(),
+                        along,
+                    )
                 } else {
-                    VideoPlayer::spawn_decoding(
+                    VideoPlayer::spawn_decoding_sliced(
                         ff,
                         &file,
                         vi,
@@ -3479,6 +3580,7 @@ impl Engine {
                         speed.clone(),
                         m.deinterlace.wanted(vi.interlaced),
                         sig.deep,
+                        along,
                     )
                 }
                 .map_err(|e| format!("{e:#}"))?;
@@ -3490,7 +3592,7 @@ impl Engine {
                         .audio
                         .is_elsewhere(self.audio.sound_output(m.audio_output, m.audio_bus))
                 {
-                    match self.audio.spawn_voice_routed(
+                    match self.audio.spawn_voice_sliced(
                         ff,
                         &file,
                         m.start,
@@ -3503,6 +3605,7 @@ impl Engine {
                         None,
                         speed.clone(),
                         m.audio_bus,
+                        Self::sliced(course.as_ref(), shift_file, m),
                     ) {
                         Ok(voice) => Some(voice),
                         Err(e) => {
@@ -3533,7 +3636,7 @@ impl Engine {
                 }
                 let voice = self
                     .audio
-                    .spawn_voice_routed(
+                    .spawn_voice_sliced(
                         ff,
                         &file,
                         m.start,
@@ -3546,6 +3649,7 @@ impl Engine {
                         play_on,
                         speed.clone(),
                         m.audio_bus,
+                        Self::sliced(course.as_ref(), shift_file, m),
                     )
                     .map_err(|e| format!("{e:#}"))?;
                 PreparedKind::Audio(voice)
@@ -3559,6 +3663,7 @@ impl Engine {
         Ok(Prepared {
             cue_id: cue.id,
             pass_len,
+            course,
             speed: speed.as_ref().map(|p| p.map.clone()),
             sig,
             kind,
@@ -3576,6 +3681,7 @@ impl Engine {
         let size = self.output_size(t.media.output);
         Prepared {
             pass_len: None,
+            course: None,
             speed: None,
             cue_id: cue.id,
             sig: PrepSig {
@@ -3614,6 +3720,7 @@ impl Engine {
         let size = self.output_size(s.media.output);
         Prepared {
             pass_len: None,
+            course: None,
             speed: None,
             cue_id: cue.id,
             sig: PrepSig {
@@ -3717,6 +3824,7 @@ impl Engine {
             elapsed: 0.0,
             duration: Some(m.fade_in),
             pass_len: None,
+            course: None,
             speed: None,
             live_transform: None,
             live_place: None,
@@ -3836,6 +3944,7 @@ impl Engine {
             elapsed: 0.0,
             duration: None,
             pass_len: None,
+            course: None,
             speed: None,
             live_transform: None,
             live_place: None,
@@ -3950,6 +4059,7 @@ impl Engine {
                 // got ready for it there (a jump's), else its own are started.
                 let file = matches!(cue.kind, CueKind::Video(_) | CueKind::Audio(_));
                 let (shift, lead) = if file { (at.from, at.lead) } else { (0.0, 0.0) };
+                let left = crate::media::slices::Leaves::from_pairs(&at.slices_left);
                 let ready = self.take_prepared(&cue, shift, lead);
                 let prepared = match ready {
                     Some(p) => Ok(p),
@@ -3988,7 +4098,8 @@ impl Engine {
                                     return;
                                 }
                             };
-                            known.and_then(|info| self.prepare_from(&cue, &info, shift, lead))
+                            known
+                                .and_then(|info| self.prepare_left(&cue, &info, shift, lead, &left))
                         }
                     },
                 };
@@ -4019,6 +4130,7 @@ impl Engine {
                             }
                         }
                         active.pass_len = p.pass_len;
+                        active.course = p.course.clone();
                         active.speed = p.speed.clone();
                         active.started = false;
                         active.audio_lead =
@@ -5554,7 +5666,10 @@ impl Engine {
 
             // A loop that has been given an end (a devamp) is over when it gets there: its
             // decoders would go round for ever.
-            if a.pass_len.is_some() && a.started && a.duration.is_some_and(|d| a.elapsed >= d) {
+            if (a.pass_len.is_some() || a.course.is_some())
+                && a.started
+                && a.duration.is_some_and(|d| a.elapsed >= d)
+            {
                 completed = true;
             }
             if a.stopping && !a.opacity.ramping() && !a.volume.ramping() {

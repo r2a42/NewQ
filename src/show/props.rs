@@ -310,9 +310,11 @@ fn paste_group(
                 b.rate = a.rate.clone();
             }
             // A picture's hold time is a video's out point: only onto the same kind.
+            // So are slice markers: places in the same kind of file.
             if from_ty == to_ty {
                 b.start = a.start;
                 b.end = a.end;
+                b.slice_markers = a.slice_markers.clone();
             }
         }
         PropGroup::Levels => match (&from.kind, &mut to.kind) {
@@ -329,11 +331,17 @@ fn paste_group(
                     b.sound = a.sound;
                     b.sound_channel = a.sound_channel;
                 }
+                let same_kind = std::mem::discriminant(a) == std::mem::discriminant(&*b);
                 let (Some(a), Some(b)) = (a.media(), b.media_mut()) else {
                     return false;
                 };
                 b.volume_db = a.volume_db;
                 b.place = a.place;
+                // The envelope is over the file's time, as the in and out points:
+                // only onto the same kind.
+                if same_kind {
+                    b.envelope = a.envelope.clone();
+                }
                 // From another show its outputs, buses and channels are that
                 // show's, even where an id is the same: the cue keeps its own.
                 // A matrix and channels name the output's or bus's channels:
@@ -867,11 +875,13 @@ pub(super) fn media_field_parts(m: &MediaCue) -> usize {
         loop_count: _,
         hold_last_frame: _,
         play_on: _,
+        slice_markers: _, // Time (only onto the same kind, as start and end)
         rate: _,
         run_out: _,
         run_out_fade: _,
         runs_unseen: _,
         volume_db: _, // Levels
+        envelope: _,  // (only onto the same kind)
         audio_output: _,
         audio_bus: _,
         place: _,
@@ -889,7 +899,7 @@ pub(super) fn media_field_parts(m: &MediaCue) -> usize {
         blend: _,
         mask: _, // Effects (a track matte's cue only within one show)
     } = m;
-    37
+    39
 }
 
 #[cfg(test)]

@@ -217,6 +217,7 @@ impl Engine {
         Ok(Prepared {
             cue_id: cue.id,
             pass_len: None,
+            course: None,
             speed: m.speed_map(),
             sig: PrepSig {
                 media: m.clone(),

@@ -43,6 +43,8 @@ mod precision_tests;
 mod range_tests;
 #[cfg(test)]
 mod sequence_tests;
+#[cfg(test)]
+mod slices_tests;
 
 pub const SHOW_EXTENSION: &str = "newq";
 /// Volumes at or below this are treated as silence.
@@ -3083,6 +3085,18 @@ pub struct MediaCue {
     /// missing. None (unwritten) for every other cue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sequence: Option<ImageSequence>,
+    /// Video and audio files: slice markers (QLab's), each the end of a slice
+    /// of the file between the in and out points and how many times that
+    /// slice plays. The last slice (the last marker to the out point) plays
+    /// as the cue's Loop says. Empty (unwritten): the cue is one slice, as
+    /// before slices. Kept as written; `slice_plan` is what is played.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slice_markers: Vec<SliceMarker>,
+    /// Video and audio files: the level envelope, dB over the file's own
+    /// seconds (so a slice going round plays its part each pass), on top of
+    /// the cue's level and fades. Empty (unwritten): none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub envelope: Vec<Keyframe>,
     /// Legacy (pre-transition) crossfade flag, migrated on load.
     #[serde(default, skip_serializing)]
     crossfade: bool,
@@ -3149,6 +3163,27 @@ impl ImageSequence {
     }
 }
 
+/// A slice marker: the end of a slice of a cue's file, in the file's
+/// seconds, and how many times the slice before it plays (0 = until it is
+/// devamped). QLab's `sliceMarkers` (whose infinite is -1).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SliceMarker {
+    pub at: f64,
+    #[serde(default = "one_play", skip_serializing_if = "is_one_play")]
+    pub plays: u32,
+}
+
+fn one_play() -> u32 {
+    1
+}
+
+fn is_one_play(n: &u32) -> bool {
+    *n == 1
+}
+
+/// The loudest and quietest an envelope point is set to, dB (at `MIN_DB` it is silent).
+pub const ENVELOPE_MAX_DB: f32 = 12.0;
+
 /// One crosspoint of a cue's audio matrix: file channel `from` (counting
 /// from 0) plays on device channel `to` at `db`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -3211,6 +3246,8 @@ impl MediaCue {
             deinterlace: Deinterlace::Auto,
             also_on: Vec::new(),
             sequence: None,
+            slice_markers: Vec::new(),
+            envelope: Vec::new(),
             crossfade: false,
         }
     }
@@ -3279,6 +3316,55 @@ impl MediaCue {
             && self.sound_chain() == other.sound_chain()
             && self.deinterlace == other.deinterlace
             && self.sequence == other.sequence
+            && self.slice_markers == other.slice_markers
+            && self.envelope == other.envelope
+    }
+
+    /// The slices this cue plays, when it plays as slices: it has slice
+    /// markers or an envelope, and the file's length (`total`) is known. None
+    /// plays it as before slices (`playback`). The last slice plays as Loop
+    /// says; a sound's *Devamp plays on* goes on past it to the end of the
+    /// file. A cue's speed keyframed is played over it as over a loop.
+    pub fn slice_plan(
+        &self,
+        total: Option<f64>,
+        sound: bool,
+    ) -> Option<crate::media::slices::Plan> {
+        if self.slice_markers.is_empty() && self.envelope.is_empty() {
+            return None;
+        }
+        if self.sequence.is_some() {
+            return None;
+        }
+        let total = total.filter(|t| t.is_finite() && *t > 0.0)?;
+        let start = if self.start.is_finite() {
+            self.start.max(0.0)
+        } else {
+            0.0
+        };
+        let out = self
+            .end
+            .filter(|e| e.is_finite())
+            .unwrap_or(total)
+            .min(total);
+        if out - start < crate::media::playback::MIN_SLICE {
+            return None;
+        }
+        let last = if self.loop_media {
+            self.loop_passes()
+        } else {
+            Some(1)
+        };
+        let markers: Vec<(f64, u32)> = self.slice_markers.iter().map(|m| (m.at, m.plays)).collect();
+        let tail = (sound && self.play_on && !self.rate.is_animated()).then_some(total);
+        Some(crate::media::slices::Plan::new(
+            start, out, &markers, last, tail,
+        ))
+    }
+
+    /// The level envelope as played (None without one).
+    pub fn envelope_curve(&self) -> Option<crate::media::slices::Envelope> {
+        crate::media::slices::Envelope::new(&self.envelope)
     }
 
     /// The files this cue's media is: its file, or every frame of its image

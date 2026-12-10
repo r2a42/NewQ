@@ -4104,6 +4104,7 @@ fn a_follower_never_starts_a_timelines_clip_by_itself() {
                 anchor: 0.5,
                 stopping: false,
                 sound: None,
+                left: Vec::new(),
             })
             .collect(),
         ..Default::default()
