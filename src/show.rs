@@ -5602,10 +5602,10 @@ impl Show {
         self.next_armed_top(g)
     }
 
-    /// The cue GO reaches after the one at `idx` (with the playhead going on
-    /// past it): the next armed child inside a "start first and enter" group,
-    /// for such a group itself the child after its first, and otherwise the
-    /// next armed top-level cue. A child's continue follows the same way.
+    /// The cue after the one at `idx` in the order GO goes through the list:
+    /// inside a "start first and enter" group the next armed child (after the
+    /// last, the armed cue after the group), and otherwise the next armed
+    /// top-level cue. A cue's continue fires this one too (`Engine::fire_next`).
     pub fn next_go(&self, idx: usize) -> Option<usize> {
         if let Some(g) = self.entered_group(idx) {
             let end = self.block_end(g);
@@ -5613,22 +5613,39 @@ impl Show {
                 .find(|&i| self.cues[i].armed)
                 .or_else(|| self.next_armed_top(g));
         }
-        if self.cues[idx].parent.is_none()
+        self.next_armed_top(idx)
+    }
+
+    /// Whether the cue at `idx` is a "start first and enter" group at the top
+    /// of its list. Its own continue is never followed (it is kept in the
+    /// file): firing it fires its first child, whose continue is.
+    pub fn is_enter_group(&self, idx: usize) -> bool {
+        self.cues[idx].parent.is_none()
             && matches!(&self.cues[idx].kind, CueKind::Group(g) if g.mode == GroupMode::Enter)
-        {
-            // The group fires its first child: GO goes on from past it and
-            // the children it continues into.
-            let end = self.block_end(idx);
-            if let Some(mut c) = ((idx + 1)..end).find(|&i| self.cues[i].armed) {
-                while self.cues[c].continue_mode.continues()
-                    && let Some(n) = ((c + 1)..end).find(|&i| self.cues[i].armed)
-                {
-                    c = n;
+    }
+
+    /// The last cue firing the one at `idx` starts through continues: along
+    /// `next_go` while each continues, into a "start first and enter" group
+    /// through its first child (its own continue is not followed). GO puts
+    /// the playhead on the `next_go` of it.
+    pub fn chain_end(&self, idx: usize) -> usize {
+        let mut e = idx;
+        loop {
+            if self.is_enter_group(e) {
+                let end = self.block_end(e);
+                match ((e + 1)..end).find(|&i| self.cues[i].armed) {
+                    Some(first) => {
+                        e = first;
+                        continue;
+                    }
+                    None => return e,
                 }
-                return self.next_go(c);
+            }
+            match self.next_go(e) {
+                Some(n) if self.cues[e].continue_mode.continues() => e = n,
+                _ => return e,
             }
         }
-        self.next_armed_top(idx)
     }
 
     /// A group's children that will run, in order.

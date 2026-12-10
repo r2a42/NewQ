@@ -425,3 +425,89 @@ fn a_heartbeat_carries_the_draws_and_a_follower_takes_them() {
     f.net_correct(&show, &back, 10.5, &mut doubts);
     assert_eq!(f.draws(), primary.draws(), "seen twice: taken");
 }
+
+/// How many times each of `ids` was started while GO was pressed `gos` times
+/// (each GO a second apart, ticking between), and the playhead at the end.
+fn go_through(show: &Show, e: &mut Engine, gos: usize, ids: &[CueId]) -> Vec<usize> {
+    let mut starts = vec![0; ids.len()];
+    let mut was: Vec<bool> = ids.iter().map(|i| playing(e, *i)).collect();
+    let mut note = |e: &Engine, starts: &mut Vec<usize>| {
+        for (n, id) in ids.iter().enumerate() {
+            let now = e.active.iter().any(|a| a.cue_id == *id);
+            if now && !was[n] {
+                starts[n] += 1;
+            }
+            was[n] = now;
+        }
+    };
+    for _ in 0..gos {
+        e.go(show);
+        note(e, &mut starts);
+        for _ in 0..10 {
+            e.tick(show, 0.1);
+            note(e, &mut starts);
+        }
+    }
+    starts
+}
+
+#[test]
+fn a_continue_chain_that_leaves_an_enter_group_takes_the_playhead_past_it() {
+    // G (enter) [A auto-continue, B auto-continue], H, I: GO on G plays A, B
+    // and H; the playhead goes to I, and H is never started twice.
+    let mut show = Show::default();
+    let (g, kids) = group(&mut show, &[30.0, 30.0], |g| g.mode = GroupMode::Enter);
+    for k in &kids {
+        let i = show.cue_index(*k).unwrap();
+        show.cues[i].continue_mode = ContinueMode::AutoContinue;
+    }
+    let h = wait_cue(&mut show, 30.0);
+    let i = wait_cue(&mut show, 30.0);
+    let mut e = engine(1);
+    e.playhead = Some(g);
+    let starts = go_through(&show, &mut e, 1, &[kids[0], kids[1], h, i]);
+    assert_eq!(starts, vec![1, 1, 1, 0]);
+    assert_eq!(e.playhead, Some(i), "past what is already playing");
+    let starts = go_through(&show, &mut e, 1, &[kids[0], kids[1], h, i]);
+    assert_eq!(starts, vec![0, 0, 0, 1]);
+
+    // A single child that auto-continues: out to H.
+    let mut show = Show::default();
+    let (g, kids) = group(&mut show, &[30.0], |g| g.mode = GroupMode::Enter);
+    let ki = show.cue_index(kids[0]).unwrap();
+    show.cues[ki].continue_mode = ContinueMode::AutoContinue;
+    let h = wait_cue(&mut show, 30.0);
+    let i = wait_cue(&mut show, 30.0);
+    let mut e = engine(1);
+    e.playhead = Some(g);
+    let starts = go_through(&show, &mut e, 1, &[kids[0], h, i]);
+    assert_eq!(starts, vec![1, 1, 0]);
+    assert_eq!(e.playhead, Some(i));
+}
+
+#[test]
+fn an_enter_groups_own_continue_is_not_followed() {
+    // G (enter, auto-continue) [A, B], H: GO through all of it, H starts once.
+    let mut show = Show::default();
+    let (g, kids) = group(&mut show, &[30.0, 30.0], |g| g.mode = GroupMode::Enter);
+    let gi = show.cue_index(g).unwrap();
+    show.cues[gi].continue_mode = ContinueMode::AutoContinue;
+    let h = wait_cue(&mut show, 30.0);
+    let mut e = engine(1);
+    e.playhead = Some(g);
+    let starts = go_through(&show, &mut e, 3, &[kids[0], kids[1], h]);
+    assert_eq!(starts, vec![1, 1, 1]);
+    assert_eq!(e.playhead, None);
+    // Auto-follow neither: nothing starts H when the group ends.
+    show.cues[gi].continue_mode = ContinueMode::AutoFollow;
+    let mut e = engine(1);
+    e.playhead = Some(g);
+    e.go(&show);
+    for _ in 0..400 {
+        e.tick(&show, 0.1);
+    }
+    assert!(!playing(&e, h), "the group's auto-follow isn't followed");
+    // It is kept in the file as it was.
+    let text = serde_json::to_string(&show.cues[gi]).unwrap();
+    assert!(text.contains("AutoFollow"));
+}
