@@ -1924,14 +1924,16 @@ impl Engine {
             // (A newer NewQ's mode doesn't play here: it takes no time.)
             CueKind::Group(g) if matches!(g.mode, GroupMode::Other(_)) => Some(Some(0.0)),
             // Round until it is stopped.
-            CueKind::Group(g) if g.loops() && !show.armed_children(cue.id).is_empty() => {
-                Some(None)
-            }
+            CueKind::Group(g) if g.loops() && !show.armed_children(cue.id).is_empty() => Some(None),
             CueKind::Group(g) if matches!(g.mode, GroupMode::Random | GroupMode::Enter) => {
                 // Random: the one picked, known only when all are as long.
                 // Enter: the first child (the rest are GO's).
                 let children = show.armed_children(cue.id);
-                let take = if g.mode == GroupMode::Enter { 1 } else { children.len() };
+                let take = if g.mode == GroupMode::Enter {
+                    1
+                } else {
+                    children.len()
+                };
                 let mut length = None;
                 for child in children.iter().take(take) {
                     let Some(d) = self.cue_duration(show, child)? else {
@@ -2359,7 +2361,9 @@ impl Engine {
                 ),
                 _ => None,
             };
-            newer_group.or_else(|| c.kind.unknown_note()).map(|n| (c, n))
+            newer_group
+                .or_else(|| c.kind.unknown_note())
+                .map(|n| (c, n))
         }) else {
             return false;
         };
@@ -5481,7 +5485,9 @@ impl Engine {
         let armed = show.armed_children(group);
         let count = self.draws.count(group);
         let at = match g.mode {
-            GroupMode::Random => draws::pick(self.draws.seed, group, count, armed.len(), g.no_repeat)?,
+            GroupMode::Random => {
+                draws::pick(self.draws.seed, group, count, armed.len(), g.no_repeat)?
+            }
             GroupMode::Playlist if g.shuffles() => {
                 *draws::order(self.draws.seed, group, count, armed.len()).first()?
             }
@@ -5572,8 +5578,9 @@ impl Engine {
                 && g.mode == GroupMode::Playlist
                 && let Some(&next) = g.children.get(g.next)
                 && let Some(&current) = g.next.checked_sub(1).and_then(|n| g.children.get(n))
-                && let Some((aimed, t)) =
-                    show.cue(current).and_then(|c| self.crossfade_next(show, g, c))
+                && let Some((aimed, t)) = show
+                    .cue(current)
+                    .and_then(|c| self.crossfade_next(show, g, c))
                 && aimed == next
                 && let Some(c) = self.active.iter().find(|c| {
                     c.cue_id == current

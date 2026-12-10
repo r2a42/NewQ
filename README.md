@@ -1182,10 +1182,12 @@ stays on the computer until you send it yourself.
   each child, with a line for where the group has got to while it plays; drag a bar
   to move that cue in time; its tracks open in the timeline editor, see
   *Timelines* below); *Play in order* fires each child when
-  the one before it finishes. The group is running until all of its children
+  the one before it finishes; *Start first and enter* and *Start one at random*
+  are below (*Group modes*). The group is running until all of its children
   have finished, so auto-follow after a group waits for the last child, and
   stopping or fading a group (or a Fade/Stop cue aimed at it) stops or fades its
-  children. The playhead moves over a whole group at a time, and groups can be
+  children. The playhead moves over a whole group at a time (but into a *Start
+  first and enter* group), and groups can be
   collapsed in the cue list. Adding a cue while a group is selected puts it
   inside; *Wrap in group*, *Move into group* and *Move out of group* (cue
   menu or right-click) move cues in and out, and Ctrl+↑/↓ moves a cue within or
@@ -1205,6 +1207,35 @@ stays on the computer until you send it yourself.
   what is on its layer, as any cue does, and so does a child you fire on its own
   while the group plays. (In a show from before layers were kept apart, see
   *Layers* below, they replace each other as they used to.)
+- **Group modes** (the group's inspector, *Mode*; the cue list says the mode beside the
+  group, and for a random or shuffled group which child plays next):
+  - *Start all together* and *Play in order*, as above.
+  - *Play in order* with **Loop**: after the last child it starts again from the first,
+    until it is stopped (Stop, a fade-out, *Stop all*). A loop whose children take no
+    time at all (only memos or sends) stops after one pass and says so.
+  - *Play in order* with **Shuffle**: the children play in a new order each time the group
+    starts, and each time a loop goes round; the same child never plays twice in a row,
+    across a loop's join too. A crossfade into the next child follows the shuffled order.
+  - **Start first and enter** (as QLab's): GO starts the first child and the playhead goes
+    into the group, onto the next child; each GO then starts the next one (a child's
+    auto-continue and auto-follow lead on to the next child, as in the list), and after
+    the last child the playhead leaves the group. Clicking a child puts the playhead on it.
+  - **Start one at random**: each time the group is started, one child, picked at random;
+    tick **Don't repeat until all have played** to have every child once before any again
+    (never the same twice in a row). Without it a child can come up twice running.
+  - In a show network every computer plays the same child: the choices come from a
+    random seed and a count per group that the primary shares with its computers, so a
+    follower picks as the primary does (one that joins or restarts takes them from the
+    primary within a heartbeat or two). NewQ makes a new seed each time it starts, so the
+    order isn't the same every night. Auditioning a group and Test Mode draw on their own:
+    the show's next pick is unchanged. QLab's OSC `/cue/{n}/mode` answers 1 (enter), 3
+    (all together), 4 (random) or 6 (in order), and `/cue/{n}/playlist/doLoop` and
+    `doShuffle` (and `playlistLoop`, `playlistShuffle`) a playlist's Loop and Shuffle.
+  - A cue template for groups keeps its mode and these ticks; *Paste properties* doesn't
+    paste them (they are the group's Basics). An older NewQ plays a looping or shuffled
+    playlist once, in order, and drops the ticks if it saves the show; a group in
+    a mode it doesn't know (enter, random, or a later NewQ's) is kept as written and not
+    played there.
 - **Selecting and dragging cues:** Ctrl-click (Cmd on a Mac) adds a cue to the
   selection or takes it out, and Shift-click takes every row from the selected one
   to the one clicked. Delete, Duplicate, Ctrl+↑/↓ and arm/disarm then work on all

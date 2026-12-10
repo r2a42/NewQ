@@ -129,7 +129,11 @@ fn a_shuffled_looping_playlist_plays_each_pass_in_a_new_order_never_twice_in_a_r
         g.shuffle = true;
     });
     let mut e = engine(5);
-    assert_eq!(e.cue_duration(&show, show.cue(g).unwrap()), Some(None), "it loops");
+    assert_eq!(
+        e.cue_duration(&show, show.cue(g).unwrap()),
+        Some(None),
+        "it loops"
+    );
     let first = e.group_next(&show, g).unwrap();
     e.fire(&show, g);
     let mut log = on(&e, &kids);
@@ -142,7 +146,10 @@ fn a_shuffled_looping_playlist_plays_each_pass_in_a_new_order_never_twice_in_a_r
         s.sort();
         assert_eq!(s, kids, "each pass plays every child once: {log:?}");
     }
-    assert!(log.windows(2).all(|w| w[0] != w[1]), "never twice in a row: {log:?}");
+    assert!(
+        log.windows(2).all(|w| w[0] != w[1]),
+        "never twice in a row: {log:?}"
+    );
     assert!(
         passes.windows(2).any(|w| w[0] != w[1]),
         "a new order on some pass: {log:?}"
@@ -374,7 +381,10 @@ fn a_heartbeat_carries_the_draws_and_a_follower_takes_them() {
     assert_eq!(serde_json::from_str::<PlayState>(&old).unwrap().draws, None);
     let bad = json.replacen('{', r#"{"draws":{"seed":"x"},"#, 1);
     let bad = bad.replace(
-        &format!(r#","draws":{}"#, serde_json::to_string(primary.draws()).unwrap()),
+        &format!(
+            r#","draws":{}"#,
+            serde_json::to_string(primary.draws()).unwrap()
+        ),
         "",
     );
     assert_eq!(serde_json::from_str::<PlayState>(&bad).unwrap().draws, None);

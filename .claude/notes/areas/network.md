@@ -465,6 +465,22 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
   when the primary has no entry for it (as buses go back). Each computer pans its own sound by the show's speakers (R21: nothing waits for the
   primary).
 
+## Groups' random choices
+
+  A random group's pick and a shuffled playlist's order are worked out on each computer from the
+  engine's `Draws` (seed + a count per group, `engine/draws.rs`): the same commands and ticks give
+  the same choices, with no message. Each NewQ makes its own seed; `PlayState::draws` (lenient,
+  an older NewQ neither sends nor reads it) carries the primary's, and `net_correct`'s
+  `draws_correct` takes it at the first heartbeat compared and after that only when it differed at
+  two heartbeats in a row with the same state there (`DrawDoubts`), so a draw made here a tick
+  before a heartbeat isn't undone. Only draws to come change (R21). A backup that takes control
+  keeps the state it took. Known gap: a GO done before the follower's first compared heartbeat
+  draws with its own seed (a follower that has just joined); `net_correct` then stops the wrong
+  child and starts the primary's (a group is never restarted as a group: `restartable`). Tests:
+  `play_tests.rs` `a_random_group_picks_the_same_child_on_every_computer` (a restart too),
+  `a_shuffled_loop_plays_the_same_order_on_every_computer` (both fail without `draws_correct`),
+  `groups_tests.rs` `a_heartbeat_carries_the_draws_and_a_follower_takes_them`.
+
 ## Audition is local (R21)
 
   The audition (`crate::audition`) is an engine of its own with its net gate off: nothing it does

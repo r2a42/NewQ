@@ -5583,8 +5583,7 @@ impl Show {
     /// can be on it (the playhead goes into such a group).
     pub fn entered_group(&self, idx: usize) -> Option<usize> {
         let g = self.cue_index(self.cues[idx].parent?)?;
-        matches!(&self.cues[g].kind, CueKind::Group(gc) if gc.mode == GroupMode::Enter)
-            .then_some(g)
+        matches!(&self.cues[g].kind, CueKind::Group(gc) if gc.mode == GroupMode::Enter).then_some(g)
     }
 
     /// The cue GO fires with the playhead at `idx`: inside a "start first and

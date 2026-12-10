@@ -3057,39 +3057,47 @@ pub(crate) fn cue_target_text(show: &Show, c: &Cue) -> String {
         }
         CueKind::Group(g) => {
             let n = show.children(c.id).len();
-            let mut line = format!(
+            format!(
                 "{n} cue{} · {}",
                 if n == 1 { "" } else { "s" },
-                g.mode.label().to_lowercase()
-            );
-            for (on, word) in [
-                (g.loops(), "loop"),
-                (g.shuffles(), "shuffle"),
-                (g.mode == GroupMode::Random && g.no_repeat, "no repeats"),
-            ] {
-                if on {
-                    line.push_str(" · ");
-                    line.push_str(word);
-                }
-            }
-            line
+                group_mode_words(g)
+            )
         }
     }
 }
 
-/// A group's line in the cue list: `cue_target_text`, and for one that picks
-/// at random or shuffles, the child it plays next ("next 3 · Name").
+/// A group's mode in a few words, with its ticks: "play in order, shuffle,
+/// loop", "random, no repeats" (the cue list's target column is narrow).
+fn group_mode_words(g: &crate::show::GroupCue) -> String {
+    let mut words = match g.mode {
+        GroupMode::Random => "random".to_string(),
+        m => m.label().to_lowercase(),
+    };
+    for (on, word) in [
+        (g.shuffles(), "shuffle"),
+        (g.loops(), "loop"),
+        (g.mode == GroupMode::Random && g.no_repeat, "no repeats"),
+    ] {
+        if on {
+            words.push_str(", ");
+            words.push_str(word);
+        }
+    }
+    words
+}
+
+/// A group's line in the cue list: `cue_target_text`; for one that picks at
+/// random or shuffles, the child it plays next first, where the narrow column
+/// shows it ("next 3 · Name · random").
 fn group_target_text(show: &Show, engine: &Engine, c: &Cue) -> String {
-    let line = cue_target_text(show, c);
     match &c.kind {
-        CueKind::Group(g) if g.draws() => match engine
-            .group_next(show, c.id)
-            .and_then(|id| show.cue(id))
-        {
-            Some(next) => format!("{line} · next {}", cue_label(next)),
-            None => line,
-        },
-        _ => line,
+        CueKind::Group(g) if g.draws() => {
+            match engine.group_next(show, c.id).and_then(|id| show.cue(id)) {
+                Some(next) => format!("next {} · {}", cue_label(next), group_mode_words(g)),
+                None => cue_target_text(show, c),
+            }
+        }
+        _ => cue_target_text(show, c),
     }
 }
 
