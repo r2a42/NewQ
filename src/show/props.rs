@@ -516,14 +516,29 @@ impl Show {
                 )
             })
             .collect();
+        // Each cue's track matte as it is: a paste that would make a cue
+        // its own matte, or two cues each other's, leaves it as it was.
+        let mattes: HashMap<CueId, CueId> = self
+            .cues
+            .iter()
+            .filter_map(|c| Some((c.id, c.kind.media()?.mask.matte_cue()?)))
+            .collect();
         let mut changed = 0;
         for cue in self.cues.iter_mut() {
             let Some(o) = onto.get(&cue.id) else {
                 continue;
             };
+            let before = cue.kind.media().map(|m| m.mask.picture.clone());
             let mut any = false;
             for g in groups {
                 any |= paste_group(from, cue, *g, &known, src, o);
+            }
+            let id = cue.id;
+            if let Some(m) = cue.kind.media_mut()
+                && let Some(t) = m.mask.matte_cue()
+                && (t == id || mattes.get(&t) == Some(&id))
+            {
+                m.mask.picture = before.flatten();
             }
             if any {
                 changed += 1;

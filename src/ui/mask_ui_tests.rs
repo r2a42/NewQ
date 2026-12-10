@@ -203,6 +203,10 @@ fn the_shape_mask_mode_and_mask_picture_are_set_by_mouse_in_both_interfaces() {
         w.press(&mut show, &mut st, "None");
         let p = w.at("Another cue (track matte)");
         w.click(&mut show, &mut st, p);
+        assert_eq!(media(&show).mask.picture, None, "none chosen yet");
+        w.press(&mut show, &mut st, mask_ui::CHOOSE);
+        let p = w.at("2 · Image");
+        w.click(&mut show, &mut st, p);
         assert_eq!(
             media(&show).mask.matte_cue(),
             Some(image),
@@ -239,4 +243,31 @@ fn a_chosen_mask_file_is_set_on_the_cue_or_template() {
     let file = |c: &Cue| c.kind.media().unwrap().mask.file().cloned();
     assert_eq!(file(&show.cues[0]), Some(PathBuf::from("/m/oval.png")));
     assert_eq!(file(&show.templates[0]), Some(PathBuf::from("/m/oval.png")));
+}
+
+/// A cue that takes this one as its track matte isn't offered as this
+/// one's: two cues can't be each other's.
+#[test]
+fn a_cue_that_takes_this_one_is_not_offered_as_its_matte() {
+    let (mut show, ids) = show_of(&[CueType::Video, CueType::Image, CueType::Shape]);
+    show.cue_mut(ids[1])
+        .unwrap()
+        .kind
+        .media_mut()
+        .unwrap()
+        .mask
+        .picture = Some(crate::show::MaskPicture::cue(ids[0]));
+    let mut st = UiState {
+        selected: Some(ids[0]),
+        ..Default::default()
+    };
+    st.inspector.set_tab(CueType::Video, Part::Effects);
+    let mut w = Win::new();
+    w.settle(&mut show, &mut st);
+    w.press(&mut show, &mut st, "None");
+    let p = w.at("Another cue (track matte)");
+    w.click(&mut show, &mut st, p);
+    w.press(&mut show, &mut st, mask_ui::CHOOSE);
+    assert!(w.has("3 · Shape"), "another picture is offered");
+    assert!(!w.has("2 · Image"), "not the cue that takes this one");
 }
