@@ -1109,6 +1109,9 @@ impl Compositor {
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
     ) -> wgpu::RenderPipeline {
+        // A format something draws in: the blend and mask pipelines are
+        // warmed for it when a show needs them (`MixKit::warm`).
+        self.mix.note_format(format);
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("compositor"),
             layout: Some(&self.pipeline_layout),

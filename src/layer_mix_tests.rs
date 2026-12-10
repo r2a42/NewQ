@@ -592,3 +592,70 @@ fn the_canvas_to_matte_rows_undo_the_placement() {
     };
     assert!(canvas_to_picture(&t, SIZE, Fit::Stretch, &flat).is_none());
 }
+
+/// One slot drawing blended frames at two sizes in turn (the 3D stage's
+/// feeds share `Slot::Stage`) keeps a scratch picture for each: nothing new
+/// is made after the first two.
+#[test]
+fn a_slot_drawing_two_sizes_keeps_a_scratch_for_each() {
+    let Some(gpu) = gpu() else { return };
+    let under = solid(&gpu, [100, 100, 100, 255]);
+    let top = solid(&gpu, [200, 50, 50, 255]);
+    let screen = blended(BlendMode::Screen);
+    let pipeline = gpu.compositor.pipeline(&gpu.device, EIGHT);
+    for round in 0..4 {
+        for size in [(64, 48), (32, 18)] {
+            let target = target_of(&gpu, EIGHT, size);
+            let view = target.create_view(&Default::default());
+            let groups = [DrawGroup {
+                layers: vec![layer(&under, 1.0, &PLAIN), layer(&top, 1.0, &screen)],
+                geometry: Geometry {
+                    canvas: size,
+                    ..geometry()
+                },
+            }];
+            let cmd = gpu.composite(&pipeline, Slot::Stage, &view, &groups, None);
+            read(&gpu, &target, vec![cmd]);
+        }
+        assert_eq!(gpu.compositor.mix.scratches_made(), 2, "round {round}");
+    }
+}
+
+/// A show with a blended or masked cue has its pipelines made ahead of its
+/// first frame, for every format the compositor draws in (on a thread of
+/// the app's), so no output compiles them mid-show.
+#[test]
+fn the_pipelines_are_warmed_before_the_first_blended_frame() {
+    let Some(gpu) = gpu() else { return };
+    let mut show = crate::show::Show::default();
+    let cue = show.make_cue(crate::show::CueType::Image, None, 0);
+    show.cues.push(cue);
+    assert!(!show_mixes(&show));
+    show.cues[0].kind.media_mut().unwrap().blend = BlendMode::Multiply;
+    assert!(show_mixes(&show));
+    // Two windows' formats.
+    let _ = gpu.compositor.pipeline(&gpu.device, EIGHT);
+    let _ = gpu.compositor.pipeline(&gpu.device, SIXTEEN);
+    assert_eq!(gpu.compositor.mix.made().0, 0);
+    assert!(gpu.compositor.mix.needs_warming());
+    let g = gpu.clone();
+    std::thread::spawn(move || g.compositor.mix.warm())
+        .join()
+        .unwrap();
+    assert_eq!(
+        gpu.compositor.mix.made().0,
+        6,
+        "over, read and blit at each"
+    );
+    assert!(!gpu.compositor.mix.needs_warming());
+    // The first blended frame makes none.
+    let under = solid(&gpu, [100, 100, 100, 255]);
+    let top = solid(&gpu, [200, 50, 50, 255]);
+    let mix = blended(BlendMode::Multiply);
+    draw(
+        &gpu,
+        EIGHT,
+        vec![layer(&under, 1.0, &PLAIN), layer(&top, 1.0, &mix)],
+    );
+    assert_eq!(gpu.compositor.mix.made().0, 6);
+}
