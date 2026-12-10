@@ -688,6 +688,14 @@ impl MixKit {
         if self.warming.swap(true, std::sync::atomic::Ordering::AcqRel) {
             return;
         }
+        // Let go of `warming` however this ends (a panic making one too).
+        struct Done<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, std::sync::atomic::Ordering::Release);
+            }
+        }
+        let _done = Done(&self.warming);
         let formats = self
             .formats
             .lock()
@@ -698,8 +706,6 @@ impl MixKit {
                 self.pipeline(f, p);
             }
         }
-        self.warming
-            .store(false, std::sync::atomic::Ordering::Release);
     }
 
     fn pipeline(&self, format: wgpu::TextureFormat, pipe: Pipe) -> wgpu::RenderPipeline {

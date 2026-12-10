@@ -294,3 +294,27 @@ fn a_cue_whose_matte_cue_is_gone_is_marked_in_the_cue_list() {
         "marked"
     );
 }
+
+/// A mask a newer NewQ wrote, which this one can't read, is said on the
+/// Effects tab.
+#[test]
+fn a_newer_newqs_mask_is_said_in_the_inspector() {
+    let (mut show, ids) = show_of(&[CueType::Video]);
+    show.cue_mut(ids[0])
+        .unwrap()
+        .kind
+        .media_mut()
+        .unwrap()
+        .mask
+        .unread = Some(crate::show::Kept::new(
+        serde_json::json!({"picture": {"channel": "Luma"}}),
+    ));
+    let mut st = UiState {
+        selected: Some(ids[0]),
+        ..Default::default()
+    };
+    st.inspector.set_tab(CueType::Video, Part::Effects);
+    let mut w = Win::new();
+    w.settle(&mut show, &mut st);
+    w.bring(&mut show, &mut st, mask_ui::NEWER_WORDS);
+}

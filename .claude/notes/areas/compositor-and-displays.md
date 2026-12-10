@@ -750,7 +750,11 @@ restart and `adapters::look_every`.
   "mix-warm" thread when `needs_warming`, so no output compiles them at the first such frame;
   pipelines are compiled outside the lock. **Scratch** is keyed by slot, format and size (the 3D
   stage's feeds share `Slot::Stage`), let go `KEEP_UNUSED` after its last use, also from the plain
-  path (`let_go`, no lock while none is kept). **Codes:** `mix.z` 3 = a track matte not up
+  path (`let_go`, no lock while none is kept), at most `SIZES_KEPT` (2) sizes a slot and format,
+  the least lately used going (a preview being resized). App texture keys beside an instance's:
+  `mask_key` (63), `card_key` (62: a mask file's card), `next_mask_key` (61: a mask picture of a
+  new size, swapped in once filled, the old one shown till then); `instance_of` strips them.
+  `warm` lets go of `warming` by a drop guard. **Codes:** `mix.z` 3 = a track matte not up
   (nothing; all of it inverted), 4 = a mask file not read yet (nothing, inverted or not). A
   blended layer's fragment with no alpha writes back what is under it untouched (light past
   white kept); the feather's least is one display pixel (`fwidth`), not one texel.
