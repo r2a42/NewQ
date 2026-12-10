@@ -6185,7 +6185,7 @@ impl Engine {
                 let played = self.played(show, c);
                 self.timeline_clip(show, &played, 0.0)
                     .looped
-                    .or_else(|| match played {
+                    .or(match played {
                         std::borrow::Cow::Owned(c) => Some(c),
                         std::borrow::Cow::Borrowed(_) => None,
                     })

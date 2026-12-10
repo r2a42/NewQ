@@ -101,6 +101,7 @@ impl CueVariants {
     }
 
     /// Nothing given for any choice (still following its set).
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.files.values().all(|f| f.as_os_str().is_empty())
             && self.words.values().all(String::is_empty)
