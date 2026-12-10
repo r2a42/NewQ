@@ -332,11 +332,12 @@ pub(crate) mod tests {
         let mut gv = serde_json::to_value(&group).unwrap();
         gv["kind"]["Group"]["mode"] = json!("Shuffle");
         group = serde_json::from_value(gv.clone()).unwrap();
-        assert!(!group.kind.is_known());
-        assert_eq!(
-            group.kind.unknown_note().unwrap(),
-            "Settings from a newer NewQ: can't play here (a Group cue)"
-        );
+        // (Since 0.46 it stays a group, its mode kept as `Other`: the
+        // engine refuses to play it, `Engine::cant_play`.)
+        assert!(matches!(
+            &group.kind,
+            CueKind::Group(g) if matches!(g.mode, crate::show::GroupMode::Other(_))
+        ));
         show.cues.push(group);
         show.cues.push(child);
         show.normalize_groups();
