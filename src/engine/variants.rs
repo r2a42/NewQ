@@ -99,23 +99,45 @@ impl Engine {
     /// show opened, a choice made in Settings or the top bar) is switched to
     /// as any switch is, so the display computers switch too. A switch already
     /// asked for and not yet done isn't asked again.
+    ///
+    /// A set seen for the first time (a show opened, a set made) is taken as
+    /// the show has it, on every computer: from then on the engine's choice
+    /// changes only by a switch (a command, a control cue) or the primary's
+    /// heartbeat, never by the show's copy arriving, so a primary and its
+    /// followers never read different choices while a switch is on its way.
     pub fn follow_show_choices(&mut self, show: &Show) {
-        if self.net_follows() {
-            return;
-        }
         for (set, choice) in show.choices_in_use() {
+            if let std::collections::btree_map::Entry::Vacant(e) = self.chosen.entry(set) {
+                e.insert(choice);
+                self.asked.entry(set).or_insert(choice);
+                continue;
+            }
+            if self.net_follows() {
+                continue;
+            }
             let wanted = self
                 .asked
                 .get(&set)
                 .copied()
                 .or_else(|| self.chosen.get(&set).copied());
-            match wanted {
-                Some(w) if w == choice => {}
-                // The show's own, as it was opened: what plays already.
-                None => {
-                    self.asked.insert(set, choice);
-                }
-                Some(_) => self.choose(show, set, choice),
+            if wanted != Some(choice) {
+                self.choose(show, set, choice);
+            }
+        }
+    }
+
+    /// A follower, in step with the primary: the choices it plays
+    /// (`PlayState::choices`), each of a set and a choice this show has.
+    pub fn take_choices(&mut self, show: &Show, choices: &[(u32, u32)]) {
+        for &(set, choice) in choices {
+            if show
+                .variant_set(set)
+                .is_some_and(|s| s.choice(choice).is_some())
+                && self.chosen.get(&set) != Some(&choice)
+            {
+                log::info!("show network: the primary's variant choice taken");
+                self.chosen.insert(set, choice);
+                self.asked.insert(set, choice);
             }
         }
     }

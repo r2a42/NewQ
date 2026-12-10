@@ -2371,6 +2371,9 @@ impl Engine {
         let had = !self.prepared.is_empty() || !self.loads.is_empty();
         self.loads.clear();
         self.prepared.clear();
+        // (A Set variant cue auditioned switched only the audition: the next
+        // audition starts from the show's choices again.)
+        self.forget_choices();
         had
     }
 

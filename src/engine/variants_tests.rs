@@ -168,14 +168,27 @@ fn a_switch_by_hand_is_a_command_on_a_primary_and_nothing_on_a_follower() {
     let [en, fr] = [0, 1].map(|i| show.variants[0].choices[i].id);
     let mut p = Engine::for_tests();
     p.net_set_mode(NetMode::Primary);
-    p.choose(&show, set, fr);
+    // The show as opened, seen; then French chosen in the top bar (the show
+    // changes at once): the engine plays English until the command's time,
+    // as the followers do.
+    p.follow_show_choices(&show);
+    assert!(p.net_take().is_empty());
+    show.choose(set, fr);
+    p.follow_show_choices(&show);
     assert_eq!(p.choice_in(&show, set), Some(en), "not until its time");
     let cmds = p.net_take();
     assert_eq!(cmds, vec![Command::Choose { set, choice: fr }]);
-    // Asked once: the show taking the same choice asks nothing more.
-    show.choose(set, fr);
+    // Asked once: asked again, nothing more.
+    p.follow_show_choices(&show);
+    p.choose(&show, set, fr);
+    assert_eq!(
+        p.net_take(),
+        vec![Command::Choose { set, choice: fr }],
+        "by hand"
+    );
     p.follow_show_choices(&show);
     assert!(p.net_take().is_empty());
+    assert_eq!(p.choice_in(&show, set), Some(en));
     show.choose(set, en);
     p.tick_shared(&show, 1.0);
     p.net_apply(&show, &cmds[0], 0.0);
@@ -187,12 +200,16 @@ fn a_switch_by_hand_is_a_command_on_a_primary_and_nothing_on_a_follower() {
     // The show back to English (an undo): asked again, for everyone.
     p.follow_show_choices(&show);
     assert_eq!(p.net_take(), vec![Command::Choose { set, choice: en }]);
-    // A follower switches only when the primary's command comes.
+    // A follower switches only when the primary's command comes, never by
+    // its copy of the show changing.
     let mut f = Engine::for_tests();
     f.net_set_mode(NetMode::Follower);
-    f.choose(&show, set, fr);
     f.follow_show_choices(&show);
-    assert_eq!(f.choice_in(&show, set), Some(en));
+    f.choose(&show, set, fr);
+    let mut copy = show.clone();
+    copy.choose(set, fr);
+    f.follow_show_choices(&copy);
+    assert_eq!(f.choice_in(&copy, set), Some(en));
     assert!(f.take_show_edits().is_empty());
     f.tick_shared(&show, 1.0);
     f.net_apply(&show, &Command::Choose { set, choice: fr }, 0.0);
@@ -227,4 +244,31 @@ fn an_older_newqs_command_set_reads_a_switch_as_unknown() {
         serde_json::from_str::<Command>(later).unwrap(),
         Command::Unknown
     );
+}
+
+#[test]
+fn a_follower_takes_the_primarys_choices_from_its_heartbeat() {
+    let mut show = Show::default();
+    let set = show.add_variant_set();
+    let [en, fr] = [0, 1].map(|i| show.variants[0].choices[i].id);
+    let mut p = Engine::for_tests();
+    p.follow_show_choices(&show);
+    p.choose(&show, set, fr);
+    let beat = p.net_state(0.0);
+    assert_eq!(beat.choices, vec![(set, fr)]);
+    // Sent and read back; a heartbeat without them (an older NewQ's) has none.
+    let text = serde_json::to_string(&beat).unwrap();
+    let back: crate::net::play::PlayState = serde_json::from_str(&text).unwrap();
+    assert_eq!(back.choices, vec![(set, fr)]);
+    let plain = serde_json::to_string(&Engine::for_tests().net_state(0.0)).unwrap();
+    assert!(!plain.contains("choices"), "{plain}");
+    // A follower that had English (another show's switch, a lost command)
+    // plays French once it takes the heartbeat; a choice the show lacks is
+    // passed by.
+    let mut f = Engine::for_tests();
+    f.net_set_mode(NetMode::Follower);
+    f.follow_show_choices(&show);
+    assert_eq!(f.choice_in(&show, set), Some(en));
+    f.take_choices(&show, &[(set, fr), (set + 100, 1)]);
+    assert_eq!(f.choice_in(&show, set), Some(fr));
 }

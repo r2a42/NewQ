@@ -309,6 +309,17 @@ pub struct PlayState {
         deserialize_with = "crate::show::compat::lenient"
     )]
     pub draws: Option<crate::engine::draws::Draws>,
+    /// The variant choice each set plays on the primary (`show::variants`,
+    /// `Engine::chosen`) as `(set, choice)`: a follower that joins late, takes
+    /// another show or missed a switch plays the same choice from then (taken
+    /// when it has done what the primary had). Left out when none; read
+    /// leniently; an older NewQ neither sends nor reads it.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::show::compat::lenient"
+    )]
+    pub choices: Vec<(u32, u32)>,
 }
 
 /// Values set from outside between heartbeats (`Leader::outside`): every one
@@ -980,6 +991,9 @@ impl Follower {
         let behind = self.queue.iter().any(|t| t.seq <= s.seq);
         let ahead = self.done.iter().any(|d| *d > s.seq) || self.floor > s.seq;
         if !behind && !ahead && !other_show && show_hash == Some(s.show) {
+            // The variant choices the primary plays (a late joiner, another
+            // show, a switch given up on).
+            engine.take_choices(show, &s.choices);
             // The full list, for a computer that joined late or lost one;
             // never over a newer one taken.
             let newer = self.outside.as_ref().is_some_and(|b| b.time > s.time)
