@@ -21,7 +21,7 @@ fn media(show: &Show, id: CueId) -> &MediaCue {
 #[test]
 fn every_playback_setting_has_a_part() {
     let m = MediaCue::new(PathBuf::new(), None);
-    assert_eq!(media_field_parts(&m), 35);
+    assert_eq!(media_field_parts(&m), 37);
 }
 
 #[test]
