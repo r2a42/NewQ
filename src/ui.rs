@@ -1851,12 +1851,12 @@ fn keyboard(ctx: &egui::Context, show: &Show, st: &UiState, actions: &mut Vec<Ac
             return;
         }
         // Before Ctrl+Z, which also matches with Shift held.
-        if i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::Z)
-            || i.consume_key(egui::Modifiers::COMMAND, Key::Y)
+        // (Consumed with the dialog open too, and nothing done.)
+        if (i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::Z)
+            || i.consume_key(egui::Modifiers::COMMAND, Key::Y))
+            && !dialog
         {
-            if !dialog {
-                actions.push(Action::Redo);
-            }
+            actions.push(Action::Redo);
         }
         if i.consume_key(egui::Modifiers::COMMAND, Key::Z) && !dialog {
             actions.push(Action::Undo);
