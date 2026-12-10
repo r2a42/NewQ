@@ -2320,6 +2320,8 @@ fn a_shuffled_loop_plays_the_same_order_on_every_computer() {
         let n = logs[0].len().min(logs[k].len());
         assert!(n + 1 >= logs[0].len(), "computer {k} kept up: {logs:?}");
         assert_eq!(logs[k][..n], logs[0][..n], "computer {k}'s order");
-        assert_eq!(w.nodes[k].follower.as_ref().unwrap().corrections, 0);
+        let f = w.nodes[k].follower.as_ref().unwrap();
+        assert_eq!(f.corrections, 0);
+        assert!(f.in_step, "computer {k} in step at the end");
     }
 }
