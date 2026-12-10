@@ -16736,7 +16736,7 @@ mod tests {
     /// A, then a "start first and enter" group G [1, 2, 3], then B: wait cues.
     fn enter_show() -> (Show, CueId, CueId, [CueId; 3], CueId) {
         let mut show = Show::default();
-        let mut add = |show: &mut Show, ty: CueType, parent: Option<CueId>| {
+        let add = |show: &mut Show, ty: CueType, parent: Option<CueId>| {
             let mut c = show.make_cue(ty, None, show.cues.len());
             if let CueKind::Wait(w) = &mut c.kind {
                 w.duration = 60.0;
