@@ -271,3 +271,26 @@ fn a_cue_that_takes_this_one_is_not_offered_as_its_matte() {
     assert!(w.has("3 · Shape"), "another picture is offered");
     assert!(!w.has("2 · Image"), "not the cue that takes this one");
 }
+
+/// A cue whose track matte cue is no longer in the show says so in the
+/// cue list.
+#[test]
+fn a_cue_whose_matte_cue_is_gone_is_marked_in_the_cue_list() {
+    let (mut show, ids) = show_of(&[CueType::Video]);
+    show.cue_mut(ids[0])
+        .unwrap()
+        .kind
+        .media_mut()
+        .unwrap()
+        .mask
+        .picture = Some(crate::show::MaskPicture::cue(CueId(4242)));
+    let mut st = UiState::default();
+    let mut w = Win::new();
+    w.settle(&mut show, &mut st);
+    assert!(
+        w.seen
+            .iter()
+            .any(|(t, _)| t.starts_with("⚠ no track matte")),
+        "marked"
+    );
+}
