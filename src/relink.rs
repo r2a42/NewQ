@@ -210,8 +210,18 @@ pub fn missing_files(show: &Show) -> Vec<PathBuf> {
 /// Every mask file the cues and templates name (`show::masks`), each once:
 /// the cues' first, in their order.
 pub fn mask_paths(show: &Show) -> Vec<PathBuf> {
+    // A file a cue (or template) plays or uses as its font is listed, found
+    // and counted as that: once.
+    let own: HashSet<&Path> = show
+        .cues
+        .iter()
+        .chain(&show.templates)
+        .filter_map(|c| c.kind.linked_media())
+        .map(|m| m.file.as_path())
+        .collect();
     let mut v = show.mask_paths();
     v.extend(show.template_mask_paths());
+    v.retain(|f| !own.contains(f.as_path()));
     v
 }
 
@@ -249,9 +259,9 @@ pub fn mask_files(show: &Show) -> Vec<(PathBuf, Vec<String>)> {
 }
 
 /// Point every cue and template whose mask file moved at its new place.
-/// How many cues changed.
-pub fn apply_masks(show: &mut Show, moved: &HashMap<PathBuf, PathBuf>) -> usize {
-    let mut n = 0;
+/// How many cues and how many templates changed.
+pub fn apply_masks(show: &mut Show, moved: &HashMap<PathBuf, PathBuf>) -> (usize, usize) {
+    let (mut n, mut t) = (0, 0);
     let cues = show.cues.len();
     for (i, c) in show
         .cues
@@ -263,10 +273,14 @@ pub fn apply_masks(show: &mut Show, moved: &HashMap<PathBuf, PathBuf>) -> usize 
             && let Some(new) = moved.get(f)
         {
             *f = new.clone();
-            n += usize::from(i < cues);
+            if i < cues {
+                n += 1;
+            } else {
+                t += 1;
+            }
         }
     }
-    n
+    (n, t)
 }
 
 /// Point the venue at its model's new place, if it moved, and with it the
@@ -530,13 +544,13 @@ pub fn relink(show: &mut Show, moved: &HashMap<PathBuf, PathBuf>) -> Linked {
     let venue = apply_venue(show, moved);
     let screens = apply_screens(show, moved);
     let displays = apply_mpcdi(show, moved);
-    let masks = apply_masks(show, moved);
+    let (masks, mask_templates) = apply_masks(show, moved);
     Linked {
         cues,
         venue,
         screens,
         displays,
-        templates,
+        templates: templates + mask_templates,
         masks,
     }
 }
@@ -2401,6 +2415,7 @@ mod tests {
         let found = search_all(&d.join("new"), &missing_files(&show));
         let linked = relink(&mut show, &found);
         assert_eq!(linked.masks, 2);
+        assert_eq!(linked.templates, 1, "the template's mask counted");
         assert!(
             linked.words().ends_with("2 cues' mask files"),
             "{}",
@@ -2415,10 +2430,29 @@ mod tests {
         assert!(files.contains(&new) && files.contains(&d.join("new/t.png")));
         let got = collect(&d.join("together"), &mask_paths(&show), &progress);
         assert_eq!(got.copied, 2);
-        assert_eq!(apply_masks(&mut show, &got.moved), 2);
+        assert_eq!(apply_masks(&mut show, &got.moved), (2, 1));
         assert_eq!(show.mask_paths(), vec![d.join("together/oval.png")]);
         assert_eq!(show.template_mask_paths(), vec![d.join("together/t.png")]);
         std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// A file one cue plays and another uses as its mask is one file: listed
+    /// and counted once (as the cue's), and moved for both.
+    #[test]
+    fn a_file_played_and_used_as_a_mask_is_one_file() {
+        let d = dir("mask_and_picture");
+        let f = d.join("old/oval.png");
+        let mut show = show_with(&[f.clone(), d.join("b.mp4")]);
+        show.cues[1].kind.media_mut().unwrap().mask.picture =
+            Some(crate::show::MaskPicture::file(f.clone()));
+        assert!(mask_paths(&show).is_empty(), "listed as the cue's");
+        assert!(mask_files(&show).is_empty());
+        let missing = missing_files(&show);
+        assert_eq!(missing.iter().filter(|p| **p == f).count(), 1);
+        let new = d.join("new/oval.png");
+        let linked = relink(&mut show, &HashMap::from([(f.clone(), new.clone())]));
+        assert_eq!((linked.cues, linked.masks), (1, 1));
+        assert_eq!(show.mask_paths(), vec![new]);
     }
 
     /// `count` frames `shot_0001.png …` in `folder`, each a little different.

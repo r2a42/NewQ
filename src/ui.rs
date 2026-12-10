@@ -15504,12 +15504,13 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
             }
         }
         Action::RelinkMask(old, new) => {
-            let n = relink::apply_masks(show, &HashMap::from([(old, new.clone())]));
-            if n > 0 {
+            let (n, t) = relink::apply_masks(show, &HashMap::from([(old, new.clone())]));
+            if n + t > 0 {
                 st.media_note = format!(
                     "Linked {} to {}.",
                     relink::Linked {
                         masks: n,
+                        templates: t,
                         ..Default::default()
                     }
                     .words(),
