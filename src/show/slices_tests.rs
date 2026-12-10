@@ -108,8 +108,12 @@ fn the_plan_is_the_markers_made_safe_and_the_loop_is_the_last_slice() {
     m.end = Some(6.0);
     assert_eq!(m.slice_plan(Some(8.0), true).unwrap().tail_to, Some(8.0));
     assert_eq!(m.slice_plan(Some(8.0), false).unwrap().tail_to, None);
-    // Without the file's length, or with no markers or envelope: as before.
-    assert_eq!(m.slice_plan(None, true), None);
+    // Without the file's length, the out point bounds it (and nothing is
+    // played on); with neither, or no markers or envelope: as before.
+    assert_eq!(m.slice_plan(None, true).unwrap().tail_to, None);
+    let mut open = m.clone();
+    open.end = None;
+    assert_eq!(open.slice_plan(None, true), None);
     m.slice_markers.clear();
     assert_eq!(m.slice_plan(Some(8.0), true), None);
     // An envelope alone plays the cue as one slice (so the readers know

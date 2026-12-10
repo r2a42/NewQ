@@ -135,3 +135,7 @@ impl Engine {
         Some(m.start + played.max(0.0))
     }
 }
+
+#[cfg(test)]
+#[path = "slices_tests.rs"]
+mod tests;
