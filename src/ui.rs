@@ -312,6 +312,9 @@ pub use crate::mediamtx::Status as HostingStatus;
 pub struct UiState {
     /// The inspector's tabs, copied properties and templates page (`inspector`).
     pub inspector: inspector::State,
+    /// The window being drawn: None the main window, else a pane's pop-out
+    /// (so a dialog asked for in one opens there).
+    pub drawing_in: Option<Pane>,
     /// Shader files as last read and checked on a thread (`shader_cue`).
     pub shader_looks: shader_cue::Looks,
     /// The show network as its thread last published it (set by the app each pass).
@@ -643,6 +646,9 @@ pub struct TestStash {
     show_mode: bool,
     cue_filter: String,
     lists: crate::engine::ListState,
+    /// The user's show's `show_epoch` as it was put aside: copied properties
+    /// from it are from the same show again when it is back.
+    epoch: u64,
 }
 
 /// The parts of one Test Mode run (`testmode::sequence`) put the user's show
@@ -785,7 +791,10 @@ impl UiState {
             show_mode: self.show_mode,
             cue_filter: std::mem::take(&mut self.cue_filter),
             lists: engine.take_list_state(),
+            epoch: self.show_epoch,
         };
+        // (Nothing is pasted into a test.)
+        self.inspector.close_dialog();
         engine.set_paused(false);
         engine.playhead = show.cues.first().map(|c| c.id);
         self.selected = engine.playhead;
@@ -830,6 +839,7 @@ impl UiState {
         self.selected = stash.selected;
         self.forget_multi();
         self.show_epoch += 1;
+        self.inspector.restamp(stash.epoch, self.show_epoch);
         self.show_path = stash.show_path;
         self.dirty = stash.dirty;
         self.saved_json = stash.saved_json;
@@ -1437,6 +1447,7 @@ fn go_readout(show: &Show, engine: &mut Engine) -> Option<(String, Option<String
 
 pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState) {
     st.sync_selection();
+    st.drawing_in = None;
     // A line-up in progress that may not go on (Show mode, a test, a
     // follower, its projector gone) is put away whether or not the 3D
     // stage page is drawn.
@@ -1605,7 +1616,7 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
     align_ui::window(ui.ctx(), show, engine, st, &mut actions);
     about_window(ui.ctx(), st);
     keys::window(ui.ctx(), st);
-    inspector::window(ui.ctx(), show, st, &mut actions);
+    inspector::window(ui.ctx(), show, st, &mut actions, None);
     crate::testmode::gui::window(ui.ctx(), engine, st);
     crate::testmode::gui::stats_window(ui.ctx(), st);
     audition::window(ui.ctx(), show, st, &mut actions);
@@ -1882,6 +1893,8 @@ fn keyboard(ctx: &egui::Context, show: &Show, st: &UiState, actions: &mut Vec<Ac
         // sends Ctrl+Alt+C and V as a copy and a paste; Alt is in the modifiers.)
         let props = i.modifiers.alt;
         // (Ctrl+Alt+X cuts nothing, so it leaves the clipboard alone.)
+        // Behind the paste dialog nothing is copied, cut or pasted.
+        let copy = copy && !dialog;
         let cut = cut && !props && !dialog;
         let paste = paste && !dialog;
         put_on_clipboard = copy || cut;
@@ -1902,21 +1915,10 @@ fn keyboard(ctx: &egui::Context, show: &Show, st: &UiState, actions: &mut Vec<Ac
                 Action::Paste
             });
         }
-        // Behind the paste dialog nothing acts on the cues picked: only GO,
-        // Space and pause, which run the show.
-        if dialog {
-            if fresh_key(i, egui::Modifiers::NONE, Key::Space) {
-                actions.push(Action::Space(timeline::hovered_editor(st)));
-            }
-            if fresh_key(i, egui::Modifiers::NONE, Key::Num0) {
-                actions.push(Action::Go);
-            }
-            if fresh_key(i, egui::Modifiers::NONE, Key::P) {
-                actions.push(Action::TogglePause);
-            }
-            return;
-        }
-        if nudging {
+        // Behind the paste dialog nothing acts on the cues picked (below,
+        // each `!dialog`); what runs the show (GO, Space, P, hotkeys, the
+        // presenter's keys, audition) does.
+        if nudging && !dialog {
             // The arrow keys move the selected corner: 1 px, or 5 px with Shift.
             let mut d = Vec2::ZERO;
             i.events.retain(|e| {
@@ -2032,26 +2034,28 @@ fn keyboard(ctx: &egui::Context, show: &Show, st: &UiState, actions: &mut Vec<Ac
         if fresh_key(i, AUDITION_KEYS, Key::A) {
             actions.push(Action::AuditionSelected);
         }
-        if fresh_key(i, egui::Modifiers::NONE, Key::A) {
+        // (Consumed behind the dialog too, and nothing done.)
+        if fresh_key(i, egui::Modifiers::NONE, Key::A) && !dialog {
             actions.push(Action::ToggleArmed);
         }
-        if fresh_key(i, egui::Modifiers::COMMAND, Key::D) {
+        if fresh_key(i, egui::Modifiers::COMMAND, Key::D) && !dialog {
             actions.push(Action::Duplicate);
         }
-        if i.consume_key(egui::Modifiers::COMMAND, Key::ArrowUp) {
+        if i.consume_key(egui::Modifiers::COMMAND, Key::ArrowUp) && !dialog {
             actions.push(Action::Move(-1));
         }
-        if i.consume_key(egui::Modifiers::COMMAND, Key::ArrowDown) {
+        if i.consume_key(egui::Modifiers::COMMAND, Key::ArrowDown) && !dialog {
             actions.push(Action::Move(1));
         }
-        if i.consume_key(egui::Modifiers::NONE, Key::ArrowUp) {
+        if i.consume_key(egui::Modifiers::NONE, Key::ArrowUp) && !dialog {
             actions.push(Action::SelectRelative(-1));
         }
-        if i.consume_key(egui::Modifiers::NONE, Key::ArrowDown) {
+        if i.consume_key(egui::Modifiers::NONE, Key::ArrowDown) && !dialog {
             actions.push(Action::SelectRelative(1));
         }
-        if fresh_key(i, egui::Modifiers::NONE, Key::Delete)
-            || fresh_key(i, egui::Modifiers::COMMAND, Key::Backspace)
+        if (fresh_key(i, egui::Modifiers::NONE, Key::Delete)
+            || fresh_key(i, egui::Modifiers::COMMAND, Key::Backspace))
+            && !dialog
         {
             actions.push(Action::Delete);
         }
@@ -2203,11 +2207,13 @@ pub fn draw_popout(
 ) {
     stage_lineup::tend(show, st);
     st.display_labels = display_labels(show);
+    st.drawing_in = Some(pane);
     let mut actions: Vec<Action> = Vec::new();
     actions.append(&mut st.stage.actions);
     // A quit asked for here (Ctrl+Q) is asked about here too, as in the main
     // window; the answer is acted on there.
     leave::window(ui.ctx(), engine, st);
+    inspector::window(ui.ctx(), show, st, &mut actions, Some(pane));
     keyboard(ui.ctx(), show, st, &mut actions);
     leave::keys_behind(st, &mut actions);
     egui::Panel::top("popout_bar").show(ui, |ui| {
@@ -2248,6 +2254,7 @@ pub fn draw_popout(
     if acted || ui.ctx().input(editing_input) {
         st.json_stale = true;
     }
+    st.drawing_in = None;
 }
 
 /// Closing the settings also puts away what was being edited on the preview,
@@ -13955,8 +13962,9 @@ fn load_into(
     st.selected = engine.playhead;
     st.forget_multi();
     st.show_epoch += 1;
-    // Another show: the paste dialog closes and the copied properties go.
-    st.inspector.forget_copy();
+    // Another show: the paste dialog closes; the copy is kept, as from
+    // another show (its routing names that show's displays and outputs).
+    st.inspector.close_dialog();
     newer_file::opened(st, show, path.as_deref(), engine);
     st.show_path = path;
     st.saved_json = serde_json::to_string(show).ok();
@@ -14397,6 +14405,10 @@ fn select(show: &Show, st: &mut UiState, engine: &mut Engine, id: Option<CueId>)
 
 fn set_show_mode(st: &mut UiState, engine: &mut Engine, on: bool) {
     st.show_mode = on;
+    if on {
+        // Nothing to paste in show mode.
+        st.inspector.close_dialog();
+    }
     st.confirm_edit_mode = false;
     st.capture_hotkey = None;
     engine.log(if on {

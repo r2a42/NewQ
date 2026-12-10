@@ -518,6 +518,7 @@ fn pasting_from_another_show_keeps_the_targets_routing_even_with_ids_both_have()
     let other = Source {
         same_show: false,
         timed: false,
+        child: false,
     };
     show.paste_properties_from(
         &from,
@@ -536,6 +537,7 @@ fn pasting_from_another_show_keeps_the_targets_routing_even_with_ids_both_have()
     let here = Source {
         same_show: true,
         timed: false,
+        child: false,
     };
     show.paste_properties_from(&from, &ids, &[PropGroup::Geometry, PropGroup::Levels], here);
     let m = media(&show, ids[0]);
@@ -604,4 +606,147 @@ fn templates_that_are_not_a_list_dont_stop_a_show_loading() {
     let back: Show = serde_json::from_value(v).expect("it loads");
     assert!(back.templates.is_empty());
     assert_eq!(back.cues.len(), 1);
+}
+
+#[test]
+fn a_fades_matrix_and_numbers_and_a_screen_cues_screen_and_place_are_its_own() {
+    let (mut show, _) = show_with(&[]);
+    let mut f = show.plain_cue(CueType::Fade, None, 0);
+    if let CueKind::Fade(k) = &mut f.kind {
+        k.matrix = vec![Crosspoint {
+            from: 0,
+            to: 1,
+            db: -3.0,
+        }];
+        k.shader.insert("glow".into(), ParamValue::Number(0.5));
+    }
+    show.set_template(&f);
+    let CueKind::Fade(k) = &show.template(CueType::Fade).unwrap().kind else {
+        panic!()
+    };
+    assert!(k.matrix.is_empty() && k.shader.is_empty());
+    let mut sc = show.plain_cue(CueType::Screen, None, 0);
+    if let CueKind::Screen(s) = &mut sc.kind {
+        s.screen = Some(crate::stage3d::SurfaceId(5));
+        s.to.x = Some(2.0);
+        s.duration = 9.0;
+    }
+    show.set_template(&sc);
+    let CueKind::Screen(s) = &show.template(CueType::Screen).unwrap().kind else {
+        panic!()
+    };
+    assert_eq!(s.screen, None);
+    assert_eq!(s.to, crate::show::screen::ScreenTarget::default());
+    let made = show.make_cue(CueType::Screen, None, 0);
+    let CueKind::Screen(m) = &made.kind else {
+        panic!()
+    };
+    let CueKind::Screen(plain) = &show.plain_cue(CueType::Screen, None, 0).kind else {
+        panic!()
+    };
+    assert_eq!(
+        (m.to, m.duration),
+        (plain.to, 9.0),
+        "its own place, the template's time"
+    );
+}
+
+#[test]
+fn a_childs_continue_is_neither_pasted_nor_templated() {
+    let (mut show, ids) = show_with(&[CueType::Group, CueType::Wait, CueType::Wait]);
+    let i = show.cue_index(ids[1]).unwrap();
+    show.cues[i].parent = Some(ids[0]);
+    show.cues[i].continue_mode = ContinueMode::AutoFollow;
+    let from = show.cue(ids[1]).unwrap().clone();
+    show.paste_properties(&from, &[ids[2]], &[PropGroup::Triggers]);
+    assert_eq!(
+        show.cue(ids[2]).unwrap().continue_mode,
+        ContinueMode::DoNotContinue
+    );
+    show.set_template(&from);
+    assert_eq!(
+        show.template(CueType::Wait).unwrap().continue_mode,
+        ContinueMode::DoNotContinue
+    );
+}
+
+#[test]
+fn a_matrix_goes_with_the_routing_it_names() {
+    let (mut show, ids) = show_with(&[CueType::Audio, CueType::Audio]);
+    let mut from = show.cue(ids[0]).unwrap().clone();
+    {
+        let m = from.kind.media_mut().unwrap();
+        m.audio_bus = Some(BusId(4245));
+        m.audio_channel = 3;
+        m.matrix = vec![Crosspoint {
+            from: 0,
+            to: 9,
+            db: 0.0,
+        }];
+    }
+    show.paste_properties(&from, &ids[1..], &[PropGroup::Levels]);
+    let m = media(&show, ids[1]);
+    assert_eq!(m.audio_bus, None, "no such bus here");
+    assert!(
+        m.matrix.is_empty() && m.audio_channel == 0,
+        "nor its channels"
+    );
+}
+
+#[test]
+fn one_template_that_cant_be_read_leaves_the_others() {
+    let (mut show, _) = show_with(&[]);
+    show.new_template(CueType::Video);
+    show.new_template(CueType::Audio);
+    let mut v = serde_json::to_value(&show).unwrap();
+    v["templates"]
+        .as_array_mut()
+        .unwrap()
+        .insert(1, serde_json::json!({"id": "x"}));
+    let back: Show = serde_json::from_value(v).unwrap();
+    assert_eq!(back.templates.len(), 2);
+    assert!(back.template(CueType::Video).is_some() && back.template(CueType::Audio).is_some());
+}
+
+#[test]
+fn a_stored_template_holds_no_device() {
+    let (mut show, _) = show_with(&[]);
+    let mut cam = show.plain_cue(CueType::Camera, None, 0);
+    if let CueKind::Camera(c) = &mut cam.kind {
+        c.device = "Studio cam".into();
+        c.sound_input = Some("Mic".into());
+        c.width = 640;
+    }
+    show.set_template(&cam);
+    let CueKind::Camera(c) = &show.template(CueType::Camera).unwrap().kind else {
+        panic!()
+    };
+    let plain = CameraCue::new(None);
+    assert_eq!(
+        (c.device.as_str(), c.width, c.sound_input.clone()),
+        (plain.device.as_str(), plain.width, None)
+    );
+    let mut live = show.plain_cue(CueType::LiveAudio, None, 0);
+    if let CueKind::LiveAudio(l) = &mut live.kind {
+        l.device = Some("Desk".into());
+    }
+    show.set_template(&live);
+    let CueKind::LiveAudio(l) = &show.template(CueType::LiveAudio).unwrap().kind else {
+        panic!()
+    };
+    assert_eq!(l.device, None);
+}
+
+#[test]
+fn a_timecode_templates_ltc_output_must_be_this_shows() {
+    let (mut show, _) = show_with(&[]);
+    show.new_template(CueType::Timecode);
+    if let CueKind::Timecode(t) = &mut show.template_mut(CueType::Timecode).unwrap().kind {
+        t.ltc_output = Some(AudioOutputId(4321));
+    }
+    let made = show.make_cue(CueType::Timecode, None, 0);
+    let CueKind::Timecode(t) = &made.kind else {
+        panic!()
+    };
+    assert_eq!(t.ltc_output, None);
 }

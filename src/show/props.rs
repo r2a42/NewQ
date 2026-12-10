@@ -259,7 +259,7 @@ fn paste_group(
             if !src.timed && !onto.timed {
                 to.pre_wait = from.pre_wait;
             }
-            if !onto.child {
+            if !onto.child && !src.child {
                 to.continue_mode = from.continue_mode;
             }
             to.cart = from.cart;
@@ -313,9 +313,13 @@ fn paste_group(
                 b.place = a.place;
                 // From another show its outputs, buses and channels are that
                 // show's, even where an id is the same: the cue keeps its own.
-                if src.same_show {
-                    b.audio_output = known.audio_output(a.audio_output, b.audio_output);
-                    b.audio_bus = known.bus(a.audio_bus, b.audio_bus);
+                // A matrix and channels name the output's or bus's channels:
+                // where either falls back to the cue's own, they stay its own.
+                let output = known.audio_output(a.audio_output, b.audio_output);
+                let bus = known.bus(a.audio_bus, b.audio_bus);
+                if src.same_show && output == a.audio_output && bus == a.audio_bus {
+                    b.audio_output = output;
+                    b.audio_bus = bus;
                     b.audio_channel = a.audio_channel;
                     b.matrix = a.matrix.clone();
                 }
@@ -396,6 +400,8 @@ pub struct Source {
     pub same_show: bool,
     /// A clip on a timeline or a slide: its pre-wait is its place there.
     pub timed: bool,
+    /// A group's child: its continue is its group's.
+    pub child: bool,
 }
 
 impl Show {
@@ -405,6 +411,7 @@ impl Show {
         let src = Source {
             same_show: true,
             timed: timed(self, from),
+            child: from.parent.is_some(),
         };
         self.paste_properties_from(from, to, groups, src)
     }
@@ -474,9 +481,13 @@ impl Show {
         }
         let place = timed(self, cue);
         let mut t = cue.clone();
-        // A clip's or a slide's pre-wait is its place, not a template's.
+        // A clip's or a slide's pre-wait is its place, not a template's, and
+        // a child's continue is its group's.
         if place {
             t.pre_wait = 0.0;
+        }
+        if cue.parent.is_some() {
+            t.continue_mode = ContinueMode::default();
         }
         strip_own(&mut t);
         t.id = CueId(self.alloc_id());
@@ -592,7 +603,13 @@ impl Show {
                 t.at = old.at;
                 t.loop_from = old.loop_from;
             }
-            (CueKind::Screen(old), CueKind::Screen(t)) => t.screen = old.screen,
+            (CueKind::Screen(old), CueKind::Screen(t)) => {
+                t.screen = old.screen;
+                t.to = old.to;
+            }
+            (CueKind::Timecode(old), CueKind::Timecode(t)) => {
+                t.ltc_output = known.audio_output(t.ltc_output, old.ltc_output);
+            }
             (CueKind::Group(old), CueKind::Group(t)) => {
                 t.timeline = old.timeline.clone();
                 t.slides = old.slides;
@@ -629,6 +646,28 @@ fn strip_own(t: &mut Cue) {
             g.slides = None;
         }
         CueKind::Shader(s) => s.params.clear(),
+        // A fade's crosspoints and numbers name its target's.
+        CueKind::Fade(f) => {
+            f.matrix.clear();
+            f.shader.clear();
+        }
+        // The screen and where to are the cue's own.
+        CueKind::Screen(s) => {
+            s.screen = None;
+            s.to = Default::default();
+        }
+        // So are a camera's and a sound input's device (and the mode).
+        CueKind::Camera(c) => {
+            let plain = CameraCue::new(None);
+            c.device = plain.device;
+            c.width = plain.width;
+            c.height = plain.height;
+            c.fps = plain.fps;
+            c.format = plain.format;
+            c.mode_code = plain.mode_code;
+            c.sound_input = None;
+        }
+        CueKind::LiveAudio(l) => l.device = None,
         CueKind::Control(c) => {
             c.timeline = None;
             c.clips.clear();

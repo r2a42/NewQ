@@ -795,7 +795,8 @@ pub fn add_control(
         return None;
     }
     let slot = slot_for(show, key)?;
-    let mut cue = show.make_cue(CueType::Control, None, slot.at);
+    // (A timeline's own cue: no control template.)
+    let mut cue = show.plain_cue(CueType::Control, None, slot.at);
     cue.name = action.label().to_string();
     cue.kind = CueKind::Control(ControlCue {
         action,
@@ -2306,5 +2307,22 @@ mod template_tests {
             panic!()
         };
         assert_eq!(gc.mode, GroupMode::default());
+    }
+
+    #[test]
+    fn a_timelines_pause_and_markers_are_no_control_template() {
+        let mut show = Show::default();
+        show.new_template(CueType::Control);
+        show.template_mut(CueType::Control).unwrap().armed = false;
+        let slot = show.insert_slot(None, true, 0);
+        let g = new_timeline_group(&mut show, slot);
+        let id = add_control(
+            &mut show,
+            TimelineKey::Group(g),
+            crate::show::ControlAction::TIMELINE[0],
+            2.0,
+        )
+        .expect("added");
+        assert!(show.cue(id).unwrap().armed, "a timeline's own cue is armed");
     }
 }

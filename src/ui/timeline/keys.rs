@@ -42,7 +42,11 @@ pub(super) fn handle(
     hovered: bool,
     actions: &mut Vec<Action>,
 ) {
-    if !(st.timeline.focus == Some(ctx.host) || hovered) || ui.ctx().egui_wants_keyboard_input() {
+    // (Nothing behind the paste dialog: `ui::keyboard`'s rule.)
+    if !(st.timeline.focus == Some(ctx.host) || hovered)
+        || ui.ctx().egui_wants_keyboard_input()
+        || st.inspector.is_pasting()
+    {
         return;
     }
     let key = ctx.key;
