@@ -505,3 +505,12 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
   reads it only once the finder says it is here and whole (`engine/masks.rs`, R20); until then the
   cue shows nothing through it (never unmasked); nothing waits for the primary (R21). Not done:
   `net_media::cue_mark` marks only the cue's own file, not a mask file a computer still lacks.
+
+- Content variants (`show::variants`, Dec 2026; tried only in `World`). `Command::Choose { set,
+  choice }` (an older NewQ reads `Unknown` and switches when the show reaches it): a switch by
+  hand on a primary is a command at a shared time like a GO, so the follower does it in order
+  with a GO sent right after, even before its copy of the show (whose `active` the primary's
+  `ShowEdit::Choose` changes) arrives; a "Set variant" control cue runs inside the GO's command
+  on every computer. Manifest: `listed_paths` adds `Show::variant_paths`; the media order puts
+  each cue's file of the choice in use in its place and the other choices' files after
+  everything (`Ranked::others`); `order::signature` has the choices in use.

@@ -1301,6 +1301,30 @@ stays on the computer until you send it yourself.
   out) and nothing acts on the cues behind it, while GO, Space, P and hotkeys still
   run the show; show mode closes it. The copy is kept when
   you open another show, to paste into it.
+- **Content variants (one show, several versions):** a touring show's subtitles and
+  announcements in English, French or German; a sponsor reel per session; a day and a night
+  version of the backgrounds; low-resolution rehearsal files and the full show files. Make a
+  *variant set* in *Settings ▸ Show ▸ Variants* (rename it, say *Language*, and its choices
+  *English*, *French*, *German*; *+ Choice* adds one, *✕* takes one out, *Remove set* the whole
+  set). Then on a video, sound, still or text cue's *Basics* tab, *Variants ▸ Follows* picks the
+  set, and each choice gets its own file (*Choose…*) or, for a text, its own words; a choice
+  given nothing plays the cue's own file or words. A cue follows at most one set (a cue
+  following two would need a file for every pair of choices). Each set has one choice *in use*,
+  saved with the show, switched in one place: the chooser at the right of the top bar (in Show
+  mode too), the set's buttons in Settings, a *Set variant* control cue (*Do ▸ Set variant*,
+  then the set and the choice: it switches before the cue it continues into starts), OSC
+  `/newq/variant/<set> <choice>` (or `/newq/variant/<set>/<choice>`; a name in any case, or a
+  number counting from 1), and the web remote's buttons. **A cue playing when the choice
+  changes plays on with what it started with**: nothing on stage changes by itself; the next
+  time the cue starts it plays the new choice. The cue list puts the choice in use beside a
+  cue's name and marks the cue missing when that choice's file is missing. Every alternative
+  file is the show's media: it travels to the display computers (the choice in use first), and
+  the Media manager lists, finds and collects it. On a show network a switch is done on every
+  computer at the same moment, in order with the GOs around it, so a GO right after a switch
+  plays the new choice everywhere. Alternative files and words are each cue's own: they are
+  never part of a cue template, pasted as properties, or copied to other cues edited together;
+  a cue pasted into another show leaves them behind. An image sequence, a clock and a timer
+  don't vary. Test Mode plays its own show, so it never changes the choice in use.
 - **Editing several cues at once:** pick cues (Ctrl-click or Shift-click) and
   change a setting in the inspector: it is changed in all of them, whatever it
   is (duration, pre-wait, fades, layer, transition, volume, effects, arm…). A
@@ -1515,7 +1539,8 @@ stays on the computer until you send it yourself.
   `…/jump/<seconds or marker>` (also `…/run/<place>` and `…/stop/<fade seconds>`),
   where the timeline is a timeline list's name, a timeline group's cue number, or
   the `ref` the state gives each one (`list:<id>`, `#<cue id>`; `cue_id:<id>` works
-  too), as over OSC.
+  too), as over OSC. A show with variant sets has a row of buttons per set, the choice in
+  use lit; programs can use `POST /api/variant/<set>/<choice>` (names, or numbers from 1).
 - **Hotkeys, MIDI notes and the cart:** give a cue its own key in its
   inspector (click *Hotkey*, then press a letter, digit or F-key; P and A are
   taken by the transport). Pressing the key fires just that cue, like the

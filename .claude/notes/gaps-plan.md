@@ -146,7 +146,8 @@ compositions, watched media folders, PosiStageNet, HTML layer.
 | 0.46 (released 10 Dec) | **Group modes**: Start first and enter, Start one at random (no repeat), Play in order with Loop and Shuffle; same pick on every computer. |
 | 0.47 (released 10 Dec) | **Fonts and styled text**: installed fonts or a show's font file (travels as media), styled words, outline, spacing and a box. |
 | 0.48 (released 10 Dec) | **Blend modes and masks**: nine blend modes, shape masks with a soft edge, mask pictures, track mattes. |
-| later | content variants; the rest of the ranked list. |
+| next | **Content variants**: named sets of choices (Language: English, French), a file or words per choice on a cue, switched from the top bar, a Set variant control cue, OSC and the web remote; a playing cue keeps what it started with (`show-and-engine.md`, "Content variants"). Tried on one computer and in `World` only. |
+| later | the rest of the ranked list. |
 
 Paused after 0.43 at the owner's word (7 Dec). Next, in order: the inspector in tabs with cue
 templates and Paste Properties; drag, scale and crop on the preview; then the "later" row. Left

@@ -493,3 +493,44 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   Network (`network.md`): mask files are in `manifest::listed_paths` (via `Show::mask_paths`) and
   in the media order beside their cue (`order.rs`), so they travel as any cue's file; the
   cue list's not-everywhere mark (`net_media::cue_mark`) still looks at the cue's own file only.
+
+## Content variants (`src/show/variants.rs`, `src/engine/variants.rs`; Dec 2026)
+
+  Model: `Show::variants: Vec<VariantSet { id, name, choices: Vec<VariantChoice { id, name,
+  extra }>, active, extra }>` (lenient_vec, unwritten when empty; ids unique across sets and
+  choices, `next_variant_id`; `sanitize_variants` on load renumbers repeats; `active` not among
+  the choices reads as the first, `active_choice`), `Cue::variants: Option<CueVariants { set,
+  files: BTreeMap<choice, PathBuf>, words: BTreeMap<choice, String>, extra }>` (on the **Cue**,
+  not the MediaCue, so an older NewQ keeps it in `Cue::extra`; `compat::lenient`, unwritten when
+  None). One set per cue (the README and the module doc say why). `variants::varies(kind)`: File
+  for Video (not a sequence), Audio, Image; Words for a static Text; else nothing.
+  `Cue::played(choice) -> Cow<Cue>` is the one resolver (borrowed when nothing changes; a text's
+  alternative words drop its spans). `Show::choose`, `choices_in_use`, `variant_set_called`/
+  `choice_called` (name any case, or a number from 1), `add_variant_set` (two choices),
+  `add_variant_choice`, `remove_variant_set`/`remove_variant_choice` (also drop what cues gave),
+  `variant_paths`/`variant_paths_mut` (relative on save, absolute on load, as mask files),
+  `variant_files` (Media manager rows). `ControlAction::SetVariant` (in `ALL` before the
+  timeline ones; `needs_target` false) with `ControlCue::variant: Option<VariantPick { set,
+  choice }>` (lenient, unwritten when None); an older NewQ reads such a cue as `Unknown` (the
+  hard rule). Templates: `strip_own` clears `variants`, `apply_template` keeps the new cue's;
+  `paste_cues` drops them from another show (or a set the show lacks); `bulk_edit::OWN` has
+  `variants`; Paste properties never touches them (they are on the Cue).
+  Engine: **the choice is taken at start and kept**: `start_with` resolves `original.played(
+  choice_for)` before the timeline clip and the dip, and sets `ActiveCue::choice`; the sites
+  that re-read a playing cue use that choice (`seek`, `cards::take_up`, the per-tick text
+  redraw (`drawing_key`), `timeline_carry` via `played_by`, a clip going round); `cue_duration`
+  and `update_preload` (its `as_played`, so a switch lets go of a preload of the old file) use
+  the choice in use. `Engine::chosen` (switches the show hasn't taken yet) and `asked`;
+  `choice_for`/`choice_in` read `chosen` then the show. `choose` (by hand; gated:
+  `Command::Choose` on a primary, nothing on a follower) → `set_choice` (also a command's
+  arrival and the control cue) → `ShowEdit::Choose` (`ShowEdit::apply`, used by the app and
+  the self-test). `follow_show_choices` (the app each pass after the show edits, and
+  `run_remote`; not on a follower): a show choice that differs from `asked`/`chosen` (top bar,
+  Settings, undo) is `choose`n, so a primary sends it; the first sight of a set records its
+  choice. `show_opened` forgets both. Known gap: a late joiner (`net_correct`) starts a missing
+  cue with the choice in use, not the one the primary's instance started with.
+  Tests: `show/variants_tests.rs` (compat, defaults, kept fields, each kind, paths, ids),
+  `engine/variants_tests.rs` (real stills through FFmpeg: a playing cue keeps its file, the
+  next start plays French's; a Set variant cue switches before its auto-continue; commands on
+  a primary/follower; `show_opened`), `net/play_tests.rs`
+  `a_go_right_after_a_switch_plays_the_same_choice_on_every_computer` (`World`, 3 computers).

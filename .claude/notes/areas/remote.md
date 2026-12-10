@@ -177,3 +177,10 @@ is a piece of a longer entry that covered several areas.
   send and timecode cues say what they would have sent (`Engine::take_would_send`, words from
   `output::describe`), shown in the Audition window. `Engine::record_sends` (tests) swaps in a
   recording outbox so `net_sent` proves nothing reached it.
+
+- Content variants (Dec 2026): `remote::Command::Variant { set, choice }` from OSC
+  `/newq/variant/<set> <choice>` (text, or a whole number ≥ 1 for the place in the list) or
+  `/newq/variant/<set>/<choice>`, and the web remote's `POST /api/variant/<set>/<choice>`;
+  `ui::run_remote` finds both by name (any case) or number, `Show::choose`s and calls
+  `follow_show_choices`, else logs. `web::snapshot_json` adds `variants` ([{name, choices,
+  in_use}]) only when the show has sets; `web_page.html` draws a row of buttons per set.
