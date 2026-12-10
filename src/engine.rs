@@ -1135,12 +1135,6 @@ fn crossfade_to(show: &Show, cue: &Cue, next: &Cue) -> Option<f64> {
         .then_some(m.fade_in)
 }
 
-/// A "start first and enter" group at the top of the list: GO goes into it.
-fn entering(show: &Show, idx: usize) -> bool {
-    show.cues[idx].parent.is_none()
-        && matches!(&show.cues[idx].kind, CueKind::Group(g) if g.mode == GroupMode::Enter)
-}
-
 /// Whether a cue's length is a time it is held for (`MediaCue::end`), which
 /// can be made longer, rather than the length of a file.
 fn holds(kind: &CueKind) -> bool {
@@ -2114,15 +2108,10 @@ impl Engine {
             self.log("GO: every cue from the playhead on is disarmed");
             return;
         };
-        // The playhead moves over whole groups, but into a "start first and
-        // enter" group (onto the child after its first): `Show::next_go`.
-        let mut end = idx;
-        while show.cues[end].continue_mode.continues()
-            && !entering(show, end)
-            && let Some(next) = show.next_go(end)
-        {
-            end = next;
-        }
+        // The playhead moves over whole groups and past what the cue
+        // continues into, but into a "start first and enter" group (onto the
+        // child after the ones its first starts): `Show::chain_end`.
+        let end = show.chain_end(idx);
         self.playhead = show.next_go(end).map(|i| show.cues[i].id);
         log::info!("GO {} ({})", show.cues[idx].number, show.cues[idx].name);
         self.fire(show, show.cues[idx].id);
@@ -2410,8 +2399,10 @@ impl Engine {
         let Some(i) = show.cue_index(after) else {
             return;
         };
-        // Nor do the clips of a timeline list: the timeline times them.
-        if timeline::on_a_timeline_list(show, after) {
+        // Nor do the clips of a timeline list: the timeline times them. A
+        // "start first and enter" group's own continue isn't followed: its
+        // children's are (`Show::chain_end`).
+        if timeline::on_a_timeline_list(show, after) || show.is_enter_group(i) {
             return;
         }
         // The children of a "start first and enter" group continue as GO
@@ -5778,6 +5769,7 @@ impl Engine {
             if !a.followed
                 && let Some(i) = show.cue_index(a.cue_id)
                 && show.cues[i].parent.is_none()
+                && !show.is_enter_group(i)
                 && show.cues[i].continue_mode == ContinueMode::AutoFollow
                 && let Some(next) = show.next_armed_top(i)
             {
@@ -5855,10 +5847,13 @@ impl Engine {
                         }
                     }
                 }
-                let next = show.next_armed_top(idx);
+                // (As GO goes: through an entered group's children. Such a
+                // group's own continue is never followed.)
+                let next = show.next_go(idx);
                 match next {
                     Some(n)
                         if cue.continue_mode.continues()
+                            && !show.is_enter_group(idx)
                             && wanted.len() - group_children_wanted(&wanted, show)
                                 < MAX_PRELOAD =>
                     {
