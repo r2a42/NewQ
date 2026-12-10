@@ -452,6 +452,7 @@ fn plain_layer(instance: u64, cue: u64, mix: &CueMix) -> LayerRef<'_> {
         cue: CueId(cue),
         mix,
         carded: false,
+        mask_card: false,
         matte: None,
         is_matte: false,
     }
