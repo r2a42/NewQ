@@ -474,10 +474,10 @@ pub(super) fn set_variant_rows(
             }
         });
     ui.end_row();
-    if choice != pick.choice {
-        if let Some(p) = &mut c.variant {
-            p.choice = choice;
-        }
+    if choice != pick.choice
+        && let Some(p) = &mut c.variant
+    {
+        p.choice = choice;
     }
 }
 
