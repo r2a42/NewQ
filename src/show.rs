@@ -160,7 +160,7 @@ pub struct Show {
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "compat::lenient_vec"
+        deserialize_with = "props::lenient_templates"
     )]
     pub templates: Vec<Cue>,
     /// The show's fields that a newer NewQ wrote and this one doesn't know,
