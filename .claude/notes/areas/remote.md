@@ -32,7 +32,10 @@ is a piece of a longer entry that covered several areas.
   `parseInt`s it: QLab 5); `/connect` says `ok:` (the module's test; QLab's docs say `ok`);
   replies go to the UDP source port, where the module listens (53001), and `udpReplyPort` says
   that port; playbackPosition with no playhead has no argument (the module reads `none`).
-  Checked against companion-module-figure53-qlab-advance's `qlabfb.js`. `server.rs`: `OscServer`
+  Checked against companion-module-figure53-qlab-advance's `qlabfb.js`. `mode` is a group's QLab
+  5 number (`GroupMode::qlab_number`: 1 enter, 3 timeline, 4 random, 6 playlist; 0 otherwise);
+  `playlistLoop`/`playlistShuffle` and `/cue/x/playlist/doLoop|doShuffle` read a playlist's
+  ticks (QLab 5's OSC dictionary; not settable here). `server.rs`: `OscServer`
   (UDP + TCP on the same port, or any port with port 0 when that one is taken; an `Inbox` of
   `INBOX` messages, `try_send`, `dropped` counted into `RemoteStatus::osc_dropped`; `PER_PASS`
   taken a pass; `MAX_CONNECTIONS` 16, ids from a static counter, a writer queue bounded at

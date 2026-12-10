@@ -1131,9 +1131,15 @@ fn a_groups_mode_and_a_playlists_loop_and_shuffle_are_answered_as_qlab_numbers_t
     ];
     for (mode, n) in cases {
         set(&mut show, mode, false, false);
-        assert_eq!(answer_of(&show, &mut e, "/cue/2/mode", vec![]), Ok(json!(n)));
+        assert_eq!(
+            answer_of(&show, &mut e, "/cue/2/mode", vec![]),
+            Ok(json!(n))
+        );
     }
-    assert_eq!(answer_of(&show, &mut e, "/cue/1/mode", vec![]), Ok(json!(0)));
+    assert_eq!(
+        answer_of(&show, &mut e, "/cue/1/mode", vec![]),
+        Ok(json!(0))
+    );
     set(&mut show, GroupMode::Playlist, true, false);
     for (address, want) in [
         ("/cue/2/playlist/doLoop", true),
@@ -1142,7 +1148,11 @@ fn a_groups_mode_and_a_playlists_loop_and_shuffle_are_answered_as_qlab_numbers_t
         ("/cue/2/playlistShuffle", false),
         ("/cue/1/playlistLoop", false),
     ] {
-        assert_eq!(answer_of(&show, &mut e, address, vec![]), Ok(json!(want)), "{address}");
+        assert_eq!(
+            answer_of(&show, &mut e, address, vec![]),
+            Ok(json!(want)),
+            "{address}"
+        );
     }
     // Loop and Shuffle mean nothing outside a playlist.
     set(&mut show, GroupMode::Random, true, true);

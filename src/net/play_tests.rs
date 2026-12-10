@@ -2250,16 +2250,28 @@ fn a_random_group_picks_the_same_child_on_every_computer() {
     let (g, kids) = w.with_group(5, 1.0, |g| g.mode = GroupMode::Random);
     w.run(4.0);
     let fires: Vec<f64> = (0..10).map(|n| 4.5 + 2.0 * f64::from(n)).collect();
-    w.acts(&fires.iter().map(|t| (*t, Act::FireCue(g))).collect::<Vec<_>>());
+    w.acts(
+        &fires
+            .iter()
+            .map(|t| (*t, Act::FireCue(g)))
+            .collect::<Vec<_>>(),
+    );
     w.q.push(13.0, Ev::Restart(2));
     let mut picked = Vec::new();
     for (n, t) in fires.iter().enumerate() {
         // Half way through the pick (by then every computer started it).
         w.run(t + 0.5);
         let on: Vec<Vec<CueId>> = (0..3).map(|k| w.kids_on(k, &kids)).collect();
-        assert_eq!(on[0].len(), 1, "fire {n}: the primary plays one child: {on:?}");
+        assert_eq!(
+            on[0].len(),
+            1,
+            "fire {n}: the primary plays one child: {on:?}"
+        );
         picked.push(on[0][0]);
-        assert_eq!(on[1], on[0], "fire {n}: the follower plays the primary's pick");
+        assert_eq!(
+            on[1], on[0],
+            "fire {n}: the follower plays the primary's pick"
+        );
         // The restarted computer, once it has the show's state again.
         if *t > 16.0 {
             assert_eq!(on[2], on[0], "fire {n}: the restarted computer too");

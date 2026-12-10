@@ -16,14 +16,17 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   `playhead` is the active list's; the other lists' are in `list_playheads`.
 - `src/show/compat.rs`: a show from a newer NewQ (R4 and R10 of the 2026-11-26 reviews). Nothing
   in a show stops it loading: a cue whose kind is unknown, or whose kind's settings can't be read
-  (an unknown `ControlAction`, `TimelinePoint` or `GroupMode` included), is `CueKind::Unknown`
+  (an unknown `ControlAction` or `TimelinePoint` included), is `CueKind::Unknown`
   (an untagged `Value`, the kind as written, `CueType::Unknown`); `Engine::fire` turns it away
   before the network gate and `start_with` before anything starts, so it is never played or sent;
   `bulk_edit` leaves its kind alone; `normalize_groups` keeps its children its own; the cue list
   and export show `CueKind::unknown_note`. `Transition`, `Fit`, `ContinueMode`, `EffectKind` and
   `CueColor` have an untagged `Other(Kept)`: `Kept` is an interned `&'static Value`, so they stay
   `Copy`/`Eq`/`Hash` and write the value back; they act as `FadeIn`, `Contain`,
-  `DoNotContinue`, nothing (neither `is_video` nor `is_sound`) and grey. `Cue::extra` and
+  `DoNotContinue`, nothing (neither `is_video` nor `is_sound`) and grey. `GroupMode::Other(Kept)`
+  (0.46; before, an unknown mode made the cue `Unknown`): the group stays a group with its
+  children, and is never played (`Engine::cant_play` and `start_with` refuse it; `cue_duration`
+  0; Test Mode's ceiling skips it); its children still fire on their own. `Cue::extra` and
   `Show::extra` (`#[serde(flatten)]`) keep unknown fields; fields deeper in a known cue (a
   `MediaCue`'s, an output's) are still dropped. `compat::lenient`/`lenient_vec` read as the
   default the few kinds outside a cue that aren't kept (`wait_cards`, an output's `stream`, a
@@ -69,6 +72,48 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
 ## Part of the `src/app.rs` / `src/ui.rs` entry: group crossfade, shape cues, editing several cues
 
   Group crossfade: in a "play in order" group a child whose next sibling crossfades in (`crossfade_into_next`) is not faded out by itself, and `advance_groups` starts the next one that long before it ends; a held next cue (`holds`: picture, text, shape, camera) gets the overlap added to its hold (`Engine::started_early` -> `ActiveCue::extra_hold`, which the per-tick hold update adds back), so the group keeps its timing; a video can't, so `cue_duration` subtracts a crossfade into a video, and a next child with a pre-wait doesn't overlap. Shape cues: `show::ShapeCue` (`ShapeKind`), drawn by `shape::render` at the display's size on a thread (`Engine::prepare_shape`, which hands the picture over as `PreparedKind::Text`, like a text cue). Editing several cues: `inspector` wraps `inspector_one` and `spread_edit` makes in the other picked cues what changed (`bulk_edit::spread` compares the cue as JSON before and after, skipping the fields that are a cue's own, `target` and `device` included). A list missing from the file is empty, so a list that appears or empties is a length change and isn't spread; an item with a `kind` (an effect) is addressed as `<index>#<kind>` and changes only the same kind; `start`/`end` reach only the same cue type (`SAME_KIND_ONLY`); `inspector` spreads only on a frame with user input. `Engine::tick` copies the show's layer, geometry, colour, effects, fit, output and hold time into the cues playing (the block under `if let Some(m) = media`), and a shape or typed text is drawn again when `drawing_key` changes (`ImageState::redraw`); what is fixed at start (file, in/out, loop, speed, audio routing, fade-in) is not.
+
+## Group modes (0.46): enter, random, a looping and a shuffled playlist
+
+  Model (`show.rs`): `GroupMode` Timeline, Playlist, `Enter` ("Start first and enter"), `Random`
+  ("Start one at random"), `Other(Kept)`; `in_turn()` (Playlist, Random: the group fires the next
+  child when one ends), `qlab_number()`. `GroupCue::looping` (written `"loop"`), `shuffle`,
+  `no_repeat`, all unwritten when false; `loops()`/`shuffles()` only for a Playlist that isn't a
+  slide show (a tick left from another mode does nothing), `draws()`. Loop and Shuffle are
+  options of Playlist, not modes: they combine, a slide show and `crossfade_into_next` key on
+  `== Playlist`, and an older NewQ then plays the group once in order (and drops the ticks on
+  save) instead of refusing it; Enter and Random are modes (an older NewQ reads the cue as
+  `Unknown`, kept and not played).
+  Draws (`engine/draws.rs`, pure): every choice is SplitMix64 of (seed, group id, count, n):
+  `pick` (Random; `no_repeat` = rounds of `order`), `order` (a pass's Fisher-Yates; a pass never
+  starts with the child the last ended with: the first is swapped with a middle one, never the
+  last, so no chain back through the passes; two children keep pass 0's order). `Draws { seed,
+  counts }` on `Engine::draws`: a random group's count is how many times it was fired, a shuffled
+  playlist's how many passes it began. The seed is `Draws::fresh()` per `Engine::with_parts` (a
+  new order each run), 0 in `for_tests` (`set_draw_seed`). It travels in the heartbeat
+  (`network.md`); `take_list_state`/`restore_list_state` put it aside for Test Mode; the audition
+  is its own engine. `group_first` (what firing would start: the pick, the next pass's first, the
+  first), `group_next` (playing: this pass's next, or a loop's next pass's first) for the cue
+  list, the inspector and preloading (`starts_with`, `playing_next`).
+  Engine: the `Group` arm of `start_with` makes `GroupState::children` the pass's order (Random:
+  `[pick]`, `active.duration` the pick's; shuffled: `shuffled()`), with `looping`, `shuffled`,
+  `pass_began`; `advance_groups` fires `in_turn` groups' next child, and past a looping one's last
+  (`rounds`) takes the children afresh (shuffled again), `next = 0`, fires the first where the
+  last ended (`chain_backdate`) — or ends it when the pass took under `MIN_LOOP_PASS` (0.1 s:
+  children of no length) and says so. A crossfade into the next child follows the pass's order
+  (`crossfade_next`, `shuffled_crossfades` for the auto fade-out; `crossfade_to` is the check;
+  `crossfade_into_next` is None for a shuffled group, so `cue_duration` counts no overlap there).
+  Stop, fade-out and Stop all remove the group first, so a loop never goes round again.
+  `cue_duration`: a loop `Some(None)`; Random the children's length when all are equal; Enter
+  its first child's; Other 0. Enter: `Show::entered_group`, `go_from` (what GO fires from a
+  playhead, inside an entered group the first armed child from there), `next_go` (where GO goes
+  on: the next child; past the group's first child and its continue chain for the group itself);
+  `go_playhead`, `go_plan`, `Command::will_start`, the preload walk, the header's, the new
+  interface's and the web page's "next" use them; `fire_next` lets an entered group's child
+  continue to `next_go` (other children still never chain). Groups don't nest: a group inside a
+  playlist is a Start control cue. Tests: `engine/groups_tests.rs` (fixed ticks and seeds),
+  `engine/draws.rs`, `net/play_tests.rs` (`World::with_group`), `audition_tests.rs`,
+  `qlab/tests.rs`.
 
 ## Part of the `src/app.rs` / `src/ui.rs` entry: layers, copy and paste
 
@@ -288,5 +333,6 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   `Source { same_show, timed }`: from another show the target keeps display, also_on, audio
   output, bus, channel and matrix; Triggers skip pre_wait for a timed source or target and
   continue onto a group's child). Never pasted: hotkey, MIDI
-  note, timecode, clock. `media_field_parts` (test) destructures every `MediaCue` field, so a new
+  note, timecode, clock, a group's mode and its Loop/Shuffle/no-repeat ticks (Basics; a group
+  template keeps them). `media_field_parts` (test) destructures every `MediaCue` field, so a new
   field must be given a part. Tests: `show/props_tests.rs`.

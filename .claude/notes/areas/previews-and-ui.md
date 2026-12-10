@@ -415,7 +415,10 @@ mixer's load, `media-and-streams.md`'s area).
   tab (`fade_form` for fades); `media_inspector(…, tab)` gates its rows: Basics file + facts,
   Deinterlace; Geometry display, also on, layer, fit, opacity, `geometry_inspector`, Animate;
   Levels volume … channels, matrix; Time transition, fades, hold / in-out, waveform, loop, speed;
-  Effects effects, Colour and key. Sections inside a tab are `inspector::section` headings, not
+  Effects effects, Colour and key. A group's Basics: Mode, then Loop and Shuffle (a playlist that
+  isn't a slide show) or *Don't repeat until all have played* (Random), and *Next* (`FormCx::
+  group_next`, `Engine::group_next`) when it draws or loops; the cue list's group line is
+  `group_target_text` (`cue_target_text`'s mode and ticks, "· next N · name"). Sections inside a tab are `inspector::section` headings, not
   collapsing headers. Test `every_control_drawn_before_the_tabs_is_in_some_tab` compares every
   text each fixture's tabs draw with `inspector/before_tabs.txt`, written from the one long form
   before the split (`NEWQ_WRITE_INSPECTOR_BASELINE`); a text changed on purpose goes in

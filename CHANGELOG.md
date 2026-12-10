@@ -6,6 +6,14 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+- **More group modes.** A *Play in order* group can **Loop** (start again after the last child
+  until it is stopped) and **Shuffle** (a new order each time, never the same child twice in a
+  row). **Start first and enter**: GO starts the first child and the playhead goes into the
+  group, so each GO starts the next child. **Start one at random**: each time the group starts,
+  one child at random, with *Don't repeat until all have played*. The cue list says each group's
+  mode and, for a random or shuffled group, which child is next. Every computer of a show
+  network plays the same pick.
+
 ## 0.45.0
 
 - **The inspector is in tabs.** A cue's settings are no longer one long form that ran off the

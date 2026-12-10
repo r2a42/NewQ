@@ -161,7 +161,10 @@ mod tests {
                     assert_eq!(r, (0..n).collect::<Vec<_>>(), "seed {seed} n {n}: {v:?}");
                 }
                 if n > 1 {
-                    assert!(v.windows(2).all(|w| w[0] != w[1]), "seed {seed} n {n}: {v:?}");
+                    assert!(
+                        v.windows(2).all(|w| w[0] != w[1]),
+                        "seed {seed} n {n}: {v:?}"
+                    );
                 }
             }
         }
