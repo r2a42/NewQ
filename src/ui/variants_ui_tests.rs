@@ -641,11 +641,127 @@ fn a_follower_taking_another_show_takes_its_choices() {
         0.0,
     );
     assert_eq!(e.choice_in(&show, set), Some(fr));
+    // The same set id, its choices numbered otherwise (French's id among
+    // them), another in use.
     let mut other = Show::default();
     let other_set = other.add_variant_set();
-    other.variants[0].name = "Session".into();
+    for _ in 0..3 {
+        other.add_variant_choice(other_set);
+    }
+    for gone in [2, 4, 5] {
+        assert!(other.remove_variant_choice(other_set, gone));
+    }
+    assert!(other.choose(other_set, 6));
     assert_eq!(other_set, set);
+    assert!(other.variants[0].choice(fr).is_some());
     st.took_synced_show(&other, &mut e);
     e.follow_show_choices(&other);
     assert_eq!(e.choice_in(&other, set), other.active_choice(set));
+}
+
+/// Review 2, item 1, scenario A: French in use is taken out, and the step
+/// undone. Scenario B: a choice added and put in use, the add undone, one
+/// added again (never with the id the undone one had). In both, what the
+/// engine plays is what the show says.
+#[test]
+fn undoing_around_a_switch_leaves_the_engine_and_the_show_agreeing() {
+    // A
+    let (mut show, set, [_, fr, _], _, _) = language_show();
+    let mut st = UiState::default();
+    let mut w = Win::new();
+    w.settle(&mut show, &mut st);
+    apply(Action::ChooseVariant(set, fr), &mut show, &mut w.e, &mut st);
+    w.settle(&mut show, &mut st);
+    assert!(show.remove_variant_choice(set, fr));
+    st.json_stale = true;
+    w.settle(&mut show, &mut st);
+    st.history.end_burst();
+    w.e.follow_show_choices(&show);
+    assert_eq!(w.e.choice_in(&show, set), show.active_choice(set));
+    apply(Action::Undo, &mut show, &mut w.e, &mut st);
+    w.settle(&mut show, &mut st);
+    w.e.follow_show_choices(&show);
+    assert!(show.variants[0].choice(fr).is_some(), "French is back");
+    assert_eq!(w.e.choice_in(&show, set), show.active_choice(set), "A");
+    // B
+    let (mut show, set, _, _, _) = language_show();
+    let mut st = UiState::default();
+    let mut w = Win::new();
+    w.settle(&mut show, &mut st);
+    let added = show.add_variant_choice(set).unwrap();
+    st.json_stale = true;
+    w.settle(&mut show, &mut st);
+    st.history.end_burst();
+    apply(
+        Action::ChooseVariant(set, added),
+        &mut show,
+        &mut w.e,
+        &mut st,
+    );
+    w.settle(&mut show, &mut st);
+    apply(Action::Undo, &mut show, &mut w.e, &mut st);
+    w.settle(&mut show, &mut st);
+    assert!(show.variants[0].choice(added).is_none(), "the add undone");
+    let again = show.add_variant_choice(set).unwrap();
+    assert_ne!(again, added, "an id given once is never given again");
+    w.e.follow_show_choices(&show);
+    assert_eq!(w.e.choice_in(&show, set), show.active_choice(set), "B");
+}
+
+/// Review 2, nit: a control cue's Arm in the same pass as a switch stays a
+/// step to undo.
+#[test]
+fn an_arm_in_the_same_pass_as_a_switch_is_still_a_step() {
+    let (mut show, set, [_, fr, _], video, _) = language_show();
+    let mut st = UiState::default();
+    let mut w = Win::new();
+    w.settle(&mut show, &mut st);
+    assert!(!st.history.can_undo());
+    variants_ui::apply_show_edits(
+        &mut show,
+        &mut st,
+        vec![
+            crate::engine::ShowEdit::Choose(set, fr),
+            crate::engine::ShowEdit::Arm(video, false),
+        ],
+    );
+    w.settle(&mut show, &mut st);
+    assert!(!show.cue(video).unwrap().armed);
+    assert_eq!(show.active_choice(set), Some(fr));
+    assert!(st.history.can_undo(), "the Arm is a step");
+    apply(Action::Undo, &mut show, &mut w.e, &mut st);
+    w.settle(&mut show, &mut st);
+    assert!(show.cue(video).unwrap().armed, "undone");
+    assert_eq!(show.active_choice(set), Some(fr), "the switch stays");
+}
+
+/// Review 2, nit: the web page names a set and a choice by id (`@id`), so one
+/// taken out between its look and its click switches nothing else.
+#[test]
+fn the_web_page_switches_by_id() {
+    let (mut show, set, [_, fr, de], _, _) = language_show();
+    let mut e = Engine::for_tests();
+    let json = crate::web::snapshot_json(&show, &mut e);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["variants"][0]["id"], set);
+    assert_eq!(v["variants"][0]["choice_ids"][1], fr);
+    let mut st = UiState::default();
+    let path = format!("/api/variant/%40{set}/%40{de}");
+    run_remote(
+        crate::web::command_for(&path).unwrap(),
+        &mut show,
+        &mut e,
+        &mut st,
+    );
+    assert_eq!(show.active_choice(set), Some(de));
+    // German taken out, the page's old button: nothing switched.
+    assert!(show.remove_variant_choice(set, de));
+    let before = show.active_choice(set);
+    run_remote(
+        crate::web::command_for(&path).unwrap(),
+        &mut show,
+        &mut e,
+        &mut st,
+    );
+    assert_eq!(show.active_choice(set), before);
 }

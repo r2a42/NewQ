@@ -135,12 +135,12 @@ function renderTimelines(list) {
 function renderVariants(list) {
   const box = $('variants');
   box.textContent = '';
-  (list || []).forEach((v, n) => {
+  (list || []).forEach(v => {
     const row = document.createElement('div'); row.className = 'vs';
     const name = document.createElement('span'); name.className = 'vname'; name.textContent = v.name;
     row.append(name);
     v.choices.forEach((c, i) => {
-      const b = button(c, () => send('/api/variant/' + encodeURIComponent('#' + (n + 1)) + '/' + encodeURIComponent('#' + (i + 1))));
+      const b = button(c, () => send('/api/variant/' + encodeURIComponent('@' + v.id) + '/' + encodeURIComponent('@' + v.choice_ids[i])));
       if (i === v.in_use) b.className = 'on';
       row.append(b);
     });

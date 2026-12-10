@@ -147,7 +147,7 @@ impl VariantSet {
 
     /// A choice as a remote says it (`called`).
     pub fn choice_called(&self, said: &str) -> Option<u32> {
-        called(&self.choices, |c| &c.name, said).map(|c| c.id)
+        called_or_id(&self.choices, |c| &c.name, |c| c.id, said).map(|c| c.id)
     }
 }
 
@@ -169,6 +169,24 @@ fn called<'a, T>(items: &'a [T], name: impl Fn(&T) -> &str, said: &str) -> Optio
         .iter()
         .find(|i| name(i).trim().eq_ignore_ascii_case(said))
         .or_else(|| place(said))
+}
+
+/// `called`, and `@<id>` names an item by its id (what the web page sends:
+/// a set or choice taken out between its look and its click switches
+/// nothing rather than a neighbour).
+fn called_or_id<'a, T>(
+    items: &'a [T],
+    name: impl Fn(&T) -> &str,
+    id: impl Fn(&T) -> u32,
+    said: &str,
+) -> Option<&'a T> {
+    match said.trim().strip_prefix('@') {
+        Some(n) => {
+            let n: u32 = n.trim().parse().ok()?;
+            items.iter().find(|i| id(i) == n)
+        }
+        None => called(items, name, said),
+    }
 }
 
 /// `wanted`, or `wanted (2)`, `wanted (3)`… the first no name in `taken` is
@@ -248,7 +266,7 @@ impl Show {
 
     /// A set as a remote says it (`called`).
     pub fn variant_set_called(&self, said: &str) -> Option<u32> {
-        called(&self.variants, |s| &s.name, said).map(|s| s.id)
+        called_or_id(&self.variants, |s| &s.name, |s| s.id, said).map(|s| s.id)
     }
 
     /// Whether another set than `set` is called `name` (any case).
@@ -317,14 +335,28 @@ impl Show {
 
     /// `n` ids no set or choice has had, the first of them: past `u32::MAX`
     /// the ids are numbered afresh from 1 (`renumber_variants`) first.
-    fn next_variant_ids(&mut self, n: u32) -> u32 {
-        if self.variant_high_water().checked_add(n).is_none() {
-            self.renumber_variants();
-        }
+    /// (Its second part: the ids numbered afresh, old to new, when that was
+    /// done; a caller holding an id looks it up there.)
+    fn next_variant_ids(&mut self, n: u32) -> (u32, Option<std::collections::HashMap<u32, u32>>) {
+        let renumbered = self
+            .variant_high_water()
+            .checked_add(n)
+            .is_none()
+            .then(|| self.renumber_variants());
         let first = self.variant_high_water().saturating_add(1);
         // (Derived from the ids again once they are there.)
         self.variant_high = None;
-        first
+        (first, renumbered)
+    }
+
+    /// Keep `other`'s highest id ever given, when it is above this show's
+    /// (an undo putting back an older show: an id given since is never given
+    /// again).
+    pub fn keep_variant_high_of(&mut self, other: &Show) {
+        let high = other.variant_high_water();
+        if high > self.variant_high_water() {
+            self.variant_high = Some(high);
+        }
     }
 
     /// Before taking ids out: keep the highest ever given, when the ones
@@ -335,23 +367,30 @@ impl Show {
     }
 
     /// Number every set and choice afresh from 1, in the order they are
-    /// listed, and what names them (cues, Set variant cues) with them.
-    pub(super) fn renumber_variants(&mut self) {
+    /// listed, and what names them (cues, Set variant cues) with them; the
+    /// map from the old ids to the new. Where an old id was held twice (a
+    /// hand-edited file), what named it names the first holder. A cue or
+    /// pick naming a set or choice the show hasn't is left as it was.
+    pub(super) fn renumber_variants(&mut self) -> std::collections::HashMap<u32, u32> {
         let mut map = std::collections::HashMap::new();
         let mut next: u32 = 1;
         for s in &mut self.variants {
-            map.insert(s.id, next);
+            let active = s.active;
+            let mut active_new = None;
+            map.entry(s.id).or_insert(next);
             s.id = next;
             next = next.saturating_add(1);
             for c in &mut s.choices {
                 let new = next;
                 next = next.saturating_add(1);
-                if s.active == c.id {
-                    s.active = new;
+                if c.id == active && active_new.is_none() {
+                    active_new = Some(new);
                 }
-                map.insert(c.id, new);
+                map.entry(c.id).or_insert(new);
                 c.id = new;
             }
+            // (One that was none of its choices stays none: the first plays.)
+            s.active = active_new.unwrap_or(0);
         }
         fn remap<T>(map: &std::collections::HashMap<u32, u32>, m: &mut BTreeMap<u32, T>) {
             let old = std::mem::take(m);
@@ -362,24 +401,28 @@ impl Show {
             }
         }
         for c in &mut self.cues {
-            if let Some(v) = &mut c.variants {
-                v.set = map.get(&v.set).copied().unwrap_or(0);
+            if let Some(v) = &mut c.variants
+                && let Some(set) = map.get(&v.set)
+            {
+                v.set = *set;
                 remap(&map, &mut v.files);
                 remap(&map, &mut v.words);
             }
             if let CueKind::Control(k) = &mut c.kind
                 && let Some(p) = &mut k.variant
+                && let (Some(set), Some(choice)) = (map.get(&p.set), map.get(&p.choice))
             {
-                p.set = map.get(&p.set).copied().unwrap_or(0);
-                p.choice = map.get(&p.choice).copied().unwrap_or(0);
+                p.set = *set;
+                p.choice = *choice;
             }
         }
         self.variant_high = None;
+        map
     }
 
     /// A new set with two choices, at the end; its id.
     pub fn add_variant_set(&mut self) -> u32 {
-        let id = self.next_variant_ids(3);
+        let (id, _) = self.next_variant_ids(3);
         let names: Vec<&str> = self.variants.iter().map(|s| s.name.as_str()).collect();
         let name = unique_name(&names, &format!("Set {}", self.variants.len() + 1));
         let choice = |id: u32, name: &str| VariantChoice {
@@ -400,7 +443,9 @@ impl Show {
     /// A new choice at the end of a set; its id.
     pub fn add_variant_choice(&mut self, set: u32) -> Option<u32> {
         self.variant_set(set)?;
-        let id = self.next_variant_ids(1);
+        let (id, renumbered) = self.next_variant_ids(1);
+        // (Numbered afresh: the set is found by its new id.)
+        let set = renumbered.map_or(Some(set), |m| m.get(&set).copied())?;
         let s = self.variant_set_mut(set)?;
         let names: Vec<&str> = s.choices.iter().map(|c| c.name.as_str()).collect();
         let name = unique_name(&names, &format!("Choice {}", s.choices.len() + 1));
@@ -410,6 +455,12 @@ impl Show {
             extra: Default::default(),
         });
         Some(id)
+    }
+
+    /// `add_variant_choice`, for the tests: what it gave.
+    #[cfg(test)]
+    pub fn add_variant_set_choice_for_test(&mut self, set: u32) -> Option<u32> {
+        self.add_variant_choice(set)
     }
 
     /// Set variant control cues naming a set (or one of its choices) that is

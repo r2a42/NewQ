@@ -465,3 +465,63 @@ fn ids_that_repeat_in_a_hand_edited_file_are_made_unique() {
     let b = &show.variants[1];
     assert_eq!(b.choice_name(b.active_choice().unwrap()), "z");
 }
+
+/// Review 2, item 3: `"variants": null` is no set, not a cue to keep unread.
+#[test]
+fn null_variants_read_as_none() {
+    assert_eq!(
+        Option::<CueVariants>::deserialize(&serde_json::Value::Null).unwrap(),
+        None
+    );
+    let c: Cue = serde_json::from_value(json!({
+        "id": 1, "number": "1", "name": "a", "variants": null,
+        "kind": {"Video": {"file": "/a.mp4", "output": null}}
+    }))
+    .unwrap();
+    assert!(matches!(c.kind, CueKind::Video(_)));
+    assert!(c.variants.is_none());
+}
+
+/// Review 2, item 4: the repair's renumbering. `active` is taken from what
+/// it was (not from a choice numbered earlier in the same pass); an old id
+/// held twice names its first holder; a cue following a set the show
+/// hasn't is left as it was.
+#[test]
+fn the_repairs_renumbering_keeps_each_reference_on_its_own() {
+    let dir = temp("renumber");
+    let path = dir.join("renumber.newq");
+    let v = json!({
+        "version": 2, "name": "x", "outputs": [], "next_id": 9,
+        "variants": [
+            // Its choices listed 3 then 2, 3 in use: renumbered 3→2, 2→3.
+            {"id": 1, "name": "A", "active": 3,
+             "choices": [{"id": 3, "name": "three"}, {"id": 2, "name": "two"}]},
+            // Its id repeats choice 2's.
+            {"id": 2, "name": "B", "active": 7, "choices": [{"id": 7, "name": "seven"}]}
+        ],
+        "cues": [
+            {"id": 1, "number": "1", "name": "a",
+             "kind": {"Video": {"file": "/a.mp4", "output": null}},
+             "variants": {"set": 1, "files": {"2": "/two.mp4", "3": "/three.mp4"}}},
+            {"id": 2, "number": "2", "name": "b",
+             "kind": {"Video": {"file": "/b.mp4", "output": null}},
+             "variants": {"set": 40, "files": {"41": "/x.mp4"}}}
+        ]
+    });
+    std::fs::write(&path, v.to_string()).unwrap();
+    let show = Show::load(&path).unwrap();
+    let a = &show.variants[0];
+    assert_eq!(a.choice_name(a.active_choice().unwrap()), "three");
+    let cv = show.cues[0].variants.as_ref().unwrap();
+    assert_eq!(cv.set, a.id);
+    let two = a.choice_called("two").unwrap();
+    let three = a.choice_called("three").unwrap();
+    assert_eq!(cv.file(two), Some(&PathBuf::from("/two.mp4")));
+    assert_eq!(cv.file(three), Some(&PathBuf::from("/three.mp4")));
+    let b = &show.variants[1];
+    assert_eq!(b.choice_name(b.active_choice().unwrap()), "seven");
+    // A set the show hasn't: as written.
+    let other = show.cues[1].variants.as_ref().unwrap();
+    assert_eq!(other.set, 40);
+    assert_eq!(other.file(41), Some(&PathBuf::from("/x.mp4")));
+}
