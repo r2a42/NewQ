@@ -1380,6 +1380,7 @@ impl AudioOut {
     /// `spawn_voice_at_rate`, with a crosspoint grid in place of the
     /// stereo-pair route when `matrix` is given.
     #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
     pub fn spawn_voice_routed(
         &self,
         ff: &Ffmpeg,

@@ -88,7 +88,7 @@ fn play(
         mix.fill(0.0);
         let alive = mix_voice(&mut mv, &mut mix, 480, 2);
         let now = mv.shared.played_frames.load(Ordering::Relaxed);
-        for f in mix[..(now - played) as usize * 2].chunks_exact(2) {
+        for f in mix[..(now - played) as usize * 2].as_chunks::<2>().0 {
             assert_eq!(f[1], -f[0], "the right is the left's negative");
             out.push(f[0]);
         }

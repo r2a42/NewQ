@@ -186,3 +186,9 @@ is a piece of a longer entry that covered several areas.
   `variants_ui::switch`, else logs. `qlab::ask` hands `/newq/variant` to `osc_command` (tested
   from the bytes). `web::snapshot_json` adds `variants` ([{name, choices,
   in_use}]) only when the show has sets; `web_page.html` draws a row of buttons per set.
+## QLab slice keys (Dec 2026)
+
+  `qlab.rs`: `sliceMarkers`, `sliceMarker/{i}` (also with the index as argument, `/time`,
+  `/playCount`), `lastSlicePlayCount`, `lastSliceInfiniteLoop` answered (infinite = -1, the last
+  slice is the cue's Loop); sets and add/delete are `Ask::Bad` (read only). Test
+  `qlab/tests.rs::slice_markers_are_answered_as_qlab_5_gives_them_and_not_set`.

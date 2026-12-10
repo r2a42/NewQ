@@ -192,7 +192,8 @@ stays on the computer until you send it yourself.
   and it goes on instead, at the end of the pass, into whatever the file holds
   after the out point, to the end of the file. The loop is read less than a
   second ahead, so a devamp in the last second of a pass can ride the next pass.
-  For something before the loop, put it in a cue of its own that auto-follows.
+  For something before the loop, put slice markers on the cue (*Loops and
+  slices*): an intro once, the vamp until devamped, an outro once.
 - **Video with transparency.** A clip with an alpha channel (ProRes 4444, HAP
   Alpha, NotchLC, QuickTime Animation, a PNG sequence in a movie) is found by NewQ and
   shows through to whatever is under it, on its own or over other cues. It
@@ -1176,6 +1177,45 @@ stays on the computer until you send it yourself.
   decoding before the current one ends, so the join has no gap and sound and
   picture stay in step. With no out point, the loop runs from the in point to
   the end of the file.
+  - **Several slices, as QLab's.** The waveform on the cue's *Time & loops* tab
+    has three modes: *In / out*, *Slices* and *Envelope*. In *Slices*, click the
+    waveform to put a slice marker there (or *Add at playhead* while the cue
+    plays), drag one to move it, right-click one to take it away. The markers cut
+    the part between the in and out points into slices, and each slice has its
+    own play count under the waveform: once, a number of times, or *Until
+    devamped*. So an intro plays once, a vamp goes round until it is devamped, and
+    an outro plays once. The last slice's count is the cue's *Loop*. Each slice's
+    count is written over it on the waveform (×1, ×3, ∞).
+  - **Devamp across slices.** A devamp (a Devamp control cue, `/cue/N/devamp`, MSC)
+    lets the slice that is going round finish its pass and moves the cue on to the
+    next slice; in the last slice it ends the cue, or with *Devamp plays on* goes on
+    to the end of the file. The sound and picture are read a little ahead, so a
+    devamp in the last second of a pass leaves after the pass after it; every
+    computer of a show network leaves after the same pass, and a computer that
+    joins later plays the slices the others are playing. A cue with no slice markers
+    devamps exactly as before.
+  - **Joins to the sample.** Going on from one slice to the next is the file
+    itself (one decoder reads on through it); going round again starts the slice
+    from its first sample, decoded ahead of time. Each pass is cut to its exact
+    count of samples (and frames), counted from the cue's start, so nothing is lost
+    or played twice at a join and nothing drifts, however long a vamp goes on.
+    There is no crossfade at a join: as with a plain loop, put the markers where
+    the sound allows a cut.
+  - **Level envelope.** In *Envelope*, click the waveform to add a level point on
+    the blue line (it doesn't change the sound until it is moved), drag a point in
+    time and level (from silence to +12 dB), right-click one to take it away. The
+    envelope is over the file's own time, so a slice that goes round has its part
+    of the envelope each pass, and it is on top of the cue's level and fades. Video
+    cues' sound has one too. It is applied as the sound is read, so a change to it
+    is heard from the next start of the cue, not on what is playing.
+  - **Zoom and the playhead.** Ctrl + the wheel over the waveform (or + and −)
+    zooms in about the pointer, *Fit* shows the whole file, and the slider under a
+    zoomed waveform scrolls it. A white line shows where in the file a playing
+    cue is. Each click, drag or right-click is one undo step.
+  - Over OSC, QLab 5's `/cue/N/sliceMarkers`, `/cue/N/sliceMarker/I` (with
+    `/time` and `/playCount`), `/cue/N/lastSlicePlayCount` and
+    `/cue/N/lastSliceInfiniteLoop` are answered (a play count until devamped is
+    -1); they can't be set over OSC yet.
 - **Group cues:** a group holds other cues and is fired with one GO. *Start all
   together* fires every child at once (a child's pre-wait is its offset from the
   start, so a group is a small timeline, which the group's inspector draws: a bar for
@@ -1967,8 +2007,9 @@ stays on the computer until you send it yourself.
   a save can't leave half a show.
 - **Waveform and visual trimming:** audio and video cues draw the file's
   sound under *In / Out* in the inspector, with the played part highlighted.
-  Drag the yellow ends to set the in and out points by eye; a click moves
-  the nearer end. The in point can't pass the out point, and dragging the out
+  Drag the yellow ends to set the in and out points by eye (the *In / out*
+  mode); a click moves the nearer end. Slice markers and a level envelope are
+  set on the same waveform (*Loops and slices*). The in point can't pass the out point, and dragging the out
   end to the end of the file clears the out point. The sound is read once in
   the background and kept, so even long files only wait the first time. A file
   with no sound (or an image) shows no waveform. The In / Out boxes still take

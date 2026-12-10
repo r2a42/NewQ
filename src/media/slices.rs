@@ -71,6 +71,7 @@ impl Leaves {
         self.0[slice] = Some(passes.max(1));
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.0.iter().all(Option::is_none)
     }
@@ -269,7 +270,7 @@ impl Plan {
                 file: n.from,
             });
         }
-        self.tail_plays(leaves).then(|| Place {
+        self.tail_plays(leaves).then_some(Place {
             slice: self.slices.len(),
             pass: 0,
             start: end,

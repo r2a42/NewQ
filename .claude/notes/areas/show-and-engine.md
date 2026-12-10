@@ -578,3 +578,17 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   next start plays French's; a Set variant cue switches before its auto-continue; commands on
   a primary/follower; `show_opened`), `net/play_tests.rs`
   `a_go_right_after_a_switch_plays_the_same_choice_on_every_computer` (`World`, 3 computers).
+## Slices in the engine (Dec 2026)
+
+  `src/engine/slices.rs`: `CourseNow { course, rate }` on `ActiveCue::course` and `Prepared::course`
+  (then `pass_len` is None); `prepare_left(…, leaves)` (`prepare_from` with none) builds it from
+  `MediaCue::slice_plan` for Audio/Video kinds (Elsewhere/Silent/Card too, so the time is right);
+  the duration is the plan's total (None while a slice goes round). `course_time_at`/`cue_time_of`
+  (steady speed or `ActiveCue::speed`), `slice_place`, `slices_left`, `devamp_course` (called first
+  by `Engine::devamp`; sets the leaves the readers follow and the new duration), `take_slices_left`
+  (a follower), `file_place` (the waveform's playhead, plain cues too). A course cue completes at its
+  duration like a devamped loop; `scrub_length` is its duration when known; `seek` carries the
+  leaves; `cue_duration` counts the plan. `StartAt::slices_left` carries the primary's leaves into a
+  cue `net_correct` starts part way. Timeline clips take a course like any start (not tried with
+  run-outs that go round). Paste properties: markers with Time, the envelope with Levels, both only
+  onto the same kind (`SAME_KIND_ONLY` in `bulk_edit` too); a template drops both (`strip_own`).

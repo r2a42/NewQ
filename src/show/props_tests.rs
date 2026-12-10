@@ -21,7 +21,7 @@ fn media(show: &Show, id: CueId) -> &MediaCue {
 #[test]
 fn every_playback_setting_has_a_part() {
     let m = MediaCue::new(PathBuf::new(), None);
-    assert_eq!(media_field_parts(&m), 37);
+    assert_eq!(media_field_parts(&m), 39);
 }
 
 #[test]
@@ -243,6 +243,12 @@ fn paste_properties_by_group_onto_mixed_kinds() {
         m.audio_bus = Some(bus);
         m.effects.push(Effect::new(EffectKind::VIDEO[0]));
         m.effects.push(Effect::new(EffectKind::AUDIO[0]));
+        m.slice_markers = vec![SliceMarker { at: 2.0, plays: 0 }];
+        m.envelope = vec![Keyframe {
+            t: 1.0,
+            v: -6.0,
+            curve: Curve::Linear,
+        }];
     }
     let all = [image, audio, wait, video2];
     // Geometry: onto the picture and the other video, never the sound or the wait.
@@ -260,6 +266,9 @@ fn paste_properties_by_group_onto_mixed_kinds() {
     assert_eq!(media(&show, audio).volume_db, -12.0);
     assert_eq!(media(&show, audio).audio_bus, Some(bus));
     assert_eq!(media(&show, image).volume_db, 0.0);
+    // The envelope is over the file's time: only onto the same kind.
+    assert_eq!(media(&show, video2).envelope.len(), 1);
+    assert!(media(&show, audio).envelope.is_empty());
     // Time: fades onto all three; the out point only onto the same kind.
     show.paste_properties(&from, &all, &[PropGroup::Time]);
     assert_eq!(media(&show, image).fade_in, 4.0);
@@ -271,6 +280,9 @@ fn paste_properties_by_group_onto_mixed_kinds() {
         "a picture's hold isn't an out point"
     );
     assert_eq!(media(&show, audio).end, None);
+    // Slice markers go with the out point.
+    assert_eq!(media(&show, video2).slice_markers.len(), 1);
+    assert!(media(&show, audio).slice_markers.is_empty());
     // Effects: each takes the ones it can have.
     show.paste_properties(&from, &all, &[PropGroup::Effects]);
     let kinds = |id| -> Vec<bool> {
@@ -429,10 +441,20 @@ fn what_is_a_cues_own_never_goes_into_a_template_or_out_of_one() {
         let m = v.kind.media_mut().unwrap();
         m.start = 2.0;
         m.end = Some(5.0);
+        m.slice_markers = vec![SliceMarker { at: 3.0, plays: 0 }];
+        m.envelope = vec![Keyframe {
+            t: 1.0,
+            v: -6.0,
+            curve: Curve::Linear,
+        }];
     }
     show.set_template(&v);
     let m = show.template(CueType::Video).unwrap().kind.media().unwrap();
     assert_eq!((m.start, m.end), (0.0, None), "a trim is the file's");
+    assert!(
+        m.slice_markers.is_empty() && m.envelope.is_empty(),
+        "so are slices and envelope"
+    );
     let mut img = show.plain_cue(CueType::Image, None, 0);
     img.kind.media_mut().unwrap().end = Some(8.0);
     show.set_template(&img);
