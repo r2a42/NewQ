@@ -145,7 +145,8 @@ compositions, watched media folders, PosiStageNet, HTML layer.
 | 0.44.1 (released 10 Dec; 0.44.0's Windows package failed, never published) | **Drag, scale and crop on the preview**, snapping, Shift/Ctrl, zoom to pointer, Frame All. |
 | 0.46 (released 10 Dec) | **Group modes**: Start first and enter, Start one at random (no repeat), Play in order with Loop and Shuffle; same pick on every computer. |
 | 0.47 (released 10 Dec) | **Fonts and styled text**: installed fonts or a show's font file (travels as media), styled words, outline, spacing and a box. |
-| later | blend modes and masks; content variants; the rest of the ranked list. |
+| 0.48 (released 10 Dec) | **Blend modes and masks**: nine blend modes, shape masks with a soft edge, mask pictures, track mattes. |
+| later | content variants; the rest of the ranked list. |
 
 Paused after 0.43 at the owner's word (7 Dec). Next, in order: the inspector in tabs with cue
 templates and Paste Properties; drag, scale and crop on the preview; then the "later" row. Left
