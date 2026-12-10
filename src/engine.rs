@@ -5585,7 +5585,7 @@ impl Engine {
     /// playing it, if any: a pass under `MIN_LOOP_PASS` in all doesn't go
     /// round again.
     fn credit_loop(&mut self, child: CueId, t: f64) {
-        if !(t > 0.0) {
+        if t.is_nan() || t <= 0.0 {
             return;
         }
         for a in &mut self.active {
