@@ -71,9 +71,12 @@ pub enum MaskTexture {
         transform: LayerTransform,
         opacity: f32,
     },
-    /// Not there (a file not read yet, a matte cue not playing): nothing
-    /// shows through it (all of it, inverted).
+    /// A track matte whose cue isn't up here: nothing shows through it
+    /// (all of it, inverted).
     Missing,
+    /// A mask file not read yet: nothing of the cue shows, inverted or not
+    /// (never the whole picture at GO).
+    NotReady,
 }
 
 impl LayerMix {
@@ -91,7 +94,7 @@ impl LayerMix {
     fn mask_texture(&self) -> Option<&Arc<LayerTexture>> {
         match &self.picture.as_ref()?.from {
             MaskTexture::Own(t) | MaskTexture::Layer { texture: t, .. } => Some(t),
-            MaskTexture::Missing => None,
+            MaskTexture::Missing | MaskTexture::NotReady => None,
         }
     }
 
@@ -115,6 +118,7 @@ impl LayerMix {
                         opacity,
                     } => (2, texture.stamp(), *fit, *transform, *opacity),
                     MaskTexture::Missing => (3, 0, Fit::Stretch, LayerTransform::default(), 0.0),
+                    MaskTexture::NotReady => (4, 0, Fit::Stretch, LayerTransform::default(), 0.0),
                 };
                 (from, p.alpha, p.invert)
             }),
@@ -138,7 +142,8 @@ pub struct MixShot {
 #[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct MixUniform {
     /// (blend mode, shape (0 none, 1 rectangle, 2 ellipse), mask picture
-    /// (0 none, 1 at the cue's uv, 2 a layer on the canvas, 3 not there),
+    /// (0 none, 1 at the cue's uv, 2 a layer on the canvas, 3 a matte not
+    /// there (nothing; all inverted), 4 a file not read yet (nothing)),
     /// the mask texture's kind as `layer_at`'s mode).
     pub mix: [u32; 4],
     /// The shape's middle and half size in the picture's uv.
@@ -205,6 +210,7 @@ impl MixUniform {
                 None => u.mix[2] = 3,
             },
             MaskTexture::Missing => u.mix[2] = 3,
+            MaskTexture::NotReady => u.mix[2] = 4,
         }
         u
     }
@@ -297,7 +303,7 @@ fn mask_at(uv: vec2<f32>) -> f32 {
 
 // How much of the picture at `uv` the shape lets through: a signed distance
 // in the picture's pixels (positive inside), feathered half in, half out.
-fn shape_cover(uv: vec2<f32>) -> f32 {
+fn shape_cover(uv: vec2<f32>, least: f32) -> f32 {
     let px = vec2<f32>(1.0 / p.fx1.z, 1.0 / p.fx1.w);
     let q = (uv - p.shape.xy) * px;
     let r = max(p.shape.zw * px, vec2<f32>(0.001));
@@ -310,16 +316,18 @@ fn shape_cover(uv: vec2<f32>) -> f32 {
         let g = length(q / (r * r));
         d = select((1.0 - k) * k / g, min(r.x, r.y), g < 0.000001);
     }
-    let f = max(p.mflags.x * min(px.x, px.y), 1.0);
+    // At least one pixel of the display soft, so a hard edge isn't jagged
+    // (`least`: the picture's pixels in one of the display's).
+    let f = max(p.mflags.x * min(px.x, px.y), least);
     let a = smoothstep(-0.5 * f, 0.5 * f, d);
     return select(a, 1.0 - a, p.mflags.y >= 0.5);
 }
 
 // How much of the layer its masks let through here.
-fn cover(in: VOut) -> f32 {
+fn cover(in: VOut, least: f32) -> f32 {
     var m = 1.0;
     if (p.mix.y != 0u) {
-        m = shape_cover(in.uv);
+        m = shape_cover(in.uv, least);
     }
     if (p.mix.z != 0u) {
         var v = 0.0;
@@ -333,6 +341,10 @@ fn cover(in: VOut) -> f32 {
             }
         }
         m = m * select(v, 1.0 - v, p.mflags.z >= 0.5);
+        // A mask file not read yet: nothing, inverted or not.
+        if (p.mix.z == 4u) {
+            m = 0.0;
+        }
     }
     return m;
 }
@@ -355,12 +367,20 @@ fn blended(s: vec3<f32>, u: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
+    // How many of the picture's pixels one of the display's spans (taken
+    // first, where every fragment of the quad still runs).
+    let least = max(max(fwidth(in.uv.x) / p.fx1.z, fwidth(in.uv.y) / p.fx1.w), 0.001);
     let o = shade(in);
-    let a = o.a * cover(in);
+    let a = o.a * cover(in, least);
     if (p.mix.x == 0u) {
         return vec4<f32>(o.rgb * a, a);
     }
     let d = textureLoad(under, vec2<i32>(floor(in.pos.xy)), 0);
+    // Nothing of it here: what is under it, as it was (light past white
+    // included).
+    if (a <= 0.0) {
+        return d;
+    }
     let s = clamp(o.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     let u = clamp(d.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     var rgb = u;

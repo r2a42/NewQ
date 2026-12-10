@@ -1358,6 +1358,9 @@ pub struct LayerRef<'a> {
     pub cue: CueId,
     /// Its blend mode and masks (`engine/masks.rs`).
     pub mix: &'a masks::CueMix,
+    /// It shows a card for a file not here yet (its own or its mask's):
+    /// drawn whole, never blended or masked, and no track matte.
+    pub carded: bool,
     /// Its track matte: the layer (by instance) of the cue it takes as its
     /// mask picture, on this display. None with no track matte, or with one
     /// whose cue isn't up here (then nothing shows through it).
@@ -1479,6 +1482,9 @@ pub struct Engine {
     seq_frames: cards::SeqFrames,
     /// The show's "transfer cards" setting, as of the last tick (off: black).
     transfer_cards: bool,
+    /// Mask files read ahead with the preloads (`update_preload`), by cue:
+    /// taken into the cue's `ActiveCue::mix` when it starts.
+    mask_preloads: HashMap<CueId, masks::CueMix>,
     /// Where the 3D stage's moved screens are (`engine/screens.rs`).
     screens: screens::Screens,
     /// Each bus's level now (`engine/buses.rs`).
@@ -1606,6 +1612,7 @@ impl Engine {
             media_finder: None,
             seq_frames: Default::default(),
             transfer_cards: true,
+            mask_preloads: HashMap::new(),
             screens: screens::Screens::default(),
             buses: buses::BusLevels::default(),
             rooms: place::Rooms::default(),
@@ -1687,6 +1694,7 @@ impl Engine {
             media_finder: None,
             seq_frames: Default::default(),
             transfer_cards: true,
+            mask_preloads: HashMap::new(),
             screens: screens::Screens::default(),
             buses: buses::BusLevels::default(),
             rooms: place::Rooms::default(),
@@ -3809,6 +3817,23 @@ impl Engine {
         let mut failed = false;
         let mut begun = None;
         active.own_layer = show.own_layers;
+        // Its blend mode and masks from its first frame: a mask file read
+        // with its preload, else from now (nothing shows through it till
+        // then). A track matte that can't work is said here, at GO.
+        if let Some(m) = cue
+            .kind
+            .media()
+            .filter(|_| !matches!(cue.kind, CueKind::Audio(_) | CueKind::LiveAudio(_)))
+        {
+            active.mix = self.mask_preloads.remove(&cue.id).unwrap_or_default();
+            let finder = self.media_finder.clone().or_else(crate::net::media::finder);
+            for why in active.mix.follow(m, finder.as_ref(), Instant::now()) {
+                self.problem(format!("Cue {} ({}): {why}", cue.number, cue.name));
+            }
+            if let Some(why) = masks::matte_trouble(show, &cue) {
+                self.problem(format!("Cue {} ({}): {why}", cue.number, cue.name));
+            }
+        }
         // A child with a pre-wait (or a lead-in) comes in by itself, later, and
         // replaces what was there. (A show from before layers were kept apart:
         // they all replace each other.) A seek's clips come in together.
@@ -5303,11 +5328,13 @@ impl Engine {
                 };
                 let geometry = outside.geometry(a.instance, geometry);
                 // Its blend mode and masks, and its mask file read here.
-                if matches!(a.kind, ActiveKind::Video(_) | ActiveKind::Image(_))
-                    && let Some(why) = a.mix.follow(m, finder.as_ref(), mix_now)
-                {
-                    let (n, name) = cue.map_or_else(Default::default, |c| (c.number.clone(), c.name.clone()));
-                    mask_said.push(format!("Cue {n} ({name}): {why}"));
+                if matches!(a.kind, ActiveKind::Video(_) | ActiveKind::Image(_)) {
+                    for why in a.mix.follow(m, finder.as_ref(), mix_now) {
+                        let (n, name) = cue.map_or_else(Default::default, |c| {
+                            (c.number.clone(), c.name.clone())
+                        });
+                        mask_said.push(format!("Cue {n} ({name}): {why}"));
+                    }
                 }
                 match &mut a.kind {
                     ActiveKind::Video(v) => {
@@ -5482,6 +5509,7 @@ impl Engine {
         for m in messages.into_iter().chain(mask_said) {
             self.problem(m);
         }
+        self.tend_mask_cards();
         for (instance, e) in entries {
             self.apply_entry(instance, e);
         }
@@ -6094,6 +6122,7 @@ impl Engine {
             }
             keep
         });
+        self.preload_masks(show, &wanted);
         if self.ff.is_none() {
             return;
         }
@@ -6352,6 +6381,22 @@ impl Engine {
                 ),
                 _ => continue,
             };
+            // Its mask file isn't on this computer yet: the card in its
+            // place (none till drawn), as for its own file (`cards.rs`).
+            let mask_away = a.mix.image.away.is_some() && !matches!(a.kind, ActiveKind::Matte(_));
+            let (fit, color, fx, source) = if mask_away {
+                let Some((img, v)) = a.mix.image.card() else {
+                    continue;
+                };
+                (
+                    Fit::Stretch,
+                    ColorAdjust::default(),
+                    VideoFx::default(),
+                    LayerSource::Image(img, v),
+                )
+            } else {
+                (fit, color, fx, source)
+            };
             layers.push((
                 layer,
                 LayerRef {
@@ -6363,12 +6408,10 @@ impl Engine {
                     fx,
                     source,
                     cue: a.cue_id,
-                    // (A card standing in for a file not here yet is shown whole.)
-                    mix: if a.card.is_some() {
-                        masks::no_mix()
-                    } else {
-                        &a.mix
-                    },
+                    mix: &a.mix,
+                    // (A card standing in for a file not here yet is shown
+                    // whole, and is no track matte.)
+                    carded: a.card.is_some() || mask_away,
                     matte: None,
                     is_matte: false,
                 },
