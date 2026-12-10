@@ -4470,7 +4470,8 @@ impl App {
             return;
         };
         let live: HashSet<u64> = e.active.iter().map(|c| c.instance).collect();
-        self.audition_textures.retain(|k, _| live.contains(k));
+        self.audition_textures
+            .retain(|k, _| live.contains(&instance_of(*k)));
         let shown = a.display.filter(|d| !e.layers(*d).is_empty()).or_else(|| {
             self.show
                 .outputs
@@ -4636,7 +4637,7 @@ impl App {
         // Drop GPU textures of cues that are no longer playing.
         let live: HashSet<u64> = self.engine.active.iter().map(|a| a.instance).collect();
         let before = self.textures.len();
-        self.textures.retain(|k, _| live.contains(k));
+        self.textures.retain(|k, _| live.contains(&instance_of(*k)));
         let removed_layer = self.textures.len() != before;
         self.crumbs.lap("dropping textures");
 
@@ -5064,6 +5065,32 @@ fn picture_layers(
 ) -> Vec<OutputLayer> {
     let mut layers = Vec::new();
     for l in engine_layers {
+        // Its mask file's picture, uploaded beside it (`mask_key`).
+        if let Some(img) = &l.mix.image.image
+            && l.mix.mask.file().is_some()
+        {
+            let key = mask_key(l.instance);
+            let version = l.mix.image.version;
+            match textures.get_mut(&key) {
+                Some(entry) if (entry.0.width, entry.0.height) == (img.width, img.height) => {
+                    if entry.1 != version {
+                        upload::image(up, gpu, &entry.0, img);
+                        entry.1 = version;
+                    }
+                }
+                _ => {
+                    let tex = Arc::new(LayerTexture::new_rgba(gpu, img.width, img.height));
+                    upload::first(up, gpu, &tex, upload::Kind::Rgba, &img.data);
+                    textures.insert(key, (tex, version));
+                }
+            }
+            if !textures[&key].0.is_filled() {
+                *waiting = true;
+            }
+        } else if l.mix.mask.file().is_none() {
+            // No mask file any more: its picture goes.
+            textures.remove(&mask_key(l.instance));
+        }
         let began = Instant::now();
         let before = textures.get(&l.instance).map(|e| Arc::as_ptr(&e.0));
         let entry = match &l.source {
@@ -5198,17 +5225,120 @@ fn picture_layers(
             *waiting = true;
             continue;
         }
-        layers.push(OutputLayer {
-            texture: entry.0.clone(),
-            opacity: l.opacity,
-            fit: l.fit,
-            transform: l.transform,
-            color: l.color,
-            fx: l.fx,
-            mix: Default::default(),
-        });
+        let texture = entry.0.clone();
+        layers.push(Mixed::of(&l, texture, textures));
     }
-    layers
+    Mixed::resolve(layers)
+}
+
+/// Where a layer's mask file's picture is kept among the layers' textures:
+/// beside its instance's, by the top bit (instances never reach it).
+const MASK_BIT: u64 = 1 << 63;
+
+fn mask_key(instance: u64) -> u64 {
+    instance | MASK_BIT
+}
+
+/// The instance a key of the layers' textures belongs to (its own picture's
+/// or its mask file's), for letting go of those of cues gone.
+fn instance_of(key: u64) -> u64 {
+    key & !MASK_BIT
+}
+
+/// A layer made for drawing, with what finding its track matte needs.
+struct Mixed {
+    layer: OutputLayer,
+    instance: u64,
+    /// The layer it takes as its track matte (`LayerRef::matte`), if it
+    /// has one.
+    matte: Option<Option<u64>>,
+    is_matte: bool,
+}
+
+impl Mixed {
+    /// `l` with `texture`, its blend mode and masks (its mask file's
+    /// picture from `textures`, as uploaded; a track matte found later).
+    fn of(
+        l: &crate::engine::LayerRef<'_>,
+        texture: Arc<LayerTexture>,
+        textures: &HashMap<u64, (Arc<LayerTexture>, u64)>,
+    ) -> Mixed {
+        use crate::layer_mix::{LayerMix, MaskSource, MaskTexture};
+        use crate::show::MaskFrom;
+        let mask = &l.mix.mask;
+        let picture = mask.picture.as_ref().filter(|p| p.draws());
+        let source = |from| MaskSource {
+            from,
+            alpha: picture.is_some_and(|p| p.channel == crate::show::MaskChannel::Alpha),
+            invert: picture.is_some_and(|p| p.invert),
+        };
+        let mix = LayerMix {
+            blend: l.mix.blend.here(),
+            shape: mask.shape.as_ref().filter(|s| s.draws()).cloned(),
+            picture: picture.map(|p| match p.from {
+                // A file's picture once read and uploaded; nothing shows
+                // through it till then.
+                MaskFrom::File(_) => source(
+                    textures
+                        .get(&mask_key(l.instance))
+                        .filter(|(t, _)| t.is_filled() && l.mix.image.is_ready())
+                        .map_or(MaskTexture::Missing, |(t, _)| MaskTexture::Own(t.clone())),
+                ),
+                // Found with the other layers (`resolve`).
+                _ => source(MaskTexture::Missing),
+            }),
+        };
+        let wants_matte = picture.is_some_and(|p| matches!(p.from, MaskFrom::Cue(_)));
+        Mixed {
+            layer: OutputLayer {
+                texture,
+                opacity: l.opacity,
+                fit: l.fit,
+                transform: l.transform,
+                color: l.color,
+                fx: l.fx,
+                mix,
+            },
+            instance: l.instance,
+            matte: wants_matte.then_some(l.matte),
+            is_matte: l.is_matte,
+        }
+    }
+
+    /// The layers to draw: each track matte's picture given to the layers
+    /// that take it (where it is drawn, at its opacity), and not drawn
+    /// itself.
+    fn resolve(layers: Vec<Mixed>) -> Vec<OutputLayer> {
+        use crate::layer_mix::MaskTexture;
+        let mattes: Vec<(u64, MaskTexture)> = layers
+            .iter()
+            .filter(|m| m.is_matte)
+            .map(|m| {
+                let l = &m.layer;
+                (
+                    m.instance,
+                    MaskTexture::Layer {
+                        texture: l.texture.clone(),
+                        fit: l.fit,
+                        transform: l.transform,
+                        opacity: l.opacity,
+                    },
+                )
+            })
+            .collect();
+        layers
+            .into_iter()
+            .filter(|m| !m.is_matte)
+            .map(|mut m| {
+                if let (Some(want), Some(p)) = (m.matte, m.layer.mix.picture.as_mut()) {
+                    p.from = want
+                        .and_then(|i| mattes.iter().find(|(at, _)| *at == i))
+                        .map_or(MaskTexture::Missing, |(_, t)| t.clone());
+                }
+                m.layer
+            })
+            .collect()
+    }
 }
 
 /// The layers as they are on the graphics card now, nothing uploaded or made:
@@ -5819,21 +5949,14 @@ fn held_layers(
     textures: &HashMap<u64, (Arc<LayerTexture>, u64)>,
     engine_layers: Vec<crate::engine::LayerRef<'_>>,
 ) -> Vec<OutputLayer> {
-    engine_layers
+    let layers = engine_layers
         .into_iter()
         .filter_map(|l| {
             let (t, _) = textures.get(&l.instance)?;
-            t.is_filled().then(|| OutputLayer {
-                texture: t.clone(),
-                opacity: l.opacity,
-                fit: l.fit,
-                transform: l.transform,
-                color: l.color,
-                fx: l.fx,
-                mix: Default::default(),
-            })
+            t.is_filled().then(|| Mixed::of(&l, t.clone(), textures))
         })
-        .collect()
+        .collect();
+    Mixed::resolve(layers)
 }
 
 /// A display computer's card (or Identify's name) as a picture the shape of
@@ -6936,6 +7059,10 @@ mod tests {
                 color: ColorAdjust::default(),
                 fx: Default::default(),
                 source,
+                cue: crate::show::CueId(instance),
+                mix: crate::engine::masks::no_mix(),
+                matte: None,
+                is_matte: false,
             }
         }
 
@@ -6962,7 +7089,7 @@ mod tests {
         ) -> (Vec<OutputLayer>, bool) {
             // As the main loop does: the textures of cues gone are let go.
             let live: HashSet<u64> = layers.iter().map(|l| l.instance).collect();
-            textures.retain(|k, _| live.contains(k));
+            textures.retain(|k, _| live.contains(&instance_of(*k)));
             let mut waiting = false;
             let mut slowest = None;
             let out = picture_layers(
@@ -7146,6 +7273,80 @@ mod tests {
                 "no texture for the 16-bit still"
             );
             assert!(shows(&out, &textures, 2), "the 8-bit still is shown");
+        }
+
+        /// Blend modes and masks reach the compositor's layers: a mask file's
+        /// picture uploaded beside its layer (and let go with it), a track
+        /// matte's picture given to the layer that takes it and not drawn
+        /// itself, nothing showing through a matte or mask not there.
+        #[test]
+        fn a_layers_mask_picture_and_track_matte_reach_the_compositor() {
+            use crate::engine::masks::CueMix;
+            use crate::layer_mix::MaskTexture;
+            use crate::show::{BlendMode, MaskPicture, MaskShape};
+            let Some(gpu) = gpu() else { return };
+            let up = upload::Uploader::start(gpu.clone()).expect("thread");
+            let mut textures = Textures::new();
+            let (a, b) = (image(8, 8, 10), image(16, 8, 20));
+            // A layer with a mask file read here, a shape and a blend mode.
+            let mut with_file = CueMix {
+                blend: BlendMode::Screen,
+                ..Default::default()
+            };
+            with_file.mask.shape = Some(MaskShape::default());
+            with_file.mask.picture = Some(MaskPicture::file("/m/oval.png".into()));
+            with_file.image.image = Some(image(4, 4, 200));
+            with_file.image.version = 1;
+            let mut l = layer(1, LayerSource::Image(&a, 1));
+            l.mix = &with_file;
+            let (out, _) = pass(&mut textures, &gpu, &up, vec![l]);
+            assert_eq!(out.len(), 1);
+            let mix = &out[0].mix;
+            assert_eq!(mix.blend, BlendMode::Screen);
+            assert!(mix.shape.is_some());
+            let Some(MaskTexture::Own(t)) = mix.picture.as_ref().map(|p| &p.from) else {
+                panic!("the mask file's picture");
+            };
+            assert!(Arc::ptr_eq(t, &textures[&mask_key(1)].0));
+            assert_eq!((t.width, t.height), (4, 4));
+            // Not read yet: nothing shows through it.
+            let mut unread = CueMix::default();
+            unread.mask.picture = Some(MaskPicture::file("/m/oval.png".into()));
+            let mut l = layer(1, LayerSource::Image(&a, 1));
+            l.mix = &unread;
+            let (out, _) = pass(&mut textures, &gpu, &up, vec![l]);
+            assert!(matches!(
+                out[0].mix.picture.as_ref().map(|p| &p.from),
+                Some(MaskTexture::Missing)
+            ));
+            // A track matte: layer 2 masks layer 1, and isn't drawn.
+            let mut takes = CueMix::default();
+            takes.mask.picture = Some(MaskPicture::cue(crate::show::CueId(2)));
+            let mut l1 = layer(1, LayerSource::Image(&a, 1));
+            l1.mix = &takes;
+            l1.matte = Some(2);
+            let mut l2 = layer(2, LayerSource::Image(&b, 1));
+            l2.is_matte = true;
+            l2.opacity = 0.5;
+            let (out, _) = pass(&mut textures, &gpu, &up, vec![l1, l2]);
+            assert_eq!(out.len(), 1, "the matte isn't drawn");
+            assert!(Arc::ptr_eq(&out[0].texture, &textures[&1].0));
+            let Some(MaskTexture::Layer { texture, opacity, .. }) =
+                out[0].mix.picture.as_ref().map(|p| &p.from)
+            else {
+                panic!("the matte's picture");
+            };
+            assert!(Arc::ptr_eq(texture, &textures[&2].0));
+            assert_eq!(*opacity, 0.5);
+            assert!(!textures.contains_key(&mask_key(1)), "let go with its file");
+            // Its matte not up: nothing shows through it.
+            let mut l1 = layer(1, LayerSource::Image(&a, 1));
+            l1.mix = &takes;
+            let (out, _) = pass(&mut textures, &gpu, &up, vec![l1]);
+            assert!(matches!(
+                out[0].mix.picture.as_ref().map(|p| &p.from),
+                Some(MaskTexture::Missing)
+            ));
         }
 
         /// B1: with the uploads thread held up (as a Mac's driver held it 100

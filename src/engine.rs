@@ -13,6 +13,7 @@ mod place;
 mod screens;
 pub use screens::length as screen_cue_length;
 mod live;
+pub mod masks;
 #[cfg(test)]
 mod notchlc_tests;
 #[cfg(test)]
@@ -828,6 +829,9 @@ pub struct ActiveCue {
     /// In a show network, its file isn't on this computer yet: a card (or
     /// silence) keeps its place until the file is here (`cards.rs`).
     card: Option<Box<cards::CardState>>,
+    /// A picture's blend mode and masks, and its mask file's picture
+    /// (`engine/masks.rs`), copied from its cue each tick.
+    pub mix: masks::CueMix,
 }
 
 /// Decoders for a new position in a cue that is playing. The old ones keep
@@ -1350,6 +1354,17 @@ pub struct LayerRef<'a> {
     pub color: ColorAdjust,
     pub fx: VideoFx,
     pub source: LayerSource<'a>,
+    /// The cue it plays.
+    pub cue: CueId,
+    /// Its blend mode and masks (`engine/masks.rs`).
+    pub mix: &'a masks::CueMix,
+    /// Its track matte: the layer (by instance) of the cue it takes as its
+    /// mask picture, on this display. None with no track matte, or with one
+    /// whose cue isn't up here (then nothing shows through it).
+    pub matte: Option<u64>,
+    /// It is another layer's track matte here: its picture masks that layer
+    /// and is not drawn itself.
+    pub is_matte: bool,
 }
 
 pub enum LayerSource<'a> {
@@ -3656,6 +3671,7 @@ impl Engine {
             sound_zero: None,
             clock_offset: 0.0,
             card: None,
+            mix: Default::default(),
         });
         if cue.continue_mode == ContinueMode::AutoContinue {
             self.fire_next(show, cue.id);
@@ -3770,6 +3786,7 @@ impl Engine {
             sound_zero: None,
             clock_offset: 0.0,
             card: None,
+            mix: Default::default(),
         };
         // A timeline's clip: its keyframes follow its run's clock from here.
         if let Some((zero, t)) = at.run.and_then(|r| self.timeline_clock_time(original, r)) {
@@ -4756,6 +4773,8 @@ impl Engine {
             self.outside.step(if paused { 0.0 } else { dt }, &live);
         }
         let outside = &self.outside;
+        let mix_now = Instant::now();
+        let mut mask_said: Vec<String> = Vec::new();
         self.active.retain_mut(|a| {
             // The last cue's turn ends here, with its drop if it was dropped.
             note(&mut turn);
@@ -5283,6 +5302,13 @@ impl Engine {
                     None => m.motion.transform_at(&m.transform, kt),
                 };
                 let geometry = outside.geometry(a.instance, geometry);
+                // Its blend mode and masks, and its mask file read here.
+                if matches!(a.kind, ActiveKind::Video(_) | ActiveKind::Image(_))
+                    && let Some(why) = a.mix.follow(m, finder.as_ref(), mix_now)
+                {
+                    let (n, name) = cue.map_or_else(Default::default, |c| (c.number.clone(), c.name.clone()));
+                    mask_said.push(format!("Cue {n} ({name}): {why}"));
+                }
                 match &mut a.kind {
                     ActiveKind::Video(v) => {
                         v.output = m.output;
@@ -5453,7 +5479,7 @@ impl Engine {
         self.slowest_cue = slowest.get();
         self.crumbs
             .lap("playing the cues (and dropping those that ended)");
-        for m in messages {
+        for m in messages.into_iter().chain(mask_said) {
             self.problem(m);
         }
         for (instance, e) in entries {
@@ -6336,11 +6362,17 @@ impl Engine {
                     color,
                     fx,
                     source,
+                    cue: a.cue_id,
+                    mix: &a.mix,
+                    matte: None,
+                    is_matte: false,
                 },
             ));
         }
         layers.sort_by_key(|(layer, l)| (*layer, l.instance));
-        layers.into_iter().map(|(_, l)| l).collect()
+        let mut layers: Vec<LayerRef> = layers.into_iter().map(|(_, l)| l).collect();
+        masks::find_mattes(&mut layers);
+        layers
     }
 }
 
