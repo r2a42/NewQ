@@ -107,6 +107,8 @@ pub struct NetCorrection {
     gave_up: HashSet<(CueId, usize)>,
     /// The screens' differences (`engine/screens.rs`).
     screens: super::screens::ScreenDoubts,
+    /// The groups' random state (`draws_correct`).
+    draws: DrawDoubts,
     /// The primary was paused at the last heartbeat: its anchors slide while
     /// it is (by the time it stands), so they are followed, not compared.
     was_paused: bool,
@@ -118,11 +120,44 @@ const SAME_ANCHOR: f64 = LEAVE_UNDER;
 
 impl NetCorrection {
     pub fn is_empty(&self) -> bool {
-        self.seen.is_empty() && self.screens.is_empty()
+        self.seen.is_empty() && self.screens.is_empty() && self.draws.differ.is_none()
     }
 }
 
+/// The groups' random state against the primary's (`Engine::draws_correct`).
+#[derive(Default, Debug)]
+struct DrawDoubts {
+    /// The primary's has been taken once (a computer that joins takes it at
+    /// once: it has drawn nothing of this show's yet that counts).
+    taken: bool,
+    /// The primary's at the last heartbeat, when it differed from this one's.
+    differ: Option<super::draws::Draws>,
+}
+
 impl Engine {
+    /// Take the primary's random state for the groups (`PlayState::draws`):
+    /// at the first heartbeat compared, and after that when it has differed
+    /// at two heartbeats in a row with the same state there (a draw done
+    /// here a tick before the primary's heartbeat said it isn't undone). Only
+    /// draws to come change: nothing playing moves (R21).
+    fn draws_correct(&mut self, s: &PlayState, doubts: &mut DrawDoubts) -> Option<String> {
+        let theirs = s.draws.as_ref()?;
+        if *theirs == self.draws {
+            doubts.taken = true;
+            doubts.differ = None;
+            return None;
+        }
+        if doubts.taken && doubts.differ.as_ref() != Some(theirs) {
+            doubts.differ = Some(theirs.clone());
+            return None;
+        }
+        let first = !doubts.taken;
+        doubts.taken = true;
+        doubts.differ = None;
+        self.draws = theirs.clone();
+        (!first).then(|| "the groups' random choices taken from the primary".to_string())
+    }
+
     /// Put the engine in a show network as `mode` (or alone). Leaving one
     /// gives up the shared clock, so `tick` alone is as it always was.
     pub fn net_set_mode(&mut self, mode: NetMode) {
@@ -499,6 +534,7 @@ impl Engine {
             buses: self.buses_now(),
             places: self.places_now(),
             outside: self.outside_now(now),
+            draws: Some(self.draws.clone()),
             ..Default::default()
         }
     }
@@ -810,6 +846,8 @@ impl Engine {
         done.extend(self.buses_correct(show, s, now));
         // The sounds moved in the room.
         done.extend(self.places_correct(show, s, now));
+        // The groups' random state.
+        done.extend(self.draws_correct(s, &mut doubts.draws));
         // What no longer differs starts counting again; what has ended is
         // forgotten.
         doubts.steady.retain(|i, _| seen.contains(&Doubt::Off(*i)));

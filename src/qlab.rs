@@ -222,7 +222,7 @@ pub enum Ask {
 
 /// The cue properties a query (`/cue/<n>/<key>`) or `valuesForKeys` answers,
 /// as QLab names them.
-pub const CUE_KEYS: [&str; 33] = [
+pub const CUE_KEYS: [&str; 35] = [
     "uniqueID",
     "number",
     "name",
@@ -246,6 +246,8 @@ pub const CUE_KEYS: [&str; 33] = [
     "continueMode",
     "parent",
     "mode",
+    "playlistLoop",
+    "playlistShuffle",
     "autoLoad",
     "infiniteLoop",
     "holdLastFrame",
@@ -455,6 +457,16 @@ fn cue_ask(cue: &str, rest: &[&str], args: &[OscValue]) -> Option<Ask> {
         ["valuesforkeys"] => Some(values_ask(cue, args)),
         ["children"] => Some(Ask::Children(cue.to_string())),
         ["playheadid"] => Some(Ask::PlayheadId(Some(cue.to_string()))),
+        // QLab 5's spelling of a playlist's Loop and Shuffle (read only here).
+        ["playlist", what @ ("doloop" | "doshuffle")] if args.is_empty() => Some(Ask::Get {
+            cue: cue.to_string(),
+            key: if *what == "doloop" {
+                "playlistLoop"
+            } else {
+                "playlistShuffle"
+            }
+            .to_string(),
+        }),
         [key] if args.is_empty() && is_cue_key(key) => Some(Ask::Get {
             cue: cue.to_string(),
             key: (*key).to_string(),
@@ -677,7 +689,16 @@ pub fn cue_value(w: &mut World, c: &Cue, key: &str) -> Option<Value> {
             Some(p) => unique_id(p),
             None => list_unique_id(c.list),
         }),
-        "mode" => json!(0),
+        // A group's as QLab 5 numbers them (`GroupMode::qlab_number`); 0 (a
+        // list's) for any other cue, as before.
+        "mode" => json!(match &c.kind {
+            CueKind::Group(g) => g.mode.qlab_number().unwrap_or(0),
+            _ => 0,
+        }),
+        // A playlist's Loop and Shuffle (QLab 5's `/playlist/doLoop`,
+        // `/playlist/doShuffle` and the older names); false for anything else.
+        "playlistloop" => json!(matches!(&c.kind, CueKind::Group(g) if g.loops())),
+        "playlistshuffle" => json!(matches!(&c.kind, CueKind::Group(g) if g.shuffles())),
         "cartposition" => json!([0, 0]),
         "infiniteloop" => json!(media?.loop_media),
         "holdlastframe" => json!(media?.hold_last_frame),

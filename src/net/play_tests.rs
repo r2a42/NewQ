@@ -94,6 +94,9 @@ struct Node {
 impl Node {
     fn new(clock: NodeClock, primary: bool, rng: &mut Rng) -> Node {
         let mut engine = Engine::for_tests();
+        // Each computer's own seed, as each NewQ makes one: a follower draws
+        // the primary's choices only once it has taken the primary's.
+        engine.set_draw_seed(clock.offset.to_bits() ^ u64::from(primary));
         engine.net_set_mode(if primary {
             NetMode::Primary
         } else {

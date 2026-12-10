@@ -3057,12 +3057,39 @@ pub(crate) fn cue_target_text(show: &Show, c: &Cue) -> String {
         }
         CueKind::Group(g) => {
             let n = show.children(c.id).len();
-            format!(
+            let mut line = format!(
                 "{n} cue{} · {}",
                 if n == 1 { "" } else { "s" },
                 g.mode.label().to_lowercase()
-            )
+            );
+            for (on, word) in [
+                (g.loops(), "loop"),
+                (g.shuffles(), "shuffle"),
+                (g.mode == GroupMode::Random && g.no_repeat, "no repeats"),
+            ] {
+                if on {
+                    line.push_str(" · ");
+                    line.push_str(word);
+                }
+            }
+            line
         }
+    }
+}
+
+/// A group's line in the cue list: `cue_target_text`, and for one that picks
+/// at random or shuffles, the child it plays next ("next 3 · Name").
+fn group_target_text(show: &Show, engine: &Engine, c: &Cue) -> String {
+    let line = cue_target_text(show, c);
+    match &c.kind {
+        CueKind::Group(g) if g.draws() => match engine
+            .group_next(show, c.id)
+            .and_then(|id| show.cue(id))
+        {
+            Some(next) => format!("{line} · next {}", cue_label(next)),
+            None => line,
+        },
+        _ => line,
     }
 }
 
@@ -3695,7 +3722,7 @@ fn cue_list(
                     } else if lack.is_some() {
                         format!("⏳ {}", cue_target_text(show, c))
                     } else {
-                        cue_target_text(show, c)
+                        group_target_text(show, engine, c)
                     },
                     match &lack {
                         _ if missing || dark => STOP_RED,
@@ -10588,6 +10615,16 @@ fn spread_edit(show: &mut Show, before: &Cue, picked: &[CueId]) {
     }
 }
 
+/// A looping playlist, in words (the inspector's tick and its line).
+const GROUP_LOOP_WORDS: &str =
+    "After the last child the group starts again from the first, until it is stopped.";
+/// A shuffled playlist, in words.
+const GROUP_SHUFFLE_WORDS: &str = "The children play in a new order each time the group starts \
+     (and each time a loop goes round); the same child never plays twice in a row.";
+/// A random group that doesn't repeat, in words.
+const GROUP_NO_REPEAT_WORDS: &str =
+    "Each child is picked once before any is picked again, never the same twice in a row.";
+
 /// What the inspector's form picks from, worked out from the show before the
 /// cue is taken out of it, so that the same form draws a template (which
 /// isn't in the cue list).
@@ -10614,6 +10651,8 @@ struct FormCx {
     show_cues: Vec<(CueId, String)>,
     slide_rows: Option<SlideRows>,
     in_slides: bool,
+    /// A group: the child it plays next ("3 · Name"), when that is known.
+    group_next: Option<String>,
     /// Drawing a cue template (Settings ▸ Show ▸ Cue templates): what is a
     /// cue's own (its number, file, target and the triggers that fire it
     /// alone) isn't shown, nor what acts on a cue in the list.
@@ -10745,6 +10784,11 @@ impl FormCx {
                 .parent
                 .and_then(|p| show.cue(p))
                 .is_some_and(|g| matches!(&g.kind, CueKind::Group(g) if g.slides.is_some())),
+            group_next: idx
+                .filter(|_| matches!(cue.kind, CueKind::Group(_)))
+                .and_then(|_| engine.group_next(show, cue.id))
+                .and_then(|id| show.cue(id))
+                .map(|c| cue_label(c)),
             template,
         }
     }
@@ -11247,8 +11291,37 @@ fn kind_form(
                             }
                         });
                     ui.end_row();
+                    if g.mode == GroupMode::Playlist && g.slides.is_none() {
+                        ui.label("");
+                        ui.checkbox(&mut g.looping, "Loop")
+                            .on_hover_text(GROUP_LOOP_WORDS);
+                        ui.end_row();
+                        ui.label("");
+                        ui.checkbox(&mut g.shuffle, "Shuffle")
+                            .on_hover_text(GROUP_SHUFFLE_WORDS);
+                        ui.end_row();
+                    }
+                    if g.mode == GroupMode::Random {
+                        ui.label("");
+                        ui.checkbox(&mut g.no_repeat, "Don't repeat until all have played")
+                            .on_hover_text(GROUP_NO_REPEAT_WORDS);
+                        ui.end_row();
+                    }
+                    // Which child comes next, when it is known (the draws are
+                    // made ahead: `engine::draws`).
+                    if !cx.template
+                        && (g.draws() || g.loops())
+                        && let Some(next) = cx.group_next.as_ref()
+                    {
+                        ui.label("Next");
+                        ui.label(next);
+                        ui.end_row();
+                    }
                 });
             ui.label(RichText::new(g.mode.description()).weak());
+            if g.loops() {
+                ui.label(RichText::new(GROUP_LOOP_WORDS).weak());
+            }
             ui.label(
                 RichText::new(
                     "Adding a cue while the group is selected puts it inside. Children's \
