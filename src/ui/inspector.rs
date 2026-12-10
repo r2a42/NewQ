@@ -182,12 +182,15 @@ pub(super) fn panel(
         st.inspector.focused = area.contains(p);
     }
     if picked > 1 {
-        ui.label(
-            RichText::new(format!(
-                "{picked} cues selected: a change here is made in all of them (their names, \
-                 files and text stay as they are)."
-            ))
-            .color(theme::WARNING),
+        ui.add(
+            egui::Label::new(
+                RichText::new(format!(
+                    "{picked} cues selected: a change here is made in all of them (their \
+                     names, files and text stay as they are)."
+                ))
+                .color(theme::WARNING),
+            )
+            .wrap(),
         );
     }
     let Some(cue) = st.selected.and_then(|id| show.cue(id)) else {
@@ -305,8 +308,8 @@ fn tab_bar(ui: &mut Ui, parts: &[Part], tab: &mut Part) {
     ui.add_space(theme::space::XS);
     let line_y = ui
         .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = theme::space::XS;
-            ui.spacing_mut().button_padding = Vec2::new(theme::space::L, theme::space::S);
+            // (A frameless button has no padding of its own: the gap is the room.)
+            ui.spacing_mut().item_spacing.x = theme::space::L + theme::space::S;
             for (n, p) in parts.iter().enumerate() {
                 let chosen = *p == *tab;
                 let text = RichText::new(p.label()).color(if chosen {
@@ -439,7 +442,10 @@ pub(super) fn window(
                     .copied()
                     .filter(|g| ticked.contains(g))
                     .collect();
-                let paste = ui.add_enabled(!chosen.is_empty(), egui::Button::new("Paste"));
+                let paste = ui.add_enabled(
+                    !chosen.is_empty(),
+                    egui::Button::new("Paste").fill(theme::ACCENT_FILL),
+                );
                 #[cfg(test)]
                 ui.data_mut(|d| d.insert_temp(egui::Id::new("paste_button"), paste.rect));
                 if paste.clicked() {

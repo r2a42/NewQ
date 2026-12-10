@@ -109,7 +109,9 @@ impl PropGroup {
     /// What it pastes, said beside its tick.
     pub fn words(self) -> &'static str {
         match self {
-            PropGroup::Triggers => "pre-wait, continue, on the cart (not hotkeys, notes or times)",
+            PropGroup::Triggers => {
+                "pre-wait, continue, on the cart (never a hotkey, MIDI note or time)"
+            }
             PropGroup::Time => "transition, fades, loops, speed; in and out onto the same kind",
             PropGroup::Levels => "volume, audio output, bus, channels, matrix",
             PropGroup::Geometry => "display, layer, fit, opacity, position, scale, crop, motion",
