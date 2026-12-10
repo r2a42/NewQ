@@ -139,8 +139,7 @@ impl SettingsPage {
     pub fn blurb(self) -> &'static str {
         match self {
             SettingsPage::Show => {
-                "The show's name, Stop All, a second GO, layers, its variants and what new cues \
-                 start with."
+                "The show's name, Stop All, GO, layers, variants and what new cues start with."
             }
             SettingsPage::Media => "The files the cues play, and whether they can all be found.",
             SettingsPage::Network => {
