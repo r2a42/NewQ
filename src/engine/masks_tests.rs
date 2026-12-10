@@ -57,7 +57,9 @@ fn a_mask_file_is_read_and_follows_the_cue_and_edits_show_at_once() {
     }
     e.fire(&show, id);
     tick_until(&mut e, &show, "the mask read", |e| {
-        e.layers(out).first().is_some_and(|l| l.mix.image.is_ready())
+        e.layers(out)
+            .first()
+            .is_some_and(|l| l.mix.image.is_ready())
     });
     let layers = e.layers(out);
     let l = &layers[0];
@@ -79,7 +81,10 @@ fn a_mask_file_is_read_and_follows_the_cue_and_edits_show_at_once() {
     let layers = e.layers(out);
     assert_eq!(layers[0].mix.blend, BlendMode::Multiply);
     assert!(layers[0].mix.mask.shape.is_some());
-    assert_eq!(layers[0].mix.image.version, v, "the same file isn't read again");
+    assert_eq!(
+        layers[0].mix.image.version, v,
+        "the same file isn't read again"
+    );
 }
 
 #[test]
@@ -92,15 +97,24 @@ fn a_mask_file_that_cant_be_read_is_said_and_shows_nothing_through_it() {
     let bad = dir.join("not-a-picture.png");
     std::fs::write(&bad, b"these are words").unwrap();
     let id = shape_cue(&mut show);
-    show.cue_mut(id).unwrap().kind.media_mut().unwrap().mask.picture =
-        Some(MaskPicture::file(bad.clone()));
+    show.cue_mut(id)
+        .unwrap()
+        .kind
+        .media_mut()
+        .unwrap()
+        .mask
+        .picture = Some(MaskPicture::file(bad.clone()));
     e.fire(&show, id);
     tick_until(&mut e, &show, "said", |e| {
         e.messages
             .iter()
             .any(|(_, p)| p.contains("mask file") && p.contains("can't be read"))
     });
-    assert!(e.layers(out).first().is_some_and(|l| !l.mix.image.is_ready()));
+    assert!(
+        e.layers(out)
+            .first()
+            .is_some_and(|l| !l.mix.image.is_ready())
+    );
 }
 
 /// A show network's finder: the mask file isn't here until `arrive`.
@@ -140,18 +154,28 @@ fn a_mask_file_on_its_way_is_read_only_once_it_is_here_and_from_where_it_is() {
     let out = show.outputs[0].id;
     let id = shape_cue(&mut show);
     // The primary's path, which this computer doesn't have.
-    show.cue_mut(id).unwrap().kind.media_mut().unwrap().mask.picture =
-        Some(MaskPicture::file(PathBuf::from("/on/the/primary/ramp.png")));
+    show.cue_mut(id)
+        .unwrap()
+        .kind
+        .media_mut()
+        .unwrap()
+        .mask
+        .picture = Some(MaskPicture::file(PathBuf::from("/on/the/primary/ramp.png")));
     e.fire(&show, id);
     tick_until(&mut e, &show, "up", |e| !e.layers(out).is_empty());
     for _ in 0..20 {
         e.tick(&show, 0.005);
     }
-    assert!(!e.layers(out)[0].mix.image.is_ready(), "not read before it is here");
+    assert!(
+        !e.layers(out)[0].mix.image.is_ready(),
+        "not read before it is here"
+    );
     fake.here.store(true, Ordering::SeqCst);
     fake.generation.fetch_add(1, Ordering::SeqCst);
     tick_until(&mut e, &show, "read once here", |e| {
-        e.layers(out).first().is_some_and(|l| l.mix.image.is_ready())
+        e.layers(out)
+            .first()
+            .is_some_and(|l| l.mix.image.is_ready())
     });
 }
 
@@ -164,8 +188,13 @@ fn a_track_matte_is_found_on_the_display_and_kept_off_it() {
     let shown = shape_cue(&mut show);
     // On a layer of its own, so neither replaces the other.
     show.cue_mut(matte).unwrap().kind.media_mut().unwrap().layer = 1;
-    show.cue_mut(shown).unwrap().kind.media_mut().unwrap().mask.picture =
-        Some(MaskPicture::cue(matte));
+    show.cue_mut(shown)
+        .unwrap()
+        .kind
+        .media_mut()
+        .unwrap()
+        .mask
+        .picture = Some(MaskPicture::cue(matte));
     // Before its matte plays: masked by nothing there.
     e.fire(&show, shown);
     tick_until(&mut e, &show, "up", |e| !e.layers(out).is_empty());
@@ -182,8 +211,13 @@ fn a_track_matte_is_found_on_the_display_and_kept_off_it() {
     assert_eq!(s.matte, Some(m.instance));
     // A cue naming itself has no matte, and isn't one.
     drop(layers);
-    show.cue_mut(shown).unwrap().kind.media_mut().unwrap().mask.picture =
-        Some(MaskPicture::cue(shown));
+    show.cue_mut(shown)
+        .unwrap()
+        .kind
+        .media_mut()
+        .unwrap()
+        .mask
+        .picture = Some(MaskPicture::cue(shown));
     e.tick(&show, 0.005);
     let layers = e.layers(out);
     assert!(layers.iter().all(|l| !l.is_matte && l.matte.is_none()));

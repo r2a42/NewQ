@@ -466,7 +466,8 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   read once as a problem and tries again after 5 s. Not ready = nothing shows through it.
   `LayerRef` has `cue`, `mix`, `matte` (the instance of its track matte here) and `is_matte`
   (`find_mattes`, after the sort: the latest instance of the named cue on this display; a cue
-  can't be its own). Tests: `engine/masks_tests.rs` (read and followed live, unreadable said, on
+  can't be its own). A cue showing a card (its file not here yet, `cards.rs`) gives `no_mix()`:
+  the card is shown whole, never blended or masked away. Tests: `engine/masks_tests.rs` (read and followed live, unreadable said, on
   its way not read until here, a matte found and kept off).
   Network (`network.md`): mask files are in `manifest::listed_paths` (via `Show::mask_paths`) and
   in the media order beside their cue (`order.rs`), so they travel as any cue's file; the

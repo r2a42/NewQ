@@ -379,11 +379,7 @@ impl Show {
     /// as a cue's are (the manifest, the Media manager).
     pub fn mask_paths(&self) -> Vec<PathBuf> {
         let mut out: Vec<PathBuf> = Vec::new();
-        for f in self
-            .cues
-            .iter()
-            .filter_map(|c| c.kind.media()?.mask.file())
-        {
+        for f in self.cues.iter().filter_map(|c| c.kind.media()?.mask.file()) {
             if !out.contains(f) {
                 out.push(f.clone());
             }

@@ -2623,6 +2623,7 @@ impl LayerTexture {
 
     /// Set where (on an output placed by `geometry`) and how opaquely this
     /// layer draws for `slot`.
+    #[allow(clippy::too_many_arguments)]
     pub fn write_uniform(
         &self,
         queue: &wgpu::Queue,

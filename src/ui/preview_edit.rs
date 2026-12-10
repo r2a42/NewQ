@@ -1649,8 +1649,10 @@ pub(crate) fn overlay(ui: &mut Ui, show: &mut Show, st: &mut UiState, d: &OnDisp
             && editable
             && let Some(m) = &s.mask
         {
-            let mut outline: Vec<Pos2> =
-                mask_outline(pl, m).into_iter().map(|q| map.to_view(q)).collect();
+            let mut outline: Vec<Pos2> = mask_outline(pl, m)
+                .into_iter()
+                .map(|q| map.to_view(q))
+                .collect();
             if let Some(first) = outline.first().copied() {
                 outline.push(first);
             }
@@ -2478,9 +2480,8 @@ mod tests {
             }
             // The middle: the picture's uv (0.6, 0.3) where the compositor puts it.
             let [mid, corner] = mask_grips(&pl, &shape);
-            let uv_at = |u: f32, v: f32| {
-                pl.at(pos2((u - 0.5) * pl.fitted.x, (v - 0.5) * pl.fitted.y))
-            };
+            let uv_at =
+                |u: f32, v: f32| pl.at(pos2((u - 0.5) * pl.fitted.x, (v - 0.5) * pl.fitted.y));
             near(mid, uv_at(0.6, 0.3), "middle");
             near(corner, uv_at(0.8, 0.45), "corner");
             // Moved by the pointer's travel.

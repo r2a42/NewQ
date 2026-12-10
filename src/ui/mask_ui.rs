@@ -129,8 +129,7 @@ fn shape_rows(ui: &mut Ui, cue_id: CueId, shape: &mut Option<MaskShape>) {
             ui.label("Size");
             ui.horizontal(|ui| {
                 percent(ui, &mut s.width, 0.2).on_hover_text("As a share of the picture's width");
-                percent(ui, &mut s.height, 0.2)
-                    .on_hover_text("As a share of the picture's height");
+                percent(ui, &mut s.height, 0.2).on_hover_text("As a share of the picture's height");
             });
             ui.end_row();
             ui.label("Soft edge");

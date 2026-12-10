@@ -7,9 +7,9 @@ mod audition;
 pub use audition::pictures_wanted as audition_pictures_wanted;
 mod canvas_layout;
 mod inspector;
-mod mask_ui;
 mod keys;
 mod leave;
+mod mask_ui;
 pub use leave::Question;
 #[cfg(target_os = "macos")]
 pub(crate) use leave::quit_would_ask;

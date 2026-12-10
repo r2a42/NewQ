@@ -6363,7 +6363,12 @@ impl Engine {
                     fx,
                     source,
                     cue: a.cue_id,
-                    mix: &a.mix,
+                    // (A card standing in for a file not here yet is shown whole.)
+                    mix: if a.card.is_some() {
+                        masks::no_mix()
+                    } else {
+                        &a.mix
+                    },
                     matte: None,
                     is_matte: false,
                 },

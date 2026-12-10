@@ -283,8 +283,16 @@ fn a_displays_blend_modes_and_masks_are_on_its_screen() {
     drawer.draw(&gpu, &job, &mut || {});
     let img = shown(&gpu, &[group(&target, size)], size);
     let at = |x, y| pixel(&img, size, x, y);
-    assert!(near(at(0.36, 0.36), [0, 255, 255, 255]), "{:?}", at(0.36, 0.36));
-    assert!(near(at(0.36, 0.64), [255, 255, 0, 255]), "{:?}", at(0.36, 0.64));
+    assert!(
+        near(at(0.36, 0.36), [0, 255, 255, 255]),
+        "{:?}",
+        at(0.36, 0.36)
+    );
+    assert!(
+        near(at(0.36, 0.64), [255, 255, 0, 255]),
+        "{:?}",
+        at(0.36, 0.64)
+    );
     assert!(near(at(0.64, 0.36), GREEN), "{:?}", at(0.64, 0.36));
     assert!(near(at(0.64, 0.64), WHITE), "{:?}", at(0.64, 0.64));
 }

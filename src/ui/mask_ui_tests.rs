@@ -203,7 +203,11 @@ fn the_shape_mask_mode_and_mask_picture_are_set_by_mouse_in_both_interfaces() {
         w.press(&mut show, &mut st, "None");
         let p = w.at("Another cue (track matte)");
         w.click(&mut show, &mut st, p);
-        assert_eq!(media(&show).mask.matte_cue(), Some(image), "modern {modern}");
+        assert_eq!(
+            media(&show).mask.matte_cue(),
+            Some(image),
+            "modern {modern}"
+        );
         w.bring(&mut show, &mut st, mask_ui::MATTE_WORDS);
         // A file asks for one.
         st.dialogs_asked = Some(Vec::new());
@@ -212,7 +216,9 @@ fn the_shape_mask_mode_and_mask_picture_are_set_by_mouse_in_both_interfaces() {
         w.click(&mut show, &mut st, p);
         let asked = st.dialogs_asked.take().unwrap();
         assert!(
-            asked.iter().any(|d| matches!(d, DialogFor::MaskFile(id) if *id == video)),
+            asked
+                .iter()
+                .any(|d| matches!(d, DialogFor::MaskFile(id) if *id == video)),
             "modern {modern}"
         );
     }
