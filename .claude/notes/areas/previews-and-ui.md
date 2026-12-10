@@ -370,15 +370,20 @@ mixer's load, `media-and-streams.md`'s area).
   release frame's JSON is seen (`acted || dragged` in `draw`). Off (no handles, no zoom) in Show
   mode; handles also off in a test and on a follower (`may_edit`). Pan: a middle drag or a drag on
   nothing, once past `CLICK_SLOP`, and only zoomed in (`View::kept`: no pan at or under fit).
-  Space is always GO (the owner's ruling): nothing in the preview takes it. `focus` lapses when
-  its preview hasn't been drawn for a second (`drawn_at`, an `Instant`: pop-outs have their own
-  egui clocks), on a press no preview took in any window (`end_frame`, in `draw` and
-  `draw_popout`), and on an `Action::Select` that wasn't a click on a picture (`selected`). A drag
-  ends when its preview misses two main frames or the show changes (`gather`: `Drag::missed`,
-  `epoch`), and a drag's step isn't split by an action meanwhile (`draw`'s `mid_drag`). `Seen`
-  carries the fit the picture is drawn with (text and shape: Stretch) and `held` (its live
-  transform isn't the stored one: a fade, an outside value or keyframes; boxed as a ghost, the
-  readout says so). `View::rect` caps the zoom by `most_zoom` every frame (a grown pane). A drag
+  Space is always GO (the owner's ruling): nothing in the preview takes it. `focus` goes when its
+  pane closes (`retain_hosts`), on a press no preview took in any window (`end_frame`, in `draw`
+  and `draw_popout`), and on an `Action::Select` that wasn't a click on a picture (`selected`).
+  Nothing here is judged by wall-clock age: a window at rest draws only on input, so `gather`
+  skips only with no preview at all (classic: no Preview pane open; the new interface always has
+  its Editor picture) or in Show mode. A drag ends when the show changes (`epoch`, checked in
+  `gather` and in `overlay`, so a pop-out drawn first doesn't edit the new show) or when its
+  preview has missed two main frames and hasn't been drawn for `GONE_AFTER` (150 ms: a discarded
+  egui pass or a pop-out drawn less often doesn't end it). An action mid-drag: GO or a hotkey
+  leaves the drag's step whole (`before_actions`); one that edits the show (Delete, Paste) ends
+  the drag first, so it is a step of its own. `Seen` carries the fit the picture is drawn with
+  (text and shape: Stretch) and `held` (its live transform isn't the stored one, `same_place`,
+  NaN-safe: a fade, an outside value or keyframes; never for the pictures being dragged, whose
+  live picture lags a tick; boxed as a ghost, and the readout says so for a drag begun on one). `View::rect` caps the zoom by `most_zoom` every frame (a grown pane). A drag
   crops each side at most `SIDE_CROP` (the inspector's 0.95); `sane_transform` guards writes. The governor: a zoomed picture is drawn through
   `preview::callback_sized` (its paced picture made at the fitted size, so zooming neither
   enlarges nor re-composites it out of turn), clipped to the bars. Tests: the module's own (maths)

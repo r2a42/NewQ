@@ -1636,9 +1636,9 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
     // Actions change state after this frame was laid out; show the result now
     // rather than on the next mouse move.
     let acted = !actions.is_empty();
-    // A picture being dragged on a preview stays one step whatever is done
-    // meanwhile (a GO, a hotkey): what an action changes then joins it.
-    let mid_drag = st.preview_edit.dragging();
+    // A picture being dragged on a preview stays one step through a GO or a
+    // hotkey; an action that edits the show ends it first.
+    let mid_drag = preview_edit::before_actions(show, st, &actions, ui.ctx().input(|i| i.time));
     if acted {
         ui.ctx().request_repaint();
         // What an action changes is a step of its own, not part of the edit before.
@@ -2188,9 +2188,10 @@ pub fn draw_popout(
     preview_edit::take_actions(st, &mut actions);
     preview_edit::end_frame(ui.ctx(), st);
     let acted = !actions.is_empty();
+    let mid_drag = preview_edit::before_actions(show, st, &actions, ui.ctx().input(|i| i.time));
     if acted {
         ui.ctx().request_repaint();
-        if !st.preview_edit.dragging() {
+        if !mid_drag {
             st.history.end_burst();
         }
     }
