@@ -33,7 +33,7 @@ pub fn opened(st: &mut UiState, show: &Show, path: Option<&Path>, engine: &mut E
             hidden: false,
         })
     });
-    let unknown = show.cues.iter().filter(|c| !c.kind.is_known()).count();
+    let unknown = show.cues.iter().filter(|c| !c.kind.plays_here()).count();
     if let Some(n) = &st.newer_file {
         engine.problem(format!(
             "{} was saved by NewQ {}, newer than this one ({THIS_NEWQ}): Save will ask for a \

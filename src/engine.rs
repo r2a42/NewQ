@@ -3573,9 +3573,7 @@ impl Engine {
         };
         // (Every way of starting a cue comes here: a group's children, a
         // timeline's clips, a network command.)
-        if !original.kind.is_known()
-            || matches!(&original.kind, CueKind::Group(g) if matches!(g.mode, GroupMode::Other(_)))
-        {
+        if !original.kind.plays_here() {
             self.cant_play(show, id);
             return;
         }
