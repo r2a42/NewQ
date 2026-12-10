@@ -6,6 +6,15 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+- **Audio slices and level envelopes.** A sound or video cue's waveform (its *Time & loops*
+  tab) now takes slice markers: the part between the in and out points is cut into slices, each
+  played once, a set number of times or until devamped, so an intro, a vamp and an outro can be
+  one cue. A devamp moves the vamp on to the next slice at the end of its pass, on every computer
+  of a show network alike. Joins are exact to the sample. The same waveform takes a level
+  envelope, drawn point by point over the file's time, on top of the cue's level and fades. The
+  waveform zooms, scrolls and shows where a playing cue is. QLab 5's slice OSC keys are answered.
+  Tried with a sound card simulated in the tests, not yet on a show's own sound card.
+
 ## 0.49.0
 
 - **Content variants.** One show, several versions of its content: make a set such as

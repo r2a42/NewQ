@@ -516,3 +516,35 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   A channel no voice routes and silent for a whole block forgets its gain (NaN), so the next voice
   on it starts at its own level; one still sounding (a bus's echo) holds it. `matrix_bits` counts
   only crosspoints that send something.
+
+## Slices and level envelopes (Dec 2026)
+
+  `src/media/slices.rs` (pure plan + reader driver). Model in `show.rs`: `MediaCue::slice_markers`
+  (`SliceMarker { at, plays }`, file seconds, `plays` 0 = until devamped, 1 unwritten) and
+  `MediaCue::envelope` (`Vec<Keyframe>`, t = file seconds, v = dB, eased in dB, `MIN_DB` silent,
+  `ENVELOPE_MAX_DB` +12), both unwritten when empty, in `decodes_like`. `MediaCue::slice_plan(total,
+  sound)` -> `slices::Plan` only with markers or an envelope (an envelope alone is a one-slice
+  course, so the readers know the file place of each sample); bounded by the out point or the
+  file's length; the last slice's plays are `loop_media`/`loop_count`; `tail_to` (*Devamp plays
+  on*: sound only, last slice infinite, no keyframed speed). A cue without either plays exactly as
+  before (`Playback`/`PassFeed`, untouched).
+  Course time = file seconds played from the in point, every pass counted. `Plan::at`/`after`/
+  `total`/`devamp(t, margin, leaves)`; `Leaves` (after how many passes each slice was left; the
+  network's `[slice, passes]` pairs). A devamp leaves the slice playing at `t + margin` after that
+  pass (`DEVAMP_MARGIN` 1 s of cue time, > `audio::RELEASE_LOOKAHEAD` 0.8 s): readers read ahead and
+  must not have gone round already; ending the cue (last slice, no tail) takes no margin, as a plain
+  loop's devamp. `Course` (plan + `Mutex<Leaves>`, shared by a cue's voice and picture reader).
+  `CourseFeed`: one FFmpeg (`seek_args`, `-ss` to the microsecond, no `-t`) read on through the
+  slices that follow in the file (the join is the file); a new one only to go back to a slice's
+  start, prefetched half way through the pass and let go if a devamp changed the next pass; each
+  pass cut/padded to `units(end) - units(start)` from course-time boundaries (no drift); `step`
+  (video: Read/Held/End, a dry decoder holds the last picture) and `audio.rs::read_course` (bytes,
+  carry kept across a continuing join, envelope gain per frame at `file_now`). Audio:
+  `AudioOut::spawn_voice_sliced(…, Some(Sliced { course, from, envelope }))` (throttled to
+  `RELEASE_LOOKAHEAD` when a slice goes round); video: `VideoPlayer::spawn_decoding_sliced`
+  (`start_course`, with a keyframed speed decoded at rate 1 as `read_at_speed`) and
+  `spawn_hap_sliced`. No crossfade at a loop join (the plain loop has none either).
+  Tests: `media/slices_tests.rs` (plan), `media/audio/slices_tests.rs` (fake device, a WAV whose
+  samples count: joins exact to the sample, a devamp, part way + tail, envelope per sample),
+  `engine/slices_tests.rs`, `show/slices_tests.rs`. The Hap course path is only read, not run
+  (no Hap encoder here); no real sound card.

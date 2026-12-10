@@ -483,3 +483,14 @@ mixer's load, `media-and-streams.md`'s area).
   `ui/variants_ui_tests.rs` (by mouse in both interfaces; the top bar in Show mode; the cue
   list's mark; OSC, web and `run_remote`; relink/collect/manifest; templates, paste and
   spread).
+## The waveform editor (Dec 2026)
+
+  `src/ui/wave_edit.rs` replaces `waveform_trim` on the Time & loops tab (audio and video): modes
+  `Mode::Trim` (in/out, as before), `Slices` (click adds, drag moves, right-click removes a marker;
+  *Add at playhead*), `Envelope` (click adds a point on the line as it is, drag in time and dB,
+  right-click removes); plays drawn over each slice, a row per slice (count or *Until devamped*; the
+  last is the cue's Loop), *Clear slices*/*Clear envelope*; zoom (+/−/Fit, Ctrl+wheel), scroll slider,
+  the white playhead (`Engine::file_place`). Mode and view in egui temp data per cue. Undo:
+  `wave_edit::take_undo` read in `ui::draw` (a press ends the burst before; a drag holds it). A drag
+  is taken at its press origin. Tests: `ui/wave_edit_tests.rs` (both interfaces, by mouse, one undo
+  step each; `WaveformCache::put` gives the test a waveform).

@@ -518,3 +518,11 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
   (`take_show_variants`). Manifest: `listed_paths` adds `Show::variant_paths`; the media order puts
   each cue's file of the choice in use in its place and the other choices' files after
   everything (`Ranked::others`); `order::signature` has the choices in use.
+## Slices (Dec 2026)
+
+  `CueNow::left` (`[slice, passes]` pairs of a cue playing as slices, unwritten when none, lenient:
+  anything else reads as none). A devamp is a `Command::Control` done at its shared time, so every
+  computer works out the same pass (`engine/slices.rs`); `net_correct` gives a running instance the
+  primary's leaves (`take_slices_left`) and starts a missing one with them (`StartAt::slices_left`).
+  Test: `engine/slices_tests.rs::computers_leave_a_slice_after_the_same_pass_and_a_late_one_follows`
+  (two engines on a test-owned shared clock and manual cards, a third started from the heartbeat).

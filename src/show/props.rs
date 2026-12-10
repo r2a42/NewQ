@@ -749,9 +749,12 @@ fn strip_own(t: &mut Cue) {
         m.slide_fade = None;
         m.slide_duration = None;
         // (A picture's hold time can be a template's; a trim is a file's.)
+        // So are its slice markers and level envelope (places in the file).
         if video_or_sound {
             m.start = 0.0;
             m.end = None;
+            m.slice_markers.clear();
+            m.envelope.clear();
         }
     }
     if let Some(target) = t.kind.target_mut() {
