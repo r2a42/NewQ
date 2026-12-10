@@ -7319,16 +7319,25 @@ mod tests {
             };
             assert!(Arc::ptr_eq(t, &textures[&mask_key(1)].0));
             assert_eq!((t.width, t.height), (4, 4));
-            // Not read yet: nothing shows through it.
+            // Not read yet: nothing of it shows, inverted or not.
             let mut unread = CueMix::default();
-            unread.mask.picture = Some(MaskPicture::file("/m/oval.png".into()));
+            unread.mask.picture = Some(MaskPicture {
+                invert: true,
+                ..MaskPicture::file("/m/oval.png".into())
+            });
             let mut l = layer(1, LayerSource::Image(&a, 1));
             l.mix = &unread;
             let (out, _) = pass(&mut textures, &gpu, &up, vec![l]);
             assert!(matches!(
                 out[0].mix.picture.as_ref().map(|p| &p.from),
-                Some(MaskTexture::Missing)
+                Some(MaskTexture::NotReady)
             ));
+            // A card in its place is shown whole: no blend, no mask.
+            let mut l = layer(1, LayerSource::Image(&a, 1));
+            l.mix = &with_file;
+            l.carded = true;
+            let (out, _) = pass(&mut textures, &gpu, &up, vec![l]);
+            assert!(out[0].mix.is_plain(), "a card is shown whole");
             // A track matte: layer 2 masks layer 1, and isn't drawn.
             let mut takes = CueMix::default();
             takes.mask.picture = Some(MaskPicture::cue(crate::show::CueId(2)));
