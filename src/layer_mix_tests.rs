@@ -405,7 +405,22 @@ fn a_luma_or_alpha_mask_picture_masks_as_its_light_or_alpha_says() {
             );
         }
     }
-    // A mask not there yet shows nothing (all of it, inverted).
+    // A mask file not read yet shows nothing, inverted or not: never the
+    // whole picture at GO.
+    for invert in [false, true] {
+        let mix = LayerMix {
+            picture: Some(MaskSource {
+                from: MaskTexture::NotReady,
+                alpha: false,
+                invert,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(MixUniform::of(&mix, SIZE).mix[2], 4);
+        let px = draw(&gpu, EIGHT, vec![layer(&white, 1.0, &mix)]);
+        assert_eq!(at(&px, 32, 24)[0], 0.0, "invert {invert}");
+    }
+    // A track matte not up shows nothing (all of it, inverted).
     for invert in [false, true] {
         let mix = LayerMix {
             picture: Some(MaskSource {
