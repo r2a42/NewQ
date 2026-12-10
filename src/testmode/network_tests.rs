@@ -1470,3 +1470,16 @@ fn cancelling_a_short_test_while_its_media_travels_puts_the_show_back_everywhere
     r.test.shutdown(&mut r.show, &mut r.engine, &mut r.st);
     r.assert_restored();
 }
+
+#[test]
+fn the_network_tests_cues_never_take_the_users_templates() {
+    let original = crate::testmode::plan::template_tests::spoiled_by_templates();
+    let show = build(&original, &res(), None, &[], &[]).show;
+    assert!(show.templates.is_empty(), "the test show has no templates");
+    for c in &show.cues {
+        assert_ne!(c.pre_wait, 9.37, "{}", c.name);
+        if let Some(m) = c.kind.media() {
+            assert_ne!(m.layer, 77, "{}", c.name);
+        }
+    }
+}

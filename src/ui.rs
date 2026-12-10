@@ -14627,7 +14627,8 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
                 Some(g) => g,
                 None => {
                     let slot = show.insert_slot(anchor, true, list);
-                    let mut cue = show.make_cue(CueType::Group, None, slot.at);
+                    // (A slide show is a structure: no group template.)
+                    let mut cue = show.plain_cue(CueType::Group, None, slot.at);
                     cue.name = name;
                     if let CueKind::Group(g) = &mut cue.kind {
                         g.slides = Some(SlideShow {
@@ -14647,7 +14648,7 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
         Action::AddSlides(None, mut files) => {
             files.sort();
             let slot = show.insert_slot(st.selected, true, engine.active_list);
-            let mut cue = show.make_cue(CueType::Group, None, slot.at);
+            let mut cue = show.plain_cue(CueType::Group, None, slot.at);
             cue.name = "Slide show".into();
             if let CueKind::Group(g) = &mut cue.kind {
                 g.slides = Some(SlideShow::default());

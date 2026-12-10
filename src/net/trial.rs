@@ -146,13 +146,13 @@ pub struct TrialShow {
 
 pub fn trial_show() -> TrialShow {
     let mut show = Show::default();
-    let mut c = show.make_cue(CueType::Wait, None, show.cues.len());
+    let mut c = show.plain_cue(CueType::Wait, None, show.cues.len());
     if let CueKind::Wait(w) = &mut c.kind {
         w.duration = 1e6;
     }
     let cue = c.id;
     show.cues.push(c);
-    let mut g = show.make_cue(CueType::Group, None, show.cues.len());
+    let mut g = show.plain_cue(CueType::Group, None, show.cues.len());
     if let CueKind::Group(gc) = &mut g.kind {
         gc.mode = GroupMode::Timeline;
     }
@@ -161,7 +161,7 @@ pub fn trial_show() -> TrialShow {
     // A long clip from 0, and one far ahead so that a seek always has
     // something still to come (a Wait clip is passed, not chased).
     for at in [0.0, 1e5] {
-        let mut clip = show.make_cue(CueType::Wait, None, show.cues.len());
+        let mut clip = show.plain_cue(CueType::Wait, None, show.cues.len());
         if let CueKind::Wait(w) = &mut clip.kind {
             w.duration = 1e6;
         }

@@ -1182,7 +1182,9 @@ pub fn new_timeline_list(show: &mut Show, name: &str) -> u32 {
 
 /// A new timeline group at `at`, with the editor's settings.
 pub fn new_timeline_group(show: &mut Show, at: Slot) -> CueId {
-    let mut cue = show.make_cue(CueType::Group, None, at.at);
+    // (A structure, not a cue of the user's: the group template doesn't
+    // reach it, or a "play in order" one would make it no timeline.)
+    let mut cue = show.plain_cue(CueType::Group, None, at.at);
     if let CueKind::Group(g) = &mut cue.kind {
         g.timeline = Some(TimelineSettings::for_editor());
     }
@@ -2274,5 +2276,35 @@ mod tests {
         assert!(move_clips(show, key, &[a], 0.0, Some(picture(show, 1, 0))));
         assert_eq!(media(show, a).output, Some(second));
         assert!(media(show, a).also_on.is_empty());
+    }
+}
+
+/// New timelines are made whatever the user's group template says.
+#[cfg(test)]
+mod template_tests {
+    use super::*;
+    use crate::show::GroupMode;
+
+    #[test]
+    fn a_new_timeline_group_is_one_whatever_the_group_template() {
+        let mut show = Show::default();
+        show.new_template(CueType::Group);
+        if let Some(CueKind::Group(g)) = show.template_mut(CueType::Group).map(|t| &mut t.kind) {
+            g.mode = GroupMode::Playlist;
+        }
+        show.template_mut(CueType::Group).unwrap().pre_wait = 4.0;
+        let slot = show.insert_slot(None, true, 0);
+        let g = new_timeline_group(&mut show, slot);
+        assert!(model::is_timeline(&show, TimelineKey::Group(g)));
+        assert_eq!(show.cue(g).unwrap().pre_wait, 0.0);
+        // Wrapping a cue in a group keeps its timing (the group is no template's).
+        let c = show.make_cue(CueType::Wait, None, show.cues.len());
+        show.cues.push(c);
+        let i = show.cues.len() - 1;
+        let w = show.group_cue(i).unwrap();
+        let CueKind::Group(gc) = &show.cue(w).unwrap().kind else {
+            panic!()
+        };
+        assert_eq!(gc.mode, GroupMode::default());
     }
 }
