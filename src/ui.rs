@@ -7,6 +7,7 @@ mod audition;
 pub use audition::pictures_wanted as audition_pictures_wanted;
 mod canvas_layout;
 mod inspector;
+mod mask_ui;
 mod keys;
 mod leave;
 pub use leave::Question;
@@ -10825,6 +10826,8 @@ struct FormCx {
     open_on: Option<crate::timeline::TimelineKey>,
     ws_chosen: bool,
     media_cues: Vec<(CueId, String)>,
+    /// The other cues with a picture: what a track matte can be.
+    picture_cues: Vec<(CueId, String)>,
     /// A fade cue whose target is a shader cue: that shader's parameters (as
     /// last read) and the values the cue gives them, to fade them.
     fade_shader: Option<(
@@ -10946,6 +10949,13 @@ impl FormCx {
             media_cues: cue_list(&|c| {
                 c.kind.media().is_some() || matches!(c.kind, CueKind::Group(_))
             }),
+            picture_cues: cue_list(&|c| {
+                c.id != cue.id
+                    && c.kind.media().is_some()
+                    && crate::show::props::parts_of(c.kind.cue_type())
+                        .contains(&crate::show::props::Part::Geometry)
+                    && !matches!(c.kind, CueKind::Fade(_))
+            }),
             fade_shader,
             outputs,
             mapped_outputs,
@@ -11006,6 +11016,7 @@ impl FormCx {
             rooms: &self.cue_rooms,
             place_now: self.place_now,
             template: self.template,
+            pictures: &self.picture_cues,
         }
     }
 }
@@ -11870,6 +11881,8 @@ struct OutputChoices<'a> {
     place_now: Option<crate::show::Place>,
     /// A template's: no file to choose.
     template: bool,
+    /// The other cues with a picture (a track matte's choices).
+    pictures: &'a [(CueId, String)],
 }
 
 /// What the Deinterlace choice does, said where it is chosen.
@@ -11901,6 +11914,7 @@ fn media_inspector(
         rooms,
         place_now,
         template,
+        pictures,
     } = choices;
     // Which tab's rows are drawn (`inspector`'s tabs).
     let (basics, time, levels, geometry, effects) = (
@@ -12347,6 +12361,7 @@ fn media_inspector(
         effects_inspector(ui, cue_id, ty, m, engine);
         if visual {
             inspector::section(ui, "Colour and key", |ui| color_inspector(ui, &mut m.color));
+            mask_ui::section(ui, cue_id, m, pictures, template, actions);
         }
     }
     if time && m.loop_media && !timed {
