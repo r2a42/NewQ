@@ -425,5 +425,5 @@ mixer's load, `media-and-streams.md`'s area).
   CopyProperties and CancelPaste edits the show (refused in show mode by `apply`). Keys: egui-winit
   sends Ctrl+Alt+C/V as `Event::Copy`/`Paste` with Alt only in the modifiers, so `keyboard` turns
   them into Copy/Paste properties by `i.modifiers.alt`; a Paste arrives only while the system
-  clipboard holds text, so the menus' *Copy properties* put some there. Tests in
+  clipboard holds text, so the menus' *Copy properties* put some there. While the dialog is open (`State::is_pasting`), `keyboard` turns Esc into CancelPaste and lets only Space, 0 and P through (Ctrl+Alt+X never touches the clipboard); `load_into` calls `forget_copy`. The copy keeps its epoch and `props::timed`, passed to `paste_properties_from` as `Source`. A template hides a camera's and a sound input's device (they are each cue's own). Tests in
   `ui/inspector/tests.rs` (both interfaces drawn whole).

@@ -269,9 +269,14 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   back and never used). `make_cue` = `plain_cue` (NewQ's own) + `apply_template`: the template's
   clone with the new cue's id, number, name, parent, list, hotkey, MIDI note, timecode and clock,
   its file, sequence and slide times, a fade's / stop's / control's target (a bus fade keeps the
-  template's bus), a screen cue's screen, a shader's params, a group's timeline and slides, and a
-  Clock's or Timer's words and source (made as a Text; a plain text takes the template's words, a
-  camera and live audio the template's device); a
+  template's bus), a screen cue's screen, a shader's params, a group's timeline and slides, a
+  control cue's timeline/clips/at/loop_from, a Video's or Audio's start/end, `extra`, a camera's
+  device and mode and sound_input, a live-audio device, and a text's source always (its words
+  too unless both are static); `strip_own` takes the same out in `set_template` and again in
+  `apply_template`, and a timed source's (`props::timed`: a timeline clip or a slide) pre-wait
+  is 0. Structural cues use `plain_cue`: Test Mode (its shows also drop `templates`), soak,
+  net trial, `new_timeline_group`, slide shows, `group_cue`. `templates` that isn't a list
+  reads as none (`props::lenient_templates`); a
   display, audio output or bus the show lacks falls back to the cue's own (`Known`). A control cue
   still named for its action takes the template's action's name. `set_template` strips what is a
   cue's own (also a group's slides and a shader's params); `new_template` starts from `plain_cue`; `reset_template`. Load sanitizes templates'
@@ -279,6 +284,9 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   Effects, Colour, Notes); `applies` = both kinds have the tab (`parts_of`) and both are media or
   both fades; `Show::paste_properties` copies typed fields per group (Time's in/out only onto the
   same `CueType`; speed only between Video/Audio/Shader; effects filtered to what the target can
-  have; ids it names checked against the show, as from another show). Never pasted: hotkey, MIDI
+  have, keeping the target's of a class the source can't have; `paste_properties_from` with
+  `Source { same_show, timed }`: from another show the target keeps display, also_on, audio
+  output, bus, channel and matrix; Triggers skip pre_wait for a timed source or target and
+  continue onto a group's child). Never pasted: hotkey, MIDI
   note, timecode, clock. `media_field_parts` (test) destructures every `MediaCue` field, so a new
   field must be given a part. Tests: `show/props_tests.rs`.

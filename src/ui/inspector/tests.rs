@@ -799,3 +799,114 @@ fn every_kinds_template_draws_on_every_tab_with_nothing_that_acts_on_a_cue() {
         }
     }
 }
+
+/// What `keyboard` asks for one frame of `events` with `modifiers` held,
+/// and whether it put anything on the system clipboard.
+fn keys_on(
+    st: &UiState,
+    events: Vec<egui::Event>,
+    modifiers: egui::Modifiers,
+) -> (Vec<Action>, bool) {
+    let show = Show::default();
+    let ctx = egui::Context::default();
+    let events = std::iter::once(egui::Event::ModifiersChanged(modifiers))
+        .chain(events)
+        .collect();
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+        events,
+        ..Default::default()
+    };
+    let mut actions = Vec::new();
+    let mut out = ctx.run_ui(input, |ui| keyboard(ui.ctx(), &show, st, &mut actions));
+    out.textures_delta.clear();
+    let copied = out
+        .platform_output
+        .commands
+        .iter()
+        .any(|c| matches!(c, egui::OutputCommand::CopyText(_)));
+    (actions, copied)
+}
+
+fn key(k: Key, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::Key {
+        key: k,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+#[test]
+fn with_the_paste_dialog_open_esc_closes_it_and_nothing_edits_the_cues_behind() {
+    let mut st = UiState::default();
+    st.inspector.pasting = true;
+    let none = egui::Modifiers::NONE;
+    let cmd = egui::Modifiers::COMMAND;
+    let (a, _) = keys_on(&st, vec![key(Key::Escape, none)], none);
+    assert!(
+        matches!(a[..], [Action::Inspector(Do::CancelPaste)]),
+        "Esc closes it, no fade-out"
+    );
+    for (k, m) in [
+        (Key::Delete, none),
+        (Key::A, none),
+        (Key::ArrowDown, none),
+        (Key::ArrowUp, cmd),
+        (Key::D, cmd),
+        (Key::Z, cmd),
+        (Key::Y, cmd),
+    ] {
+        let (a, _) = keys_on(&st, vec![key(k, m)], m);
+        assert!(a.is_empty(), "{k:?} acts on nothing behind the dialog");
+    }
+    for e in [egui::Event::Cut, egui::Event::Paste("x".into())] {
+        let (a, _) = keys_on(&st, vec![e], cmd);
+        assert!(a.is_empty());
+    }
+    // GO is GO.
+    let (a, _) = keys_on(&st, vec![key(Key::Space, none)], none);
+    assert!(matches!(a[..], [Action::Space(_)]));
+    let (a, _) = keys_on(&st, vec![key(Key::Num0, none)], none);
+    assert!(matches!(a[..], [Action::Go]));
+    // Closed: Esc is the fade-out as ever.
+    st.inspector.pasting = false;
+    let (a, _) = keys_on(&st, vec![key(Key::Escape, none)], none);
+    assert!(matches!(a[..], [Action::Panic]));
+}
+
+#[test]
+fn ctrl_alt_x_leaves_the_system_clipboard_alone() {
+    let st = UiState::default();
+    let alt = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+    let (a, copied) = keys_on(&st, vec![egui::Event::Cut], alt);
+    assert!(a.is_empty() && !copied);
+    let (_, copied) = keys_on(&st, vec![egui::Event::Copy], alt);
+    assert!(copied, "a copy of properties does put some text there");
+}
+
+#[test]
+fn opening_a_show_or_a_new_one_closes_the_dialog_and_forgets_the_copy() {
+    let (mut show, video, _, _) = three_cues();
+    let mut e = Engine::for_tests();
+    let mut st = UiState {
+        selected: Some(video),
+        ..Default::default()
+    };
+    ui_apply(
+        Action::Inspector(Do::CopyProperties(None)),
+        &mut show,
+        &mut e,
+        &mut st,
+    );
+    ui_apply(
+        Action::Inspector(Do::AskPasteProperties),
+        &mut show,
+        &mut e,
+        &mut st,
+    );
+    assert!(st.inspector.pasting && st.inspector.has_copied());
+    super::super::load_into(Show::default(), None, &mut show, &mut e, &mut st);
+    assert!(!st.inspector.pasting && !st.inspector.has_copied());
+}
