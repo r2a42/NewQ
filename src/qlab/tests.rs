@@ -1161,3 +1161,50 @@ fn a_groups_mode_and_a_playlists_loop_and_shuffle_are_answered_as_qlab_numbers_t
         Ok(json!(false))
     );
 }
+
+#[test]
+fn slice_markers_are_answered_as_qlab_5_gives_them_and_not_set() {
+    use crate::show::SliceMarker;
+    let mut show = show();
+    let mut e = Engine::for_tests();
+    let m = show.cues[0].kind.media_mut().unwrap();
+    m.slice_markers = vec![
+        SliceMarker { at: 1.5, plays: 1 },
+        SliceMarker { at: 4.0, plays: 0 },
+    ];
+    m.loop_media = true;
+    m.loop_count = 3;
+    let mut a = |address: &str, args: Vec<OscValue>| answer_of(&show, &mut e, address, args);
+    assert_eq!(
+        a("/cue/1/sliceMarkers", vec![]),
+        Ok(json!([{"time": 1.5, "playCount": 1}, {"time": 4.0, "playCount": -1}]))
+    );
+    assert_eq!(
+        a("/cue/1/sliceMarker/1", vec![]),
+        Ok(json!([{"time": 4.0, "playCount": -1}]))
+    );
+    assert_eq!(
+        a("/cue/1/sliceMarker", vec![num(0.0)]),
+        Ok(json!([{"time": 1.5, "playCount": 1}]))
+    );
+    assert_eq!(a("/cue/1/sliceMarker/1/time", vec![]), Ok(json!(4.0)));
+    assert_eq!(a("/cue/1/sliceMarker/0/playCount", vec![]), Ok(json!(1)));
+    // The last slice is the cue's Loop.
+    assert_eq!(a("/cue/1/lastSlicePlayCount", vec![]), Ok(json!(3)));
+    assert_eq!(a("/cue/1/lastSliceInfiniteLoop", vec![]), Ok(json!(false)));
+    // A cue with none: an empty list.
+    assert_eq!(a("/cue/2.1/sliceMarkers", vec![]), Ok(json!([])));
+    // Read only: a set is said so.
+    for (address, args) in [
+        ("/cue/1/lastSlicePlayCount", vec![num(2.0)]),
+        ("/cue/1/addSliceMarker", vec![num(2.0)]),
+        ("/cue/1/sliceMarker/0/time", vec![num(2.0)]),
+        ("/cue/1/deleteSliceMarkers", vec![]),
+    ] {
+        assert!(
+            matches!(ask(address, &args), Some(Ask::Bad(_))),
+            "{address}: {:?}",
+            ask(address, &args)
+        );
+    }
+}
