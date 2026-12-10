@@ -222,7 +222,7 @@ pub enum Ask {
 
 /// The cue properties a query (`/cue/<n>/<key>`) or `valuesForKeys` answers,
 /// as QLab names them.
-pub const CUE_KEYS: [&str; 35] = [
+pub const CUE_KEYS: [&str; 38] = [
     "uniqueID",
     "number",
     "name",
@@ -250,6 +250,9 @@ pub const CUE_KEYS: [&str; 35] = [
     "playlistShuffle",
     "autoLoad",
     "infiniteLoop",
+    "sliceMarkers",
+    "lastSlicePlayCount",
+    "lastSliceInfiniteLoop",
     "holdLastFrame",
     "cartPosition",
     "sliderLevel",
@@ -467,12 +470,47 @@ fn cue_ask(cue: &str, rest: &[&str], args: &[OscValue]) -> Option<Ask> {
             }
             .to_string(),
         }),
+        // A slice marker (QLab 5's `sliceMarker/{index}[/time|/playCount]`,
+        // or the index as the argument): read only here.
+        ["slicemarker", i, what @ ("time" | "playcount")] if args.is_empty() => Some(Ask::Get {
+            cue: cue.to_string(),
+            key: format!("slicemarker/{i}/{what}"),
+        }),
+        ["slicemarker", i] if args.is_empty() => Some(Ask::Get {
+            cue: cue.to_string(),
+            key: format!("slicemarker/{i}"),
+        }),
+        ["slicemarker"] if args.len() == 1 => Some(Ask::Get {
+            cue: cue.to_string(),
+            key: format!("slicemarker/{}", number(&args[0]).map_or(-1, |n| n as i64)),
+        }),
+        [
+            "slicemarker"
+            | "slicemarkers"
+            | "lastsliceplaycount"
+            | "lastsliceinfiniteloop"
+            | "addslicemarker"
+            | "deleteslicemarker"
+            | "deleteslicemarkers",
+            ..,
+        ] if !(rest.len() == 1 && args.is_empty() && is_cue_key(rest[0])) => Some(Ask::Bad(
+            "NewQ answers a cue's slice markers but doesn't set them over OSC".into(),
+        )),
         [key] if args.is_empty() && is_cue_key(key) => Some(Ask::Get {
             cue: cue.to_string(),
             key: (*key).to_string(),
         }),
         _ => None,
     }
+}
+
+/// A cue's slice marker as QLab 5 gives it: the end of a slice and that
+/// slice's play count (-1 = until devamped).
+fn slice_marker_json(m: &crate::show::SliceMarker) -> Value {
+    json!({
+        "time": m.at,
+        "playCount": if m.plays == 0 { -1 } else { i64::from(m.plays) },
+    })
 }
 
 /// `valuesForKeys` with its argument, a JSON array of keys.
@@ -701,6 +739,38 @@ pub fn cue_value(w: &mut World, c: &Cue, key: &str) -> Option<Value> {
         "playlistshuffle" => json!(matches!(&c.kind, CueKind::Group(g) if g.shuffles())),
         "cartposition" => json!([0, 0]),
         "infiniteloop" => json!(media?.loop_media),
+        "slicemarkers" => json!(
+            media?
+                .slice_markers
+                .iter()
+                .map(slice_marker_json)
+                .collect::<Vec<_>>()
+        ),
+        // The last slice plays as the cue's Loop says.
+        "lastsliceplaycount" => {
+            let m = media?;
+            json!(match (m.loop_media, m.loop_count) {
+                (false, _) => 1,
+                (true, 0) => -1,
+                (true, n) => i64::from(n),
+            })
+        }
+        "lastsliceinfiniteloop" => {
+            let m = media?;
+            json!(m.loop_media && m.loop_count == 0)
+        }
+        k if k.starts_with("slicemarker/") => {
+            let mut parts = k.split('/').skip(1);
+            let i: usize = parts.next()?.parse().ok()?;
+            let mk = media?.slice_markers.get(i)?;
+            let whole = slice_marker_json(mk);
+            match parts.next() {
+                None => json!([whole]),
+                Some("time") => whole["time"].clone(),
+                Some("playcount") => whole["playCount"].clone(),
+                Some(_) => return None,
+            }
+        }
         "holdlastframe" => json!(media?.hold_last_frame),
         "sliderlevel" | "level" => json!(held(w, ValueTarget::Level)?),
         "opacity" => json!(held(w, ValueTarget::Opacity)?),
