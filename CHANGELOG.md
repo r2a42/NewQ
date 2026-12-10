@@ -6,6 +6,8 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+## 0.48.0
+
 - **Blend modes and masks.** Every cue with a picture has a *Blend and mask* section on its
   *Effects* tab: a blend mode (Add, Subtract, Multiply, Screen, Overlay, Lighten, Darken,
   Difference) that mixes it with what is under it on its display, fades and opacity included;
