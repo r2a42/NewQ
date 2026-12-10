@@ -1122,14 +1122,17 @@ pub fn moments(show: &crate::show::Show, clip: impl Fn(&Path) -> Option<Clip>) -
                                 things.extend(kids.iter().filter_map(&item));
                                 stops.extend(kids.iter().filter_map(stops_of));
                             }
-                            GroupMode::Playlist => {
-                                // One after another: each child a moment of its own.
+                            // One after another (or one at a time: entered,
+                            // or picked at random): each child a moment of its own.
+                            GroupMode::Playlist | GroupMode::Enter | GroupMode::Random => {
                                 for k in kids {
                                     if let Some(i) = item(k) {
                                         sets.push((label(k), vec![(i.0, 0.0, i.2)], Vec::new()));
                                     }
                                 }
                             }
+                            // Never played here.
+                            GroupMode::Other(_) => {}
                         }
                     }
                     _ => {
