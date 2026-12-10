@@ -279,6 +279,8 @@ pub fn editor(ui: &mut Ui, cue_id: CueId, ty: CueType, m: &mut MediaCue, engine:
         let width = ui.available_width().clamp(260.0, 900.0);
         let (rect, resp) =
             ui.allocate_exact_size(Vec2::new(width, HEIGHT), Sense::click_and_drag());
+        #[cfg(test)]
+        ui.data_mut(|d| d.insert_temp(egui::Id::new("wave_edit_rect"), rect));
         let pos = resp.interact_pointer_pos();
         // Ctrl + wheel zooms about the pointer; the wheel sideways (or
         // Shift + wheel) scrolls when zoomed in.
@@ -337,8 +339,14 @@ pub fn editor(ui: &mut Ui, cue_id: CueId, ty: CueType, m: &mut MediaCue, engine:
             }
         }
         // A press takes what is under it, or adds one; a drag moves it.
+        // (A drag is taken where it was pressed, not where it has got to.)
+        let pressed_at = if resp.drag_started() {
+            ui.input(|i| i.pointer.press_origin()).or(pos)
+        } else {
+            pos
+        };
         if (resp.drag_started() || resp.clicked())
-            && let Some(p) = pos
+            && let Some(p) = pressed_at
         {
             let g = match mode {
                 Mode::Trim => Some(Grab::Trim(nearest_handle(t_now(p), m.start, m.end, dur))),

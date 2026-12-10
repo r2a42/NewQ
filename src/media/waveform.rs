@@ -226,6 +226,13 @@ impl WaveformCache {
     }
 
     /// Forget a file so it is read again (it was replaced or relinked).
+    /// Take `w` as `path`'s waveform (a test's, without FFmpeg).
+    #[cfg(test)]
+    pub fn put(&mut self, path: &Path, w: Waveform) {
+        self.entries
+            .insert(path.to_path_buf(), WaveState::Ready(Arc::new(w)));
+    }
+
     pub fn invalidate(&mut self, path: &Path) {
         self.entries.remove(path);
     }
