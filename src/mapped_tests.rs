@@ -50,6 +50,7 @@ pub(crate) fn stretched(texture: Arc<LayerTexture>) -> OutputLayer {
         transform: LayerTransform::default(),
         color: ColorAdjust::default(),
         fx: Default::default(),
+        mix: Default::default(),
     }
 }
 

@@ -453,6 +453,7 @@ fn a_still_change_on_a_screen_redraws_a_display_showing_the_stage() {
         transform: Default::default(),
         color: Default::default(),
         fx: Default::default(),
+        mix: Default::default(),
     });
     live.send(
         &gpu,

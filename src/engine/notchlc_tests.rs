@@ -99,6 +99,7 @@ fn composited(
             transform: LayerTransform::default(),
             color: ColorAdjust::default(),
             fx: VideoFx::default(),
+            mix: &crate::layer_mix::PLAIN,
         }],
         geometry: Geometry {
             canvas: size,

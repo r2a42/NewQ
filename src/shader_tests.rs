@@ -54,6 +54,7 @@ pub(crate) fn composite(gpu: &Gpu, tex: &LayerTexture, size: (u32, u32)) -> Vec<
             transform: LayerTransform::default(),
             color: ColorAdjust::default(),
             fx: VideoFx::default(),
+            mix: &crate::layer_mix::PLAIN,
         }],
         geometry: Geometry {
             canvas: size,

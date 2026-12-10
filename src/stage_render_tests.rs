@@ -39,6 +39,7 @@ pub(crate) fn group(tex: &Arc<LayerTexture>, canvas: (u32, u32)) -> OutputGroup 
             transform: LayerTransform::default(),
             color: ColorAdjust::default(),
             fx: VideoFx::default(),
+            mix: Default::default(),
         }],
         geometry: Geometry {
             canvas,

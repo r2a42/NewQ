@@ -338,6 +338,9 @@ struct LayerShot {
     transform: LayerTransform,
     color: ColorAdjust,
     fx: crate::fx::VideoFx,
+    /// Its blend mode and masks (a mask picture's or track matte's stamp
+    /// among them: the matte isn't a layer of the group).
+    mix: crate::layer_mix::MixShot,
 }
 
 impl Shot {
@@ -385,6 +388,7 @@ fn group_shots(groups: &[OutputGroup]) -> Vec<GroupShot> {
                     transform: l.transform,
                     color: l.color,
                     fx: l.fx,
+                    mix: l.mix.shot(),
                 })
                 .collect();
             (g.geometry.clone(), layers)
@@ -477,6 +481,9 @@ pub struct OutputLayer {
     pub transform: LayerTransform,
     pub color: ColorAdjust,
     pub fx: crate::fx::VideoFx,
+    /// Its blend mode and masks, the mask picture's texture found
+    /// (`layer_mix`); `Default` for Normal and none.
+    pub mix: crate::layer_mix::LayerMix,
 }
 
 /// One output's layers, placed on a screen.
@@ -499,6 +506,7 @@ impl OutputGroup {
                     transform: l.transform,
                     color: l.color,
                     fx: l.fx,
+                    mix: &l.mix,
                 })
                 .collect(),
             geometry: self.geometry.clone(),
@@ -1508,7 +1516,7 @@ fn control_loop(
         egui_wgpu::RendererOptions::default(),
     );
     let compositor = gpu.compositor.pipeline(&gpu.device, config.format);
-    let mut previews = PreviewCache::new(&gpu.device, config.format, compositor.clone());
+    let mut previews = PreviewCache::new(&gpu.device, config.format, compositor.clone(), gpu.compositor.clone());
     previews.window = Some(window.id());
     renderer.callback_resources.insert(previews);
     renderer
@@ -1667,6 +1675,9 @@ pub fn take_preview_due() -> Vec<(Option<WindowId>, Instant)> {
 struct PreviewCache {
     /// The compositor, for the window's format.
     compositor: wgpu::RenderPipeline,
+    /// The device's compositor, for its blend and mask pipelines
+    /// (`layer_mix`).
+    kit: Arc<crate::gpu::Compositor>,
     /// Shows a picture over the preview's rect.
     show: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
@@ -1725,6 +1736,7 @@ impl PreviewCache {
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         compositor: wgpu::RenderPipeline,
+        kit: Arc<crate::gpu::Compositor>,
     ) -> PreviewCache {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("preview picture"),
@@ -1792,6 +1804,7 @@ impl PreviewCache {
         });
         PreviewCache {
             compositor,
+            kit,
             show,
             layout,
             sampler,
@@ -1828,9 +1841,31 @@ impl OutputPreview {
                         color: l.color,
                         fx: l.fx,
                     },
+                    &l.mix,
                     false,
                 );
             }
+        }
+    }
+
+    /// Whether a layer is blended or masked: such a preview is always drawn
+    /// into a picture of its own (`prepare_paced`), never straight into the
+    /// window's pass, where nothing under a layer can be read.
+    pub(crate) fn mixes(&self) -> bool {
+        self.groups
+            .iter()
+            .flat_map(|g| &g.layers)
+            .any(|l| !l.mix.is_plain())
+    }
+
+    /// The pace a preview with a blended or masked layer is drawn at while
+    /// the governor gives it the full rate: every frame, at full size.
+    pub(crate) fn full_pace(&self) -> Pace {
+        Pace {
+            every: Duration::ZERO,
+            scale: 1.0,
+            hold: false,
+            shows: u64::MAX - self.slot.index() as u64,
         }
     }
 
@@ -1885,6 +1920,7 @@ impl OutputPreview {
         }
         let PreviewCache {
             compositor,
+            kit,
             layout,
             sampler,
             format,
@@ -1940,26 +1976,16 @@ impl OutputPreview {
             }
         };
         self.write_uniforms(queue);
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("preview picture"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &c.view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(compositor);
-            self.draw_layers(&mut pass);
-        }
+        // The compositor's own recording (`layer_mix`): plain layers as they
+        // always were, blended and masked ones as on a display.
+        let groups: Vec<DrawGroup> = self.groups.iter().map(OutputGroup::draw).collect();
+        let layers: Vec<&DrawLayer> = groups
+            .iter()
+            .flat_map(|g| &g.layers)
+            .filter(|l| l.opacity > 0.0)
+            .collect();
+        kit.mix
+            .record(encoder, compositor, self.slot, &c.view, &layers, |_| ());
         c.drawn = now;
         c.used = now;
         c.shows = pace.shows;
@@ -2215,6 +2241,7 @@ pub(crate) mod pace_tests {
                 transform: LayerTransform::default(),
                 color: ColorAdjust::default(),
                 fx: VideoFx::default(),
+                mix: Default::default(),
             }],
             geometry: Geometry {
                 canvas: SIZE,
@@ -2395,7 +2422,7 @@ pub(crate) mod pace_tests {
         };
         let compositor = gpu.compositor.pipeline(&gpu.device, FORMAT);
         let mut res = egui_wgpu::CallbackResources::default();
-        res.insert(PreviewCache::new(&gpu.device, FORMAT, compositor.clone()));
+        res.insert(PreviewCache::new(&gpu.device, FORMAT, compositor.clone(), gpu.compositor.clone()));
         res.insert(PreviewPipeline(compositor));
         let red = solid(&gpu, [255, 0, 0, 255]);
         let blue = solid(&gpu, [0, 0, 255, 255]);
@@ -2511,7 +2538,7 @@ pub(crate) mod pace_tests {
         };
         let compositor = gpu.compositor.pipeline(&gpu.device, FORMAT);
         let mut res = egui_wgpu::CallbackResources::default();
-        res.insert(PreviewCache::new(&gpu.device, FORMAT, compositor.clone()));
+        res.insert(PreviewCache::new(&gpu.device, FORMAT, compositor.clone(), gpu.compositor.clone()));
         res.insert(PreviewPipeline(compositor));
         // A half-red, half-green picture, so a wrong placement would show.
         let tex = LayerTexture::new_rgba(&gpu, 2, 1);

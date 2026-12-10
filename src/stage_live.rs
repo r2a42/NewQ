@@ -1003,6 +1003,7 @@ impl StageLive {
             transform: Default::default(),
             color: Default::default(),
             fx: Default::default(),
+            mix: Default::default(),
         }
     }
 

@@ -340,6 +340,7 @@ fn sprite_layer(texture: Arc<LayerTexture>, transform: crate::show::LayerTransfo
         transform,
         color: ColorAdjust::default(),
         fx: Default::default(),
+        mix: Default::default(),
     }
 }
 

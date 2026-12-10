@@ -102,6 +102,7 @@ pub(crate) fn layer(texture: &LayerTexture, opacity: f32) -> DrawLayer<'_> {
         transform: LayerTransform::default(),
         color: ColorAdjust::default(),
         fx: VideoFx::default(),
+        mix: &crate::layer_mix::PLAIN,
     }
 }
 
@@ -1503,6 +1504,7 @@ fn an_output_window_presents_at_8_and_16_bits() {
             transform: LayerTransform::default(),
             color: ColorAdjust::default(),
             fx: VideoFx::default(),
+            mix: Default::default(),
         }],
         geometry: Geometry {
             canvas: (320, 180),
@@ -1639,6 +1641,7 @@ fn a_window_says_which_top_layer_it_presented() {
             transform: LayerTransform::default(),
             color: ColorAdjust::default(),
             fx: VideoFx::default(),
+            mix: Default::default(),
         }],
         geometry: Geometry {
             canvas: (320, 180),

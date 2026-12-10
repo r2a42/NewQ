@@ -622,6 +622,7 @@ fn picture_group(t: &Arc<LayerTexture>) -> OutputGroup {
             transform: Default::default(),
             color: Default::default(),
             fx: Default::default(),
+            mix: Default::default(),
         }],
         geometry: crate::gpu::Geometry {
             canvas: (t.width, t.height),

@@ -538,6 +538,7 @@ fn draw_scene(gpu: &Gpu, kit: &mut WindowKit, format: F, blend: &EdgeBlend) -> D
             transform: LayerTransform::default(),
             color: ColorAdjust::default(),
             fx: VideoFx::default(),
+            mix: &crate::layer_mix::PLAIN,
         }],
         geometry: Geometry {
             canvas: (w, h),

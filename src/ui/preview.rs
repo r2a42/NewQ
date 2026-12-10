@@ -103,7 +103,14 @@ impl egui_wgpu::CallbackTrait for WholeViewport {
         encoder: &mut wgpu::CommandEncoder,
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        if let Some(pace) = self.0.pace {
+        // A blended or masked layer can't be drawn straight into the
+        // window's pass: such a preview is drawn into its own picture even
+        // at the full rate (the governor's pace when it gives way).
+        let pace = self
+            .0
+            .pace
+            .or_else(|| self.0.mixes().then(|| self.0.full_pace()));
+        if let Some(pace) = pace {
             let px = (
                 self.1.width() * screen.pixels_per_point,
                 self.1.height() * screen.pixels_per_point,
@@ -132,7 +139,7 @@ impl egui_wgpu::CallbackTrait for WholeViewport {
         if cut && w >= 1.0 && h >= 1.0 {
             pass.set_viewport(x, y, w, h, 0.0, 1.0);
         }
-        if self.0.pace.is_some() && self.0.paint_paced(pass, resources) {
+        if (self.0.pace.is_some() || self.0.mixes()) && self.0.paint_paced(pass, resources) {
             return;
         }
         self.0.paint(info, pass, resources);
