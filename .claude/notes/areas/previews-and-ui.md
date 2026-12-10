@@ -452,3 +452,26 @@ mixer's load, `media-and-streams.md`'s area).
   through its paced picture (`OutputPreview::mixes`, `full_pace`), governed as before. Tests:
   `ui/mask_ui_tests.rs` (both interfaces, by mouse, scrolling the tab), `preview_edit.rs`'s
   `a_masks_handles_follow_its_picture_…`.
+
+## Content variants in the window (`src/ui/variants_ui.rs`; Dec 2026)
+
+  `cue_section` (the inspector's Basics tab, from `inspector_one` outside the cue's borrow, for
+  a kind that `varies`): *Follows* (`NO_SET` or a set), then a row per choice (● the one in use;
+  a file with *Change…*/*✕*, or *Its own: …* and *Choose…*, red when in `UiState::missing`; a
+  text's words box with its own words as the hint) and `PLAYING_WORDS`; with no sets a pointer
+  to `settings::VARIANTS` (Settings ▸ Show, before Cue templates). `settings_section`: per set a
+  name box, the count of cues following it, *Remove set*, a radio per choice
+  (`Action::ChooseVariant`), name boxes, *✕*, *+ Choice*; *+ Variant set*. `top_bar`: a combo per
+  set at the right of the classic transport and the new interface's strip (greyed on a
+  follower, `network::locked`, and under `test_locked`). `Action::ChooseVariant` is not in
+  `edits_the_show` (it works in Show mode); `SetVariantFile`/`RelinkVariant` are.
+  `DialogFor::VariantFile(cue, choice, type)`/`LocateVariant(path, type)` (the media filter
+  of the type). A Set variant control cue's rows: `set_variant_rows` (FormCx::variant_sets);
+  the cue list's target says `set_variant_words` (`timeline::describe_control`). Cue list:
+  `name_and_variant` ("Welcome   · French"), the missing mark, target text and the network's
+  `cue_mark` read `Engine::played` (the choice in use). Media manager: `variant_file_row`
+  (through the shared `file_row`, as `mask_file_row` now is), counted in `missing_count`, the
+  files the missing check looks at and the Media page's count. Tests:
+  `ui/variants_ui_tests.rs` (by mouse in both interfaces; the top bar in Show mode; the cue
+  list's mark; OSC, web and `run_remote`; relink/collect/manifest; templates, paste and
+  spread).

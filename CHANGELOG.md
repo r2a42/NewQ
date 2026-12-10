@@ -6,6 +6,16 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+- **Content variants.** One show, several versions of its content: make a set such as
+  *Language* (English, French, German) in *Settings ▸ Show ▸ Variants*, and give a video,
+  sound, still or text cue its own file (or words) for each choice on its *Basics* tab. Switch
+  the choice in use from the top bar (Show mode too), a *Set variant* control cue, OSC
+  (`/newq/variant/<set> <choice>`) or the web remote. A cue already playing plays on with what
+  it started with; display computers switch with the primary at the same moment. Every
+  alternative file travels, is collected and is counted missing like any media. Shows saved
+  before load and save exactly as they did. Tried on one computer and in simulation of a show
+  network, not yet across real computers.
+
 ## 0.48.0
 
 - **Blend modes and masks.** Every cue with a picture has a *Blend and mask* section on its
