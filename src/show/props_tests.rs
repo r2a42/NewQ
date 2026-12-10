@@ -750,3 +750,30 @@ fn a_timecode_templates_ltc_output_must_be_this_shows() {
     };
     assert_eq!(t.ltc_output, None);
 }
+
+#[test]
+fn a_fades_shader_numbers_dont_cross_from_another_show() {
+    let (mut show, ids) = show_with(&[CueType::Fade, CueType::Fade]);
+    let mut from = show.cue(ids[0]).unwrap().clone();
+    if let CueKind::Fade(f) = &mut from.kind {
+        f.shader.insert("glow".into(), ParamValue::Number(0.5));
+    }
+    let other = Source {
+        same_show: false,
+        timed: false,
+        child: false,
+    };
+    show.paste_properties_from(&from, &ids[1..], &[PropGroup::Effects], other);
+    let CueKind::Fade(f) = &show.cue(ids[1]).unwrap().kind else {
+        panic!()
+    };
+    assert!(
+        f.shader.is_empty(),
+        "they name that show's shader's numbers"
+    );
+    show.paste_properties(&from, &ids[1..], &[PropGroup::Effects]);
+    let CueKind::Fade(f) = &show.cue(ids[1]).unwrap().kind else {
+        panic!()
+    };
+    assert_eq!(f.shader.len(), 1, "from this show they are pasted");
+}

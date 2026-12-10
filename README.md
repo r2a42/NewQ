@@ -1260,8 +1260,8 @@ stays on the computer until you send it yourself.
   MIDI notes and times are never pasted, nor a clip's or slide's place as a pre-wait;
   from another show a cue keeps its own display, outputs, bus and channels. One paste is
   one step to undo. While the dialog is open, Esc closes it (it doesn't fade anything
-  out) and nothing acts on the cues behind it, while GO, Space, P, hotkeys and a
-  presenter's remote still run the show; show mode closes it. The copy is kept when
+  out) and nothing acts on the cues behind it, while GO, Space, P and hotkeys still
+  run the show; show mode closes it. The copy is kept when
   you open another show, to paste into it.
 - **Editing several cues at once:** pick cues (Ctrl-click or Shift-click) and
   change a setting in the inspector: it is changed in all of them, whatever it

@@ -994,7 +994,15 @@ fn a_show_taken_from_the_network_is_another_show_for_the_copy() {
         &mut e,
         &mut st,
     );
+    ui_apply(
+        Action::Inspector(Do::AskPasteProperties),
+        &mut show,
+        &mut e,
+        &mut st,
+    );
+    assert!(st.inspector.pasting);
     st.took_synced_show(&show, &mut e);
+    assert!(!st.inspector.pasting, "the show taken closes the dialog");
     paste_geometry(&mut show, &mut e, &mut st, picture);
     let first = show.outputs[0].id;
     assert_eq!(
@@ -1032,7 +1040,7 @@ fn show_mode_and_a_test_close_the_dialog() {
 }
 
 #[test]
-fn hotkeys_and_the_presenters_keys_work_behind_the_dialog_and_copy_does_not() {
+fn hotkeys_work_behind_the_dialog_and_copy_does_not() {
     let (mut show, video, _) = routed();
     show.cues[0].hotkey = Some("Q".into());
     let mut st = UiState::default();
@@ -1043,6 +1051,8 @@ fn hotkeys_and_the_presenters_keys_work_behind_the_dialog_and_copy_does_not() {
         matches!(a[..], [Action::FireCue(id)] if id == video),
         "a hotkey fires"
     );
+    // (Show mode closes the dialog, so the presenter's keys never meet it;
+    // should both be so, they still go through: a safety net.)
     st.show_mode = true;
     let (a, _) = keys_in(&show, &st, vec![key(Key::ArrowRight, none)], none);
     assert!(

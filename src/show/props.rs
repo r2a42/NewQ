@@ -351,7 +351,12 @@ fn paste_group(
             }
         },
         PropGroup::Effects => match (&from.kind, &mut to.kind) {
-            (CueKind::Fade(a), CueKind::Fade(b)) => b.shader = a.shader.clone(),
+            // (Its numbers are its target shader's: that show's, from another.)
+            (CueKind::Fade(a), CueKind::Fade(b)) => {
+                if src.same_show {
+                    b.shader = a.shader.clone();
+                }
+            }
             (a, b) => {
                 let (Some(a), Some(b)) = (a.media(), b.media_mut()) else {
                     return false;

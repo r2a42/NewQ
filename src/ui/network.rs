@@ -1275,8 +1275,10 @@ impl UiState {
         }
         self.forget_multi();
         self.capture_hotkey = None;
-        // (No epoch bump: that drives alignment and the rest.)
+        // (No epoch bump: that drives alignment and the rest.) The dialog
+        // closes, as for a show opened: a follower's edits don't stick.
         self.inspector.copied_from_elsewhere();
+        self.inspector.close_dialog();
     }
 }
 
