@@ -532,6 +532,10 @@ struct Scratch {
 /// A scratch picture's slot (by index), format and size.
 type ScratchKey = (usize, wgpu::TextureFormat, (u32, u32));
 
+/// How many sizes of scratch pictures a slot keeps at one format (the 3D
+/// stage's feeds take turns at two or more).
+const SIZES_KEPT: usize = 2;
+
 /// Let go of a slot's scratch pictures not used for this long.
 const KEEP_UNUSED: Duration = Duration::from_secs(10);
 
@@ -790,6 +794,20 @@ impl MixKit {
         if let Some(s) = kept.get(&key) {
             *s.used.lock().unwrap_or_else(|e| e.into_inner()) = now;
             return s.clone();
+        }
+        // At most `SIZES_KEPT` sizes a slot and format (a preview being
+        // resized draws a new size each frame): the least lately used goes.
+        let same = |k: &ScratchKey| k.0 == key.0 && k.1 == key.1;
+        while kept.keys().filter(|k| same(k)).count() >= SIZES_KEPT {
+            let oldest = kept
+                .iter()
+                .filter(|(k, _)| same(k))
+                .min_by_key(|(_, s)| *s.used.lock().unwrap_or_else(|e| e.into_inner()))
+                .map(|(k, _)| *k);
+            match oldest {
+                Some(k) => kept.remove(&k),
+                None => break,
+            };
         }
         let texture = |label, usage| {
             self.device.create_texture(&wgpu::TextureDescriptor {

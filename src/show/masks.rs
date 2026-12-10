@@ -442,3 +442,38 @@ impl Show {
         out
     }
 }
+
+/// Whether `cue` taking `target` as its track matte closes a ring: walking
+/// from `target` along each cue's matte (`next`) comes back to `cue`. A cue
+/// can't be its own matte either. The one walk every check uses (the
+/// engine's layers, GO, the chooser, a paste).
+pub fn would_cycle_by(next: impl Fn(CueId) -> Option<CueId>, cue: CueId, target: CueId) -> bool {
+    let mut at = target;
+    let mut steps = 0usize;
+    loop {
+        if at == cue {
+            return true;
+        }
+        // (A ring that doesn't hold `cue` is no ring of its: a long chain
+        // is cut off, it can't hold more cues than a show has.)
+        steps += 1;
+        if steps > 100_000 {
+            return false;
+        }
+        match next(at) {
+            Some(n) => at = n,
+            None => return false,
+        }
+    }
+}
+
+impl Show {
+    /// `would_cycle_by` over the show's cues.
+    pub fn matte_would_cycle(&self, cue: CueId, target: CueId) -> bool {
+        would_cycle_by(
+            |c| self.cue(c)?.kind.media()?.mask.matte_cue(),
+            cue,
+            target,
+        )
+    }
+}

@@ -659,3 +659,30 @@ fn the_pipelines_are_warmed_before_the_first_blended_frame() {
     );
     assert_eq!(gpu.compositor.mix.made().0, 6);
 }
+
+/// A blended preview being resized (a new size each frame) keeps at most
+/// two sizes of scratch pictures, never one for each size it went through.
+#[test]
+fn a_resized_blended_preview_keeps_at_most_two_scratch_sizes() {
+    let Some(gpu) = gpu() else { return };
+    let under = solid(&gpu, [100, 100, 100, 255]);
+    let top = solid(&gpu, [200, 50, 50, 255]);
+    let screen = blended(BlendMode::Screen);
+    let pipeline = gpu.compositor.pipeline(&gpu.device, EIGHT);
+    for n in 0..50u32 {
+        let size = (16 + n, 9 + n / 2);
+        let target = target_of(&gpu, EIGHT, size);
+        let view = target.create_view(&Default::default());
+        let groups = [DrawGroup {
+            layers: vec![layer(&under, 1.0, &PLAIN), layer(&top, 1.0, &screen)],
+            geometry: Geometry {
+                canvas: size,
+                ..geometry()
+            },
+        }];
+        let cmd = gpu.composite(&pipeline, Slot::Preview, &view, &groups, None);
+        read(&gpu, &target, vec![cmd]);
+        assert!(gpu.compositor.mix.made().1 <= 2, "at {n}: {:?}", gpu.compositor.mix.made());
+    }
+    assert_eq!(gpu.compositor.mix.scratches_made(), 50, "each size drew");
+}
