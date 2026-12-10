@@ -541,6 +541,7 @@ impl Engine {
                 anchor: a.anchor.unwrap_or(now - a.elapsed),
                 stopping: a.stopping,
                 sound: a.sound_zero,
+                left: a.slices_left(),
             })
             .collect();
         cues.sort_by(|a, b| a.cue.0.cmp(&b.cue.0).then(a.anchor.total_cmp(&b.anchor)));
@@ -636,7 +637,8 @@ impl Engine {
                 _ => None,
             })
             .collect();
-        let mut start: Vec<(CueId, usize, f64)> = Vec::new();
+        let mut start: Vec<(CueId, usize, f64, Vec<[u32; 2]>)> = Vec::new();
+        let mut left: Vec<(u64, Vec<[u32; 2]>)> = Vec::new();
         let mut stop: Vec<u64> = Vec::new();
         let mut shift: Vec<(u64, f64)> = Vec::new();
         for (cue, list) in &theirs {
@@ -676,12 +678,17 @@ impl Engine {
                         }
                         let d = Doubt::Missing(*cue, n);
                         if doubts.seen.contains(&d) {
-                            start.push((*cue, n, c.anchor));
+                            start.push((*cue, n, c.anchor, c.left.clone()));
                         } else {
                             seen.insert(d);
                         }
                     }
                     Some((instance, anchor, _)) => {
+                        // A slice the primary has left that this one hasn't
+                        // (a devamp missed): left here too, from its next pass.
+                        if !c.left.is_empty() {
+                            left.push((*instance, c.left.clone()));
+                        }
                         let off = anchor - c.anchor;
                         // A screen cue's own time is never moved: the screen
                         // it moves would jump (R21). The screens are put right
@@ -736,7 +743,10 @@ impl Engine {
                 }
             }
         }
-        for (cue, n, anchor) in start {
+        for (instance, l) in left {
+            self.take_slices_left(instance, &l);
+        }
+        for (cue, n, anchor, slices_left) in start {
             let from = (now - anchor).max(0.0);
             let before = self.next_instance;
             self.start_with(
@@ -745,6 +755,7 @@ impl Engine {
                 None,
                 StartAt {
                     from,
+                    slices_left,
                     ..StartAt::default()
                 },
             );

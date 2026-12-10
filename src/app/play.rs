@@ -1530,6 +1530,7 @@ mod tests {
                     anchor: 0.0,
                     stopping: false,
                     sound: None,
+                    left: Vec::new(),
                 }],
                 ..Default::default()
             },

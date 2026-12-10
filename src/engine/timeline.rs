@@ -1268,6 +1268,7 @@ impl Engine {
             keep_time: false,
         });
         a.pass_len = p.pass_len;
+        a.course = p.course;
         a.speed = p.speed;
         a.lead = x.lead;
         a.run = Some(instance);
@@ -1370,6 +1371,7 @@ impl Engine {
                     lead: a.lead,
                     hold: true,
                     chase: Some(a),
+                    slices_left: Vec::new(),
                 },
             );
         }

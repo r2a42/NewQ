@@ -209,7 +209,7 @@ impl Children {
         })))
     }
 
-    fn spawn(
+    pub(super) fn spawn(
         &self,
         cmd: &mut Command,
         error: &Arc<Mutex<Option<String>>>,
@@ -247,7 +247,7 @@ impl Children {
         Ok((id, stdout))
     }
 
-    fn release(&self, id: u64) {
+    pub(super) fn release(&self, id: u64) {
         let child = {
             let mut st = self.0.lock();
             st.live

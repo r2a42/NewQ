@@ -5,6 +5,7 @@
 
 use super::ffmpeg::Ffmpeg;
 use super::playback::{Children, PassFeed, Playback};
+use super::slices::CourseFeed;
 use crate::fx::{AudioChain, FxShared};
 #[cfg(test)]
 use crate::show::AudioOutputConfig;
@@ -1392,6 +1393,32 @@ impl AudioOut {
         speed: Option<SpeedPlan>,
         bus: Option<BusId>,
     ) -> Result<Voice> {
+        self.spawn_voice_sliced(
+            ff, path, start, playback, gain, route, sound, rate, matrix, play_on, speed, bus, None,
+        )
+    }
+
+    /// `spawn_voice_routed`, played along `sliced`'s course (its slices and
+    /// envelope; `start` and `playback` are then not used) when given.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_voice_sliced(
+        &self,
+        ff: &Ffmpeg,
+        path: &Path,
+        start: f64,
+        playback: Playback,
+        gain: f32,
+        route: (Option<AudioOutputId>, u16),
+        sound: &[EffectKind],
+        rate: f64,
+        matrix: Option<&Matrix>,
+        play_on: Option<PlayOn>,
+        speed: Option<SpeedPlan>,
+        bus: Option<BusId>,
+        sliced: Option<Sliced>,
+    ) -> Result<Voice> {
+        // (A sliced course plays on past its last slice by its own plan.)
+        let play_on = if sliced.is_some() { None } else { play_on };
         let src = matrix.map_or(2, |m| m.source_channels.clamp(1, MAX_SOURCE_CHANNELS));
         let to = self.dest(route.0, bus);
         let route = (self.sound_output(route.0, to.bus), route.1);
@@ -1498,10 +1525,31 @@ impl AudioOut {
                 Ok(feed)
             }
         };
+        // Along a course of slices: one decoder from a place in the file on,
+        // read through the slices that follow it there.
+        let build_course = sliced.map(|sl| {
+            let (children, error) = (children.clone(), error.clone());
+            let command = command.clone();
+            let per_sec = sr as f64 / rate;
+            let envelope = sl.envelope.clone();
+            let goes_round = sl.course.plan.slices.iter().any(|s| s.plays != Some(1));
+            let make = move || {
+                CourseFeed::start(
+                    &children,
+                    &error,
+                    sl.course,
+                    sl.from,
+                    per_sec,
+                    move |from| command(super::slices::seek_args(from), Vec::new()),
+                )
+            };
+            (make, envelope, goes_round)
+        });
         let error_t = error.clone();
         // A loop that can be released is not read far ahead, so that a release
-        // takes effect near the end of the pass that is playing.
-        let throttle = play_on.is_some();
+        // takes effect near the end of the pass that is playing; nor is a
+        // course whose slices go round (`slices::DEVAMP_MARGIN`).
+        let throttle = play_on.is_some() || build_course.as_ref().is_some_and(|c| c.2);
         // Looping passes are cut or padded to an exact length, so repeats
         // don't drift and stay locked to the video's frame count.
         let samples = |l: f64| (l / rate * sr as f64).round().max(1.0) as u64;
@@ -1531,14 +1579,17 @@ impl AudioOut {
                     *said.lock() = Some(READER_PANICKED.into());
                     over.eof.store(true, Ordering::Release);
                 });
-                let mut feed = match build_feed() {
-                    Ok(feed) => feed,
-                    Err(e) => {
-                        *error_t.lock() = Some(format!("{e:#}"));
-                        shared2.eof.store(true, Ordering::Release);
-                        return;
-                    }
+                let mut course = None;
+                let mut feed = None;
+                let built = match build_course {
+                    Some((make, envelope, _)) => make().map(|f| course = Some((f, envelope))),
+                    None => build_feed().map(|f| feed = Some(f)),
                 };
+                if let Err(e) = built {
+                    *error_t.lock() = Some(format!("{e:#}"));
+                    shared2.eof.store(true, Ordering::Release);
+                    return;
+                }
                 // Queue one frame; false if the voice was stopped meanwhile.
                 let mut push = |frame: &[f32]| -> bool {
                     if throttle {
@@ -1577,6 +1628,28 @@ impl AudioOut {
                 let silence = [0.0f32; MAX_SOURCE_CHANNELS];
                 let mut samples_in = [0.0f32; MAX_SOURCE_CHANNELS];
                 let mut first = true;
+                if let Some((mut feed, envelope)) = course {
+                    if let Err(e) =
+                        read_course(&mut feed, envelope.as_ref(), src, &mut |frame: &[f32]| {
+                            emit(&mut push, &mut stretch, frame, src)
+                        })
+                    {
+                        *error_t.lock() = Some(e);
+                    }
+                    if let Some((st, out, _)) = &mut stretch {
+                        st.finish();
+                        out.clear();
+                        st.pull(out);
+                        for f in out.chunks_exact(src) {
+                            if !push(f) {
+                                break;
+                            }
+                        }
+                    }
+                    shared2.eof.store(true, Ordering::Release);
+                    return;
+                }
+                let Some(mut feed) = feed else { return };
                 'outer: loop {
                     let mut n: u64 = 0; // stereo frames queued this pass
                     // The first pass of a jump into a loop is short.
@@ -2284,7 +2357,15 @@ pub struct PlayOn {
 }
 
 /// How far ahead, in tenths of a second, a loop that can be released is read.
-const RELEASE_LOOKAHEAD: u64 = 8;
+pub const RELEASE_LOOKAHEAD: u64 = 8;
+
+/// A voice played along a course of slices (`media::slices`): from course
+/// time `from` (a seek), with the cue's level envelope.
+pub struct Sliced {
+    pub course: Arc<super::slices::Course>,
+    pub from: f64,
+    pub envelope: Option<super::slices::Envelope>,
+}
 
 /// The chain for `sound` and the numbers it shares with the engine, or
 /// nothing if there are no sound effects.
@@ -2874,6 +2955,91 @@ fn route_frame(frame: &mut [f32], first: usize, l: f32, r: f32) {
 /// What a reader does with a frame it has decoded: queue it, or with a
 /// keyframed speed hand it to the stretcher and queue what that has ready.
 /// False if the voice was stopped.
+/// Read a sound along its course of slices (`slices::CourseFeed`) into
+/// `emit`, each pass cut or padded with silence to its exact count of frames,
+/// and each frame put through the envelope at its place in the file. Ends
+/// at the end of the course, when `emit` says the voice has gone (Ok), or
+/// with what went wrong.
+fn read_course(
+    feed: &mut CourseFeed,
+    envelope: Option<&super::slices::Envelope>,
+    src: usize,
+    emit: &mut dyn FnMut(&[f32]) -> bool,
+) -> Result<(), String> {
+    let frame_bytes = 4 * src;
+    let mut bytes = vec![0u8; 16 * 1024];
+    let mut carry: Vec<u8> = Vec::with_capacity(32 * 1024);
+    let mut pos = 0usize;
+    let silence = [0.0f32; MAX_SOURCE_CHANNELS];
+    let mut frame = [0.0f32; MAX_SOURCE_CHANNELS];
+    loop {
+        let whole = feed.left_in_pass();
+        let mut left = whole;
+        let mut decoded = 0u64;
+        while left != Some(0) {
+            if carry.len() - pos >= frame_bytes {
+                for (k, b) in carry[pos..pos + frame_bytes]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .enumerate()
+                {
+                    frame[k] = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                }
+                if let Some(env) = envelope {
+                    let g = env.gain(feed.file_now());
+                    for v in &mut frame[..src] {
+                        *v *= g;
+                    }
+                }
+                if !emit(&frame[..src]) {
+                    return Ok(());
+                }
+                pos += frame_bytes;
+                feed.took(true);
+                decoded += 1;
+                left = left.map(|l| l - 1);
+                if let (Some(w), Some(l)) = (whole, left)
+                    && l * 2 <= w
+                {
+                    feed.prefetch();
+                }
+                continue;
+            }
+            carry.drain(..pos);
+            pos = 0;
+            let Some(out) = feed.stdout() else {
+                // The decoder ended early: silence to the end of the pass
+                // (or the tail is over).
+                let Some(l) = left else { return Ok(()) };
+                for _ in 0..l {
+                    if !emit(&silence[..src]) {
+                        return Ok(());
+                    }
+                    feed.took(false);
+                }
+                break;
+            };
+            match out.read(&mut bytes) {
+                Ok(0) | Err(_) => feed.ran_dry(),
+                Ok(n) => carry.extend_from_slice(&bytes[..n]),
+            }
+        }
+        // A pass that decodes nothing is an error, not a reason to go round for ever.
+        if decoded == 0 && whole.is_some_and(|w| w > 0) {
+            return Err("the sound's slice decoded to nothing".into());
+        }
+        match feed.next_pass() {
+            None => return Ok(()),
+            Some(true) => {
+                carry.clear();
+                pos = 0;
+            }
+            Some(false) => {}
+        }
+    }
+}
+
 fn emit(
     push: &mut impl FnMut(&[f32]) -> bool,
     stretch: &mut Option<(Stretcher, Vec<f32>, usize)>,

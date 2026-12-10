@@ -37,6 +37,7 @@ pub(crate) mod stage_view;
 mod screen_cue;
 pub(crate) mod shader_cue;
 mod text_cue;
+mod wave_edit;
 // Image sequences: the question, the Add item's answer, the cue's rows.
 mod cue_media;
 mod sequence_ui;
@@ -1714,6 +1715,14 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
     let dragged = st.preview_edit.take_done();
     let acted = acted && !mid_drag;
     if st.preview_edit.dragging() {
+        st.history.hold(now);
+    }
+    // The waveform editor's press is a step of its own; its drag is one step.
+    let wave = wave_edit::take_undo(ui.ctx());
+    if wave.pressed {
+        st.history.end_burst();
+    }
+    if wave.dragging {
         st.history.hold(now);
     }
     if json_due(
@@ -12463,7 +12472,7 @@ fn media_inspector(
                 ui.end_row();
                 if ty != CueType::Image {
                     ui.label("Waveform");
-                    waveform_trim(ui, m, engine);
+                    wave_edit::editor(ui, cue_id, ty, m, engine);
                     ui.end_row();
                 }
                 ui.label("");
@@ -13968,120 +13977,6 @@ fn audio_matrix(ui: &mut Ui, m: &mut MediaCue, rows: usize, cols: usize) {
             .weak(),
     );
     audio_buses::crosspoint_grid(ui, "Cue matrix", &mut m.matrix, rows, cols, "In");
-}
-
-fn waveform_trim(ui: &mut Ui, m: &mut MediaCue, engine: &mut Engine) {
-    if m.file.as_os_str().is_empty() {
-        ui.label(RichText::new("Choose a file").weak());
-        return;
-    }
-    if m.sequence.is_some() {
-        ui.label(
-            RichText::new("An image sequence has no sound.")
-                .weak()
-                .small(),
-        );
-        return;
-    }
-    let hint = match engine.probe_state(&m.file) {
-        ProbeState::Ready(i) => i.duration,
-        _ => None,
-    };
-    let ff = engine.ff.clone();
-    let wave = match engine.waveforms.get(ff.as_ref(), &m.file, hint) {
-        WaveState::Ready(w) => w.clone(),
-        WaveState::Pending => {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(RichText::new("Reading the sound…").weak());
-            });
-            return;
-        }
-        WaveState::Failed(why) => {
-            ui.label(RichText::new(format!("No waveform: {why}")).weak().small());
-            return;
-        }
-    };
-    let dur = wave.duration.max(0.001);
-    ui.vertical(|ui| {
-        let width = ui.available_width().clamp(260.0, 720.0);
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 64.0), Sense::click_and_drag());
-        let to_t = |x: f32| (f64::from(x - rect.left()) / f64::from(rect.width())) * dur;
-        let to_x = |t: f64| rect.left() + (t / dur) as f32 * rect.width();
-        let pos = resp.interact_pointer_pos();
-        // The handle picked when a drag begins stays the one dragged.
-        let id = resp.id.with("handle");
-        if (resp.drag_started() || resp.clicked())
-            && let Some(p) = pos
-        {
-            let h = nearest_handle(to_t(p.x), m.start, m.end, dur);
-            ui.memory_mut(|mem| mem.data.insert_temp(id, h));
-        }
-        if (resp.dragged() || resp.clicked())
-            && let Some(p) = pos
-            && let Some(h) = ui.memory(|mem| mem.data.get_temp::<TrimHandle>(id))
-        {
-            (m.start, m.end) = move_handle(h, to_t(p.x), m.start, m.end, dur);
-        }
-
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 3.0, ui.visuals().extreme_bg_color);
-        let (from, to) = (
-            to_x(within(m.start, 0.0, dur)),
-            to_x(within(m.end.unwrap_or(dur), 0.0, dur)),
-        );
-        painter.rect_filled(
-            egui::Rect::from_min_max(egui::pos2(from, rect.top()), egui::pos2(to, rect.bottom())),
-            0.0,
-            ui.visuals().faint_bg_color,
-        );
-        let mid = rect.center().y;
-        let half = rect.height() / 2.0 - 3.0;
-        for px in 0..rect.width() as usize {
-            let x = rect.left() + px as f32;
-            let peak = wave.peak_between(to_t(x), to_t(x + 1.0)).sqrt();
-            let h = (peak * half).max(0.5);
-            let color = if x >= from && x <= to {
-                PLAYING.gamma_multiply(1.4)
-            } else {
-                ui.visuals().weak_text_color().gamma_multiply(0.5)
-            };
-            painter.line_segment(
-                [egui::pos2(x + 0.5, mid - h), egui::pos2(x + 0.5, mid + h)],
-                Stroke::new(1.0, color),
-            );
-        }
-        for x in [from, to] {
-            painter.line_segment(
-                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-                Stroke::new(2.0, PLAYHEAD),
-            );
-            let grip = egui::Rect::from_center_size(
-                egui::pos2(x, rect.top() + 6.0),
-                Vec2::new(10.0, 10.0),
-            );
-            painter.rect_filled(grip, 2.0, PLAYHEAD);
-        }
-        if resp.hovered() || resp.dragged() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-        }
-        let out = m.end.unwrap_or(dur);
-        ui.label(
-            RichText::new(format!(
-                "In {} · Out {}{} · plays {}   (drag the yellow ends)",
-                fmt_time(m.start),
-                fmt_time(out),
-                if m.end.is_none() {
-                    " (end of file)"
-                } else {
-                    ""
-                },
-                fmt_time((out - m.start).max(0.0)),
-            ))
-            .weak()
-            .small(),
-        );
-    });
 }
 
 /// Colour correction and the chroma key of a visual cue; edits apply live.

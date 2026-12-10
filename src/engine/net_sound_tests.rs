@@ -731,6 +731,7 @@ fn a_cue_started_to_match_the_primary_that_goes_again_is_not_started_over_and_ov
             anchor,
             stopping: false,
             sound: Some(anchor),
+            left: Vec::new(),
         }],
         ..Default::default()
     };

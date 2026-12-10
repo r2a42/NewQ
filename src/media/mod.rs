@@ -12,6 +12,7 @@ pub mod notchlc_test_encoder;
 pub(crate) mod notchlc_tests;
 pub mod playback;
 pub mod sequence;
+pub mod slices;
 pub mod video;
 pub mod waveform;
 

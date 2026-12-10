@@ -206,6 +206,22 @@ pub struct CueNow {
     /// before 0.24.2 neither sends nor reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sound: Option<f64>,
+    /// A cue playing as slices (`media::slices`): the slices it has left
+    /// (devamped), each `[slice, after how many passes]`, so a follower that
+    /// starts it part way, or missed a devamp, plays the same course. Unwritten
+    /// when none; a value this NewQ can't read is none.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "lenient_left"
+    )]
+    pub left: Vec<[u32; 2]>,
+}
+
+/// `CueNow::left`, or none when a later NewQ writes it some other way.
+fn lenient_left<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<[u32; 2]>, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).unwrap_or_default())
 }
 
 /// Where a timeline's run is, as the heartbeat has it.

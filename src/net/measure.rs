@@ -829,6 +829,7 @@ mod tests {
                     anchor: a,
                     stopping: false,
                     sound: None,
+                    left: Vec::new(),
                 })
                 .collect(),
             runs: run
