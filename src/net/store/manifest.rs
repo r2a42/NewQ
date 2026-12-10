@@ -454,6 +454,8 @@ fn listed_paths(show: &Show, frames: bool) -> Vec<PathBuf> {
     let models = show.stage3d.model_keys().into_iter().map(|k| k.path);
     // Displays' MPCDI files too (a follower reads its own copy).
     let mpcdi = show.mpcdi_paths();
+    // The cues' mask files (`show::masks`), as a cue's file.
+    let masks = show.mask_paths();
     show.cues
         .iter()
         .filter_map(|c| c.kind.linked_media())
@@ -464,6 +466,7 @@ fn listed_paths(show: &Show, frames: bool) -> Vec<PathBuf> {
         .chain(venue)
         .chain(models)
         .chain(mpcdi)
+        .chain(masks)
         .filter(|f| !f.as_os_str().is_empty())
         .filter(|f| seen.insert(f.clone()))
         .collect()

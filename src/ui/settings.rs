@@ -1315,7 +1315,8 @@ fn media_page(ui: &mut Ui, show: &mut Show, st: &mut UiState, actions: &mut Vec<
         + relink::venue_files(show, &st.venue_side).len()
         + relink::screen_files(show, &st.screen_sides).len()
         + show.mpcdi_paths().len()
-        + relink::template_files(show).len();
+        + relink::template_files(show).len()
+        + relink::mask_paths(show).len();
     let missing = st.missing_count(show);
     section(ui, &FILES.heading(), |ui| {
         ui.horizontal(|ui| {
