@@ -3088,12 +3088,17 @@ fn group_mode_words(g: &crate::show::GroupCue) -> String {
 
 /// A group's line in the cue list: `cue_target_text`; for one that picks at
 /// random or shuffles, the child it plays next first, where the narrow column
-/// shows it ("next 3 · Name · random").
+/// shows it ("random · next 3 · Name").
 fn group_target_text(show: &Show, engine: &Engine, c: &Cue) -> String {
     match &c.kind {
         CueKind::Group(g) if g.draws() => {
             match engine.group_next(show, c.id).and_then(|id| show.cue(id)) {
-                Some(next) => format!("next {} · {}", cue_label(next), group_mode_words(g)),
+                Some(next) => {
+                    // The mode first (a shuffled playlist goes without "play in
+                    // order"), so the narrow column shows both.
+                    let words = group_mode_words(g).replace("play in order, ", "");
+                    format!("{words} · next {}", cue_label(next))
+                }
                 None => cue_target_text(show, c),
             }
         }
