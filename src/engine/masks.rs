@@ -414,8 +414,10 @@ fn look_on_thread(path: PathBuf, look: Look) -> Receiver<Stood> {
 
 /// The mask pictures read here, by file and how it stood: cues sharing a
 /// mask file share its picture (one copy however many use it).
-static READ_PICTURES: std::sync::Mutex<Vec<((PathBuf, Stood), std::sync::Weak<RgbaImage>)>> =
-    std::sync::Mutex::new(Vec::new());
+static READ_PICTURES: std::sync::Mutex<Vec<ReadPicture>> = std::sync::Mutex::new(Vec::new());
+
+/// A picture read (by file and how it stood), while any cue holds it.
+type ReadPicture = ((PathBuf, Stood), std::sync::Weak<RgbaImage>);
 
 /// Read a mask file (PNG or JPEG) on a thread, at most `MASK_MOST` either
 /// way: how it stood (looked at there, by `look`), and its picture, shared
