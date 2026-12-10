@@ -130,10 +130,12 @@ fn a_mask_file_that_cant_be_read_is_said_and_shows_nothing_through_it() {
         .mask
         .picture = Some(MaskPicture::file(bad.clone()));
     e.fire(&show, id);
-    tick_until(&mut e, &show, "said", |e| {
+    // Said, and its picture up (either may come first).
+    tick_until(&mut e, &show, "said and up", |e| {
         e.messages
             .iter()
             .any(|(_, p)| p.contains("mask file") && p.contains("can't be read"))
+            && !e.layers(out).is_empty()
     });
     assert!(
         e.layers(out)

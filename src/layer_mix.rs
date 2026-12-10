@@ -529,6 +529,9 @@ struct Scratch {
     used: Mutex<Instant>,
 }
 
+/// A scratch picture's slot (by index), format and size.
+type ScratchKey = (usize, wgpu::TextureFormat, (u32, u32));
+
 /// Let go of a slot's scratch pictures not used for this long.
 const KEEP_UNUSED: Duration = Duration::from_secs(10);
 
@@ -551,7 +554,7 @@ pub struct MixKit {
     pipelines: Mutex<HashMap<(wgpu::TextureFormat, Pipe), wgpu::RenderPipeline>>,
     /// By slot, format and size: one slot may draw two sizes in turn (the
     /// 3D stage's feeds share `Slot::Stage`), and each keeps its own.
-    scratch: Mutex<HashMap<(usize, wgpu::TextureFormat, (u32, u32)), Arc<Scratch>>>,
+    scratch: Mutex<HashMap<ScratchKey, Arc<Scratch>>>,
     /// The formats the compositor draws in here (`Compositor::pipeline`).
     formats: Mutex<Vec<wgpu::TextureFormat>>,
     /// A warm-up is under way (`warm`).

@@ -1596,16 +1596,24 @@ stays on the computer until you send it yourself.
     choose *Alpha*: opaque shows, see-through hides); *Invert* swaps them. The
     file is show media like any cue's file: it is copied to the other computers of
     a show network, the Media manager lists it, finds it when it is missing and
-    copies it with *Copy all media into a folder*. Until the file is read (on a
-    display computer, until it has arrived) nothing of the cue shows, rather than
-    all of it.
+    copies it with *Copy all media into a folder*. It is read with the cue's preload,
+    so the cue is masked from its first frame; until it is read, nothing of the cue
+    shows (inverted or not), never all of it. On a display computer that hasn't got
+    it yet, the same *Media transferring* card a missing file shows stands in the
+    cue's place, the cue list marks the cue, and the masked picture replaces the
+    card once the file is there. A file that can't be read is said once and tried
+    again; a file changed on disk is read again.
   - **Track matte:** choose *Another cue (track matte)* and a cue: that cue's
     picture, where it is on the same display, masks this one (by its light or
     alpha, as above, and at its opacity, so fading the matte cue fades the reveal),
     and is not drawn itself while it does. A moving video makes a moving mask. If
     the matte cue isn't playing on that display, nothing of this cue shows (all of
-    it, inverted). The matte's own colour, effects and masks aren't used: its
+    it, inverted). The matte's own colour, chroma key, effects and masks aren't used: its
     picture, placement and opacity are.
+    The chooser never offers a cue that already takes this one as its matte, and a
+    paste never makes two cues each other's (from a hand-edited file, neither
+    masks the other, and GO says so). A cue whose matte cue was deleted shows
+    nothing, is marked *no track matte* in the cue list, and GO says so.
   - A cue in Normal with no mask is drawn exactly as before, at the same cost. A
     masked cue costs a little more where it is drawn; each blended cue costs one
     copy of its display's picture a frame (a blended cue reads what is under it).

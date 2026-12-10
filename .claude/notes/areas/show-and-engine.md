@@ -466,8 +466,18 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   read once as a problem and tries again after 5 s. Not ready = nothing shows through it.
   `LayerRef` has `cue`, `mix`, `matte` (the instance of its track matte here) and `is_matte`
   (`find_mattes`, after the sort: the latest instance of the named cue on this display; a cue
-  can't be its own). A cue showing a card (its file not here yet, `cards.rs`) gives `no_mix()`:
-  the card is shown whole, never blended or masked away. Tests: `engine/masks_tests.rs` (read and followed live, unreadable said, on
+  can't be its own; two that name each other are neither's matte). `LayerRef::carded`: a cue
+  showing a card (its own file or its mask file not here yet) is drawn whole by the app, but its
+  matte is still kept off the display; a matte that shows a card counts as not there.
+  After review (Dec 2026): `start_with` sets `ActiveCue::mix` (from `Engine::mask_preloads`,
+  filled by `preload_masks` from `update_preload`'s `wanted`, else read from now), so the first
+  frame is masked; `masks::matte_trouble` says a gone or circular matte at GO. `MaskImage`:
+  the named path kept (no clone a tick); a file not here (`away`) shows the same card as a
+  missing own file (`tend_mask_cards`, `cards::draw_card_on_thread`), said once; a failed read
+  or a reader that stopped records `failed` (tried again after `READ_AGAIN`), said once a run;
+  a file changed on disk (len + mtime, looked at every `LOOK_EVERY`) is read again. An
+  unreadable `mask` value is kept whole (`CueMask::unread`, `read_mask_field`/
+  `write_mask_field`), masks nothing, written back as read. Paste never makes a matte cycle. Tests: `engine/masks_tests.rs` (read and followed live, unreadable said, on
   its way not read until here, a matte found and kept off).
   Network (`network.md`): mask files are in `manifest::listed_paths` (via `Show::mask_paths`) and
   in the media order beside their cue (`order.rs`), so they travel as any cue's file; the
