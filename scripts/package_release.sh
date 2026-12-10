@@ -39,6 +39,16 @@ mkdir -p "$stage"
 cp README.md LICENSE-MIT LICENSE-APACHE "$stage/"
 
 # Fail the release if a bundled FFmpeg lacks what NewQ needs.
+# Unpacks a zip into the current folder. GitHub's Windows image no longer has unzip (Dec 2026),
+# but has 7-Zip, which the Windows zip is made with below.
+unpack_zip() {
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -q "$1"
+  else
+    7z x -y -bso0 -bsp0 "$1"
+  fi
+}
+
 verify_ffmpeg() {
   local ff="$1" probe="$2"
   "$probe" -hide_banner -version > /dev/null
@@ -94,7 +104,7 @@ bundle_ffmpeg() {
   # Only the build that was pinned (and looked at) is bundled.
   "${root}/scripts/check_ffmpeg_pin.sh" "${tmp}/${asset}" "$asset"
   case "$asset" in
-    *.zip) (cd "$tmp" && unzip -q "$asset") ;;
+    *.zip) (cd "$tmp" && unpack_zip "$asset") ;;
     *.tar.xz) (cd "$tmp" && tar xJf "$asset") ;;
   esac
   local bin
@@ -141,7 +151,7 @@ fetch_mediamtx() {
     exit 1
   fi
   case "$asset" in
-    *.zip) (cd "$tmp" && unzip -q "$asset") ;;
+    *.zip) (cd "$tmp" && unpack_zip "$asset") ;;
     *.tar.gz) (cd "$tmp" && tar xzf "$asset") ;;
   esac
   echo "$tmp"
