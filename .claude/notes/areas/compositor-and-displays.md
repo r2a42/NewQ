@@ -736,12 +736,24 @@ restart and `adapters::look_every`.
   **No fixed-function blending, on purpose:** a float target doesn't clamp (Add past 1, Subtract
   below 0 before the edge blend and present pass), Min/Max aren't `mix` at partial alpha, and
   Overlay/Difference can't be done; one path makes 8 and 16 bits the same.
-  **The common path is unchanged:** `LayerMix::is_plain` (Normal, no shape, no mask picture) draws
-  with the caller's plain pipeline; `MixKit::record`'s no-blend branch sets the plain pipeline
-  first and draws as `Gpu::composite` always did (one pass, the edge blend in it); nothing is made
-  (`MixKit::made() == (0, 0)`: test). The plain `fs` is `shade(in)` premultiplied: the same sums.
-  `LayerUniform::mix` (`MixUniform`, 144 bytes, before `mx`, so `used()` still cuts the mesh) is
-  written for every layer, read only by the mix pipelines.
+  **The common path, exactly:** `LayerMix::is_plain` (Normal, no shape, no mask picture) draws
+  with the caller's plain pipeline; `MixKit::record`'s no-blend branch records the same pass
+  commands `Gpu::composite` always did (one pass, the plain pipeline set first, each layer drawn,
+  the edge blend in it); no pipeline or texture is made (`MixKit::made() == (0, 0)`: test). The
+  plain `fs` is `shade(in)` premultiplied: the same sums, the same pixels. What does change for
+  it: a small `Vec` of the layers per composite, `let_go`'s one atomic load, and the uniform
+  written is 144 bytes larger (`LayerUniform::mix`, `MixUniform`, before `mx`, so `used()` still
+  cuts the mesh; read only by the mix pipelines). Measured on lavapipe (`--bench-video --gpu`,
+  4 layers): p50 55.3 ms against 54.6 ms before, within its noise.
+  **Warm-up:** `Compositor::pipeline` notes each format drawn in (`MixKit::note_format`); while the
+  show has a blended or masked cue (`show_mixes`) `App::update_outputs` runs `MixKit::warm` on a
+  "mix-warm" thread when `needs_warming`, so no output compiles them at the first such frame;
+  pipelines are compiled outside the lock. **Scratch** is keyed by slot, format and size (the 3D
+  stage's feeds share `Slot::Stage`), let go `KEEP_UNUSED` after its last use, also from the plain
+  path (`let_go`, no lock while none is kept). **Codes:** `mix.z` 3 = a track matte not up
+  (nothing; all of it inverted), 4 = a mask file not read yet (nothing, inverted or not). A
+  blended layer's fragment with no alpha writes back what is under it untouched (light past
+  white kept); the feather's least is one display pixel (`fwidth`), not one texel.
   **Masked layer (Normal):** the *over* pipeline (`MIX_SHADER`'s `fs`, premultiplied blending),
   in the same pass: `cover` = shape × mask picture. Shape (`shape_cover`): in the picture's uv
   (uncropped texture uv: it moves/scales/turns/crops with the cue), signed distance in the

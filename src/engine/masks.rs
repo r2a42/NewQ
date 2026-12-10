@@ -411,7 +411,8 @@ pub fn matte_trouble(show: &Show, cue: &Cue) -> Option<String> {
     })
 }
 
-/// A cue's mix when it has none (for layers made by hand: tests, cards).
+/// A cue's mix when it has none (layers made by hand in tests).
+#[cfg(test)]
 pub fn no_mix() -> &'static CueMix {
     static NONE: std::sync::LazyLock<CueMix> = std::sync::LazyLock::new(CueMix::default);
     &NONE

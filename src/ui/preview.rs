@@ -139,6 +139,9 @@ impl egui_wgpu::CallbackTrait for WholeViewport {
         if cut && w >= 1.0 && h >= 1.0 {
             pass.set_viewport(x, y, w, h, 0.0, 1.0);
         }
+        // (Without its own picture, a mixed preview draws its layers plain:
+        // no blend or mask, an acceptable fallback that the app never hits,
+        // as it always has a `PreviewCache`.)
         if (self.0.pace.is_some() || self.0.mixes()) && self.0.paint_paced(pass, resources) {
             return;
         }
