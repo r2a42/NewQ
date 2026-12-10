@@ -124,11 +124,7 @@ fn first_difference(got: &[f32], want: &[u32]) -> Option<(usize, f32, f32)> {
 
 fn check(got: &[f32], want: &[u32]) {
     if let Some((i, g, w)) = first_difference(got, want) {
-        panic!(
-            "frame {i}: {} where {} was wanted",
-            g * SCALE,
-            w * SCALE
-        );
+        panic!("frame {i}: {} where {} was wanted", g * SCALE, w * SCALE);
     }
     assert_eq!(got.len(), want.len(), "how many frames");
 }
@@ -142,7 +138,14 @@ fn slices_play_their_counts_joined_to_the_sample() {
     // Once 0..1, three times 1..2 (a loop back to its start each time), once
     // 2..3, then the end: the out point.
     let plan = Plan::new(0.0, 3.0, &[(1.0, 1), (2.0, 3)], Some(1), None);
-    let got = play(&ff, &wav, Course::new(plan, Leaves::default()), 0.0, None, |_| {});
+    let got = play(
+        &ff,
+        &wav,
+        Course::new(plan, Leaves::default()),
+        0.0,
+        None,
+        |_| {},
+    );
     let want: Vec<u32> = frames(0.0, 1.0)
         .chain(frames(1.0, 2.0))
         .chain(frames(1.0, 2.0))

@@ -3336,17 +3336,18 @@ impl MediaCue {
         if self.sequence.is_some() {
             return None;
         }
-        let total = total.filter(|t| t.is_finite() && *t > 0.0)?;
+        // (The file's length or the out point bounds it: either will do.)
+        let total = total.filter(|t| t.is_finite() && *t > 0.0);
+        let end = self.end.filter(|e| e.is_finite());
+        let out = match (end, total) {
+            (Some(e), Some(t)) => e.min(t),
+            (e, t) => e.or(t)?,
+        };
         let start = if self.start.is_finite() {
             self.start.max(0.0)
         } else {
             0.0
         };
-        let out = self
-            .end
-            .filter(|e| e.is_finite())
-            .unwrap_or(total)
-            .min(total);
         if out - start < crate::media::playback::MIN_SLICE {
             return None;
         }
@@ -3356,7 +3357,7 @@ impl MediaCue {
             Some(1)
         };
         let markers: Vec<(f64, u32)> = self.slice_markers.iter().map(|m| (m.at, m.plays)).collect();
-        let tail = (sound && self.play_on && !self.rate.is_animated()).then_some(total);
+        let tail = total.filter(|_| sound && self.play_on && !self.rate.is_animated());
         Some(crate::media::slices::Plan::new(
             start, out, &markers, last, tail,
         ))
