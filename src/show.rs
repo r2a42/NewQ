@@ -6211,6 +6211,18 @@ impl Show {
                     other => other,
                 };
             }
+            // A track matte pasted with its cue takes the pasted one; from
+            // another show (where the id is another cue, or none) it goes.
+            let matte = c.kind.media().and_then(|m| m.mask.matte_cue());
+            if let Some(t) = matte
+                && let Some(m) = c.kind.media_mut()
+            {
+                match (renamed.get(&t), m.mask.picture.as_mut()) {
+                    (Some(n), Some(p)) => p.from = MaskFrom::Cue(*n),
+                    (None, _) if !same_show => m.mask.picture = None,
+                    _ => {}
+                }
+            }
             if let CueKind::Control(ctl) = &mut c.kind {
                 ctl.remap_timeline(
                     &|t| match renamed.get(&t) {

@@ -126,7 +126,10 @@ impl PropGroup {
             PropGroup::Time => "transition, fades, loops, speed; in and out onto the same kind",
             PropGroup::Levels => "volume, audio output, bus, channels, matrix",
             PropGroup::Geometry => "display, layer, fit, opacity, position, scale, crop, motion",
-            PropGroup::Effects => "effects, colour and key",
+            PropGroup::Effects => {
+                "effects, colour and key, blend mode and masks (a mask picture's file too; \
+                 a track matte only within one show)"
+            }
             PropGroup::Colour => "the cue's colour label",
             PropGroup::Notes => "the cue's notes",
         }
@@ -403,6 +406,16 @@ fn paste_group(
                     .collect();
                 if visual(from_ty) && picture {
                     b.color = a.color;
+                    // The blend mode and masks are the picture's look, the
+                    // mask file with them (as a text's font file is its
+                    // style). A track matte names a cue of this show: from
+                    // another, the cue keeps its own.
+                    b.blend = a.blend;
+                    let own_picture = b.mask.picture.clone();
+                    b.mask = a.mask.clone();
+                    if !src.same_show && a.mask.matte_cue().is_some() {
+                        b.mask.picture = own_picture;
+                    }
                 }
             }
         },
@@ -713,6 +726,13 @@ fn strip_own(t: &mut Cue) {
     }
     if let Some(target) = t.kind.target_mut() {
         *target = None;
+    }
+    // A track matte names a cue: the cue's own (a mask file is the look's,
+    // kept with the template, as a text's font file is).
+    if let Some(m) = t.kind.media_mut()
+        && m.mask.matte_cue().is_some()
+    {
+        m.mask.picture = None;
     }
     match &mut t.kind {
         // (A slide show made the template would make every new group one.)
