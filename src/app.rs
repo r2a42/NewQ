@@ -2683,7 +2683,9 @@ impl App {
         let gpu = &gpu;
         // A show with a blended or masked cue: its pipelines are made on a
         // thread now, not at its first frame on an output's (`MixKit::warm`).
-        if crate::layer_mix::show_mixes(&self.show) && gpu.compositor.mix.needs_warming() {
+        // (The cheap look first: the cues are walked only while some
+        // format lacks them.)
+        if gpu.compositor.mix.needs_warming() && crate::layer_mix::show_mixes(&self.show) {
             let g = gpu.clone();
             let _ = std::thread::Builder::new()
                 .name("mix-warm".into())

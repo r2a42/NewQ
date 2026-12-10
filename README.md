@@ -1610,9 +1610,9 @@ stays on the computer until you send it yourself.
     the matte cue isn't playing on that display, nothing of this cue shows (all of
     it, inverted). The matte's own colour, chroma key, effects and masks aren't used: its
     picture, placement and opacity are.
-    The chooser never offers a cue that already takes this one as its matte, and a
-    paste never makes two cues each other's (from a hand-edited file, neither
-    masks the other, and GO says so). A cue whose matte cue was deleted shows
+    The chooser never offers a cue whose chain of mattes leads back to this one,
+    and a paste never closes such a ring (from a hand-edited file, the cues of a
+    ring are drawn plain, without their mattes, and GO says so). A cue whose matte cue was deleted shows
     nothing, is marked *no track matte* in the cue list, and GO says so.
   - A cue in Normal with no mask is drawn exactly as before, at the same cost. A
     masked cue costs a little more where it is drawn; each blended cue costs one

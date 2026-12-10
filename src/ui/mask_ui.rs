@@ -9,6 +9,10 @@ use crate::show::{BlendMode, MaskChannel, MaskFrom, MaskKind, MaskPicture, MaskS
 /// The section's heading.
 pub(super) const HEADING: &str = "Blend and mask";
 
+/// Said of a mask a newer NewQ wrote that this one can't read.
+pub(super) const NEWER_WORDS: &str = "This cue has a mask from a newer NewQ that this one can't \
+     show: it is kept as it was. Setting a mask here replaces it.";
+
 /// The track matte's cue before one is picked.
 pub(super) const CHOOSE: &str = "Choose a cue…";
 
@@ -65,6 +69,9 @@ pub(super) fn section(
     actions: &mut Vec<Action>,
 ) {
     inspector::section(ui, HEADING, |ui| {
+        if m.mask.unread.is_some() {
+            ui.label(RichText::new(NEWER_WORDS).color(theme::WARNING).small());
+        }
         egui::Grid::new(("blend_and_mask", cue_id.0))
             .num_columns(2)
             .spacing([12.0, 6.0])

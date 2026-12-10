@@ -477,7 +477,18 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   or a reader that stopped records `failed` (tried again after `READ_AGAIN`), said once a run;
   a file changed on disk (len + mtime, looked at every `LOOK_EVERY`) is read again. An
   unreadable `mask` value is kept whole (`CueMask::unread`, `read_mask_field`/
-  `write_mask_field`), masks nothing, written back as read. Paste never makes a matte cycle. Tests: `engine/masks_tests.rs` (read and followed live, unreadable said, on
+  `write_mask_field`), masks nothing, written back as read. Paste never makes a matte cycle.
+  Second review (Dec 2026): `show::masks::would_cycle_by` is the one walk for rings of any
+  length (`Show::matte_would_cycle`; `find_mattes` over the display's layers, `matte_trouble`,
+  the chooser, a paste); a ring's cues are drawn plain (`LayerRef::matte_cycle`) and are no one's
+  matte. `MaskImage` never stats on the tick: the reader stats before it reads, and a change is
+  looked for by a "mask-look" thread every `LOOK_EVERY` (`Look`, a test puts in one that
+  blocks). `CueMix::taken_at_go` lets a preload's trouble be said at GO. While away, the finder
+  is asked again every `AWAY_EVERY` so the card's percentage moves. Pictures are shared between
+  cues through `READ_PICTURES` (by file and how it stood, `Weak`). `LayerRef::mask_card`: the
+  card has its own texture key in the app (`card_key`). Not preloaded: text, shape and shader
+  cues' masks (`update_preload`'s `wanted` holds only `preloads()` kinds); theirs is read from
+  GO, and nothing of the cue shows till then. Tests: `engine/masks_tests.rs` (read and followed live, unreadable said, on
   its way not read until here, a matte found and kept off).
   Network (`network.md`): mask files are in `manifest::listed_paths` (via `Show::mask_paths`) and
   in the media order beside their cue (`order.rs`), so they travel as any cue's file; the
