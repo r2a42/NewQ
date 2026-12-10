@@ -3241,18 +3241,17 @@ pub(crate) mod template_tests {
         let original = spoiled_by_templates();
         untouched(&build_decode(&original, std::path::Path::new("x.mp4"), 4, &[]).show);
         let res = HashMap::new();
-        for level in [Level::Short] {
-            let b = build_with_as(
-                &original,
-                level,
-                &res,
-                &[],
-                &SoundChoice::default(),
-                false,
-                false,
-            );
-            untouched(&b.show);
-            untouched(&build_timeline(&original, level, &res, &[], &SoundChoice::default()).show);
-        }
+        let level = Level::Short;
+        let b = build_with_as(
+            &original,
+            level,
+            &res,
+            &[],
+            &SoundChoice::default(),
+            false,
+            false,
+        );
+        untouched(&b.show);
+        untouched(&build_timeline(&original, level, &res, &[], &SoundChoice::default()).show);
     }
 }

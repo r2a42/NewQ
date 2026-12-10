@@ -400,6 +400,7 @@ pub struct Source {
 
 impl Show {
     /// Paste `groups` of `from` (a cue of this show) onto `to`.
+    #[cfg(test)]
     pub fn paste_properties(&mut self, from: &Cue, to: &[CueId], groups: &[PropGroup]) -> usize {
         let src = Source {
             same_show: true,
