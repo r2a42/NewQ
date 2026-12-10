@@ -290,6 +290,18 @@ pub struct PlayState {
         deserialize_with = "crate::show::compat::lenient_vec"
     )]
     pub outside: Vec<OutsideNow>,
+    /// The groups' random state (`engine/draws.rs`): the seed and each
+    /// group's count. Every computer draws the same child from them; a
+    /// follower takes them from here (at once the first time, after that when
+    /// they differ at two heartbeats in a row), so one that joins late or
+    /// restarts picks as the primary does from its next draw. Read leniently;
+    /// an older NewQ neither sends nor reads it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::show::compat::lenient"
+    )]
+    pub draws: Option<crate::engine::draws::Draws>,
 }
 
 /// Values set from outside between heartbeats (`Leader::outside`): every one

@@ -4311,17 +4311,6 @@ impl GroupMode {
         }
     }
 
-    /// A word for the cue list.
-    pub fn short(self) -> &'static str {
-        match self {
-            GroupMode::Timeline => "Together",
-            GroupMode::Playlist => "In order",
-            GroupMode::Enter => "Enter",
-            GroupMode::Random => "Random",
-            GroupMode::Other(_) => "Newer",
-        }
-    }
-
     pub fn description(self) -> &'static str {
         match self {
             GroupMode::Timeline => {

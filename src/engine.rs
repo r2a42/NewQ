@@ -5458,6 +5458,18 @@ impl Engine {
         out
     }
 
+    /// The groups' random state (tests: what a show network shares).
+    #[cfg(test)]
+    pub fn draws(&self) -> &draws::Draws {
+        &self.draws
+    }
+
+    /// Give the groups' random draws this seed (tests).
+    #[cfg(test)]
+    pub fn set_draw_seed(&mut self, seed: u64) {
+        self.draws.seed = seed;
+    }
+
     /// The child a group fired now would start first: a random group's next
     /// pick, a shuffled playlist's next pass's first, the first of the others
     /// (None for "start all together", which starts them all, or an empty
