@@ -174,7 +174,11 @@ fn a_fade_keeps_its_target_and_a_clock_its_words() {
     let CueKind::Text(t) = &plain.kind else {
         panic!()
     };
-    assert_eq!(t.text, TextCue::new(None).text, "its own words");
+    assert_eq!(
+        t.text, "Template words",
+        "a plain text takes the template's words"
+    );
+    assert_eq!(t.size, 99.0);
 }
 
 #[test]
@@ -329,4 +333,40 @@ fn fades_paste_onto_fades() {
         (f.duration, f.volume_db, f.geometry.x),
         (3.0, Some(-3.0), Some(0.5))
     );
+}
+
+#[test]
+fn a_slide_show_made_the_template_makes_no_group_a_slide_show() {
+    let (mut show, ids) = show_with(&[CueType::Group]);
+    let mut g = show.cue(ids[0]).unwrap().clone();
+    if let CueKind::Group(gc) = &mut g.kind {
+        gc.slides = Some(SlideShow::default());
+        gc.mode = GroupMode::Playlist;
+    }
+    show.set_template(&g);
+    let made = show.make_cue(CueType::Group, None, 1);
+    let CueKind::Group(gc) = &made.kind else {
+        panic!()
+    };
+    assert!(gc.slides.is_none());
+    assert_eq!(gc.mode, GroupMode::Playlist, "the rest is the template's");
+}
+
+#[test]
+fn every_kind_can_have_a_template_and_new_cues_take_it() {
+    let mut show = Show::default();
+    for ty in TEMPLATE_KINDS {
+        show.new_template(ty);
+        let t = show.template_mut(ty).expect("made");
+        t.pre_wait = 1.25;
+        let made = show.make_cue(ty, None, 0);
+        assert_eq!(made.kind.cue_type(), ty);
+        assert_eq!(made.pre_wait, 1.25, "{ty:?}");
+        assert_eq!(
+            made.name,
+            show.plain_cue(ty, None, 0).name,
+            "{ty:?}: its own name"
+        );
+    }
+    assert_eq!(show.templates.len(), TEMPLATE_KINDS.len());
 }

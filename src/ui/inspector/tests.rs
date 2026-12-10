@@ -260,14 +260,20 @@ pub(super) fn frame_texts(
 }
 
 /// The baseline: each fixture's texts as the inspector drew them before it
-/// was split into tabs (one long form), "fixture<TAB>text" a line.
+/// was split into tabs (one long form), "fixture<TAB>text" a line. Written
+/// once, from that form (commit b2af1a3's `write_the_baseline_when_asked`),
+/// and never again: it is what the tabs are held to.
 const BEFORE: &str = include_str!("before_tabs.txt");
 
 fn baseline() -> BTreeMap<String, BTreeSet<String>> {
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for line in BEFORE.lines() {
         let line = line.trim_end_matches('\r');
-        if let Some((k, v)) = line.split_once('\t') {
+        // (Values alone, "0.00" or "·", are not controls.)
+        if let Some((k, v)) = line
+            .split_once('\t')
+            .filter(|(_, v)| v.chars().any(char::is_alphabetic))
+        {
             out.entry(k.to_string()).or_default().insert(v.to_string());
         }
     }
@@ -304,27 +310,6 @@ fn said_otherwise(fixture: &str, text: &str) -> bool {
     let shader_matrix = fixture == "shader" && ["2", "In 1", "In 2", "·"].contains(&text)
         || text.starts_with("Audio matrix") && fixture == "shader";
     header || shader_matrix
-}
-
-/// Writes the baseline (run once, before the inspector was split, with
-/// `NEWQ_WRITE_INSPECTOR_BASELINE=1`).
-#[test]
-fn write_the_baseline_when_asked() {
-    let Ok(path) = std::env::var("NEWQ_WRITE_INSPECTOR_BASELINE") else {
-        return;
-    };
-    let mut lines = String::new();
-    for (name, mut show, id) in fixtures() {
-        for text in all_tabs(&mut show, id) {
-            // One line each: a text that has lines of its own is left out
-            // (the notes, a description), as are the values.
-            if text.contains('\n') || text.contains('\t') {
-                continue;
-            }
-            lines.push_str(&format!("{name}\t{text}\n"));
-        }
-    }
-    std::fs::write(path, lines).unwrap();
 }
 
 #[test]
@@ -788,4 +773,29 @@ fn a_template_hides_what_is_a_cues_own() {
         assert!(seen.contains(kept), "{kept} is");
     }
     let _ = video;
+}
+
+#[test]
+fn every_kinds_template_draws_on_every_tab_with_nothing_that_acts_on_a_cue() {
+    let mut show = Show::default();
+    show.add_display();
+    let mut e = Engine::for_tests();
+    let mut st = UiState::default();
+    let ctx = egui::Context::default();
+    let mut t = 1.0;
+    for ty in crate::show::props::TEMPLATE_KINDS {
+        show.new_template(ty);
+        st.inspector.template_kind = Some(ty);
+        for tab in parts_of(ty) {
+            st.inspector.set_tab(ty, *tab);
+            let mut actions = Vec::new();
+            let seen = frame_texts(&ctx, &mut t, &mut |ui| {
+                templates_section(ui, &mut show, &mut e, &mut st, &mut actions);
+            });
+            for gone in ["Browse…", "Shader file", "Number", "Hotkey", "Put at ▸"] {
+                assert!(!seen.contains(gone), "{ty:?} {tab:?}: {gone}");
+            }
+            assert!(actions.is_empty(), "{ty:?} {tab:?}: drawing asks nothing");
+        }
+    }
 }

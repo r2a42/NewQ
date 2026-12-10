@@ -1243,8 +1243,9 @@ stays on the computer until you send it yourself.
   in the same tabs (fades, layer, display, levels, geometry, effects, pre-wait,
   continue, colour, notes…); *Reset to NewQ's defaults* forgets it. Or right-click a
   cue ▸ *Make this cue the template for its kind*. A new cue keeps its own number,
-  name, file, target, device and words (a clock and a timer stay a clock and a timer
-  with a text template's look), and never takes a hotkey, MIDI note or time from it.
+  name, file and target (a shader its file and numbers, a group its timeline, a clock
+  and a timer their words, with a text template's look), and never takes a hotkey, MIDI
+  note or time from it; a text template's words and a camera's device are a new cue's.
   A display, audio output or bus that is gone since is left as the new cue had it.
 - **Copy and Paste properties:** right-click a cue ▸ *Copy properties* (or
   Ctrl+Alt+C, Cmd+Option+C on a Mac, or the *Edit* menu), select one or more cues,
