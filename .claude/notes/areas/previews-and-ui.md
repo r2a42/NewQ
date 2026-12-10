@@ -368,12 +368,18 @@ mixer's load, `media-and-streams.md`'s area).
   `MediaCue::transform` (the engine reads it each tick, so a playing cue follows). Undo: a press
   ends the burst before, `History::hold` keeps it open while held, `take_done` closes it after the
   release frame's JSON is seen (`acted || dragged` in `draw`). Off (no handles, no zoom) in Show
-  mode; handles also off in a test and on a follower (`may_edit`). Pan: a middle drag, a drag on
-  nothing, or Space held while dragging, which only while the pointer is over a zoomed preview
-  (`space_pans`, set by `overlay`, read by `keyboard()`, which then swallows Space instead of GO;
-  never in Show mode, where there is no zoom). `focus`/`space_pans` lapse when their preview
-  hasn't been drawn for a second (`drawn_at`, an `Instant`: pop-outs have their own egui clocks).
-  A drag crops each side at most `SIDE_CROP` (the inspector's 0.95). The governor: a zoomed picture is drawn through
+  mode; handles also off in a test and on a follower (`may_edit`). Pan: a middle drag or a drag on
+  nothing, once past `CLICK_SLOP`, and only zoomed in (`View::kept`: no pan at or under fit).
+  Space is always GO (the owner's ruling): nothing in the preview takes it. `focus` lapses when
+  its preview hasn't been drawn for a second (`drawn_at`, an `Instant`: pop-outs have their own
+  egui clocks), on a press no preview took in any window (`end_frame`, in `draw` and
+  `draw_popout`), and on an `Action::Select` that wasn't a click on a picture (`selected`). A drag
+  ends when its preview misses two main frames or the show changes (`gather`: `Drag::missed`,
+  `epoch`), and a drag's step isn't split by an action meanwhile (`draw`'s `mid_drag`). `Seen`
+  carries the fit the picture is drawn with (text and shape: Stretch) and `held` (its live
+  transform isn't the stored one: a fade, an outside value or keyframes; boxed as a ghost, the
+  readout says so). `View::rect` caps the zoom by `most_zoom` every frame (a grown pane). A drag
+  crops each side at most `SIDE_CROP` (the inspector's 0.95); `sane_transform` guards writes. The governor: a zoomed picture is drawn through
   `preview::callback_sized` (its paced picture made at the fitted size, so zooming neither
   enlarges nor re-composites it out of turn), clipped to the bars. Tests: the module's own (maths)
   and `ui/preview_edit_tests.rs` (mouse, both interfaces: move by the pointer's travel as one undo

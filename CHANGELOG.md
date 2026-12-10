@@ -11,8 +11,8 @@ release page, and a release is refused if it has none.
   crop a side, the round handle to turn it. It snaps to the display's edges and middle and to the
   other pictures up (Ctrl or Cmd places freely), says where it is in display pixels as you drag,
   and shows a dashed outline for a cue that isn't playing yet. The arrow keys nudge it after a
-  click in the preview. The wheel zooms the preview, a middle drag or Space-drag pans it (only while pointing at a
-  zoomed preview does Space not GO), F fits it again. Not
+  click in the preview. The wheel zooms the preview, a middle drag pans it, F fits it again; Space is
+  always GO. Not
   in Show mode.
 
 ## 0.43.0

@@ -12,6 +12,7 @@ struct Win {
     e: Engine,
     t: f64,
     mods: Modifiers,
+    size: egui::Vec2,
 }
 
 impl Win {
@@ -21,6 +22,7 @@ impl Win {
             e: Engine::for_tests(),
             t: 1.0,
             mods: Modifiers::NONE,
+            size: SIZE,
         }
     }
 
@@ -28,7 +30,7 @@ impl Win {
         self.t += 1.0 / 60.0;
         events.insert(0, Event::ModifiersChanged(self.mods));
         let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
             time: Some(self.t),
             events,
             ..Default::default()
@@ -380,13 +382,15 @@ fn clicking_a_picture_selects_its_cue_and_empty_space_keeps_the_selection() {
     // Nothing there: the selection stays.
     w.click(&mut show, &mut st, pic.left_top() + vec2(4.0, 4.0));
     assert_eq!(st.selected, Some(ids[1]));
-    // A click selects; it moves nothing.
+    // A click selects; it moves nothing, and edits nothing.
     assert_eq!(transform(&show, ids[1]).x, 0.2);
+    assert!(!st.history.can_undo(), "a click is no edit");
+    assert!(!st.dirty, "a click leaves the show saved");
 }
 
 #[test]
 fn the_wheel_zooms_f_fits_and_the_arrows_nudge() {
-    let (mut show, mut st, ids, _, host) = setup(false, 1);
+    let (mut show, mut st, ids, _, host) = setup(false, 2);
     let mut w = Win::new();
     w.settle(&mut show, &mut st);
     let fit = w.picture(host);
@@ -430,8 +434,12 @@ fn the_wheel_zooms_f_fits_and_the_arrows_nudge() {
     );
     // A click elsewhere gives the arrows back to the cue list.
     w.mods = Modifiers::NONE;
-    w.click(&mut show, &mut st, Pos2::new(5.0, SIZE.y - 5.0));
+    w.click(&mut show, &mut st, Pos2::new(400.0, 420.0));
     assert_eq!(st.preview_edit.focus, None);
+    let before = transform(&show, ids[0]);
+    w.key(&mut show, &mut st, egui::Key::ArrowDown);
+    assert_eq!(st.selected, Some(ids[1]), "↓ moves the selection");
+    assert_eq!(transform(&show, ids[0]), before, "and moves no picture");
 }
 
 #[test]
@@ -497,49 +505,50 @@ fn space(pressed: bool) -> Event {
 }
 
 #[test]
-fn space_drag_pans_a_zoomed_preview_and_is_go_everywhere_else() {
+fn space_is_always_go_over_a_preview_and_there_is_no_pan_at_fit() {
     let (mut show, mut st, ids, _, host) = setup(false, 1);
     let mut w = Win::new();
     w.settle(&mut show, &mut st);
     let fit = w.picture(host);
+    // A drag on nothing at 100 % pans nothing.
+    let empty = fit.left_top() + vec2(6.0, 6.0);
+    w.drag(&mut show, &mut st, empty, empty + vec2(40.0, 25.0), 0.0);
+    assert_eq!(w.picture(host), fit, "no pan at fit");
+    // Space over the preview, after that click on nothing: GO.
     w.e.playhead = Some(ids[0]);
-    // Fitted: Space over the preview is GO.
     w.frame(&mut show, &mut st, vec![Event::PointerMoved(fit.center())]);
     w.frame(&mut show, &mut st, vec![space(true), space(false)]);
     w.settle(&mut show, &mut st);
-    assert!(w.e.active.iter().any(|a| a.cue_id == ids[0]), "GO fired");
+    assert!(
+        w.e.active.iter().any(|a| a.cue_id == ids[0]),
+        "GO fired at fit"
+    );
+    // Zoomed in, pointing at it: still GO.
     w.e = Engine::for_tests();
     w.e.playhead = Some(ids[0]);
-
     wheel(&mut w, &mut show, &mut st, fit.center());
-    let zoomed = w.picture(host);
-    assert!(zoomed.width() > fit.width() * 1.2);
-    // Over the zoomed picture, Space held: a drag (even on the picture) pans.
-    let from = fit.center();
-    w.frame(&mut show, &mut st, vec![space(true)]);
-    let b = w.button(from, true);
+    assert!(w.picture(host).width() > fit.width() * 1.2);
+    w.frame(&mut show, &mut st, vec![Event::PointerMoved(fit.center())]);
+    w.frame(&mut show, &mut st, vec![space(true), space(false)]);
+    w.settle(&mut show, &mut st);
+    assert!(
+        w.e.active.iter().any(|a| a.cue_id == ids[0]),
+        "GO fired zoomed"
+    );
+    // Zoomed, a drag on nothing pans, once past the slop.
+    let before = w.picture(host);
+    let bars_empty = fit.left_top() + vec2(3.0, 3.0);
+    w.frame(&mut show, &mut st, vec![Event::PointerMoved(bars_empty)]);
+    let b = w.button(bars_empty, true);
     w.frame(&mut show, &mut st, vec![b]);
     w.frame(
         &mut show,
         &mut st,
-        vec![Event::PointerMoved(from + vec2(-30.0, 10.0))],
+        vec![Event::PointerMoved(bars_empty + vec2(1.0, 0.0))],
     );
-    let b = w.button(from + vec2(-30.0, 10.0), false);
-    w.frame(&mut show, &mut st, vec![b, space(false)]);
-    w.settle(&mut show, &mut st);
-    let panned = w.picture(host);
-    assert!((panned.center() - zoomed.center() - vec2(-30.0, 10.0)).length() < 0.5);
-    assert_eq!(transform(&show, ids[0]).x, 0.0, "the picture stayed");
-    assert!(w.e.active.is_empty(), "no GO");
-    // Pointing elsewhere, Space is GO again.
-    w.frame(
-        &mut show,
-        &mut st,
-        vec![Event::PointerMoved(Pos2::new(200.0, 300.0))],
-    );
-    w.frame(&mut show, &mut st, vec![space(true), space(false)]);
-    w.settle(&mut show, &mut st);
-    assert!(w.e.active.iter().any(|a| a.cue_id == ids[0]), "GO fired");
+    assert_eq!(w.picture(host), before, "inside the slop: no pan");
+    let b = w.button(bars_empty + vec2(1.0, 0.0), false);
+    w.frame(&mut show, &mut st, vec![b]);
 }
 
 #[test]
@@ -616,4 +625,344 @@ fn a_popped_out_preview_drags_as_one_undo_step_and_nudges() {
     apply(Action::Undo, &mut show, &mut e, &mut st);
     assert_eq!(transform(&show, ids[0]).x, 0.0);
     assert!(!st.history.can_undo(), "the drag was one step");
+}
+
+/// A popped-out Preview pane's window, drawn after each main frame.
+struct Pop {
+    ctx: egui::Context,
+    t: f64,
+}
+
+impl Pop {
+    fn new() -> Pop {
+        Pop {
+            ctx: egui::Context::default(),
+            t: 1.0,
+        }
+    }
+
+    /// A frame of the main window (with `main`), then one of the pop-out (with `here`).
+    fn both(
+        &mut self,
+        w: &mut Win,
+        show: &mut Show,
+        st: &mut UiState,
+        main: Vec<Event>,
+        here: Vec<Event>,
+    ) {
+        w.frame(show, st, main);
+        self.t += 1.0 / 60.0;
+        let mut ev = vec![Event::ModifiersChanged(w.mods)];
+        ev.extend(here);
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+            time: Some(self.t),
+            events: ev,
+            ..Default::default()
+        };
+        let e = &mut w.e;
+        let mut out = self
+            .ctx
+            .run_ui(input, |ui| draw_popout(ui, Pane::Preview(0), show, e, st));
+        out.textures_delta.clear();
+    }
+}
+
+fn press(p: Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos: p,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+fn arrow(key: egui::Key) -> Vec<Event> {
+    let k = |pressed| Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    vec![k(true), k(false)]
+}
+
+#[test]
+fn a_click_in_another_window_gives_the_arrows_back_to_the_cue_list() {
+    let (mut show, mut st, ids, _, host) = setup(false, 2);
+    st.layout.pop_out(Pane::Preview(0));
+    let mut w = Win::new();
+    let mut pop = Pop::new();
+    for _ in 0..3 {
+        pop.both(&mut w, &mut show, &mut st, vec![], vec![]);
+    }
+    let boxes: Vec<(CueId, [Pos2; 4], bool)> = pop
+        .ctx
+        .data(|d| d.get_temp(test_key("preview_edit_boxes", host)))
+        .unwrap_or_default();
+    let c = middle(boxes[0].1);
+    // A click on the picture in the pop-out: its arrows.
+    pop.both(
+        &mut w,
+        &mut show,
+        &mut st,
+        vec![],
+        vec![Event::PointerMoved(c)],
+    );
+    pop.both(&mut w, &mut show, &mut st, vec![], vec![press(c, true)]);
+    pop.both(&mut w, &mut show, &mut st, vec![], vec![press(c, false)]);
+    assert_eq!(st.preview_edit.focus, Some(host));
+    // A click in the main window's cue list, then ↓: the selection moves.
+    let list = Pos2::new(400.0, 420.0);
+    pop.both(
+        &mut w,
+        &mut show,
+        &mut st,
+        vec![Event::PointerMoved(list)],
+        vec![],
+    );
+    pop.both(&mut w, &mut show, &mut st, vec![press(list, true)], vec![]);
+    pop.both(&mut w, &mut show, &mut st, vec![press(list, false)], vec![]);
+    let before = transform(&show, ids[0]);
+    pop.both(
+        &mut w,
+        &mut show,
+        &mut st,
+        arrow(egui::Key::ArrowDown),
+        vec![],
+    );
+    for _ in 0..3 {
+        pop.both(&mut w, &mut show, &mut st, vec![], vec![]);
+    }
+    assert_eq!(st.selected, Some(ids[1]), "↓ moved the selection");
+    assert_eq!(transform(&show, ids[0]), before, "no picture moved");
+    assert!(!st.history.can_undo(), "the show wasn't edited");
+}
+
+#[test]
+fn choosing_a_cue_another_way_gives_the_arrows_back() {
+    let (mut show, mut st, ids, _, host) = setup(false, 2);
+    let mut w = Win::new();
+    w.settle(&mut show, &mut st);
+    let c = middle(w.boxes(host)[0].1);
+    w.click(&mut show, &mut st, c);
+    assert_eq!(st.preview_edit.focus, Some(host));
+    let mut e = Engine::for_tests();
+    apply(Action::Select(ids[1]), &mut show, &mut e, &mut st);
+    assert_eq!(st.preview_edit.focus, None);
+}
+
+#[test]
+fn a_drag_whose_preview_goes_away_ends_as_one_step() {
+    let (mut show, mut st, ids, _, host) = setup(false, 1);
+    let mut w = Win::new();
+    w.settle(&mut show, &mut st);
+    let pic = w.picture(host);
+    let from = middle(w.boxes(host)[0].1);
+    let to = from + vec2(pic.width() * 0.13, pic.height() * 0.07);
+    w.frame(&mut show, &mut st, vec![Event::PointerMoved(from)]);
+    w.frame(&mut show, &mut st, vec![press(from, true)]);
+    w.frame(&mut show, &mut st, vec![Event::PointerMoved(to)]);
+    w.frame(&mut show, &mut st, vec![]);
+    assert!(st.preview_edit.dragging());
+    // The classic Preview pane is no longer drawn (the new interface's Editor has its own).
+    st.prefs.new_layout = true;
+    for _ in 0..4 {
+        w.frame(&mut show, &mut st, vec![]);
+    }
+    assert!(
+        !st.preview_edit.dragging(),
+        "the drag ended with its preview"
+    );
+    w.frame(&mut show, &mut st, vec![press(to, false)]);
+    w.settle(&mut show, &mut st);
+    let moved = transform(&show, ids[0]);
+    assert!((moved.x - 0.13).abs() < 1e-3);
+    let mut e = Engine::for_tests();
+    apply(Action::Undo, &mut show, &mut e, &mut st);
+    assert_eq!(transform(&show, ids[0]).x, 0.0, "one step, closed");
+}
+
+#[test]
+fn a_show_opened_during_a_drag_is_not_edited_by_it() {
+    let (mut show, mut st, _, _, host) = setup(false, 1);
+    let mut w = Win::new();
+    w.settle(&mut show, &mut st);
+    let pic = w.picture(host);
+    let from = middle(w.boxes(host)[0].1);
+    w.frame(&mut show, &mut st, vec![Event::PointerMoved(from)]);
+    w.frame(&mut show, &mut st, vec![press(from, true)]);
+    w.frame(
+        &mut show,
+        &mut st,
+        vec![Event::PointerMoved(from + vec2(20.0, 0.0))],
+    );
+    assert!(st.preview_edit.dragging());
+    // Another show, with a cue of the same id, comes in under the held button.
+    let (other, _, other_ids, _, _) = setup(false, 1);
+    show = other;
+    st.show_epoch += 1;
+    let to = from + vec2(pic.width() * 0.2, 0.0);
+    w.frame(&mut show, &mut st, vec![Event::PointerMoved(to)]);
+    w.frame(&mut show, &mut st, vec![]);
+    w.frame(&mut show, &mut st, vec![press(to, false)]);
+    w.settle(&mut show, &mut st);
+    assert_eq!(
+        transform(&show, other_ids[0]).x,
+        0.0,
+        "the new show is untouched"
+    );
+    assert!(!st.preview_edit.dragging());
+}
+
+#[test]
+fn a_drag_out_and_back_within_the_slop_still_follows() {
+    let (mut show, mut st, ids, _, host) = setup(false, 1);
+    let mut w = Win::new();
+    w.settle(&mut show, &mut st);
+    let pic = w.picture(host);
+    let from = middle(w.boxes(host)[0].1);
+    w.frame(&mut show, &mut st, vec![Event::PointerMoved(from)]);
+    w.frame(&mut show, &mut st, vec![press(from, true)]);
+    w.frame(
+        &mut show,
+        &mut st,
+        vec![Event::PointerMoved(from + vec2(30.0, 0.0))],
+    );
+    assert!(transform(&show, ids[0]).x > 0.0);
+    w.frame(
+        &mut show,
+        &mut st,
+        vec![Event::PointerMoved(from + vec2(1.0, 0.0))],
+    );
+    w.frame(
+        &mut show,
+        &mut st,
+        vec![press(from + vec2(1.0, 0.0), false)],
+    );
+    w.settle(&mut show, &mut st);
+    let x = transform(&show, ids[0]).x;
+    assert!(
+        x.abs() < 3.0 / pic.width(),
+        "it came back with the pointer: {x}"
+    );
+}
+
+#[test]
+fn a_text_on_a_display_of_another_shape_is_boxed_as_it_is_drawn() {
+    let mut show = Show::default();
+    let home = show.outputs[0].id;
+    let other = show.add_display();
+    let mut c = show.make_cue(CueType::Text, None, 0);
+    if let Some(m) = c.kind.media_mut() {
+        m.output = Some(home);
+        m.also_on = vec![other];
+        m.fit = Fit::Contain;
+    }
+    let id = c.id;
+    show.cues.push(c);
+    let mut st = UiState::default();
+    st.previews.push(preview_of(home));
+    let mut p = preview_of(other);
+    p.canvas = (1024, 768);
+    p.picture = (1024, 768);
+    p.name = "Display 2".into();
+    st.previews.push(p);
+    st.layout.preview_mut(0).output = Some(other);
+    st.selected = Some(id);
+    let mut w = Win::new();
+    w.settle(&mut show, &mut st);
+    let pic = w.picture(0);
+    let b = w.boxes(0);
+    assert_eq!(b.len(), 1);
+    let c = b[0].1;
+    // Text is stretched over each display (`Fit::Stretch`): the whole of it.
+    assert!((c[0] - pic.min).length() < 0.5, "{c:?} {pic:?}");
+    assert!((c[2] - pic.max).length() < 0.5, "{c:?} {pic:?}");
+}
+
+#[test]
+fn a_picture_held_by_an_outside_value_is_not_boxed_as_up() {
+    let (mut show, mut st, ids, out, host) = setup(false, 1);
+    let mut w = Win::new();
+    w.up(&show, ids[0], out);
+    w.settle(&mut show, &mut st);
+    assert!(w.boxes(host)[0].2, "up where it is stored");
+    // An outside fader takes its position: it isn't where the box says.
+    let reached =
+        w.e.set_from_outside(ids[0], crate::show::ValueTarget::X, 0.3, true);
+    assert_eq!(reached, 1);
+    for _ in 0..5 {
+        w.e.tick(&show, 0.02);
+    }
+    w.settle(&mut show, &mut st);
+    assert!(
+        !w.boxes(host)[0].2,
+        "drawn as a ghost: something else holds it"
+    );
+    // A drag says so.
+    let pic = w.picture(host);
+    let from = middle(w.boxes(host)[0].1);
+    w.frame(&mut show, &mut st, vec![Event::PointerMoved(from)]);
+    w.frame(&mut show, &mut st, vec![press(from, true)]);
+    w.frame(
+        &mut show,
+        &mut st,
+        vec![Event::PointerMoved(from + vec2(pic.width() * 0.1, 0.0))],
+    );
+    let words = st.preview_edit.readout.clone().unwrap_or_default();
+    assert!(words.contains("holds"), "{words}");
+    w.frame(&mut show, &mut st, vec![press(from, false)]);
+}
+
+#[test]
+fn a_zoom_stays_drawable_when_the_preview_grows() {
+    let (mut show, mut st, _, _, host) = setup(false, 1);
+    let mut w = Win::new();
+    w.size = vec2(640.0, 400.0);
+    w.settle(&mut show, &mut st);
+    let fit = w.picture(host);
+    for _ in 0..6 {
+        wheel(&mut w, &mut show, &mut st, fit.center());
+    }
+    w.size = vec2(4000.0, 2400.0);
+    for _ in 0..4 {
+        w.frame(&mut show, &mut st, vec![]);
+    }
+    let r = w.picture(host);
+    let ppp = w.ctx.pixels_per_point();
+    assert!(
+        r.width().max(r.height()) * ppp <= 6000.5,
+        "{r:?} drawn {} px across",
+        r.width() * ppp
+    );
+}
+
+#[test]
+fn a_go_during_a_drag_leaves_the_drag_one_step() {
+    let (mut show, mut st, ids, _, host) = setup(false, 2);
+    let mut w = Win::new();
+    w.settle(&mut show, &mut st);
+    w.e.playhead = Some(ids[1]);
+    let pic = w.picture(host);
+    let from = middle(w.boxes(host)[0].1);
+    let half = from + vec2(pic.width() * 0.06, 0.0);
+    let to = from + vec2(pic.width() * 0.13, pic.height() * 0.07);
+    w.frame(&mut show, &mut st, vec![Event::PointerMoved(from)]);
+    w.frame(&mut show, &mut st, vec![press(from, true)]);
+    w.frame(&mut show, &mut st, vec![Event::PointerMoved(half)]);
+    // GO from the keyboard, mid-drag.
+    w.frame(&mut show, &mut st, arrow(egui::Key::Num0));
+    w.frame(&mut show, &mut st, vec![Event::PointerMoved(to)]);
+    w.frame(&mut show, &mut st, vec![press(to, false)]);
+    w.settle(&mut show, &mut st);
+    assert!(w.e.active.iter().any(|a| a.cue_id == ids[1]), "GO fired");
+    let mut e = Engine::for_tests();
+    apply(Action::Undo, &mut show, &mut e, &mut st);
+    assert_eq!(
+        transform(&show, ids[0]).x,
+        0.0,
+        "one undo undoes the whole drag"
+    );
 }

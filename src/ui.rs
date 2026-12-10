@@ -1584,6 +1584,7 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
         dock_area(ui, show, engine, st, &mut actions);
     }
     preview_edit::take_actions(st, &mut actions);
+    preview_edit::end_frame(ui.ctx(), st);
     media_window(
         ui.ctx(),
         show,
@@ -1635,10 +1636,15 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
     // Actions change state after this frame was laid out; show the result now
     // rather than on the next mouse move.
     let acted = !actions.is_empty();
+    // A picture being dragged on a preview stays one step whatever is done
+    // meanwhile (a GO, a hotkey): what an action changes then joins it.
+    let mid_drag = st.preview_edit.dragging();
     if acted {
         ui.ctx().request_repaint();
         // What an action changes is a step of its own, not part of the edit before.
-        st.history.end_burst();
+        if !mid_drag {
+            st.history.end_burst();
+        }
     }
     for a in actions {
         apply(a, show, engine, st);
@@ -1648,6 +1654,7 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
     // A picture dragged on a preview is one step: kept open while held
     // (still or not), closed once let go and seen.
     let dragged = st.preview_edit.take_done();
+    let acted = acted && !mid_drag;
     if st.preview_edit.dragging() {
         st.history.hold(now);
     }
@@ -1949,10 +1956,7 @@ fn keyboard(ctx: &egui::Context, show: &Show, st: &UiState, actions: &mut Vec<Ac
         }
         // Space plays and pauses a timeline being worked on, else it is GO
         // (`space_key`); 0 (either one) is GO everywhere.
-        // (Not while pointing at a zoomed preview: Space-drag pans it.)
-        if st.preview_edit.space_pans.is_some() && !st.show_mode {
-            i.consume_key(egui::Modifiers::NONE, Key::Space);
-        } else if fresh_key(i, egui::Modifiers::NONE, Key::Space) {
+        if fresh_key(i, egui::Modifiers::NONE, Key::Space) {
             actions.push(Action::Space(timeline::hovered_editor(st)));
         }
         if fresh_key(i, egui::Modifiers::NONE, Key::Num0) {
@@ -2182,10 +2186,13 @@ pub fn draw_popout(
         actions.push(Action::NewPreview);
     }
     preview_edit::take_actions(st, &mut actions);
+    preview_edit::end_frame(ui.ctx(), st);
     let acted = !actions.is_empty();
     if acted {
         ui.ctx().request_repaint();
-        st.history.end_burst();
+        if !st.preview_edit.dragging() {
+            st.history.end_burst();
+        }
     }
     for a in actions {
         apply(a, show, engine, st);
@@ -6652,7 +6659,7 @@ fn output_previews(ui: &mut Ui, show: &mut Show, st: &mut UiState, fill: bool, h
     let shown = if editing {
         rect
     } else {
-        preview_edit::picture_rect(st, host, rect)
+        preview_edit::picture_rect(st, host, rect, ui.ctx().pixels_per_point())
     };
     if !editing && shown == rect {
         preview::outline(ui, rect, bars);
@@ -14324,7 +14331,10 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
             let p = !engine.paused;
             engine.set_paused(p);
         }
-        Action::Select(id) => select(show, st, engine, Some(id)),
+        Action::Select(id) => {
+            preview_edit::selected(st, id);
+            select(show, st, engine, Some(id))
+        }
         Action::SelectList(list) => {
             // Into a timeline list with the Timeline pane open (the panes):
             // its rows in the tab and its tracks in the pane, rather than the

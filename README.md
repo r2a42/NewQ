@@ -1468,12 +1468,11 @@ stays on the computer until you send it yourself.
   After a click in a preview the arrow keys move the selected pictures 1
   display pixel (10 with Shift). Each drag is one step to undo, and a playing
   cue follows as you drag, as an edit in the inspector does. The mouse wheel
-  zooms the preview about the pointer; a middle-button drag, a drag on nothing
-  or Space held while you drag pans it, and F, *Fit* or a double-click on the
-  zoom readout fits the display again; the zoom is this computer's, per
-  preview, and isn't saved. Space pans only while the pointer is over a zoomed
-  preview: anywhere else, or with the preview fitted, Space is GO as ever. In
-  Show mode there are no handles and no zoom, and Space is always GO.
+  zooms the preview about the pointer; once zoomed in, a middle-button drag or a
+  drag on nothing pans it, and F, *Fit* or a double-click on the zoom readout
+  fits the display again; the zoom is this computer's, per preview, and isn't
+  saved. Space is always GO, wherever the pointer is. In Show mode there are no
+  handles and no zoom.
   A display with a mesh warp shows no handles (they wouldn't lie on its bent
   picture); a corner-pinned one does, on the pinned picture. A cue whose
   position, scale or turn has keyframes is arranged by its steady values (the
@@ -3524,7 +3523,6 @@ night is about 3,000 rows.
 | ← ↑ → ↓ / Shift / Alt (line-up) | Move the picked line-up point 1 / 10 / 0.1 pixel (once it is clicked in the projector's picture) |
 | ← ↑ → ↓ / Shift+arrow (preview) | Move the selected pictures 1 / 10 display pixels (after a click in a preview; not in Show mode) |
 | Wheel / F (preview) | Zoom the preview about the pointer / fit the display again |
-| Space+drag (zoomed preview) | Pan the preview (pointing at a zoomed preview, Space doesn't GO; not in Show mode) |
 | Ctrl+D / Del          | Duplicate / delete cue (all selected)           |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy / cut / paste cues                    |
 | Ctrl-click / Shift-click | Add to the selection / select a run of cues  |
