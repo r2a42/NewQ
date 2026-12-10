@@ -82,6 +82,36 @@ pub fn missing_among(show: &Show, gone: &HashSet<PathBuf>) -> Vec<(CueId, PathBu
         .collect()
 }
 
+/// The templates' files (a text template's font; no other template keeps
+/// one) that no cue uses, each once: a file a cue uses too is counted and
+/// listed as the cue's.
+pub fn template_files(show: &Show) -> Vec<PathBuf> {
+    let cues: HashSet<&Path> = show
+        .cues
+        .iter()
+        .filter_map(|c| c.kind.linked_media())
+        .map(|m| m.file.as_path())
+        .collect();
+    let mut v: Vec<PathBuf> = show
+        .templates
+        .iter()
+        .filter_map(|t| t.kind.linked_media())
+        .map(|m| m.file.clone())
+        .filter(|f| !f.as_os_str().is_empty() && !cues.contains(f.as_path()))
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// Of those, the ones in a set already known to be missing.
+pub fn templates_missing_among(show: &Show, gone: &HashSet<PathBuf>) -> Vec<PathBuf> {
+    template_files(show)
+        .into_iter()
+        .filter(|f| gone.contains(f))
+        .collect()
+}
+
 /// The 3D stage's venue model, if the show has one that is a file (not a
 /// sample).
 pub fn venue_model(show: &Show) -> Option<&Path> {
@@ -152,6 +182,14 @@ pub fn venue_missing_among(show: &Show, side: &VenueSide, gone: &HashSet<PathBuf
 /// they can't be pointed elsewhere). Each once.
 pub fn missing_files(show: &Show) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = missing(show).into_iter().map(|m| m.1).collect();
+    // A template's file (a text template's font) is looked for too.
+    v.extend(
+        show.templates
+            .iter()
+            .filter_map(|t| t.kind.linked_media())
+            .filter(|m| !m.file.as_os_str().is_empty() && !is_there(m))
+            .map(sought),
+    );
     if let Some(model) = venue_model(show)
         && !model.is_file()
     {
@@ -358,17 +396,33 @@ pub struct Linked {
     pub screens: usize,
     /// Displays using an MPCDI file.
     pub displays: usize,
+    /// Cue templates (a text template's font file).
+    pub templates: usize,
 }
 
 impl Linked {
     /// In words (`linked_words`).
     pub fn words(&self) -> String {
-        words_of(self.cues, self.venue, self.screens, self.displays)
+        let mut w = words_of(self.cues, self.venue, self.screens, self.displays);
+        if self.templates > 0 {
+            let t = if self.templates == 1 {
+                "1 cue template".to_string()
+            } else {
+                format!("{} cue templates", self.templates)
+            };
+            // "0 cues" alone says nothing moved: the templates say what did.
+            w = if self.cues == 0 && !self.venue && self.screens == 0 && self.displays == 0 {
+                t
+            } else {
+                format!("{w} and {t}")
+            };
+        }
+        w
     }
 
     /// Whether one thing changed ("uses" rather than "use").
     pub fn one(&self) -> bool {
-        self.cues + usize::from(self.venue) + self.screens + self.displays == 1
+        self.cues + usize::from(self.venue) + self.screens + self.displays + self.templates == 1
     }
 }
 
@@ -378,6 +432,12 @@ impl Linked {
 pub fn relink(show: &mut Show, moved: &HashMap<PathBuf, PathBuf>) -> Linked {
     let moved = by_pattern(show, moved);
     let moved = &moved;
+    let templates = show
+        .templates
+        .iter()
+        .filter_map(|t| t.kind.linked_media())
+        .filter(|m| moved.contains_key(&m.file))
+        .count();
     let cues = apply(show, moved);
     let venue = apply_venue(show, moved);
     let screens = apply_screens(show, moved);
@@ -387,6 +447,7 @@ pub fn relink(show: &mut Show, moved: &HashMap<PathBuf, PathBuf>) -> Linked {
         venue,
         screens,
         displays,
+        templates,
     }
 }
 
@@ -853,13 +914,17 @@ pub fn apply_found(
     found: &HashMap<PathBuf, sequence::Found>,
 ) -> usize {
     let mut n = 0;
-    for cue in &mut show.cues {
+    // The templates' files move with the cues' (a text template's font),
+    // though only the cues are counted.
+    let cues = show.cues.len();
+    for (i, cue) in show.cues.iter_mut().chain(&mut show.templates).enumerate() {
         let Some(m) = cue.kind.media_mut() else {
             continue;
         };
         let Some(new) = moved.get(&m.file) else {
             continue;
         };
+        let counted = usize::from(i < cues);
         let readable = m.sequence_here().is_some();
         match &mut m.sequence {
             Some(seq) if readable => {
@@ -901,9 +966,28 @@ pub fn apply_found(
             }
             _ => m.file = new.clone(),
         }
-        n += 1;
+        n += counted;
     }
     n
+}
+
+/// The files *Copy all media into a folder* copies one by one: each cue's
+/// and template's file (a text's font), and the displays' MPCDI files, each
+/// once. Image sequences are copied whole, apart (`collect_sequences`).
+pub fn collect_files(show: &Show) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = show
+        .cues
+        .iter()
+        .chain(&show.templates)
+        .filter_map(|c| c.kind.linked_media())
+        .filter(|m| m.sequence_here().is_none())
+        .map(|m| m.file.clone())
+        .filter(|f| !f.as_os_str().is_empty())
+        .collect();
+    files.extend(show.mpcdi_paths());
+    files.sort();
+    files.dedup();
+    files
 }
 
 /// Copy image sequences into folders of their own in `dest` (each frame
@@ -1447,7 +1531,8 @@ mod tests {
                 cues: 0,
                 venue: true,
                 screens: 2,
-                displays: 0
+                displays: 0,
+                templates: 0,
             }
         );
         assert_eq!(linked.words(), "the venue model and 2 screens' models");
@@ -1560,6 +1645,108 @@ mod tests {
         assert_eq!(got.copied, 0);
         assert_eq!(got.already_there, 1);
         assert_eq!(progress.load(Ordering::Relaxed), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A text cue's font file is the show's media: found missing, found
+    /// again by a folder search, and collected with the rest, its cue
+    /// following it each time (and drawn from where it is now).
+    /// A text template's font file is the show's media as a cue's is:
+    /// collected, found again when missing, and kept beside the show.
+    #[test]
+    fn a_text_templates_font_file_is_collected_relinked_and_saved_beside_the_show() {
+        let root = dir("template_font");
+        let fonts = root.join("fonts");
+        std::fs::create_dir_all(&fonts).unwrap();
+        let file = crate::fonts::tests::hack_file(&fonts);
+        let mut show = Show::default();
+        let mut cue = show.make_cue(crate::show::CueType::Text, None, 0);
+        if let crate::show::CueKind::Text(t) = &mut cue.kind {
+            t.media.file = file.clone();
+        }
+        show.set_template(&cue);
+        let font_of = |show: &Show| show.templates[0].kind.media().unwrap().file.clone();
+        assert_eq!(font_of(&show), file, "a template keeps its font");
+        // Counted once: as the cue's while a cue uses it too.
+        assert_eq!(template_files(&show), vec![file.clone()]);
+        let mut with_cue = show.clone();
+        with_cue.cues.push(cue.clone());
+        assert!(template_files(&with_cue).is_empty());
+        assert_eq!(collect_files(&with_cue), vec![file.clone()]);
+        // Collected (no cue uses it).
+        assert_eq!(collect_files(&show), vec![file.clone()]);
+        let dest = root.join("show");
+        let progress = Arc::new(AtomicUsize::new(0));
+        let got = collect(&dest, &collect_files(&show), &progress);
+        assert!(got.failed.is_empty(), "{:?}", got.failed);
+        let mut copy = show.clone();
+        let linked = relink(&mut copy, &got.moved);
+        assert_eq!(linked.words(), "1 cue template", "said, not \"0 cues\"");
+        assert!(linked.one());
+        let both = Linked {
+            cues: 2,
+            templates: 2,
+            ..Linked::default()
+        };
+        assert_eq!(both.words(), "2 cues and 2 cue templates");
+        assert_eq!(apply(&mut show, &got.moved), 0, "no cue was moved");
+        let moved = font_of(&show);
+        assert!(moved.starts_with(&dest), "{}", moved.display());
+        // Saved beside the show: written relative, read back where it is.
+        let path = dest.join("a.newq");
+        show.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains(&dest.display().to_string()), "relative");
+        assert_eq!(font_of(&Show::load(&path).unwrap()), moved);
+        // Missing, then found by a search.
+        let gone = root.join("gone").join("Hack-Regular.ttf");
+        show.templates[0].kind.media_mut().unwrap().file = gone.clone();
+        assert_eq!(missing_files(&show), vec![gone.clone()]);
+        let found = search_all(&fonts, &missing_files(&show));
+        apply(&mut show, &found);
+        assert_eq!(font_of(&show), file);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_text_cues_font_file_is_relinked_and_collected() {
+        let root = dir("font");
+        let fonts = root.join("fonts");
+        std::fs::create_dir_all(&fonts).unwrap();
+        let file = crate::fonts::tests::hack_file(&fonts);
+        let mut show = Show::default();
+        let mut cue = show.make_cue(crate::show::CueType::Text, None, 0);
+        let id = cue.id;
+        let gone = root.join("was here").join("Hack-Regular.ttf");
+        if let crate::show::CueKind::Text(t) = &mut cue.kind {
+            t.media.file = gone.clone();
+        }
+        show.cues.push(cue);
+        let font_of = |show: &Show| show.cue(id).unwrap().kind.media().unwrap().file.clone();
+        // Missing, then found by a search of the folder.
+        assert_eq!(missing(&show), vec![(id, gone.clone())]);
+        let found = search_all(&root, &missing_files(&show));
+        assert_eq!(found.get(&gone), Some(&file));
+        assert_eq!(apply(&mut show, &found), 1);
+        assert_eq!(font_of(&show), file);
+        assert!(missing(&show).is_empty());
+        // Collected into a folder with the rest.
+        let dest = root.join("collected");
+        let progress = Arc::new(AtomicUsize::new(0));
+        let files = crate::net::store::manifest::media_paths(&show);
+        assert_eq!(files, vec![file.clone()]);
+        let got = collect(&dest, &files, &progress);
+        assert!(got.failed.is_empty(), "{:?}", got.failed);
+        assert_eq!(got.copied, 1);
+        assert_eq!(apply(&mut show, &got.moved), 1);
+        let now = font_of(&show);
+        assert!(now.starts_with(&dest), "{}", now.display());
+        let crate::show::CueKind::Text(t) = &show.cue(id).unwrap().kind else {
+            panic!()
+        };
+        let a = crate::text::render_with(t, (320, 180), Some(&now));
+        let b = crate::text::render_with(t, (320, 180), Some(&file));
+        assert!(a.data == b.data);
         let _ = std::fs::remove_dir_all(&root);
     }
 

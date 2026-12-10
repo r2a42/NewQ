@@ -6,6 +6,15 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+## 0.47.0
+
+- **Fonts and styled text.** A text cue can use any font installed on the computer, or a font
+  file added to the show (it travels to display computers and is collected with the media like
+  any file). Select words in the text box and make them bold, italic, another colour or another
+  size with the toolbar over it; the new *Style* tab adds an outline, letter and line spacing and
+  a box behind the words. A font a computer hasn't is drawn in NewQ's own font there, and the
+  inspector and the status bar say so. Shows saved before draw exactly as they did.
+
 ## 0.46.0
 
 - **More group modes.** A *Play in order* group can **Loop** (start again after the last child

@@ -26,13 +26,29 @@ fn every_playback_setting_has_a_part() {
 
 #[test]
 fn the_tabs_of_each_kind() {
-    assert_eq!(parts_of(CueType::Video), Part::ALL);
+    let all_but_style: Vec<Part> = Part::ALL
+        .into_iter()
+        .filter(|p| *p != Part::Style)
+        .collect();
+    assert_eq!(parts_of(CueType::Video), all_but_style);
     assert!(!parts_of(CueType::Audio).contains(&Part::Geometry));
     assert!(!parts_of(CueType::Image).contains(&Part::Levels));
     assert_eq!(parts_of(CueType::Unknown), [Part::Basics, Part::Triggers]);
+    // Only a text has a Style, after its Basics.
+    for ty in [CueType::Text, CueType::Clock, CueType::Timer] {
+        assert_eq!(
+            parts_of(ty)[..3],
+            [Part::Basics, Part::Style, Part::Triggers]
+        );
+    }
     for ty in TEMPLATE_KINDS {
-        let parts = parts_of(ty);
+        let parts: Vec<Part> = parts_of(ty)
+            .iter()
+            .copied()
+            .filter(|p| *p != Part::Style)
+            .collect();
         assert_eq!(parts[..2], [Part::Basics, Part::Triggers], "{ty:?}");
+        assert!(ty == CueType::Text || !parts_of(ty).contains(&Part::Style));
     }
 }
 
@@ -776,4 +792,66 @@ fn a_fades_shader_numbers_dont_cross_from_another_show() {
         panic!()
     };
     assert_eq!(f.shader.len(), 1, "from this show they are pasted");
+}
+
+#[test]
+fn a_texts_style_pastes_onto_texts_without_their_words() {
+    let (mut show, ids) = show_with(&[CueType::Text, CueType::Text, CueType::Image]);
+    {
+        let c = show.cue_mut(ids[0]).unwrap();
+        let CueKind::Text(t) = &mut c.kind else {
+            panic!()
+        };
+        t.text = "Styled words".into();
+        t.spans = vec![TextSpan {
+            from: 0,
+            to: 6,
+            bold: Some(true),
+            ..TextSpan::default()
+        }];
+        t.font = TextFont {
+            family: "Inter".into(),
+            weight: 300,
+        };
+        t.italic = true;
+        t.outline = Some(TextOutline::default());
+        t.background = Some(TextBox::default());
+        t.letter_spacing = 0.1;
+        t.line_spacing = 1.4;
+        t.size = 0.2;
+        t.media.file = PathBuf::from("/fonts/Inter.ttf");
+    }
+    let from = show.cue(ids[0]).unwrap().clone();
+    assert!(PropGroup::Style.applies(&from.kind, &show.cue(ids[1]).unwrap().kind));
+    assert!(!PropGroup::Style.applies(&from.kind, &show.cue(ids[2]).unwrap().kind));
+    let n = show.paste_properties(&from, &ids[1..], &[PropGroup::Style]);
+    assert_eq!(n, 1);
+    let CueKind::Text(t) = &show.cue(ids[1]).unwrap().kind else {
+        panic!()
+    };
+    assert_eq!(t.text, TextCue::new(None).text, "the words are its own");
+    assert!(t.spans.is_empty(), "so are their styles");
+    assert_eq!(t.font.family, "Inter");
+    assert!(t.italic && t.outline.is_some() && t.background.is_some());
+    assert_eq!((t.letter_spacing, t.line_spacing, t.size), (0.1, 1.4, 0.2));
+    assert_eq!(t.media.file, PathBuf::from("/fonts/Inter.ttf"));
+
+    // A template keeps the look and the font file, and a new text takes them.
+    show.set_template(&from);
+    let new = show.make_cue(CueType::Text, None, 0);
+    let CueKind::Text(t) = &new.kind else {
+        panic!()
+    };
+    assert_eq!(t.font.family, "Inter");
+    assert_eq!(t.media.file, PathBuf::from("/fonts/Inter.ttf"));
+    // (A plain text takes a plain template's words, and their spans with them.)
+    assert_eq!(t.text, "Styled words");
+    assert_eq!(t.spans.len(), 1);
+    // A clock keeps its own words, with no spans, in the template's look.
+    let clock = show.make_cue(CueType::Clock, None, 0);
+    let CueKind::Text(t) = &clock.kind else {
+        panic!()
+    };
+    assert!(t.source.is_live() && t.spans.is_empty());
+    assert_eq!(t.font.family, "Inter");
 }

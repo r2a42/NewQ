@@ -98,7 +98,7 @@ is a piece of a longer entry that covered several areas.
   reference where a name isn't one timeline's alone) and calls the engine
   (`timeline_go_one`, `timeline_continue`, `timeline_leave`, `timeline_run_from`, `timeline_seek`, a
   stop with `TIMELINE_STOP_FADE`). `remote::fixtures` is a timeline show for tests (here, feedback,
-  web, ui). `src/text.rs`: text cue rendering.
+  web, ui). `src/text.rs`: text cue rendering (fonts and spans: `show-and-engine.md`, "Fonts and rich text").
 
 ## Part of the `src/remote.rs` entry (a run of other files' notes): timecode, sends, PJLink
 

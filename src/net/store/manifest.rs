@@ -470,14 +470,15 @@ fn listed_paths(show: &Show, frames: bool) -> Vec<PathBuf> {
 }
 
 /// Whether a file is a venue model or one a model reads beside it (its
-/// data, its materials), a display's MPCDI file or a shader cue's WGSL: no
-/// FFprobe facts are looked for for it.
+/// data, its materials), a display's MPCDI file, a shader cue's WGSL or a
+/// text cue's font file: no FFprobe facts are looked for for it.
 pub fn is_model_part(path: &Path) -> bool {
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase());
     crate::stage3d::load::is_model_file(path)
         || matches!(ext.as_deref(), Some("bin" | "mtl" | "mpcdi" | "wgsl"))
+        || crate::fonts::is_font_file(path)
 }
 
 /// Reading a file to hash it: how much at a time.

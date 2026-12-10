@@ -45,6 +45,7 @@ mod mediamtx;
 mod mesh;
 mod monitor;
 // MPCDI files: a display's warp and blend from a camera line-up system.
+mod fonts;
 #[allow(dead_code)]
 mod mpcdi;
 mod mpcdi_live;

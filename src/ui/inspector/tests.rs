@@ -681,14 +681,15 @@ fn paste_properties_asks_which_and_is_one_undo_step() {
             .unwrap_or_default()
     };
     let offered: Vec<PropGroup> = boxes(&w).iter().map(|b| b.0).collect();
-    // A picture and a sound: Levels for the one, Geometry for the other.
-    assert_eq!(
-        offered,
-        PropGroup::ALL,
-        "every group applies to one of them"
-    );
+    // A picture and a sound: Levels for the one, Geometry for the other
+    // (and from a video, no text's Style).
+    let all_but_style: Vec<PropGroup> = PropGroup::ALL
+        .into_iter()
+        .filter(|g| *g != PropGroup::Style)
+        .collect();
+    assert_eq!(offered, all_but_style, "every group applies to one of them");
     // Untick all but Geometry and Notes, then Paste.
-    for g in PropGroup::ALL {
+    for g in all_but_style {
         if ![PropGroup::Geometry, PropGroup::Notes].contains(&g) {
             let r = boxes(&w).into_iter().find(|b| b.0 == g).unwrap().1;
             w.click(&mut show, &mut st, r.center());
