@@ -855,3 +855,78 @@ fn a_texts_style_pastes_onto_texts_without_their_words() {
     assert!(t.source.is_live() && t.spans.is_empty());
     assert_eq!(t.font.family, "Inter");
 }
+
+/// The blend mode and masks are the picture's look: pasted with Effects
+/// (the mask file too) onto pictures, never onto sounds; a track matte only
+/// within one show. A template keeps them and its mask file, never a track
+/// matte (a cue's own).
+#[test]
+fn blend_mode_and_masks_paste_with_effects_and_go_into_templates() {
+    let (mut show, ids) = show_with(&[
+        CueType::Image,
+        CueType::Text,
+        CueType::Audio,
+        CueType::Video,
+    ]);
+    let (image, text, audio, video) = (ids[0], ids[1], ids[2], ids[3]);
+    let mut from = show.cue(image).unwrap().clone();
+    {
+        let m = from.kind.media_mut().unwrap();
+        m.blend = BlendMode::Multiply;
+        m.mask.shape = Some(MaskShape::default());
+        m.mask.picture = Some(MaskPicture::file(PathBuf::from("/m/oval.png")));
+    }
+    show.paste_properties(&from, &[text, audio], &[PropGroup::Effects]);
+    assert_eq!(media(&show, text).blend, BlendMode::Multiply);
+    assert_eq!(media(&show, text).mask, from.kind.media().unwrap().mask);
+    assert_eq!(media(&show, audio).blend, BlendMode::Normal, "a sound has no picture");
+    assert!(media(&show, audio).mask.is_empty());
+    // A track matte pastes within the show; from another the cue keeps its own.
+    from.kind.media_mut().unwrap().mask.picture = Some(MaskPicture::cue(video));
+    show.paste_properties(&from, &[text], &[PropGroup::Effects]);
+    assert_eq!(media(&show, text).mask.matte_cue(), Some(video));
+    let other = Source {
+        same_show: false,
+        timed: false,
+        child: false,
+    };
+    let before = media(&show, text).mask.picture.clone();
+    from.kind.media_mut().unwrap().mask.picture = Some(MaskPicture::cue(CueId(4242)));
+    show.paste_properties_from(&from, &[text], &[PropGroup::Effects], other);
+    assert_eq!(media(&show, text).mask.picture, before);
+    // Templates: the look and its mask file, never a track matte.
+    let mut t = show.cue(image).unwrap().clone();
+    {
+        let m = t.kind.media_mut().unwrap();
+        m.blend = BlendMode::Screen;
+        m.mask.picture = Some(MaskPicture::file(PathBuf::from("/m/soft.png")));
+    }
+    show.set_template(&t);
+    let made = show.make_cue(CueType::Image, Some(PathBuf::from("/m/new.png")), 0);
+    let m = made.kind.media().unwrap();
+    assert_eq!(m.blend, BlendMode::Screen);
+    assert_eq!(m.mask.file(), Some(&PathBuf::from("/m/soft.png")));
+    assert_eq!(m.file, PathBuf::from("/m/new.png"), "its own file");
+    t.kind.media_mut().unwrap().mask.picture = Some(MaskPicture::cue(video));
+    show.set_template(&t);
+    let made = show.make_cue(CueType::Image, None, 0);
+    assert!(made.kind.media().unwrap().mask.picture.is_none());
+}
+
+/// A track matte pasted with its cue takes the pasted one; within the show
+/// alone it keeps its matte; from another show it goes.
+#[test]
+fn a_pasted_track_matte_follows_its_cue() {
+    let (mut show, ids) = show_with(&[CueType::Image, CueType::Video]);
+    let (matte, shown) = (ids[0], ids[1]);
+    show.cue_mut(shown).unwrap().kind.media_mut().unwrap().mask.picture =
+        Some(MaskPicture::cue(matte));
+    let both = show.copy_cues(&[matte, shown]);
+    let heads = show.paste_cues(&both, None, 0, true, false);
+    assert_eq!(media(&show, heads[1]).mask.matte_cue(), Some(heads[0]), "the pasted matte");
+    let one = show.copy_cues(&[shown]);
+    let heads = show.paste_cues(&one, None, 0, true, false);
+    assert_eq!(media(&show, heads[0]).mask.matte_cue(), Some(matte));
+    let heads = show.paste_cues(&one, None, 0, false, false);
+    assert!(media(&show, heads[0]).mask.picture.is_none());
+}
