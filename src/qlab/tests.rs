@@ -1107,3 +1107,47 @@ fn a_set_that_fails_is_said_once_until_one_works() {
     );
     assert_eq!(said(&e, "isn't playing"), 2);
 }
+
+/// A group's mode as QLab 5 numbers it, and a playlist's Loop and Shuffle by
+/// both of QLab's spellings (read only).
+#[test]
+fn a_groups_mode_and_a_playlists_loop_and_shuffle_are_answered_as_qlab_numbers_them() {
+    use crate::show::GroupMode;
+    let mut show = show();
+    let mut e = Engine::for_tests();
+    let gi = show.cues.iter().position(|c| c.number == "2").unwrap();
+    let mut set = |show: &mut Show, mode, looping, shuffle| {
+        if let CueKind::Group(g) = &mut show.cues[gi].kind {
+            g.mode = mode;
+            g.looping = looping;
+            g.shuffle = shuffle;
+        }
+    };
+    let cases = [
+        (GroupMode::Enter, 1),
+        (GroupMode::Timeline, 3),
+        (GroupMode::Random, 4),
+        (GroupMode::Playlist, 6),
+    ];
+    for (mode, n) in cases {
+        set(&mut show, mode, false, false);
+        assert_eq!(answer_of(&show, &mut e, "/cue/2/mode", vec![]), Ok(json!(n)));
+    }
+    assert_eq!(answer_of(&show, &mut e, "/cue/1/mode", vec![]), Ok(json!(0)));
+    set(&mut show, GroupMode::Playlist, true, false);
+    for (address, want) in [
+        ("/cue/2/playlist/doLoop", true),
+        ("/cue/2/playlistLoop", true),
+        ("/cue/2/playlist/doShuffle", false),
+        ("/cue/2/playlistShuffle", false),
+        ("/cue/1/playlistLoop", false),
+    ] {
+        assert_eq!(answer_of(&show, &mut e, address, vec![]), Ok(json!(want)), "{address}");
+    }
+    // Loop and Shuffle mean nothing outside a playlist.
+    set(&mut show, GroupMode::Random, true, true);
+    assert_eq!(
+        answer_of(&show, &mut e, "/cue/2/playlist/doShuffle", vec![]),
+        Ok(json!(false))
+    );
+}
