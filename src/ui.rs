@@ -3721,9 +3721,11 @@ fn cue_list(
                         egui::pos2(col_x(COL_MEDIA, rect.left()) + 2.0, rect.top() + 3.0),
                         Vec2::new(cols[COL_MEDIA].1 - 6.0, ROW_H - 6.0),
                     );
+                    // (The picture of the variant choice in use.)
+                    let shown = engine.played(show, c);
                     match st
                         .cue_media
-                        .look(&ctx, engine.ff.as_ref(), c, may_start, now_budget)
+                        .look(&ctx, engine.ff.as_ref(), &shown, may_start, now_budget)
                     {
                         cue_media::Look::Picture(tex) => {
                             let size = tex.size_vec2();
@@ -5399,7 +5401,7 @@ fn mask_file_row(
 }
 
 /// The media window's row for an alternative file the cues `cues` give for
-/// a variant choice ("3 Welcome (French)"): found again like a cue's file.
+/// a variant choice (“3 Welcome” (French)): found again like a cue's file.
 fn variant_file_row(
     ui: &mut Ui,
     f: &PathBuf,
@@ -5408,11 +5410,7 @@ fn variant_file_row(
     suggested: &HashMap<PathBuf, Vec<PathBuf>>,
     actions: &mut Vec<Action>,
 ) {
-    let names = cues
-        .iter()
-        .map(|n| format!("\u{201c}{n}\u{201d}"))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let names = cues.join(", ");
     let ty = suggested_type(f);
     file_row(
         ui,

@@ -190,14 +190,14 @@ fn a_cue_follows_a_set_and_is_given_a_file_per_choice_by_mouse_in_both_interface
         let v = show.cue(video).unwrap().variants.clone().unwrap();
         assert_eq!(v.file(fr), Some(&PathBuf::from("/m/fr.mp4")));
         assert!(w.has("fr.mp4"), "{:?}", w.texts());
-        // ✕ takes it away again.
+        // × takes it away again.
         let x = w
             .seen
             .iter()
-            .filter(|(t, r)| t == "✕" && (r.center().y - w.at("fr.mp4").y).abs() < 12.0)
+            .filter(|(t, r)| t == "×" && (r.center().y - w.at("fr.mp4").y).abs() < 12.0)
             .map(|(_, r)| r.center())
             .next()
-            .expect("French's ✕");
+            .expect("French's ×");
         w.click(&mut show, &mut st, x);
         assert!(
             show.cue(video)
@@ -448,7 +448,10 @@ fn alternative_files_are_listed_found_relinked_and_collected() {
     assert_eq!(relink::variant_paths(&show), vec![gone.clone()]);
     assert_eq!(
         relink::variant_files(&show),
-        vec![(gone.clone(), vec!["1 en (French)".to_string()])]
+        vec![(
+            gone.clone(),
+            vec!["\u{201c}1 en\u{201d} (French)".to_string()]
+        )]
     );
     assert!(relink::missing_files(&show).contains(&gone));
     assert!(relink::collect_files(&show).contains(&gone));

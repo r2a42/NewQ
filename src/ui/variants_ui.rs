@@ -120,12 +120,11 @@ pub(super) fn cue_section(
                                 let gone = missing.contains(&f);
                                 let text = RichText::new(file_name(&f));
                                 let text = if gone { text.color(theme::ERROR) } else { text };
-                                ui.add(egui::Label::new(text).truncate())
-                                    .on_hover_text(if gone {
-                                        format!("Missing: {}", f.display())
-                                    } else {
-                                        f.display().to_string()
-                                    });
+                                file_cell(ui, text).on_hover_text(if gone {
+                                    format!("Missing: {}", f.display())
+                                } else {
+                                    f.display().to_string()
+                                });
                                 ui.horizontal(|ui| {
                                     if ui.button("Change…").clicked() {
                                         actions.push(Action::AskFile(DialogFor::VariantFile(
@@ -133,7 +132,7 @@ pub(super) fn cue_section(
                                         )));
                                     }
                                     if ui
-                                        .small_button("✕")
+                                        .small_button("×")
                                         .on_hover_text("Play its own file for this choice")
                                         .clicked()
                                     {
@@ -142,12 +141,10 @@ pub(super) fn cue_section(
                                 });
                             }
                             None => {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(format!("Its own: {own}")).weak(),
-                                    )
-                                    .truncate(),
-                                );
+                                file_cell(ui, RichText::new(format!("Its own: {own}")).weak())
+                                    .on_hover_text(
+                                        "Given nothing for this choice: it plays its own",
+                                    );
                                 if ui.button("Choose…").clicked() {
                                     actions.push(Action::AskFile(DialogFor::VariantFile(
                                         cue_id, c.id, ty,
@@ -179,6 +176,20 @@ pub(super) fn cue_section(
         ui.label(RichText::new(PLAYING_WORDS).weak().small());
     });
 }
+
+/// A file's cell in the choices' grid: wide enough to read a name, cut
+/// short with "…" past that.
+fn file_cell(ui: &mut Ui, text: RichText) -> egui::Response {
+    ui.scope(|ui| {
+        ui.set_min_width(FILE_COLUMN);
+        ui.set_max_width(FILE_COLUMN);
+        ui.add(egui::Label::new(text).truncate())
+    })
+    .inner
+}
+
+/// How wide the file names of the choices are.
+const FILE_COLUMN: f32 = 200.0;
 
 /// A file's name, for a narrow column (the whole path on hover).
 fn file_name(f: &Path) -> String {
@@ -247,18 +258,18 @@ pub(super) fn settings_section(ui: &mut Ui, show: &mut Show, actions: &mut Vec<A
                             egui::TextEdit::singleline(&mut show.variants[i].choices[j].name)
                                 .desired_width(160.0),
                         );
-                        if Some(choice) == in_use {
-                            ui.label(RichText::new("in use").color(theme::ACCENT));
-                        }
                         if many
                             && ui
-                                .small_button("✕")
+                                .small_button("×")
                                 .on_hover_text(
                                     "Take this choice out (what the cues gave for it goes too)",
                                 )
                                 .clicked()
                         {
                             remove_choice = Some((set, choice));
+                        }
+                        if Some(choice) == in_use {
+                            ui.label(RichText::new("in use").color(theme::ACCENT));
                         }
                     });
                 }

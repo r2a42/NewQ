@@ -284,8 +284,8 @@ pub fn variant_missing_among(show: &Show, gone: &HashSet<PathBuf>) -> Vec<PathBu
         .collect()
 }
 
-/// The cues giving each alternative file, in words with the choice ("3
-/// Welcome (French)"): one row per file in the Media manager.
+/// The cues giving each alternative file, in words with the choice (“3
+/// Welcome” (French)): one row per file in the Media manager.
 pub fn variant_files(show: &Show) -> Vec<(PathBuf, Vec<String>)> {
     let listed = variant_paths(show);
     show.variant_files()

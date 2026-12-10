@@ -371,7 +371,8 @@ impl Show {
             .filter(|f| !f.as_os_str().is_empty())
     }
 
-    /// The cues giving each alternative file, in words, with the choice: one
+    /// The cues giving each alternative file, in words, with the choice
+    /// ("“2 Backdrop” (French)"): one
     /// row per file in the Media manager.
     pub fn variant_files(&self) -> Vec<(PathBuf, Vec<String>)> {
         self.variant_paths()
@@ -385,7 +386,7 @@ impl Show {
                             let set = self.variant_set(v.set);
                             let choice = set.map_or("?", |s| s.choice_name(*choice));
                             let cue = format!("{} {}", c.number, c.name);
-                            uses.push(format!("{} ({choice})", cue.trim()));
+                            uses.push(format!("\u{201c}{}\u{201d} ({choice})", cue.trim()));
                         }
                     }
                 }
