@@ -2951,7 +2951,8 @@ pub struct MediaCue {
     #[serde(
         default,
         skip_serializing_if = "CueMask::is_empty",
-        deserialize_with = "compat::lenient"
+        deserialize_with = "masks::read_mask_field",
+        serialize_with = "masks::write_mask_field"
     )]
     pub mask: CueMask,
     #[serde(default)]

@@ -122,13 +122,34 @@ fn a_newer_newqs_blend_mode_and_mask_kinds_are_kept_and_drawn_as_none() {
 }
 
 #[test]
-fn a_mask_that_cant_be_read_is_none_and_the_cue_still_plays() {
-    let show = video_show();
-    let mut v = serde_json::to_value(&show.cues[0]).unwrap();
-    v["kind"]["Video"]["mask"] = json!({"shape": {"x": "left"}});
-    let cue: Cue = serde_json::from_value(v).unwrap();
-    assert!(cue.kind.is_known());
-    assert!(cue.kind.media().unwrap().mask.is_empty());
+fn a_mask_that_cant_be_read_masks_nothing_and_is_written_back_as_read() {
+    for unreadable in [
+        json!({"shape": {"x": "left"}}),
+        json!({"picture": {"channel": "Luma"}}),
+    ] {
+        let show = video_show();
+        let mut v = serde_json::to_value(&show.cues[0]).unwrap();
+        v["kind"]["Video"]["mask"] = unreadable.clone();
+        let text = serde_json::to_string(&v).unwrap();
+        let cue: Cue = serde_json::from_str(&text).unwrap();
+        assert!(cue.kind.is_known(), "the cue still plays");
+        let m = &cue.kind.media().unwrap().mask;
+        assert!(!m.masks(), "it masks nothing here");
+        assert!(m.shape.is_none() && m.picture.is_none());
+        // Written back as read, byte for byte.
+        assert_eq!(serde_json::to_value(&cue).unwrap(), v);
+        let written = serde_json::to_string(&cue).unwrap();
+        let mask_text = serde_json::to_string(&unreadable).unwrap();
+        assert!(
+            written.contains(&format!("\"mask\":{mask_text}")),
+            "{written}"
+        );
+        // A mask given here takes its place.
+        let mut cue = cue;
+        cue.kind.media_mut().unwrap().mask.shape = Some(MaskShape::default());
+        let w = serde_json::to_value(&cue).unwrap();
+        assert!(w["kind"]["Video"]["mask"]["shape"].is_object());
+    }
 }
 
 #[test]
