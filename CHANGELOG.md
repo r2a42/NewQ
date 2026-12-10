@@ -6,6 +6,15 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+- **Blend modes and masks.** Every cue with a picture has a *Blend and mask* section on its
+  *Effects* tab: a blend mode (Add, Subtract, Multiply, Screen, Overlay, Lighten, Darken,
+  Difference) that mixes it with what is under it on its display, fades and opacity included;
+  a rectangle or ellipse mask with a soft edge, moved and sized on the preview too; a mask
+  picture file (white shows the cue), which travels to display computers and is collected
+  like any media; and a track matte, another playing cue whose picture masks this one and is
+  not shown itself. Shows saved before draw exactly as they did, at the same cost. Tried on a
+  software graphics driver and in simulation only, not yet on a show's own cards.
+
 ## 0.47.0
 
 - **Fonts and styled text.** A text cue can use any font installed on the computer, or a font
