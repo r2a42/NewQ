@@ -36,6 +36,8 @@ pub(crate) const SNAP_REACH: f32 = 8.0;
 pub(crate) const GRIP_REACH: f32 = 7.0;
 /// How far the rotate handle stands off the top edge (screen points).
 pub(crate) const ROTATE_STICK: f32 = 22.0;
+/// How long a dragged preview may go undrawn before its drag is over.
+const GONE_AFTER: std::time::Duration = std::time::Duration::from_millis(150);
 /// How far (screen points) a press moves before it is a drag, not a click.
 pub(crate) const CLICK_SLOP: f32 = 2.0;
 /// The zoom's limits: out to a quarter, in to eight times (fewer on a big
@@ -251,6 +253,19 @@ pub(crate) fn sane_transform(t: &LayerTransform) -> bool {
         && ok(t.scale_y, 1000.0)
         && ok(t.rotation, 1e6)
         && t.crop.iter().all(|c| ok(*c, 1.0))
+}
+
+/// Whether two transforms put a picture in the same place. A value that
+/// isn't a number can't be compared (the engine draws it as something else),
+/// so it never makes a picture look held.
+pub(crate) fn same_place(a: &LayerTransform, b: &LayerTransform) -> bool {
+    let eq = |x: f32, y: f32| x == y || !x.is_finite() || !y.is_finite() || (x - y).abs() < 1e-6;
+    eq(a.x, b.x)
+        && eq(a.y, b.y)
+        && eq(a.scale_x, b.scale_x)
+        && eq(a.scale_y, b.scale_y)
+        && eq(a.rotation, b.rotation)
+        && a.crop.iter().zip(&b.crop).all(|(x, y)| eq(*x, *y))
 }
 
 /// A drag under way: the picture as it was and where it was taken (display pixels).
@@ -784,6 +799,8 @@ enum DragWhat {
         /// It has gone past `CLICK_SLOP`: from then on it follows the
         /// pointer, back near where it began too.
         moved: bool,
+        /// The one taken was held elsewhere when pressed (the readout says so).
+        held: bool,
     },
     /// The view, from where the pointer was (`moved` as above).
     Pan { last: Pos2, from: Pos2, moved: bool },
@@ -876,19 +893,19 @@ pub(crate) fn has_picture(kind: &CueKind) -> bool {
 /// the previews are drawn: they have no engine).
 pub(crate) fn gather(show: &Show, engine: &mut Engine, st: &mut UiState) {
     let epoch = st.show_epoch;
+    // Is there a preview at all? The new interface always has its Editor
+    // picture and Operator view; the classic one, its Preview panes (docked
+    // or popped out). Not judged by how long ago one was drawn: a window at
+    // rest draws only when something happens.
+    let any_preview = st.prefs.new_layout || !st.preview_panes_open.is_empty();
     let pe = &mut st.preview_edit;
-    let now = std::time::Instant::now();
-    let seen_lately = |h: u8| {
-        pe.drawn_at
-            .get(&h)
-            .is_some_and(|t| now.saturating_duration_since(*t).as_secs_f32() < 1.0)
-    };
-    if pe.focus.is_some_and(|h| !seen_lately(h)) {
+    if !any_preview {
         pe.focus = None;
     }
-    let any_drawn = pe.drawn_at.keys().any(|h| seen_lately(*h));
-    // A drag whose preview has gone (two main frames without it: a pop-out
-    // draws between them), or that began in another show, is over.
+    // A drag whose preview has gone (two main frames without it, and not
+    // drawn for `GONE_AFTER`: a pop-out draws between them, and egui may
+    // run a pass twice), or that began in another show, is over.
+    let now = std::time::Instant::now();
     let drawn = std::mem::take(&mut pe.drawn_since);
     if let Some(g) = &mut pe.drag {
         g.missed = if drawn.contains(&g.host) {
@@ -896,15 +913,28 @@ pub(crate) fn gather(show: &Show, engine: &mut Engine, st: &mut UiState) {
         } else {
             g.missed.saturating_add(1)
         };
-        if g.epoch != epoch || g.missed >= 2 {
+        let long_gone = pe
+            .drawn_at
+            .get(&g.host)
+            .is_none_or(|t| now.saturating_duration_since(*t) >= GONE_AFTER);
+        if g.epoch != epoch || (g.missed >= 2 && long_gone) {
             pe.end_drag();
         }
     }
-    // Nothing to arrange in Show mode, nor with no preview in sight.
-    if st.show_mode || !any_drawn {
+    // Nothing to arrange in Show mode, nor with no preview.
+    if st.show_mode || !any_preview {
         pe.seen.clear();
         return;
     }
+    // The pictures being dragged: their live geometry lags the stored one by
+    // an engine tick, which isn't something else holding them.
+    let dragged: Vec<CueId> = match &pe.drag {
+        Some(Drag {
+            what: DragWhat::Pictures { starts, .. },
+            ..
+        }) => starts.iter().map(|(id, _)| *id).collect(),
+        _ => Vec::new(),
+    };
     let selected = st.selection(show);
     let mut seen: Vec<Seen> = Vec::new();
     for o in &show.outputs {
@@ -923,7 +953,8 @@ pub(crate) fn gather(show: &Show, engine: &mut Engine, st: &mut UiState) {
                 continue;
             };
             let stored = cue.kind.media().map(|m| m.transform);
-            let held = stored.is_some_and(|t| t != l.transform);
+            let held =
+                !dragged.contains(&id) && stored.is_some_and(|t| !same_place(&t, &l.transform));
             // A text or shape is drawn at its home display's size.
             let source = match cue.kind {
                 CueKind::Text(_) | CueKind::Shape(_) => None,
@@ -1003,6 +1034,30 @@ pub(crate) fn selected(st: &mut UiState, id: CueId) {
     if st.preview_edit.from_pick.take() != Some(id) {
         st.preview_edit.focus = None;
     }
+}
+
+/// Before a window's actions are applied: whether a picture drag goes on
+/// through them (its step is kept whole: a GO doesn't split it). An action
+/// that edits the show ends the drag first, its own step after the drag's.
+pub(crate) fn before_actions(
+    show: &Show,
+    st: &mut UiState,
+    actions: &[super::Action],
+    now: f64,
+) -> bool {
+    if !st.preview_edit.dragging() {
+        return false;
+    }
+    if !actions.iter().any(|a| a.edits_the_show()) {
+        return true;
+    }
+    st.preview_edit.end_drag();
+    st.preview_edit.done = false;
+    if let Ok(json) = serde_json::to_string(show) {
+        st.history.observe(&json, now);
+    }
+    st.history.end_burst();
+    false
 }
 
 /// After a window's panes (`draw`, `draw_popout`): a press in it that no
@@ -1244,6 +1299,7 @@ pub(crate) fn overlay(ui: &mut Ui, show: &mut Show, st: &mut UiState, d: &OnDisp
                         starts,
                         from: p,
                         moved: false,
+                        held: here.iter().any(|(s, _, _)| s.id == cue && s.held),
                     },
                     epoch: st.show_epoch,
                     missed: 0,
@@ -1266,6 +1322,16 @@ pub(crate) fn overlay(ui: &mut Ui, show: &mut Show, st: &mut UiState, d: &OnDisp
         }
     }
 
+    // A drag begun in another show (one opened since, a pop-out drawn before
+    // the main window has noticed) is over.
+    if st
+        .preview_edit
+        .drag
+        .as_ref()
+        .is_some_and(|g| g.epoch != st.show_epoch)
+    {
+        st.preview_edit.end_drag();
+    }
     // The drag under way (this preview's).
     let mine = st
         .preview_edit
@@ -1304,6 +1370,7 @@ pub(crate) fn overlay(ui: &mut Ui, show: &mut Show, st: &mut UiState, d: &OnDisp
                     crop,
                     starts,
                     moved: true,
+                    held: held_elsewhere,
                     ..
                 } if editable => {
                     let snapping = !(mods.command || mods.ctrl);
@@ -1362,7 +1429,7 @@ pub(crate) fn overlay(ui: &mut Ui, show: &mut Show, st: &mut UiState, d: &OnDisp
                     let mut words = readout(&now);
                     if here.iter().any(|(s, _, _)| s.id == first && s.moving) {
                         words.push_str("  (keyframed: the keyframes lead while it plays)");
-                    } else if here.iter().any(|(s, _, _)| s.id == first && s.held) {
+                    } else if held_elsewhere {
                         words.push_str(
                             "  (a fade or an outside value holds it now: this sets where it \
                              goes back to)",

@@ -768,13 +768,16 @@ fn a_drag_whose_preview_goes_away_ends_as_one_step() {
     assert!(st.preview_edit.dragging());
     // The classic Preview pane is no longer drawn (the new interface's Editor has its own).
     st.prefs.new_layout = true;
-    for _ in 0..4 {
+    // (Once its preview has missed frames and a moment has passed.)
+    let t0 = std::time::Instant::now();
+    while st.preview_edit.dragging() {
+        assert!(
+            t0.elapsed().as_secs() < 5,
+            "the drag ended with its preview"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
         w.frame(&mut show, &mut st, vec![]);
     }
-    assert!(
-        !st.preview_edit.dragging(),
-        "the drag ended with its preview"
-    );
     w.frame(&mut show, &mut st, vec![press(to, false)]);
     w.settle(&mut show, &mut st);
     let moved = transform(&show, ids[0]);
@@ -965,4 +968,214 @@ fn a_go_during_a_drag_leaves_the_drag_one_step() {
         0.0,
         "one undo undoes the whole drag"
     );
+}
+
+impl Pop {
+    /// A frame of the pop-out alone (the main window not drawn meanwhile).
+    fn only(&mut self, w: &mut Win, show: &mut Show, st: &mut UiState, here: Vec<Event>) {
+        self.t += 1.0 / 60.0;
+        let mut ev = vec![Event::ModifiersChanged(w.mods)];
+        ev.extend(here);
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+            time: Some(self.t),
+            events: ev,
+            ..Default::default()
+        };
+        let e = &mut w.e;
+        let mut out = self
+            .ctx
+            .run_ui(input, |ui| draw_popout(ui, Pane::Preview(0), show, e, st));
+        out.textures_delta.clear();
+    }
+
+    fn boxes(&self, host: u8) -> Vec<(CueId, [Pos2; 4], bool)> {
+        self.ctx
+            .data(|d| d.get_temp(test_key("preview_edit_boxes", host)))
+            .unwrap_or_default()
+    }
+}
+
+/// Real time passes (a window at rest draws nothing meanwhile).
+fn rest(ms: u64) {
+    let t0 = std::time::Instant::now();
+    while t0.elapsed() < std::time::Duration::from_millis(ms) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_preview_at_rest_still_knows_its_pictures_and_its_arrows() {
+    let (mut show, mut st, ids, out, host) = setup(false, 2);
+    if let Some(m) = show.cue_mut(ids[1]).and_then(|c| c.kind.media_mut()) {
+        m.transform.x = 0.2;
+    }
+    let mut w = Win::new();
+    w.up(&show, ids[0], out);
+    w.up(&show, ids[1], out);
+    w.settle(&mut show, &mut st);
+    let pic = w.picture(host);
+    // Where only the second is.
+    let only_second = pic.min + vec2(pic.width() * 1600.0 / 1920.0, pic.height() * 0.5);
+    // More than a second with nothing drawn, then one steady click.
+    rest(1100);
+    w.frame(
+        &mut show,
+        &mut st,
+        vec![Event::PointerMoved(only_second), press(only_second, true)],
+    );
+    w.frame(&mut show, &mut st, vec![press(only_second, false)]);
+    w.settle(&mut show, &mut st);
+    assert_eq!(st.selected, Some(ids[1]), "the click selected its picture");
+    assert_eq!(st.preview_edit.focus, Some(host));
+    // At rest again, then an arrow: the picture moves, not the selection.
+    rest(1100);
+    w.frame(&mut show, &mut st, arrow(egui::Key::ArrowRight));
+    w.settle(&mut show, &mut st);
+    assert_eq!(st.selected, Some(ids[1]));
+    assert!(
+        (transform(&show, ids[1]).x - (0.2 + 1.0 / 1920.0)).abs() < 1e-6,
+        "{:?}",
+        transform(&show, ids[1])
+    );
+}
+
+/// A pop-out with its drag under way on the first cue; the main window has
+/// had its frames between.
+fn pop_drag() -> (Show, UiState, Vec<CueId>, Win, Pop, Pos2, Rect) {
+    let (mut show, mut st, ids, _, host) = setup(false, 1);
+    st.layout.pop_out(Pane::Preview(0));
+    let mut w = Win::new();
+    let mut pop = Pop::new();
+    for _ in 0..3 {
+        pop.both(&mut w, &mut show, &mut st, vec![], vec![]);
+    }
+    let pic: Rect = pop
+        .ctx
+        .data(|d| d.get_temp(test_key("preview_edit_rect", host)))
+        .unwrap();
+    let from = middle(pop.boxes(host)[0].1);
+    pop.both(
+        &mut w,
+        &mut show,
+        &mut st,
+        vec![],
+        vec![Event::PointerMoved(from)],
+    );
+    pop.both(&mut w, &mut show, &mut st, vec![], vec![press(from, true)]);
+    pop.both(
+        &mut w,
+        &mut show,
+        &mut st,
+        vec![],
+        vec![Event::PointerMoved(from + vec2(20.0, 0.0))],
+    );
+    assert!(st.preview_edit.dragging());
+    (show, st, ids, w, pop, from, pic)
+}
+
+#[test]
+fn a_pop_out_drag_does_not_edit_a_show_opened_meanwhile() {
+    let (_, mut st, _, mut w, mut pop, from, pic) = pop_drag();
+    let (other, _, other_ids, _, _) = setup(false, 1);
+    let mut show = other;
+    st.show_epoch += 1;
+    // The pop-out draws before the main window has noticed.
+    let to = from + vec2(pic.width() * 0.2, 0.0);
+    pop.only(&mut w, &mut show, &mut st, vec![Event::PointerMoved(to)]);
+    pop.only(&mut w, &mut show, &mut st, vec![]);
+    assert_eq!(
+        transform(&show, other_ids[0]).x,
+        0.0,
+        "the new show is untouched"
+    );
+    pop.only(&mut w, &mut show, &mut st, vec![press(to, false)]);
+}
+
+#[test]
+fn a_pop_out_drag_lives_through_main_frames_without_it() {
+    let (mut show, mut st, ids, mut w, mut pop, from, pic) = pop_drag();
+    // The main window draws a few times in a row (a discarded pass too).
+    for _ in 0..3 {
+        w.frame(&mut show, &mut st, vec![]);
+    }
+    assert!(st.preview_edit.dragging(), "still dragging");
+    let to = from + vec2(pic.width() * 0.13, 0.0);
+    pop.both(
+        &mut w,
+        &mut show,
+        &mut st,
+        vec![],
+        vec![Event::PointerMoved(to)],
+    );
+    pop.both(&mut w, &mut show, &mut st, vec![], vec![press(to, false)]);
+    for _ in 0..3 {
+        pop.both(&mut w, &mut show, &mut st, vec![], vec![]);
+    }
+    assert!((transform(&show, ids[0]).x - 0.13).abs() < 1e-3);
+}
+
+#[test]
+fn a_picture_dragged_between_engine_ticks_stays_up() {
+    let (mut show, mut st, ids, out, host) = setup(false, 1);
+    let mut w = Win::new();
+    w.up(&show, ids[0], out);
+    w.settle(&mut show, &mut st);
+    let pic = w.picture(host);
+    let from = middle(w.boxes(host)[0].1);
+    w.frame(&mut show, &mut st, vec![Event::PointerMoved(from)]);
+    w.frame(&mut show, &mut st, vec![press(from, true)]);
+    w.frame(
+        &mut show,
+        &mut st,
+        vec![Event::PointerMoved(from + vec2(pic.width() * 0.1, 0.0))],
+    );
+    // No engine tick: its picture hasn't caught up yet, nothing holds it.
+    w.frame(&mut show, &mut st, vec![]);
+    assert!(w.boxes(host)[0].2, "drawn up mid-drag");
+    let words = st.preview_edit.readout.clone().unwrap_or_default();
+    assert!(!words.contains("holds"), "{words}");
+    w.frame(&mut show, &mut st, vec![press(from, false)]);
+}
+
+#[test]
+fn a_picture_turned_by_no_number_is_not_held() {
+    let (mut show, mut st, ids, out, host) = setup(false, 1);
+    if let Some(m) = show.cue_mut(ids[0]).and_then(|c| c.kind.media_mut()) {
+        m.transform.rotation = f32::NAN;
+    }
+    let mut w = Win::new();
+    w.up(&show, ids[0], out);
+    for _ in 0..3 {
+        w.e.tick(&show, 0.02);
+    }
+    w.settle(&mut show, &mut st);
+    assert!(w.boxes(host)[0].2, "up, not held");
+}
+
+#[test]
+fn deleting_a_picture_mid_drag_is_a_step_of_its_own() {
+    let (mut show, mut st, ids, _, host) = setup(false, 1);
+    let mut w = Win::new();
+    w.settle(&mut show, &mut st);
+    let pic = w.picture(host);
+    let from = middle(w.boxes(host)[0].1);
+    let to = from + vec2(pic.width() * 0.13, pic.height() * 0.07);
+    w.frame(&mut show, &mut st, vec![Event::PointerMoved(from)]);
+    w.frame(&mut show, &mut st, vec![press(from, true)]);
+    w.frame(&mut show, &mut st, vec![Event::PointerMoved(to)]);
+    w.frame(&mut show, &mut st, vec![]);
+    w.frame(&mut show, &mut st, arrow(egui::Key::Delete));
+    w.frame(&mut show, &mut st, vec![press(to, false)]);
+    w.settle(&mut show, &mut st);
+    assert!(show.cue(ids[0]).is_none(), "deleted");
+    let mut e = Engine::for_tests();
+    apply(Action::Undo, &mut show, &mut e, &mut st);
+    let t = transform(&show, ids[0]);
+    assert!(
+        (t.x - 0.13).abs() < 1e-3,
+        "back, where it was dragged to: {t:?}"
+    );
+    apply(Action::Undo, &mut show, &mut e, &mut st);
+    assert_eq!(transform(&show, ids[0]).x, 0.0, "then the drag");
 }
