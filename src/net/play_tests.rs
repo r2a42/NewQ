@@ -2194,3 +2194,120 @@ fn values_from_a_primary_started_again_with_its_clock_set_back_are_taken() {
     });
     assert_eq!(f.outside.as_ref().map(|b| b.epoch), Some(2));
 }
+
+// ---- Groups that pick at random or shuffle (`engine/draws.rs`) ----
+
+impl World {
+    /// A group of `n` wait cues of `secs` each, set up by `set`.
+    fn with_group(
+        &mut self,
+        n: usize,
+        secs: f64,
+        set: impl FnOnce(&mut crate::show::GroupCue),
+    ) -> (CueId, Vec<CueId>) {
+        use crate::show::{CueKind, CueType, GroupCue};
+        let show = &mut self.ts.show;
+        let mut g = show.make_cue(CueType::Group, None, show.cues.len());
+        if let CueKind::Group(gc) = &mut g.kind {
+            let gc: &mut GroupCue = gc;
+            set(gc);
+        }
+        let gid = g.id;
+        show.cues.push(g);
+        let kids = (0..n)
+            .map(|_| {
+                let mut c = show.make_cue(CueType::Wait, None, show.cues.len());
+                if let CueKind::Wait(w) = &mut c.kind {
+                    w.duration = secs;
+                }
+                c.parent = Some(gid);
+                let id = c.id;
+                show.cues.push(c);
+                id
+            })
+            .collect();
+        (gid, kids)
+    }
+
+    /// The children of `kids` playing on computer `k`.
+    fn kids_on(&self, k: usize, kids: &[CueId]) -> Vec<CueId> {
+        let e = &self.nodes[k].engine;
+        kids.iter()
+            .copied()
+            .filter(|c| e.active.iter().any(|a| a.cue_id == *c && !a.stopping))
+            .collect()
+    }
+}
+
+/// A random group fired again and again picks the same child on every
+/// computer, though each made its own seed: the followers draw from the
+/// primary's (taken from its heartbeat), and none was ever "put right". A
+/// computer that starts again from nothing draws the same from its next pick.
+#[test]
+fn a_random_group_picks_the_same_child_on_every_computer() {
+    use crate::show::GroupMode;
+    let mut w = World::new(2, Network::wired(), 21);
+    let (g, kids) = w.with_group(5, 1.0, |g| g.mode = GroupMode::Random);
+    w.run(4.0);
+    let fires: Vec<f64> = (0..10).map(|n| 4.5 + 2.0 * f64::from(n)).collect();
+    w.acts(&fires.iter().map(|t| (*t, Act::FireCue(g))).collect::<Vec<_>>());
+    w.q.push(13.0, Ev::Restart(2));
+    let mut picked = Vec::new();
+    for (n, t) in fires.iter().enumerate() {
+        // Half way through the pick (by then every computer started it).
+        w.run(t + 0.5);
+        let on: Vec<Vec<CueId>> = (0..3).map(|k| w.kids_on(k, &kids)).collect();
+        assert_eq!(on[0].len(), 1, "fire {n}: the primary plays one child: {on:?}");
+        picked.push(on[0][0]);
+        assert_eq!(on[1], on[0], "fire {n}: the follower plays the primary's pick");
+        // The restarted computer, once it has the show's state again.
+        if *t > 16.0 {
+            assert_eq!(on[2], on[0], "fire {n}: the restarted computer too");
+        } else if t + 0.5 < 13.0 {
+            assert_eq!(on[2], on[0], "fire {n}: the second follower too");
+        }
+    }
+    let mut kinds = picked.clone();
+    kinds.sort();
+    kinds.dedup();
+    assert!(kinds.len() > 1, "not one child every time: {picked:?}");
+    assert_eq!(
+        w.nodes[1].follower.as_ref().unwrap().corrections,
+        0,
+        "nothing was put right: each drew the same itself"
+    );
+}
+
+/// A shuffled looping playlist goes round in the same order on every computer.
+#[test]
+fn a_shuffled_loop_plays_the_same_order_on_every_computer() {
+    use crate::show::GroupMode;
+    let mut w = World::new(2, Network::wired(), 22);
+    let (g, kids) = w.with_group(4, 0.7, |g| {
+        g.mode = GroupMode::Playlist;
+        g.looping = true;
+        g.shuffle = true;
+    });
+    w.run(4.0);
+    w.acts(&[(4.5, Act::FireCue(g))]);
+    let mut logs: Vec<Vec<CueId>> = vec![Vec::new(); 3];
+    let mut t = 4.5;
+    while t < 4.5 + 0.7 * 4.0 * 5.0 {
+        t += 0.05;
+        w.run(t);
+        for (k, log) in logs.iter_mut().enumerate() {
+            for c in w.kids_on(k, &kids) {
+                if log.last() != Some(&c) {
+                    log.push(c);
+                }
+            }
+        }
+    }
+    assert!(logs[0].len() >= 16, "{:?}", logs[0]);
+    for k in 1..3 {
+        let n = logs[0].len().min(logs[k].len());
+        assert!(n + 1 >= logs[0].len(), "computer {k} kept up: {logs:?}");
+        assert_eq!(logs[k][..n], logs[0][..n], "computer {k}'s order");
+        assert_eq!(w.nodes[k].follower.as_ref().unwrap().corrections, 0);
+    }
+}
