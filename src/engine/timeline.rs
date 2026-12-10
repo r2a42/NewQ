@@ -1236,13 +1236,15 @@ impl Engine {
         };
         let p = match self.take_prepared(&played, x.from, x.lead) {
             Some(p) => p,
-            None => match self.prepare_from(&played, &info, x.from, x.lead) {
-                Ok(p) => p,
-                Err(e) => {
-                    log::debug!("cue {} could not be jumped: {e}", cue.number);
-                    return false;
+            None => {
+                match self.prepare_left(&played, &info, x.from, x.lead, &self.leaves_of(inst)) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        log::debug!("cue {} could not be jumped: {e}", cue.number);
+                        return false;
+                    }
                 }
-            },
+            }
         };
         let (player, voice) = match p.kind {
             super::PreparedKind::Video { player, voice } => (Some(player), voice),

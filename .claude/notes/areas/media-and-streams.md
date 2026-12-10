@@ -546,5 +546,11 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   `spawn_hap_sliced`. No crossfade at a loop join (the plain loop has none either).
   Tests: `media/slices_tests.rs` (plan), `media/audio/slices_tests.rs` (fake device, a WAV whose
   samples count: joins exact to the sample, a devamp, part way + tail, envelope per sample),
-  `engine/slices_tests.rs`, `show/slices_tests.rs`. The Hap course path is only read, not run
-  (no Hap encoder here); no real sound card.
+  `engine/slices_tests.rs`, `show/slices_tests.rs`. Untried: the Hap course path (no Hap encoder
+  here), a keyframed speed along slices (both readers: written to follow `read_at_speed` and the
+  `Stretcher`, not run), compressed sound's joins (only WAV is proven to the sample; the rest relies
+  on FFmpeg's `-ss`, as the plain loop does); no real sound card. An envelope alone puts a cue on
+  this path: an endless loop with an envelope then can't be scrubbed within its pass, its *Devamp
+  plays on* leaves by `DEVAMP_MARGIN`, and with neither an out point nor a known length the
+  envelope isn't applied. An older NewQ drops both fields on saving (`MediaCue` has no `extra`)
+  and plays such a cue unsliced (an older follower too).

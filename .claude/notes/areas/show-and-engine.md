@@ -589,6 +589,7 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   (a follower), `file_place` (the waveform's playhead, plain cues too). A course cue completes at its
   duration like a devamped loop; `scrub_length` is its duration when known; `seek` carries the
   leaves; `cue_duration` counts the plan. `StartAt::slices_left` carries the primary's leaves into a
-  cue `net_correct` starts part way. Timeline clips take a course like any start (not tried with
-  run-outs that go round). Paste properties: markers with Time, the envelope with Levels, both only
+  cue `net_correct` starts part way. Timeline clips take a course like any start (the code path only: no
+  test plays a sliced clip on a timeline). `cards.rs` (a file arriving) and a timeline's jump
+  (`timeline_carry`) start the decoders again with the instance's leaves (`leaves_of`). Paste properties: markers with Time, the envelope with Levels, both only
   onto the same kind (`SAME_KIND_ONLY` in `bulk_edit` too); a template drops both (`strip_own`).

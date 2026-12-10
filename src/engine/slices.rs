@@ -83,6 +83,18 @@ impl Engine {
         Some(true)
     }
 
+    /// The slices instance `instance` has left (none if it plays no course):
+    /// what its decoders started again (a seek, a file arriving, a timeline's
+    /// jump) must follow.
+    pub(super) fn leaves_of(&self, instance: u64) -> Leaves {
+        self.active
+            .iter()
+            .find(|a| a.instance == instance)
+            .and_then(|a| a.course.as_ref())
+            .map(|c| c.course.leaves())
+            .unwrap_or_default()
+    }
+
     /// Take the slices a cue has left on the primary (`net::play::CueNow`)
     /// into its course here: a devamp missed, or a cue started part way.
     pub(super) fn take_slices_left(&mut self, instance: u64, left: &[[u32; 2]]) {

@@ -607,6 +607,9 @@ pub struct UiState {
     pub json_at: f64,
     /// Something outside `draw` (a remote command) changed the show.
     pub json_stale: bool,
+    /// A drag on a popped-out inspector's waveform is held: the main window
+    /// keeps its undo step open (`wave_edit`), by its own clock.
+    pub wave_held: bool,
     /// The media files that aren't there, checked once a second on a thread of
     /// its own (a stat of a file on a network share that has gone can take
     /// seconds, and the cue list must not wait for it), and when that was
@@ -1722,7 +1725,7 @@ pub fn draw(ui: &mut Ui, show: &mut Show, engine: &mut Engine, st: &mut UiState)
     if wave.pressed {
         st.history.end_burst();
     }
-    if wave.dragging {
+    if wave.dragging || std::mem::take(&mut st.wave_held) {
         st.history.hold(now);
     }
     if json_due(
@@ -2296,6 +2299,14 @@ pub fn draw_popout(
     }
     preview_edit::take_actions(st, &mut actions);
     preview_edit::end_frame(ui.ctx(), st);
+    // A popped-out inspector's waveform: a press is a step of its own, a drag one step.
+    let wave = wave_edit::take_undo(ui.ctx());
+    if wave.pressed {
+        st.history.end_burst();
+    }
+    if wave.dragging {
+        st.wave_held = true;
+    }
     let acted = !actions.is_empty();
     let mid_drag = preview_edit::before_actions(show, st, &actions, ui.ctx().input(|i| i.time));
     if acted {
@@ -12489,7 +12500,13 @@ fn media_inspector(
                 }
                 ui.label("");
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut m.loop_media, "Loop");
+                    // With slice markers, Loop is the last slice's.
+                    let loop_words = if m.slice_markers.is_empty() {
+                        "Loop"
+                    } else {
+                        "Loop the last slice"
+                    };
+                    ui.checkbox(&mut m.loop_media, loop_words);
                     if m.loop_media {
                         let mut forever = m.loop_count == 0;
                         ui.checkbox(&mut forever, "Forever");
@@ -12547,7 +12564,9 @@ fn media_inspector(
         }
     }
     if time && m.loop_media && !timed {
-        let what = if m.end.is_some() {
+        let what = if !m.slice_markers.is_empty() {
+            "The last slice (from the last slice marker to the out point) loops."
+        } else if m.end.is_some() {
             "Loops from the in point to the out point."
         } else {
             "Loops from the in point to the end of the file."

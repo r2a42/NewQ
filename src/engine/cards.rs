@@ -369,7 +369,8 @@ impl Engine {
         } else {
             (shift, lead)
         };
-        let p = match self.prepare_from(&cue, &info, shift, lead) {
+        let leaves = self.leaves_of(instance);
+        let p = match self.prepare_left(&cue, &info, shift, lead, &leaves) {
             Ok(p) => p,
             Err(e) => {
                 self.problem(format!("Cue {} ({}): {e}", cue.number, cue.name));

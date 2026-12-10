@@ -3324,7 +3324,8 @@ impl MediaCue {
     /// markers or an envelope, and the file's length (`total`) is known. None
     /// plays it as before slices (`playback`). The last slice plays as Loop
     /// says; a sound's *Devamp plays on* goes on past it to the end of the
-    /// file. A cue's speed keyframed is played over it as over a loop.
+    /// file. A cue's speed keyframed is played over it as over a loop (written
+    /// to, not yet tried).
     pub fn slice_plan(
         &self,
         total: Option<f64>,

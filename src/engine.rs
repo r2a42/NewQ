@@ -2972,13 +2972,7 @@ impl Engine {
                 ProbeState::Failed(e) => return Err(e.clone()),
                 ProbeState::Pending => return Err("still reading the file".into()),
             };
-            let leaves = self
-                .active
-                .iter()
-                .find(|a| a.instance == instance)
-                .and_then(|a| a.course.as_ref())
-                .map(|c| c.course.leaves())
-                .unwrap_or_default();
+            let leaves = self.leaves_of(instance);
             let p = self.prepare_left(&cue, &info, to, lead, &leaves)?;
             file_from = p.file_from;
             course = p.course.clone();
