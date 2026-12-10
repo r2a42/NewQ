@@ -225,7 +225,6 @@ pub fn find_mattes(layers: &mut [LayerRef<'_>]) {
 }
 
 /// A cue's mix when it has none (for layers made by hand: tests, cards).
-#[cfg(test)]
 pub fn no_mix() -> &'static CueMix {
     static NONE: std::sync::LazyLock<CueMix> = std::sync::LazyLock::new(CueMix::default);
     &NONE

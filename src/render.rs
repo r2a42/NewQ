@@ -1516,7 +1516,12 @@ fn control_loop(
         egui_wgpu::RendererOptions::default(),
     );
     let compositor = gpu.compositor.pipeline(&gpu.device, config.format);
-    let mut previews = PreviewCache::new(&gpu.device, config.format, compositor.clone(), gpu.compositor.clone());
+    let mut previews = PreviewCache::new(
+        &gpu.device,
+        config.format,
+        compositor.clone(),
+        gpu.compositor.clone(),
+    );
     previews.window = Some(window.id());
     renderer.callback_resources.insert(previews);
     renderer
@@ -2422,7 +2427,12 @@ pub(crate) mod pace_tests {
         };
         let compositor = gpu.compositor.pipeline(&gpu.device, FORMAT);
         let mut res = egui_wgpu::CallbackResources::default();
-        res.insert(PreviewCache::new(&gpu.device, FORMAT, compositor.clone(), gpu.compositor.clone()));
+        res.insert(PreviewCache::new(
+            &gpu.device,
+            FORMAT,
+            compositor.clone(),
+            gpu.compositor.clone(),
+        ));
         res.insert(PreviewPipeline(compositor));
         let red = solid(&gpu, [255, 0, 0, 255]);
         let blue = solid(&gpu, [0, 0, 255, 255]);
@@ -2538,7 +2548,12 @@ pub(crate) mod pace_tests {
         };
         let compositor = gpu.compositor.pipeline(&gpu.device, FORMAT);
         let mut res = egui_wgpu::CallbackResources::default();
-        res.insert(PreviewCache::new(&gpu.device, FORMAT, compositor.clone(), gpu.compositor.clone()));
+        res.insert(PreviewCache::new(
+            &gpu.device,
+            FORMAT,
+            compositor.clone(),
+            gpu.compositor.clone(),
+        ));
         res.insert(PreviewPipeline(compositor));
         // A half-red, half-green picture, so a wrong placement would show.
         let tex = LayerTexture::new_rgba(&gpu, 2, 1);

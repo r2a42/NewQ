@@ -99,10 +99,15 @@ impl LayerMix {
     pub fn shot(&self) -> MixShot {
         MixShot {
             blend: self.blend.code(),
-            shape: self.shape.as_ref().map(|s| (s.kind.code(), s.safe(), s.invert)),
+            shape: self
+                .shape
+                .as_ref()
+                .map(|s| (s.kind.code(), s.safe(), s.invert)),
             picture: self.picture.as_ref().map(|p| {
                 let from = match &p.from {
-                    MaskTexture::Own(t) => (1, t.stamp(), Fit::Stretch, LayerTransform::default(), 1.0),
+                    MaskTexture::Own(t) => {
+                        (1, t.stamp(), Fit::Stretch, LayerTransform::default(), 1.0)
+                    }
                     MaskTexture::Layer {
                         texture,
                         fit,
@@ -187,7 +192,11 @@ impl MixUniform {
                 Some((m0, m1, uvr)) => {
                     u.mix[2] = 2;
                     u.mix[3] = texture.sample_mode();
-                    let o = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 0.0 };
+                    let o = if opacity.is_finite() {
+                        opacity.clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
                     u.mm0 = [m0[0], m0[1], m0[2], o];
                     u.mm1 = [m1[0], m1[1], m1[2], 0.0];
                     u.muvr = uvr;

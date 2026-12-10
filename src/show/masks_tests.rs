@@ -62,7 +62,10 @@ fn defaults_are_not_written_and_settings_are_read_back() {
     assert_eq!(media["blend"], json!("Screen"));
     assert_eq!(media["mask"]["shape"]["kind"], json!("Rectangle"));
     assert_eq!(media["mask"]["shape"]["invert"], json!(true));
-    assert_eq!(media["mask"]["picture"]["from"], json!({"File": "/m/mask.png"}));
+    assert_eq!(
+        media["mask"]["picture"]["from"],
+        json!({"File": "/m/mask.png"})
+    );
     // A luma mask that isn't inverted writes neither.
     assert!(media["mask"]["picture"].get("channel").is_none(), "{v}");
     assert!(media["mask"]["picture"].get("invert").is_none(), "{v}");
@@ -140,7 +143,13 @@ fn a_shapes_numbers_are_made_safe_to_draw() {
     };
     assert_eq!(
         wild.safe(),
-        [0.0, masks::MASK_MOST_OFF, 0.0, 1.0, masks::MASK_MOST_FEATHER]
+        [
+            0.0,
+            masks::MASK_MOST_OFF,
+            0.0,
+            1.0,
+            masks::MASK_MOST_FEATHER
+        ]
     );
     assert_eq!(MaskShape::default().safe(), [0.0, 0.0, 0.8, 0.8, 0.05]);
 }

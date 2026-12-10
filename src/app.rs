@@ -7331,8 +7331,9 @@ mod tests {
             let (out, _) = pass(&mut textures, &gpu, &up, vec![l1, l2]);
             assert_eq!(out.len(), 1, "the matte isn't drawn");
             assert!(Arc::ptr_eq(&out[0].texture, &textures[&1].0));
-            let Some(MaskTexture::Layer { texture, opacity, .. }) =
-                out[0].mix.picture.as_ref().map(|p| &p.from)
+            let Some(MaskTexture::Layer {
+                texture, opacity, ..
+            }) = out[0].mix.picture.as_ref().map(|p| &p.from)
             else {
                 panic!("the matte's picture");
             };

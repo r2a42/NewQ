@@ -879,7 +879,11 @@ fn blend_mode_and_masks_paste_with_effects_and_go_into_templates() {
     show.paste_properties(&from, &[text, audio], &[PropGroup::Effects]);
     assert_eq!(media(&show, text).blend, BlendMode::Multiply);
     assert_eq!(media(&show, text).mask, from.kind.media().unwrap().mask);
-    assert_eq!(media(&show, audio).blend, BlendMode::Normal, "a sound has no picture");
+    assert_eq!(
+        media(&show, audio).blend,
+        BlendMode::Normal,
+        "a sound has no picture"
+    );
     assert!(media(&show, audio).mask.is_empty());
     // A track matte pastes within the show; from another the cue keeps its own.
     from.kind.media_mut().unwrap().mask.picture = Some(MaskPicture::cue(video));
@@ -919,11 +923,20 @@ fn blend_mode_and_masks_paste_with_effects_and_go_into_templates() {
 fn a_pasted_track_matte_follows_its_cue() {
     let (mut show, ids) = show_with(&[CueType::Image, CueType::Video]);
     let (matte, shown) = (ids[0], ids[1]);
-    show.cue_mut(shown).unwrap().kind.media_mut().unwrap().mask.picture =
-        Some(MaskPicture::cue(matte));
+    show.cue_mut(shown)
+        .unwrap()
+        .kind
+        .media_mut()
+        .unwrap()
+        .mask
+        .picture = Some(MaskPicture::cue(matte));
     let both = show.copy_cues(&[matte, shown]);
     let heads = show.paste_cues(&both, None, 0, true, false);
-    assert_eq!(media(&show, heads[1]).mask.matte_cue(), Some(heads[0]), "the pasted matte");
+    assert_eq!(
+        media(&show, heads[1]).mask.matte_cue(),
+        Some(heads[0]),
+        "the pasted matte"
+    );
     let one = show.copy_cues(&[shown]);
     let heads = show.paste_cues(&one, None, 0, true, false);
     assert_eq!(media(&show, heads[0]).mask.matte_cue(), Some(matte));

@@ -22,7 +22,9 @@ fn solid(gpu: &Gpu, rgba: [u8; 4]) -> LayerTexture {
 fn picture(gpu: &Gpu, (w, h): (u32, u32), px: impl Fn(u32, u32) -> [u8; 4]) -> LayerTexture {
     let t = LayerTexture::new_rgba(gpu, w, h);
     let px = &px;
-    let data: Vec<u8> = (0..h).flat_map(|y| (0..w).flat_map(move |x| px(x, y))).collect();
+    let data: Vec<u8> = (0..h)
+        .flat_map(|y| (0..w).flat_map(move |x| px(x, y)))
+        .collect();
     t.upload_rgba(&gpu.queue, &data);
     t
 }
@@ -67,12 +69,7 @@ fn draw(gpu: &Gpu, format: wgpu::TextureFormat, layers: Vec<DrawLayer>) -> Vec<[
     } else {
         bytes.iter().map(|b| f32::from(*b) / 255.0).collect()
     };
-    values
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|p| *p)
-        .collect()
+    values.as_chunks::<4>().0.to_vec()
 }
 
 fn at(px: &[[f32; 4]], x: u32, y: u32) -> [f32; 4] {
@@ -135,21 +132,45 @@ fn the_reference_is_what_each_mode_means() {
     assert!(near(reference(BlendMode::Normal, s, 1.0, u), s));
     assert!(near(reference(BlendMode::Normal, s, 0.0, u), u));
     assert!(near(reference(BlendMode::Add, s, 1.0, u), [1.0, 0.6, 1.0]));
-    assert!(near(reference(BlendMode::Subtract, s, 1.0, u), [0.0, 0.2, 0.4]));
-    assert!(near(reference(BlendMode::Multiply, s, 1.0, u), [0.4, 0.08, 0.45]));
-    assert!(near(reference(BlendMode::Screen, s, 1.0, u), [0.9, 0.52, 0.95]));
-    assert!(near(reference(BlendMode::Lighten, s, 1.0, u), [0.8, 0.4, 0.9]));
-    assert!(near(reference(BlendMode::Darken, s, 1.0, u), [0.5, 0.2, 0.5]));
-    assert!(near(reference(BlendMode::Difference, s, 1.0, u), [0.3, 0.2, 0.4]));
+    assert!(near(
+        reference(BlendMode::Subtract, s, 1.0, u),
+        [0.0, 0.2, 0.4]
+    ));
+    assert!(near(
+        reference(BlendMode::Multiply, s, 1.0, u),
+        [0.4, 0.08, 0.45]
+    ));
+    assert!(near(
+        reference(BlendMode::Screen, s, 1.0, u),
+        [0.9, 0.52, 0.95]
+    ));
+    assert!(near(
+        reference(BlendMode::Lighten, s, 1.0, u),
+        [0.8, 0.4, 0.9]
+    ));
+    assert!(near(
+        reference(BlendMode::Darken, s, 1.0, u),
+        [0.5, 0.2, 0.5]
+    ));
+    assert!(near(
+        reference(BlendMode::Difference, s, 1.0, u),
+        [0.3, 0.2, 0.4]
+    ));
     // Overlay: Multiply (doubled) in the dark of what is under, Screen in its light.
-    assert!(near(reference(BlendMode::Overlay, s, 1.0, u), [0.8, 0.16, 0.9]));
+    assert!(near(
+        reference(BlendMode::Overlay, s, 1.0, u),
+        [0.8, 0.16, 0.9]
+    ));
     // Every mode at no alpha leaves what is under it.
     for mode in BlendMode::ALL {
         assert!(near(reference(mode, s, 0.0, u), u), "{mode:?}");
     }
     // Half alpha is half way, for the modes that mix (Add and Subtract add
     // half the light).
-    assert!(near(reference(BlendMode::Multiply, s, 0.5, u), [0.45, 0.24, 0.675]));
+    assert!(near(
+        reference(BlendMode::Multiply, s, 0.5, u),
+        [0.45, 0.24, 0.675]
+    ));
     assert!(near(reference(BlendMode::Add, s, 0.5, u), [0.9, 0.5, 1.0]));
 }
 
@@ -157,13 +178,19 @@ fn the_reference_is_what_each_mode_means() {
 fn a_frame_with_nothing_blended_or_masked_makes_nothing_and_a_mask_over_all_changes_nothing() {
     let Some(gpu) = gpu() else { return };
     let under = picture(&gpu, SIZE, |x, y| [(x * 4) as u8, (y * 5) as u8, 90, 255]);
-    let top = picture(&gpu, (16, 16), |x, y| [200, (x * 16) as u8, (y * 16) as u8, 180]);
+    let top = picture(&gpu, (16, 16), |x, y| {
+        [200, (x * 16) as u8, (y * 16) as u8, 180]
+    });
     let plain = draw(
         &gpu,
         EIGHT,
         vec![layer(&under, 1.0, &PLAIN), layer(&top, 0.6, &PLAIN)],
     );
-    assert_eq!(gpu.compositor.mix.made(), (0, 0), "nothing made for plain layers");
+    assert_eq!(
+        gpu.compositor.mix.made(),
+        (0, 0),
+        "nothing made for plain layers"
+    );
     // A mask that lets everything through draws the same, through the over
     // pipeline, in the same pass.
     let all = LayerMix {
@@ -182,7 +209,11 @@ fn a_frame_with_nothing_blended_or_masked_makes_nothing_and_a_mask_over_all_chan
         vec![layer(&under, 1.0, &PLAIN), layer(&top, 0.6, &all)],
     );
     assert_eq!(plain, masked);
-    assert_eq!(gpu.compositor.mix.made(), (1, 0), "one pipeline, no scratch");
+    assert_eq!(
+        gpu.compositor.mix.made(),
+        (1, 0),
+        "one pipeline, no scratch"
+    );
 }
 
 #[test]
@@ -221,7 +252,11 @@ fn layers_above_and_below_blended_ones_stack_as_the_reference_says() {
             );
         }
     }
-    assert_eq!(gpu.compositor.mix.made().1, 2, "a scratch for the slot at each format");
+    assert_eq!(
+        gpu.compositor.mix.made().1,
+        2,
+        "a scratch for the slot at each format"
+    );
 }
 
 #[test]
@@ -246,7 +281,10 @@ fn a_blended_layer_only_changes_where_it_is_drawn() {
     let u = at(&alone, 32, 24);
     let got = at(&px, 32, 24);
     for i in 0..3 {
-        assert!((got[i] - (1.0 - u[i])).abs() <= 1.01 / 255.0, "{got:?} {u:?}");
+        assert!(
+            (got[i] - (1.0 - u[i])).abs() <= 1.01 / 255.0,
+            "{got:?} {u:?}"
+        );
     }
 }
 
@@ -316,7 +354,10 @@ fn a_feathered_ellipse_and_rectangle_and_their_inverses_are_what_the_reference_s
     for shape in &shapes {
         for format in [EIGHT, SIXTEEN] {
             let worst = shape_row(&gpu, shape, format);
-            assert!(worst <= 2.0 / 255.0, "{shape:?} at {format:?}: off by {worst}");
+            assert!(
+                worst <= 2.0 / 255.0,
+                "{shape:?} at {format:?}: off by {worst}"
+            );
         }
     }
     // The feather is soft: a wide one has many levels across its edge, a hard
@@ -387,7 +428,11 @@ fn a_track_matte_masks_where_the_matte_is_drawn_at_its_opacity() {
     // The matte: white on its left half, black on its right, placed in the
     // display's top-left quarter.
     let matte = Arc::new(picture(&gpu, (32, 32), |x, _| {
-        if x < 16 { [255, 255, 255, 255] } else { [0, 0, 0, 255] }
+        if x < 16 {
+            [255, 255, 255, 255]
+        } else {
+            [0, 0, 0, 255]
+        }
     }));
     let transform = LayerTransform {
         x: -0.25,
@@ -413,7 +458,11 @@ fn a_track_matte_masks_where_the_matte_is_drawn_at_its_opacity() {
         let px = draw(&gpu, EIGHT, vec![layer(&red, 1.0, &mix)]);
         // The matte's white half: x 0..16, y 0..24 of the 64 x 48 display.
         let red_at = |x, y| at(&px, x, y)[0];
-        assert!((red_at(4, 6) - opacity).abs() <= 1.0 / 255.0, "{}", red_at(4, 6));
+        assert!(
+            (red_at(4, 6) - opacity).abs() <= 1.0 / 255.0,
+            "{}",
+            red_at(4, 6)
+        );
         assert!((red_at(12, 20) - opacity).abs() <= 1.0 / 255.0);
         // Its black half and outside it: nothing.
         assert_eq!(red_at(24, 6), 0.0);
@@ -481,7 +530,10 @@ fn the_canvas_to_matte_rows_undo_the_placement() {
             m0[0] * cu[0] + m0[1] * cu[1] + m0[2],
             m1[0] * cu[0] + m1[1] * cu[1] + m1[2],
         ];
-        assert!((back[0] - c[0]).abs() < 1e-4 && (back[1] - c[1]).abs() < 1e-4, "{c:?} -> {back:?}");
+        assert!(
+            (back[0] - c[0]).abs() < 1e-4 && (back[1] - c[1]).abs() < 1e-4,
+            "{c:?} -> {back:?}"
+        );
     }
     // A picture scaled to nothing is drawn as no matte.
     let flat = LayerTransform {

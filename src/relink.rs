@@ -229,11 +229,8 @@ pub fn mask_files(show: &Show) -> Vec<(PathBuf, Vec<String>)> {
     mask_paths(show)
         .into_iter()
         .map(|f| {
-            let uses = |c: &&crate::show::Cue| {
-                c.kind
-                    .media()
-                    .is_some_and(|m| m.mask.file() == Some(&f))
-            };
+            let uses =
+                |c: &&crate::show::Cue| c.kind.media().is_some_and(|m| m.mask.file() == Some(&f));
             let mut names: Vec<String> = show
                 .cues
                 .iter()
@@ -507,7 +504,12 @@ impl Linked {
 
     /// Whether one thing changed ("uses" rather than "use").
     pub fn one(&self) -> bool {
-        self.cues + usize::from(self.venue) + self.screens + self.displays + self.templates + self.masks
+        self.cues
+            + usize::from(self.venue)
+            + self.screens
+            + self.displays
+            + self.templates
+            + self.masks
             == 1
     }
 }
@@ -2382,7 +2384,10 @@ mod tests {
             mask_files(&show),
             vec![
                 (old.clone(), vec!["1 Sky".to_string(), "2 Sea".to_string()]),
-                (d.join("old/masks/t.png"), vec!["the Image template".to_string()]),
+                (
+                    d.join("old/masks/t.png"),
+                    vec!["the Image template".to_string()]
+                ),
             ]
         );
         assert!(missing_files(&show).contains(&old));
@@ -2396,7 +2401,11 @@ mod tests {
         let found = search_all(&d.join("new"), &missing_files(&show));
         let linked = relink(&mut show, &found);
         assert_eq!(linked.masks, 2);
-        assert!(linked.words().ends_with("2 cues' mask files"), "{}", linked.words());
+        assert!(
+            linked.words().ends_with("2 cues' mask files"),
+            "{}",
+            linked.words()
+        );
         let new = d.join("new/oval.png");
         assert_eq!(show.mask_paths(), vec![new.clone()]);
         assert_eq!(show.template_mask_paths(), vec![d.join("new/t.png")]);
