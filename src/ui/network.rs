@@ -1266,6 +1266,8 @@ impl UiState {
         // As this computer has it (its files where they are here).
         let json = serde_json::to_string(show).unwrap_or_default();
         engine.sync_lists(show);
+        // Another show's variant sets: their own choices (`engine/variants.rs`).
+        engine.take_show_variants(show);
         self.saved_json = Some(json.clone());
         self.history.reset(json.clone());
         self.set_json(Some(json));

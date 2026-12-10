@@ -108,6 +108,7 @@ fn a_cue_plays_the_choice_in_use_and_keeps_it_when_the_choice_changes() {
     e.follow_show_choices(&show);
     assert!(e.net_take().is_empty());
     assert!(e.take_show_edits().is_empty(), "no switch asked twice");
+    assert_eq!(e.choice_in(&show, set), Some(fr));
 }
 
 #[test]
@@ -118,7 +119,7 @@ fn a_set_variant_cue_switches_before_what_it_continues_into_starts() {
     let mut ctl = show.make_cue(CueType::Control, None, 0);
     ctl.kind = CueKind::Control(ControlCue {
         action: ControlAction::SetVariant,
-        variant: Some(VariantPick { set, choice: fr }),
+        variant: Some(VariantPick::new(set, fr)),
         ..Default::default()
     });
     ctl.continue_mode = ContinueMode::AutoContinue;
@@ -145,7 +146,7 @@ fn a_set_variant_cue_with_nothing_to_set_says_so_and_changes_nothing() {
     let mut ctl = show.make_cue(CueType::Control, None, 0);
     ctl.kind = CueKind::Control(ControlCue {
         action: ControlAction::SetVariant,
-        variant: Some(VariantPick { set, choice: 999 }),
+        variant: Some(VariantPick::new(set, 999)),
         ..Default::default()
     });
     let id = ctl.id;
@@ -168,28 +169,21 @@ fn a_switch_by_hand_is_a_command_on_a_primary_and_nothing_on_a_follower() {
     let [en, fr] = [0, 1].map(|i| show.variants[0].choices[i].id);
     let mut p = Engine::for_tests();
     p.net_set_mode(NetMode::Primary);
-    // The show as opened, seen; then French chosen in the top bar (the show
-    // changes at once): the engine plays English until the command's time,
-    // as the followers do.
     p.follow_show_choices(&show);
-    assert!(p.net_take().is_empty());
-    show.choose(set, fr);
-    p.follow_show_choices(&show);
+    // French by hand: a command; the engine (and the show, which takes it
+    // when it is done) stays on English until the command's time, as the
+    // followers do.
+    p.choose(&show, set, fr);
     assert_eq!(p.choice_in(&show, set), Some(en), "not until its time");
     let cmds = p.net_take();
     assert_eq!(cmds, vec![Command::Choose { set, choice: fr }]);
-    // Asked once: asked again, nothing more.
-    p.follow_show_choices(&show);
-    p.choose(&show, set, fr);
-    assert_eq!(
-        p.net_take(),
-        vec![Command::Choose { set, choice: fr }],
-        "by hand"
-    );
-    p.follow_show_choices(&show);
+    assert!(p.take_show_edits().is_empty());
+    // A show's copy saying French (an older one, a hand edit) switches nothing.
+    let mut copy = show.clone();
+    copy.choose(set, fr);
+    p.follow_show_choices(&copy);
     assert!(p.net_take().is_empty());
-    assert_eq!(p.choice_in(&show, set), Some(en));
-    show.choose(set, en);
+    assert_eq!(p.choice_in(&copy, set), Some(en));
     p.tick_shared(&show, 1.0);
     p.net_apply(&show, &cmds[0], 0.0);
     assert_eq!(
@@ -197,17 +191,13 @@ fn a_switch_by_hand_is_a_command_on_a_primary_and_nothing_on_a_follower() {
         Some(fr),
         "the command is what plays"
     );
-    // The show back to English (an undo): asked again, for everyone.
-    p.follow_show_choices(&show);
-    assert_eq!(p.net_take(), vec![Command::Choose { set, choice: en }]);
+    assert_eq!(p.take_show_edits(), vec![ShowEdit::Choose(set, fr)]);
     // A follower switches only when the primary's command comes, never by
     // its copy of the show changing.
     let mut f = Engine::for_tests();
     f.net_set_mode(NetMode::Follower);
     f.follow_show_choices(&show);
     f.choose(&show, set, fr);
-    let mut copy = show.clone();
-    copy.choose(set, fr);
     f.follow_show_choices(&copy);
     assert_eq!(f.choice_in(&copy, set), Some(en));
     assert!(f.take_show_edits().is_empty());
@@ -218,6 +208,109 @@ fn a_switch_by_hand_is_a_command_on_a_primary_and_nothing_on_a_follower() {
     // A choice not the show's is never switched to.
     f.net_apply(&show, &Command::Choose { set, choice: 999 }, 0.0);
     assert_eq!(f.choice_in(&show, set), Some(fr));
+}
+
+/// Review item 1: a heartbeat the primary stamped before a switch made here
+/// (a Set variant cue's pre-wait ending between two heartbeats) is older
+/// news: it doesn't switch back.
+#[test]
+fn a_heartbeat_older_than_a_switch_made_here_leaves_it() {
+    let mut show = Show::default();
+    let set = show.add_variant_set();
+    let [en, fr] = [0, 1].map(|i| show.variants[0].choices[i].id);
+    let mut f = Engine::for_tests();
+    f.net_set_mode(NetMode::Follower);
+    f.follow_show_choices(&show);
+    f.tick_shared(&show, 10.0);
+    f.set_choice(&show, set, fr);
+    // Stamped 2 ms before the switch: passed by.
+    f.take_choices(&show, &[(set, en)], 9.998);
+    assert_eq!(f.choice_in(&show, set), Some(fr));
+    // Stamped after it: the primary's word.
+    f.take_choices(&show, &[(set, en)], 10.1);
+    assert_eq!(f.choice_in(&show, set), Some(en));
+}
+
+/// Review item 2: a playing clip's length is its own file's, whatever is
+/// chosen meanwhile (what `timeline_carry` reads through `timeline_clip`).
+#[test]
+fn a_clip_resolved_for_its_instance_keeps_its_length_through_a_switch() {
+    let Some((ff, own)) = crate::media::test_media("testsrc_10s.mp4") else {
+        return;
+    };
+    let other = own.with_file_name("smpte_8s.mp4");
+    let mut e = Engine::for_tests();
+    e.ff = Some(ff);
+    let mut show = Show::default();
+    let set = show.add_variant_set();
+    let [en, fr] = [0, 1].map(|i| show.variants[0].choices[i].id);
+    let g = show.make_cue(CueType::Group, None, 0);
+    let gid = g.id;
+    show.cues.push(g);
+    let mut c = show.make_cue(CueType::Video, Some(own.clone()), 1);
+    c.parent = Some(gid);
+    let mut v = CueVariants::following(set);
+    v.files.insert(fr, other.clone());
+    c.variants = Some(v);
+    let id = c.id;
+    show.cues.push(c);
+    let t0 = Instant::now();
+    while !matches!(e.probe_state(&own), ProbeState::Ready(_))
+        || !matches!(e.probe_state(&other), ProbeState::Ready(_))
+    {
+        assert!(t0.elapsed() < Duration::from_secs(10), "probes");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    e.follow_show_choices(&show);
+    // English's instance, as `played_by` gives it to the carry.
+    let playing = show.cue(id).unwrap().played(Some(en)).into_owned();
+    let before = e.timeline_clip(&show, &playing, 0.0).ends_at;
+    assert!(before.is_some_and(|t| (t - 10.0).abs() < 0.2), "{before:?}");
+    e.choose(&show, set, fr);
+    assert_eq!(e.timeline_clip(&show, &playing, 0.0).ends_at, before);
+    // A clip started now is French's (8 s).
+    let now = e.played(&show, show.cue(id).unwrap()).into_owned();
+    let after = e.timeline_clip(&show, &now, 0.0).ends_at;
+    assert!(after.is_some_and(|t| (t - 8.0).abs() < 0.2), "{after:?}");
+}
+
+/// Review item 7: a follower given another show (sets of other names
+/// under the same ids) takes that show's choices, not the old one's.
+#[test]
+fn another_shows_sets_are_taken_with_their_own_choices() {
+    let mut a = Show::default();
+    let set = a.add_variant_set();
+    let [_, a_second] = [0, 1].map(|i| a.variants[0].choices[i].id);
+    let mut f = Engine::for_tests();
+    f.net_set_mode(NetMode::Follower);
+    f.take_show_variants(&a);
+    f.follow_show_choices(&a);
+    f.tick_shared(&a, 1.0);
+    f.net_apply(
+        &a,
+        &Command::Choose {
+            set,
+            choice: a_second,
+        },
+        0.0,
+    );
+    // The same show edited (its choice written in): kept.
+    let mut edited = a.clone();
+    edited.choose(set, a_second);
+    edited.name = "edited".into();
+    f.take_show_variants(&edited);
+    f.follow_show_choices(&edited);
+    assert_eq!(f.choice_in(&edited, set), Some(a_second));
+    // Another show: the same ids, other sets.
+    let mut b = Show::default();
+    let b_set = b.add_variant_set();
+    b.variants[0].name = "Session".into();
+    b.variants[0].choices[0].name = "Morning".into();
+    assert_eq!(b_set, set);
+    f.take_show_variants(&b);
+    f.follow_show_choices(&b);
+    assert_eq!(f.choice_in(&b, set), b.active_choice(set));
+    assert_ne!(f.choice_in(&b, set), Some(a_second));
 }
 
 #[test]
@@ -269,6 +362,6 @@ fn a_follower_takes_the_primarys_choices_from_its_heartbeat() {
     f.net_set_mode(NetMode::Follower);
     f.follow_show_choices(&show);
     assert_eq!(f.choice_in(&show, set), Some(en));
-    f.take_choices(&show, &[(set, fr), (set + 100, 1)]);
+    f.take_choices(&show, &[(set, fr), (set + 100, 1)], 0.0);
     assert_eq!(f.choice_in(&show, set), Some(fr));
 }

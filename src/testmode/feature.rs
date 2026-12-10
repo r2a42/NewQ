@@ -1101,6 +1101,8 @@ pub enum Check {
     PlayheadAt { cue: CueId, at: f64 },
     /// Whether it was armed at `at`.
     ArmedAt { cue: CueId, at: f64, armed: bool },
+    /// The variant choice of `set` the engine played with at `at`.
+    ChoiceAt { set: u32, choice: u32, at: f64 },
     /// It had been got ready ahead of time at some moment before `by`.
     ReadyBy { cue: CueId, by: f64 },
     /// An OSC message to this address arrived on the loopback socket.
@@ -2178,10 +2180,7 @@ pub fn build(original: &Show, media_files: &Media, hosting: Result<(), String>) 
             |c| {
                 if let CueKind::Control(k) = &mut c.kind {
                     k.action = ControlAction::SetVariant;
-                    k.variant = Some(crate::show::VariantPick {
-                        set,
-                        choice: second,
-                    });
+                    k.variant = Some(crate::show::VariantPick::new(set, second));
                 }
             },
         );
@@ -2231,6 +2230,11 @@ pub fn build(original: &Show, media_files: &Media, hosting: Result<(), String>) 
             },
             Check::PlayingAt { cue: t, at: 5.9 },
             Check::IdleAt { cue: t, at: 7.0 },
+            Check::ChoiceAt {
+                set,
+                choice: second,
+                at: 7.0,
+            },
         ];
         parts.push(p);
     }
@@ -2913,6 +2917,8 @@ pub struct Obs {
     pub ready: Vec<CueId>,
     /// The timelines doing something, and where their clocks were.
     pub clocks: Vec<(TimelineKey, f64)>,
+    /// Each variant set's choice the engine played with, `(set, choice)`.
+    pub choices: Vec<(u32, u32)>,
 }
 
 /// Note what the engine is doing now.
@@ -2979,6 +2985,11 @@ pub fn observe(show: &Show, engine: &Engine, t: f64) -> Obs {
             .timelines()
             .into_iter()
             .filter_map(|k| engine.timeline_clock(k).map(|(_, pos)| (k, pos)))
+            .collect(),
+        choices: show
+            .variants
+            .iter()
+            .filter_map(|s| Some((s.id, engine.choice_in(show, s.id)?)))
             .collect(),
     }
 }
@@ -3371,6 +3382,27 @@ pub fn judge(check: &Check, obs: &[Obs], ctx: &Context, show: &Show) -> Verdict 
                     word(is),
                     word(*armed)
                 ))
+            }
+        }
+        Check::ChoiceAt { set, choice, at } => {
+            let Some(o) = near(obs, *at) else {
+                return Failed("nothing was noted".into());
+            };
+            let words = |c: u32| {
+                show.variant_set(*set).map_or("?".to_string(), |s| {
+                    format!("{} {}", s.name, s.choice_name(c))
+                })
+            };
+            match o.choices.iter().find(|(s, _)| s == set) {
+                Some((_, c)) if c == choice => {
+                    Ok(format!("{} was in use at {at:.1} s", words(*choice)))
+                }
+                Some((_, c)) => Failed(format!(
+                    "{} was in use at {at:.1} s, not {}",
+                    words(*c),
+                    words(*choice)
+                )),
+                None => Failed(format!("no choice of the set was in use at {at:.1} s")),
             }
         }
         Check::ReadyBy { cue, by } => {

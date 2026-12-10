@@ -275,21 +275,7 @@ fn sets_and_choices_are_made_renamed_and_removed_on_the_settings_page() {
     assert!(w.has("in use"));
     w.press(&mut show, &mut st, "+ Choice");
     assert_eq!(show.variants[0].choices.len(), 3);
-    // The second choice put in use by its button.
     let b = show.variants[0].choices[1].id;
-    let y = w
-        .seen
-        .iter()
-        .filter(|(t, _)| t == "in use")
-        .map(|(_, r)| r.center().y)
-        .next()
-        .unwrap();
-    let radios: Vec<Pos2> = {
-        // The radio buttons are left of each name box: the rows under the first.
-        let x = w.at("+ Choice").x.min(w.at("Set").x) + 4.0;
-        (1..=3).map(|k| Pos2::new(x, y + 24.0 * k as f32)).collect()
-    };
-    let _ = radios;
     apply(Action::ChooseVariant(set, b), &mut show, &mut w.e, &mut st);
     assert_eq!(show.active_choice(set), Some(b));
     // A choice taken out (the one in use: the first is then).
@@ -298,6 +284,28 @@ fn sets_and_choices_are_made_renamed_and_removed_on_the_settings_page() {
     assert!(show.remove_variant_choice(set, b));
     assert_eq!(show.active_choice(set), Some(first));
     w.settle(&mut show, &mut st);
+    // A name another choice of the set has is refused, and said; one no
+    // other has is taken.
+    show.variants[0].choices[0].name = "Choice 2".into();
+    show.variants[0].choices[1].name = "Choice".into();
+    w.settle(&mut show, &mut st);
+    let r = w
+        .seen
+        .iter()
+        .find(|(t, _)| t == "Choice")
+        .map(|(_, r)| *r)
+        .unwrap();
+    w.click(
+        &mut show,
+        &mut st,
+        Pos2::new(r.right() + 60.0, r.center().y),
+    );
+    w.type_text(&mut show, &mut st, " 2");
+    assert_eq!(show.variants[0].choices[1].name, "Choice", "refused");
+    assert!(w.has(variants_ui::NAME_TAKEN), "{:?}", w.texts());
+    w.type_text(&mut show, &mut st, "b");
+    assert_eq!(show.variants[0].choices[1].name, "Choice 2b");
+    assert!(!w.has(variants_ui::NAME_TAKEN));
     w.press(&mut show, &mut st, "Remove set");
     assert!(show.variants.is_empty());
 }
@@ -392,7 +400,7 @@ fn a_choice_is_switched_from_osc_and_the_web_remote() {
     );
     assert_eq!(
         osc_command("/NEWQ/Variant/Language", Some(&OscValue::Number(2.0))),
-        Some(variant("Language", "2"))
+        Some(variant("Language", "#2"))
     );
     assert_eq!(osc_command("/newq/variant/Language", None), None);
     assert_eq!(
@@ -514,4 +522,130 @@ fn templates_and_paste_properties_leave_a_cues_variants_its_own() {
     let after: crate::show::Cue = serde_json::from_value(after).unwrap();
     let spread = crate::bulk_edit::spread(&show.cues[0], &after, &plain);
     assert!(spread.is_none_or(|c| c.variants.is_none()));
+}
+
+/// Review item 5: choices called "2" and "3". A name is a name; a place is
+/// said as one (the web page's `#n`, OSC's whole number), so neither is
+/// ever taken for the other.
+#[test]
+fn choices_named_like_numbers_are_switched_by_name_or_by_place() {
+    let mut show = Show::default();
+    let set = show.add_variant_set();
+    let s = show.variant_set_mut(set).unwrap();
+    s.name = "Lang".into();
+    s.choices[0].name = "2".into();
+    s.choices[1].name = "3".into();
+    let [two, three] = [0, 1].map(|i| s.choices[i].id);
+    let mut e = Engine::for_tests();
+    let mut st = UiState::default();
+    let mut go = |cmd: Option<crate::remote::Command>, show: &mut Show| {
+        run_remote(cmd.expect("a command"), show, &mut e, &mut st);
+        show.active_choice(set)
+    };
+    use crate::remote::{OscValue, osc_command};
+    // By name: "3" is the choice called 3.
+    let by_name = osc_command("/newq/variant/Lang", Some(&OscValue::Text("3".into())));
+    assert_eq!(go(by_name, &mut show), Some(three));
+    // OSC's whole number 1 is the first, the one called "2".
+    let by_place = osc_command("/newq/variant/Lang", Some(&OscValue::Number(1.0)));
+    assert_eq!(go(by_place, &mut show), Some(two));
+    // The web page says places: #2 is the second, the one called "3".
+    assert_eq!(
+        go(crate::web::command_for("/api/variant/%231/%232"), &mut show),
+        Some(three)
+    );
+    // And a name in a URL is a name.
+    assert_eq!(
+        go(crate::web::command_for("/api/variant/Lang/2"), &mut show),
+        Some(two)
+    );
+}
+
+/// /newq/variant through the OSC server's own reading (QLab's layer sees
+/// every message first) and the plain OSC reading, from the bytes.
+#[test]
+fn a_variant_osc_message_reaches_the_switch_through_the_qlab_layer() {
+    use crate::output::{OscArg, osc_message};
+    let (mut show, set, [_, fr, de], _, _) = language_show();
+    let packet = osc_message("/newq/variant/Language", &[OscArg::Text("French".into())]);
+    let msgs = crate::qlab::messages(&packet);
+    assert_eq!(msgs.len(), 1);
+    let ask = crate::qlab::ask(&msgs[0].0, &msgs[0].1);
+    let Some(crate::qlab::Ask::Do(cmd)) = ask else {
+        panic!("not an action: {ask:?}");
+    };
+    let mut e = Engine::for_tests();
+    let mut st = UiState::default();
+    run_remote(cmd, &mut show, &mut e, &mut st);
+    assert_eq!(show.active_choice(set), Some(fr));
+    // A whole number, a place: the third.
+    let packet = osc_message("/newq/variant/Language", &[OscArg::Int(3)]);
+    let cmds = crate::remote::parse_osc(&packet);
+    assert_eq!(cmds.len(), 1);
+    run_remote(cmds[0].clone(), &mut show, &mut e, &mut st);
+    assert_eq!(show.active_choice(set), Some(de));
+}
+
+/// The ruling on undo: a switch is operating, like the playhead. It is saved
+/// with the show (which then reads as changed) but is no step to undo, keeps
+/// what can be redone, and undoing or redoing an edit leaves it.
+#[test]
+fn a_switch_is_no_undo_step_and_undo_leaves_the_choice_in_use() {
+    let (mut show, set, [en, fr, de], video, _) = language_show();
+    let mut st = UiState::default();
+    let mut w = Win::new();
+    w.settle(&mut show, &mut st);
+    assert!(!st.history.can_undo());
+    // A switch alone: nothing to undo.
+    apply(Action::ChooseVariant(set, fr), &mut show, &mut w.e, &mut st);
+    w.settle(&mut show, &mut st);
+    assert_eq!(show.active_choice(set), Some(fr));
+    assert!(!st.history.can_undo(), "a switch is no step");
+    // An edit, then a switch, then undo: the edit is undone, the choice stays.
+    show.cue_mut(video).unwrap().name = "Renamed".into();
+    st.json_stale = true;
+    w.settle(&mut show, &mut st);
+    st.history.end_burst();
+    assert!(st.history.can_undo());
+    apply(Action::ChooseVariant(set, de), &mut show, &mut w.e, &mut st);
+    w.settle(&mut show, &mut st);
+    apply(Action::Undo, &mut show, &mut w.e, &mut st);
+    w.settle(&mut show, &mut st);
+    assert_ne!(show.cue(video).unwrap().name, "Renamed");
+    assert_eq!(show.active_choice(set), Some(de), "undo left the choice");
+    // A switch keeps what can be redone; redo leaves the choice too.
+    apply(Action::ChooseVariant(set, en), &mut show, &mut w.e, &mut st);
+    w.settle(&mut show, &mut st);
+    assert!(st.history.can_redo(), "the switch cleared no redo");
+    apply(Action::Redo, &mut show, &mut w.e, &mut st);
+    w.settle(&mut show, &mut st);
+    assert_eq!(show.cue(video).unwrap().name, "Renamed");
+    assert_eq!(show.active_choice(set), Some(en), "redo left the choice");
+    assert!(!st.history.can_redo());
+}
+
+/// Review item 7: a follower taking another show from the primary (other
+/// sets under the same ids) plays that show's choices.
+#[test]
+fn a_follower_taking_another_show_takes_its_choices() {
+    let (show, set, [_, fr, _], _, _) = language_show();
+    let mut e = Engine::for_tests();
+    e.net_set_mode(crate::engine::NetMode::Follower);
+    let mut st = UiState::default();
+    st.took_synced_show(&show, &mut e);
+    e.follow_show_choices(&show);
+    e.tick_shared(&show, 1.0);
+    e.net_apply(
+        &show,
+        &crate::net::play::Command::Choose { set, choice: fr },
+        0.0,
+    );
+    assert_eq!(e.choice_in(&show, set), Some(fr));
+    let mut other = Show::default();
+    let other_set = other.add_variant_set();
+    other.variants[0].name = "Session".into();
+    assert_eq!(other_set, set);
+    st.took_synced_show(&other, &mut e);
+    e.follow_show_choices(&other);
+    assert_eq!(e.choice_in(&other, set), other.active_choice(set));
 }

@@ -1313,8 +1313,12 @@ stays on the computer until you send it yourself.
   saved with the show, switched in one place: the chooser at the right of the top bar (in Show
   mode too), the set's buttons in Settings, a *Set variant* control cue (*Do ▸ Set variant*,
   then the set and the choice: it switches before the cue it continues into starts), OSC
-  `/newq/variant/<set> <choice>` (or `/newq/variant/<set>/<choice>`; a name in any case, or a
-  number counting from 1), and the web remote's buttons. **A cue playing when the choice
+  `/newq/variant/<set> <choice>` (or `/newq/variant/<set>/<choice>`): a set or choice is named
+  as written (any case), or by its place in the list as `#2`; a whole-number OSC argument is
+  always a place; a plain number is a place only when nothing is called that. Two sets, or two
+  choices of a set, can't have the same name. And the web remote's buttons. A switch is saved
+  with the show but is no step to undo, like moving the playhead: Undo and Redo leave the
+  choice in use alone. **A cue playing when the choice
   changes plays on with what it started with**: nothing on stage changes by itself; the next
   time the cue starts it plays the new choice. The cue list puts the choice in use beside a
   cue's name and marks the cue missing when that choice's file is missing. Every alternative
@@ -1540,7 +1544,7 @@ stays on the computer until you send it yourself.
   where the timeline is a timeline list's name, a timeline group's cue number, or
   the `ref` the state gives each one (`list:<id>`, `#<cue id>`; `cue_id:<id>` works
   too), as over OSC. A show with variant sets has a row of buttons per set, the choice in
-  use lit; programs can use `POST /api/variant/<set>/<choice>` (names, or numbers from 1).
+  use lit; programs can use `POST /api/variant/<set>/<choice>` (names, or `#n` for the n-th).
 - **Hotkeys, MIDI notes and the cart:** give a cue its own key in its
   inspector (click *Hotkey*, then press a letter, digit or F-key; P and A are
   taken by the transport). Pressing the key fires just that cue, like the

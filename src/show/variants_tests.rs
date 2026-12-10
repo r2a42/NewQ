@@ -97,40 +97,216 @@ fn nothing_is_written_while_there_are_none_and_sets_are_read_back() {
 }
 
 #[test]
-fn a_later_newqs_fields_are_kept_and_an_unreadable_value_is_none() {
+fn a_later_newqs_fields_are_kept() {
     let v = json!({
         "version": 2, "name": "x", "outputs": [], "next_id": 9,
         "variants": [
             {"id": 1, "name": "Language", "active": 3, "colour": "blue",
-             "choices": [{"id": 2, "name": "English"}, {"id": 3, "name": "French", "flag": "fr"},
-                         "not a choice"]},
-            "not a set"
+             "choices": [{"id": 2, "name": "English"}, {"id": 3, "name": "French", "flag": "fr"}]}
         ],
         "cues": [
             {"id": 1, "number": "1", "name": "a", "kind": {"Video": {"file": "/a.mp4", "output": null}},
              "variants": {"set": 1, "files": {"3": "/fr.mp4"}, "fades": true}},
-            {"id": 2, "number": "2", "name": "b", "kind": {"Video": {"file": "/b.mp4", "output": null}},
-             "variants": "a later kind of thing"}
+            {"id": 2, "number": "2", "name": "b",
+             "kind": {"Control": {"action": "SetVariant", "target": null,
+                                  "variant": {"set": 1, "choice": 3, "fade": 2.0}}}}
         ]
     });
     let show: Show = serde_json::from_value(v).unwrap();
-    assert_eq!(show.variants.len(), 1, "the set that isn't one is left out");
     let s = &show.variants[0];
-    assert_eq!(s.choices.len(), 2);
     assert_eq!(s.extra["colour"], "blue");
     assert_eq!(s.choices[1].extra["flag"], "fr");
     let cv = show.cues[0].variants.as_ref().unwrap();
     assert_eq!(cv.extra["fades"], true);
     assert_eq!(cv.file(3), Some(&PathBuf::from("/fr.mp4")));
     assert!(
-        show.cues[1].variants.is_none(),
-        "unreadable: none, the cue loads"
+        show.cues[1].kind.is_known(),
+        "a known pick with a field more"
     );
     // Written back with what this NewQ didn't know.
     let out = serde_json::to_value(&show).unwrap();
     assert_eq!(out["variants"][0]["colour"], "blue");
     assert_eq!(out["variants"][0]["choices"][1]["flag"], "fr");
     assert_eq!(out["cues"][0]["variants"]["fades"], true);
+    assert_eq!(out["cues"][1]["kind"]["Control"]["variant"]["fade"], 2.0);
+}
+
+/// The ruling: a value a later NewQ wrote that this one can't read is never
+/// dropped. A cue whose variants (or a Set variant cue whose pick) can't be
+/// read is `CueKind::Unknown`: kept as written, never played.
+#[test]
+fn a_cue_whose_variants_cant_be_read_is_unknown_and_written_back_as_it_was() {
+    let cues = json!([
+        {"id": 1, "number": "1", "name": "a", "notes": "", "pre_wait": 0.0,
+         "continue_mode": "DoNotContinue",
+         "kind": {"Video": {"file": "/a.mp4", "output": null}},
+         "variants": {"set": "Language", "by": ["French"]}},
+        {"id": 2, "number": "2", "name": "b", "notes": "", "pre_wait": 0.0,
+         "continue_mode": "DoNotContinue",
+         "kind": {"Control": {"action": "SetVariant", "target": null,
+                              "variant": {"set": "Language", "choice": "French"}}}}
+    ]);
+    let v = json!({"version": 2, "name": "x", "outputs": [], "next_id": 9, "cues": cues});
+    let dir = temp("unread");
+    let path = dir.join("later.newq");
+    std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+    let show = Show::load(&path).unwrap();
+    for c in &show.cues {
+        assert!(!c.kind.is_known(), "{c:?}");
+        assert!(!c.kind.plays_here());
+        assert!(c.variants.is_none());
+    }
+    assert_eq!(show.cues[0].extra["variants"], cues[0]["variants"]);
+    // Each written back as it was read, and again byte for byte.
+    let out = serde_json::to_value(&show).unwrap();
+    assert_eq!(out["cues"], cues);
+    show.save(&path).unwrap();
+    let first = std::fs::read_to_string(&path).unwrap();
+    Show::load(&path).unwrap().save(&path).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
+}
+
+#[test]
+fn ids_taken_out_are_never_given_again_and_picks_of_them_are_forgotten() {
+    let (mut show, set, [en, fr, de]) = language_show();
+    let mut ctl = show.make_cue(CueType::Control, None, 0);
+    ctl.kind = CueKind::Control(ControlCue {
+        action: ControlAction::SetVariant,
+        variant: Some(VariantPick::new(set, de)),
+        ..Default::default()
+    });
+    show.cues.push(ctl);
+    let picks = |show: &Show| {
+        show.cues
+            .iter()
+            .filter_map(|c| match &c.kind {
+                CueKind::Control(k) => k.variant.clone(),
+                _ => None,
+            })
+            .count()
+    };
+    // German (the highest id) taken out: a choice added is not given its id,
+    // nor after a save and a load; the Set variant cue to German sets nothing.
+    assert!(show.remove_variant_choice(set, de));
+    assert_eq!(picks(&show), 0, "the pick of German is forgotten");
+    assert_eq!(show.variant_high, Some(de));
+    let dir = temp("high");
+    let path = dir.join("high.newq");
+    show.save(&path).unwrap();
+    let mut back = Show::load(&path).unwrap();
+    let new = back.add_variant_choice(set).unwrap();
+    assert!(new > de, "{new} after {de}");
+    assert_eq!(back.variant_high, None, "unwritten once the ids show it");
+    // A set taken out likewise; its picks go with it.
+    let other = back.add_variant_set();
+    let top = back.variants[1].choices[1].id;
+    back.cues[4].kind = CueKind::Control(ControlCue {
+        action: ControlAction::SetVariant,
+        variant: Some(VariantPick::new(other, top)),
+        ..Default::default()
+    });
+    back.remove_variant_set(other);
+    assert_eq!(picks(&back), 0);
+    assert!(back.add_variant_set() > top);
+    // Untouched: a choice taken out below the highest keeps nothing written.
+    let (mut plain, set, _) = language_show();
+    assert!(plain.remove_variant_choice(set, fr));
+    assert_eq!(plain.variant_high, None);
+    let _ = en;
+}
+
+#[test]
+fn past_the_last_id_the_ids_are_numbered_afresh() {
+    let (mut show, set, [en, fr, _]) = language_show();
+    let mut ctl = show.make_cue(CueType::Control, None, 0);
+    ctl.kind = CueKind::Control(ControlCue {
+        action: ControlAction::SetVariant,
+        variant: Some(VariantPick::new(set, fr)),
+        ..Default::default()
+    });
+    show.cues.push(ctl);
+    show.choose(set, fr);
+    show.variant_high = Some(u32::MAX);
+    let added = show.add_variant_choice(set).unwrap();
+    assert!(added < 100, "numbered afresh: {added}");
+    // Everything that named a set or choice names the same one still.
+    let s = &show.variants[0];
+    assert_eq!(s.name, "Language");
+    assert_eq!(s.choice_name(s.active_choice().unwrap()), "French");
+    let set = s.id;
+    let fr = s.choice_called("French").unwrap();
+    assert_eq!(show.cues[0].follows(), Some(set));
+    assert_eq!(
+        show.cues[0].variants.as_ref().unwrap().file(fr),
+        Some(&PathBuf::from("/m/fr.mp4"))
+    );
+    match &show.cues[4].kind {
+        CueKind::Control(k) => assert_eq!(k.variant, Some(VariantPick::new(set, fr))),
+        _ => unreachable!(),
+    }
+    let _ = en;
+}
+
+#[test]
+fn a_resolved_cue_follows_no_set_and_is_never_resolved_again() {
+    let (show, _, [en, fr, de]) = language_show();
+    let video = &show.cues[0];
+    // English gives nothing: its own file, and no set to resolve by again.
+    let once = video.played(Some(en));
+    assert!(once.variants.is_none());
+    assert_eq!(file_of(&once.played(Some(fr))), PathBuf::from("/m/en.mp4"));
+    let fr_once = video.played(Some(fr));
+    assert_eq!(
+        file_of(&fr_once.played(Some(de))),
+        PathBuf::from("/m/fr.mp4")
+    );
+    // The file alone, with no copy of the cue.
+    assert_eq!(
+        video.played_file(Some(fr)),
+        Some(&PathBuf::from("/m/fr.mp4"))
+    );
+    assert_eq!(video.played_file(Some(en)), None);
+    assert!(matches!(video.played(None), Cow::Borrowed(_)));
+}
+
+#[test]
+fn a_remote_names_by_place_with_a_hash_and_by_name_first() {
+    let mut show = Show::default();
+    let set = show.add_variant_set();
+    let s = show.variant_set_mut(set).unwrap();
+    s.name = "Lang".into();
+    s.choices[0].name = "2".into();
+    s.choices[1].name = "3".into();
+    let [two, three] = [0, 1].map(|i| s.choices[i].id);
+    let s = show.variant_set(set).unwrap();
+    assert_eq!(s.choice_called("2"), Some(two), "the name first");
+    assert_eq!(s.choice_called("#2"), Some(three), "a place");
+    assert_eq!(s.choice_called("#1"), Some(two));
+    assert_eq!(s.choice_called("#3"), None);
+    assert_eq!(s.choice_called("1"), Some(two), "no name 1: the first");
+    assert_eq!(show.variant_set_called("#1"), Some(set));
+    assert_eq!(show.variant_set_called("lang"), Some(set));
+}
+
+#[test]
+fn names_that_repeat_in_a_hand_edited_file_are_made_unique() {
+    let dir = temp("names");
+    let path = dir.join("names.newq");
+    let v = json!({
+        "version": 2, "name": "x", "outputs": [], "next_id": 1, "cues": [],
+        "variants": [
+            {"id": 1, "name": "Language", "active": 2,
+             "choices": [{"id": 2, "name": "French"}, {"id": 3, "name": "french"}]},
+            {"id": 4, "name": "language", "active": 5, "choices": [{"id": 5, "name": "x"}]}
+        ]
+    });
+    std::fs::write(&path, v.to_string()).unwrap();
+    let show = Show::load(&path).unwrap();
+    assert_eq!(show.variants[0].choices[1].name, "french (2)");
+    assert_eq!(show.variants[1].name, "language (2)");
+    assert!(show.set_name_taken(4, "LANGUAGE"));
+    assert!(!show.set_name_taken(1, "Language"));
+    assert!(show.choice_name_taken(1, 3, "French"));
 }
 
 #[test]
@@ -143,7 +319,6 @@ fn each_kind_plays_the_file_or_words_of_its_choice_or_its_own() {
         (still, "/m/en.png"),
     ] {
         assert_eq!(file_of(&c.played(Some(en))), PathBuf::from(own));
-        assert!(matches!(c.played(Some(en)), Cow::Borrowed(_)));
         assert_eq!(
             file_of(&c.played(Some(fr))),
             PathBuf::from(own.replace("en", "fr"))
@@ -287,5 +462,6 @@ fn ids_that_repeat_in_a_hand_edited_file_are_made_unique() {
     ids.dedup();
     assert_eq!(ids.len(), n);
     // A set whose `active` isn't one of its choices uses its first.
-    assert_eq!(show.variants[1].active_choice(), Some(3));
+    let b = &show.variants[1];
+    assert_eq!(b.choice_name(b.active_choice().unwrap()), "z");
 }

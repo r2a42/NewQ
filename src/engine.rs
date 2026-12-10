@@ -1483,9 +1483,13 @@ pub struct Engine {
     /// (`ShowEdit::Choose`), so a cue a "Set Language" control cue continues
     /// into plays the new choice. A set not here plays the show's choice.
     chosen: BTreeMap<u32, u32>,
-    /// The choices last asked for by `choose` (on a primary: sent to every
-    /// computer and done at their shared time), so a switch isn't asked twice.
-    asked: BTreeMap<u32, u32>,
+    /// The shared time each set was last switched here (a command, a control
+    /// cue): a heartbeat the primary stamped before it is older news
+    /// (`take_choices`).
+    switched_at: BTreeMap<u32, f64>,
+    /// The shape of the show's variant sets the engine's choices are for
+    /// (ids and names, not the choices in use: `take_show_variants`).
+    variant_shape: Option<u64>,
     /// The timelines' runs: their clocks and states (see `engine/timeline.rs`).
     runs: timeline::Runs,
     /// Ticking by a shared clock (`tick_shared`, the network sync trial): None
@@ -1647,7 +1651,8 @@ impl Engine {
             loads: HashSet::new(),
             edits: Vec::new(),
             chosen: BTreeMap::new(),
-            asked: BTreeMap::new(),
+            switched_at: BTreeMap::new(),
+            variant_shape: None,
             runs: timeline::Runs::default(),
             sync: None,
             net_ended: HashMap::new(),
@@ -1731,7 +1736,8 @@ impl Engine {
             loads: HashSet::new(),
             edits: Vec::new(),
             chosen: BTreeMap::new(),
-            asked: BTreeMap::new(),
+            switched_at: BTreeMap::new(),
+            variant_shape: None,
             runs: timeline::Runs::default(),
             sync: None,
             net_ended: HashMap::new(),
@@ -2008,15 +2014,15 @@ impl Engine {
     /// content, which begins at the end of its lead-in (`model::clips` adds the
     /// lead-in); a timeline group's length includes its clips' lead-ins.
     pub fn cue_duration(&mut self, show: &Show, cue: &Cue) -> Option<Option<f64>> {
-        // (The length of the variant choice's file, a cue following a set.)
-        let played = self.played(show, cue);
-        let cue: &Cue = &played;
+        // (The length of the variant choice's file, a cue following a set:
+        // read by its path, no copy of the cue.)
+        let alt = cue.played_file(self.choice_for(show, cue)).cloned();
         match &cue.kind {
             CueKind::Video(m) | CueKind::Audio(m) => {
                 // (An image sequence's length is its own: no file to read.)
                 let total = match m.sequence_here() {
                     Some(seq) => Some(seq.duration()),
-                    None => match self.probe_state(&m.file) {
+                    None => match self.probe_state(alt.as_ref().unwrap_or(&m.file)) {
                         ProbeState::Ready(info) => info.duration,
                         _ => None,
                     },
@@ -2688,7 +2694,7 @@ impl Engine {
             return;
         }
         if c.action == ControlAction::SetVariant {
-            match c.variant {
+            match &c.variant {
                 Some(p)
                     if show
                         .variant_set(p.set)
@@ -6067,7 +6073,8 @@ impl Engine {
         }
         // A timeline's clip that goes round again when its content runs out
         // (`RunOut::Loop`, detached at run time), as its end nears.
-        for id in self.timeline_round_wanted(show) {
+        let rounds = self.timeline_round_wanted(show);
+        for &id in &rounds {
             if !wanted.contains(&id) {
                 wanted.push(id);
             }
@@ -6185,7 +6192,10 @@ impl Engine {
             .chain(jumps.iter().map(|j| &j.0))
             .filter_map(|id| show.cue(*id))
             .filter_map(|c| {
-                let played = self.played(show, c);
+                // A clip going round, or one a jump carries on, plays on with
+                // the choice its playing instance started with.
+                let live = rounds.contains(&c.id) || jumps.iter().any(|j| j.0 == c.id);
+                let played = c.played(self.clip_choice(show, c, live));
                 self.timeline_clip(show, &played, 0.0)
                     .looped
                     .or(match played {

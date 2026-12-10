@@ -286,7 +286,7 @@ fn strip(
                 actions.push(Action::ToggleShowMode);
             }
             // The variant sets' choices in use, switched here.
-            super::variants_ui::top_bar(ui, show, st, actions);
+            super::variants_ui::top_bar(ui, show, engine, st, actions);
         });
     });
 }

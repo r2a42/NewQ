@@ -180,6 +180,12 @@ pub struct Show {
         deserialize_with = "compat::lenient_vec"
     )]
     pub variants: Vec<VariantSet>,
+    /// The highest variant set or choice id ever given, when a set or choice
+    /// taken out held it (`show::variants`): never given again, so a cue or a
+    /// control cue that named the one taken out never names another. None,
+    /// and unwritten, while the ids there show it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant_high: Option<u32>,
     /// The show's fields that a newer NewQ wrote and this one doesn't know,
     /// kept as they were and written back (`show::compat`). Empty for a show
     /// this NewQ wrote, and then nothing is written.
@@ -480,6 +486,7 @@ impl Default for Show {
             multiview: None,
             templates: Vec::new(),
             variants: Vec::new(),
+            variant_high: None,
             saved_with: None,
             extra: serde_json::Map::new(),
         };
@@ -2017,6 +2024,7 @@ impl Transition {
 pub const DEFAULT_FADE_OUT: f64 = 2.0;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct Cue {
     pub id: CueId,
     pub number: String,
@@ -2069,19 +2077,56 @@ pub struct Cue {
     pub list: u32,
     pub kind: CueKind,
     /// The variant set it follows and what it plays for some of its choices
-    /// (`show::variants`). None, and unwritten, for a cue that follows none;
-    /// one that can't be read is none.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "compat::lenient"
-    )]
+    /// (`show::variants`). None, and unwritten, for a cue that follows none.
+    /// One this NewQ can't read makes the cue `CueKind::Unknown` (see
+    /// `Cue`'s `Deserialize`): kept as written, never played.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variants: Option<CueVariants>,
     /// The cue's fields that a newer NewQ wrote and this one doesn't know,
     /// kept as they were and written back (`show::compat`). Empty for a cue
     /// this NewQ wrote, and then nothing is written.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Serialize for Cue {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        Cue::serialize(self, s)
+    }
+}
+
+/// A cue as written, except that one whose `variants` a later NewQ wrote in
+/// a way this one can't read (`show::variants`) is `CueKind::Unknown`: its
+/// kind and its variants kept as written (the variants in `extra`), written
+/// back so, and never played, as a cue whose kind can't be read is. (Not read
+/// as following no set: it would play a file the show didn't mean.)
+impl<'de> Deserialize<'de> for Cue {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Cue, D::Error> {
+        use serde::de::Error;
+        let mut v = serde_json::Value::deserialize(d)?;
+        let unread = match v.as_object_mut() {
+            Some(obj)
+                if obj
+                    .get("variants")
+                    .is_some_and(|raw| CueVariants::deserialize(raw).is_err()) =>
+            {
+                let raw = obj.remove("variants").unwrap_or_default();
+                let kind = obj.get("kind").cloned().unwrap_or_default();
+                log::warn!(
+                    "show: a cue's variants {raw} aren't known to this NewQ; the cue is kept \
+                     and not played"
+                );
+                Some((raw, kind))
+            }
+            _ => None,
+        };
+        let mut cue = Cue::deserialize(v).map_err(D::Error::custom)?;
+        if let Some((raw, kind)) = unread {
+            cue.kind = CueKind::Unknown(kind);
+            cue.extra.insert("variants".into(), raw);
+        }
+        Ok(cue)
+    }
 }
 
 fn is_main_list(l: &u32) -> bool {
@@ -3550,21 +3595,32 @@ pub struct ControlCue {
     /// the pass that is playing finish and the timeline carries straight on.
     #[serde(default, skip_serializing_if = "is_false")]
     pub leave_at_once: bool,
-    /// A Set variant's set and choice (`show::variants`). (Unwritten for any
-    /// other action; one that can't be read is none: the cue sets nothing.)
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "compat::lenient"
-    )]
+    /// A Set variant's set and choice (`show::variants`). Unwritten for any
+    /// other action. Read strictly: one this NewQ can't read makes the cue
+    /// `CueKind::Unknown` (kept as written, never played), never a cue that
+    /// sets nothing or something else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<VariantPick>,
 }
 
 /// A set and one of its choices (a Set variant control cue's).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VariantPick {
     pub set: u32,
     pub choice: u32,
+    /// What a later NewQ wrote here that this one doesn't know.
+    #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl VariantPick {
+    pub fn new(set: u32, choice: u32) -> VariantPick {
+        VariantPick {
+            set,
+            choice,
+            extra: Default::default(),
+        }
+    }
 }
 
 /// How long a timeline Stop fades the timeline out unless the cue says.
@@ -6213,6 +6269,17 @@ impl Show {
                 // would name others here): the cue keeps its own file.
                 if !same_show || c.follows().is_some_and(|v| self.variant_set(v).is_none()) {
                     c.variants = None;
+                }
+                // A Set variant cue's set and choice likewise.
+                if let CueKind::Control(k) = &mut c.kind
+                    && k.variant.as_ref().is_some_and(|p| {
+                        !same_show
+                            || self
+                                .variant_set(p.set)
+                                .is_none_or(|s| s.choice(p.choice).is_none())
+                    })
+                {
+                    k.variant = None;
                 }
                 if n == 0 {
                     heads.push(c.id);
