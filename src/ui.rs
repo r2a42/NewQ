@@ -3768,7 +3768,14 @@ fn cue_list(
                 let weak = v.weak_text_color();
                 let missing = c.kind.media().is_some_and(|m| {
                     !m.file.as_os_str().is_empty() && st.missing.contains(&m.file)
+                        || m.mask.file().is_some_and(|f| st.missing.contains(f))
                 });
+                // Its track matte cue isn't in the show any more.
+                let no_matte = c
+                    .kind
+                    .media()
+                    .and_then(|m| m.mask.matte_cue())
+                    .is_some_and(|t| show.cue(t).is_none());
                 // In a show network: not on every computer yet.
                 let lack = net_media::cue_mark(show, st, c);
                 if let Some((_, tip)) = &lack {
@@ -3785,6 +3792,8 @@ fn cue_list(
                     0.0,
                     if missing {
                         format!("⚠ missing: {}", cue_target_text(show, c))
+                    } else if no_matte {
+                        format!("⚠ no track matte: {}", cue_target_text(show, c))
                     } else if dark {
                         format!("⚠ {}", cue_target_text(show, c))
                     } else if lack.is_some() {
@@ -3793,7 +3802,7 @@ fn cue_list(
                         group_target_text(show, engine, c)
                     },
                     match &lack {
-                        _ if missing || dark => STOP_RED,
+                        _ if missing || dark || no_matte => STOP_RED,
                         Some((true, _)) => STOP_RED,
                         Some((false, _)) => PREWAIT,
                         None => weak,

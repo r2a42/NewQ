@@ -349,19 +349,28 @@ pub fn cue_mark(show: &Show, st: &UiState, c: &Cue) -> Option<(bool, String)> {
     if st.media.side != Side::Primary {
         return None;
     }
-    let m = c.kind.linked_media()?;
-    if m.file.as_os_str().is_empty() {
-        return None;
-    }
-    // An image sequence: who lacks any of its frames.
-    let of_frames;
-    let lacks: &Vec<CueLack> = match m.sequence_here() {
-        Some(seq) => {
-            of_frames = st.media.lacks_sequence(&m.file, seq);
-            &of_frames
+    let m = c.kind.media()?;
+    let mut lacks: Vec<CueLack> = Vec::new();
+    if let Some(own) = c
+        .kind
+        .linked_media()
+        .filter(|o| !o.file.as_os_str().is_empty())
+    {
+        // An image sequence: who lacks any of its frames.
+        match own.sequence_here() {
+            Some(seq) => lacks.extend(st.media.lacks_sequence(&own.file, seq)),
+            None => lacks.extend(st.media.lacks(&own.file).cloned().unwrap_or_default()),
         }
-        None => st.media.lacks(&m.file)?,
-    };
+    }
+    // Its mask file (`show::masks`), as its own file.
+    if let Some(f) = m.mask.file() {
+        for l in st.media.lacks(f).cloned().unwrap_or_default() {
+            if !lacks.iter().any(|k| k.node == l.node) {
+                lacks.push(l);
+            }
+        }
+    }
+    let lacks = &lacks;
     if lacks.is_empty() {
         return None;
     }

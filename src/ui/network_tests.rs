@@ -1281,3 +1281,25 @@ fn a_computer_lost_is_a_problem_in_the_status_bar_not_a_fact_that_can_be_left_ou
     assert_eq!(lost.level, Level::Error);
     assert!(!facts.iter().any(|c| c.short.starts_with("Primary")));
 }
+
+/// A cue whose mask file a computer lacks is marked as one whose own file
+/// it lacks (`show::masks`).
+#[test]
+fn a_cue_whose_mask_file_a_computer_lacks_is_marked() {
+    let (v, m) = primary_media_view();
+    let mut st = UiState::default();
+    st.net = Arc::new(v);
+    st.media = Arc::new(m);
+    let mut show = Show::default();
+    let mut c = show.make_cue(CueType::Shape, None, 0);
+    assert!(
+        net_media::cue_mark(&show, &st, &c).is_none(),
+        "no file, no mark"
+    );
+    c.kind.media_mut().unwrap().mask.picture = Some(crate::show::MaskPicture::file(PathBuf::from(
+        "/media/clip.mp4",
+    )));
+    show.cues.push(c.clone());
+    let (_, tip) = net_media::cue_mark(&show, &st, &c).expect("marked");
+    assert!(tip.contains("Left: 43 %"), "{tip}");
+}
