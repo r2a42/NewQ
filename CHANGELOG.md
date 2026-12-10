@@ -6,6 +6,8 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+## 0.46.0
+
 - **More group modes.** A *Play in order* group can **Loop** (start again after the last child
   until it is stopped) and **Shuffle** (a new order each time, never the same child twice in a
   row). **Start first and enter**: GO starts the first child and the playhead goes into the
