@@ -6,6 +6,8 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+## 0.50.0
+
 - **Audio slices and level envelopes.** A sound or video cue's waveform (its *Time & loops*
   tab) now takes slice markers: the part between the in and out points is cut into slices, each
   played once, a set number of times or until devamped, so an intro, a vamp and an outro can be
