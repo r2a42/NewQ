@@ -536,15 +536,18 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   network's `[slice, passes]` pairs). A devamp acts on the slice playing at `t` (review ruling): if
   it doesn't go round again (an intro, a count's last pass) nothing happens, to it or to later
   slices; otherwise the margin only picks its last pass, the one begun by `t + margin`
-  (`engine::slices::devamp_margin`: `DEVAMP_MARGIN` 1 s, > `audio::RELEASE_LOOKAHEAD` 0.8 s, or 8
-  frames of a film under 8 fps, whose picture reader (queue + pending + current) runs that far
-  ahead; from the file, so the same on every computer). Ending the cue (last slice, no tail) takes
-  no margin, as a plain loop's devamp. The engine forces the end at the duration only then
-  (`Course::ends_by_devamp`); any other course ends by its readers, so Hold last frame and a
+  (`engine::slices::devamp_margin`/`margin_for`: `DEVAMP_MARGIN` 1 s, > `audio::RELEASE_LOOKAHEAD`
+  0.8 s, or 8 frames of a film under 8 fps, whose picture reader (queue + pending + current) runs
+  that far ahead, a Hap film's divided by its speed (its frames are the file's); from the file, so
+  the same on every computer. A film of 1 fps or fewer is read by the probe as 30 fps: its margin
+  is then 1 s, short of its 8 frames). Ending the cue (last slice, no tail) takes
+  no margin, as a plain loop's devamp (a counted last slice too). The engine forces the end at
+  the duration only then (`Course::ends_by_devamp`: the last slice left, nothing after it); any other course ends by its readers, so Hold last frame and a
   timeline's keep/join/levels-wait decide as for a file. `CourseFeed::prefetch` is asked once a
   buffer (audio) or frame (video) after half way and tries a spawn at most once a pass (`asked`);
   `Drop` kills its decoders before closing their pipes (else "Error muxing a packet" became the
-  cue's error). `Course` (plan + `Mutex<Leaves>`, shared by a cue's voice and picture reader).
+  cue's error). A decoder that can't be started (prefetch or `next_pass`) is said in the reader's
+  error slot (`CourseFeed::said`), as the cue's problem. `Course` (plan + `Mutex<Leaves>`, shared by a cue's voice and picture reader).
   `CourseFeed`: one FFmpeg (`seek_args`, `-ss` to the microsecond, no `-t`) read on through the
   slices that follow in the file (the join is the file); a new one only to go back to a slice's
   start, prefetched half way through the pass and let go if a devamp changed the next pass; each

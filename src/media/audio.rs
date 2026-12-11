@@ -3002,6 +3002,8 @@ fn read_course(
         let whole = feed.left_in_pass();
         let mut left = whole;
         let mut decoded = 0u64;
+        // The next pass's decoder is asked for once, as the pass crosses half way.
+        let mut halfway = whole.is_none();
         while left != Some(0) {
             if carry.len() - pos >= frame_bytes {
                 for (k, b) in carry[pos..pos + frame_bytes]
@@ -3025,17 +3027,17 @@ fn read_course(
                 feed.took(true);
                 decoded += 1;
                 left = left.map(|l| l - 1);
+                if !halfway
+                    && let (Some(w), Some(l)) = (whole, left)
+                    && l * 2 <= w
+                {
+                    halfway = true;
+                    feed.prefetch();
+                }
                 continue;
             }
             carry.drain(..pos);
             pos = 0;
-            // Half way through the pass, the decoder for the one after it
-            // (looked at once a buffer read, not a sample).
-            if let (Some(w), Some(l)) = (whole, left)
-                && l * 2 <= w
-            {
-                feed.prefetch();
-            }
             let Some(out) = feed.stdout() else {
                 // The decoder ended early: silence to the end of the pass
                 // (or the tail is over).

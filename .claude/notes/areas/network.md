@@ -522,13 +522,23 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
 
   `CueNow::left` (`[slice, passes]` pairs of a cue playing as slices, unwritten when none, lenient:
   anything else reads as none). A devamp is a `Command::Control` done at its shared time, so every
-  computer works out the same pass (`engine/slices.rs`); a late command (`net_apply(late)`,
-  `NetGate::late`) is worked out at `elapsed - late`. `net_correct` gives every running instance
-  the primary's record (`take_slices_left`: the primary's wins where they differ, and when the
-  readers may already be on a pass the primary's course doesn't have, at now or now + margin, the
-  cue is started again where it is: `Engine::seek_at`, its time not moved) and starts a missing one
-  with it (`StartAt::slices_left`; a prepared reader got ready with another record isn't taken).
-  Test: `engine/slices_tests.rs::computers_leave_a_slice_after_the_same_pass_and_put_a_different_one_right`
+  computer works out the same pass (`engine/slices.rs`): a devamp is worked out at the shared time
+  it was due (`devamp_course(.., due)`: due − the cue's anchor), a late command's (`net_apply(late)`,
+  `NetGate::late`) and a control cue's that came due part way through a tick (its pre-wait or an
+  auto-follow; the tick's due loop sets `NetGate::late` to its overshoot) alike. `net_correct` takes
+  the primary's record (`take_slices_left`) only once it has differed at two heartbeats in a row
+  (`Doubt::Slices`), says it in its `done` list, and when the readers may already be on a pass the
+  primary's course doesn't have (at now or now + margin), or a jump got ready on the old record is
+  under way, the cue owes a restart (`ActiveCue::restart_owed`): `Engine::owed_restarts` (from the
+  tick, and at once when it can) starts its decoders again at elapsed + `cards::TAKE_UP_LEAD` (not
+  when paused) with `keep_time`, as a file taken up from its card: its time and anchor never move
+  (R21), the new decoders come in in step. A jump's new course (`Seek::course`) is the cue's only
+  once its decoders come in (`apply_seek`); a devamp or a record taken meanwhile reaches both. A
+  missing cue is started with the record (`StartAt::slices_left`; a prepared reader got ready with
+  another record isn't taken).
+  Tests (`engine/slices_tests.rs`): `a_followers_different_slices_are_put_right_after_two_heartbeats_…`,
+  `slices_put_right_during_a_jump_start_again_after_it`, `a_pre_waited_devamp_picks_the_same_pass_…`
+  (ticks 4 ms and 17 ms apart), and `computers_leave_a_slice_after_the_same_pass_and_put_a_different_one_right`
   (engines on a test-owned shared clock with manual cards: a follower's command 50 ms late across a
   pass end, one devamped wrongly by itself and put right, one joining late, waited for with the
   shared clock held).

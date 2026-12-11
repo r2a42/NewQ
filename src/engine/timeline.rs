@@ -1268,9 +1268,9 @@ impl Engine {
             spawned_at: Instant::now(),
             duration: Some(p.duration.map(|d| d + x.from)),
             keep_time: false,
+            course: p.course,
         });
         a.pass_len = p.pass_len;
-        a.course = p.course;
         a.speed = p.speed;
         a.lead = x.lead;
         a.run = Some(instance);
@@ -1716,6 +1716,7 @@ impl Engine {
                 spawned_at: Instant::now(),
                 duration: Some(p.duration.map(|d| d + lead)),
                 keep_time: false,
+                course: p.course,
             });
         }
     }

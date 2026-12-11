@@ -60,7 +60,7 @@ const CARD_EVERY: Duration = Duration::from_millis(1000);
 /// are started, to have a frame by the time the cue gets there. A decoder
 /// slower to start than this isn't shown behind: the card stays while it
 /// passes over the frames the cue has gone by (`apply_seek`).
-const TAKE_UP_LEAD: f64 = 0.25;
+pub(super) const TAKE_UP_LEAD: f64 = 0.25;
 
 /// How long the card waits for the picture of a file taken up to come into
 /// step with its cue (from when its decoders were started); then it is shown
@@ -407,9 +407,9 @@ impl Engine {
                     spawned_at: Instant::now(),
                     duration: None,
                     keep_time: true,
+                    course: p.course,
                 });
                 a.pass_len = p.pass_len;
-                a.course = p.course;
                 a.speed = p.speed;
             }
             PreparedKind::Audio(voice) => {
@@ -421,9 +421,9 @@ impl Engine {
                     spawned_at: Instant::now(),
                     duration: None,
                     keep_time: true,
+                    course: p.course,
                 });
                 a.pass_len = p.pass_len;
-                a.course = p.course;
                 a.speed = p.speed;
             }
             // Gone again meanwhile (a new version): the card stays.

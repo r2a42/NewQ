@@ -27,14 +27,31 @@ pub struct CourseNow {
 /// every computer works out the same: a second, or a film's picture reader's
 /// frames (its queue, the frame waiting and the one shown, about eight) when
 /// its frames are slower than that (under about 8 a second).
-pub fn devamp_margin(info: &crate::media::ffmpeg::MediaInfo) -> f64 {
-    let frames = info
-        .video
-        .as_ref()
-        .map(|v| v.fps)
-        .filter(|f| f.is_finite() && *f > 0.0)
-        .map_or(0.0, |fps| 8.0 / fps);
-    DEVAMP_MARGIN.max(frames)
+///
+/// `rate`: the cue's steady speed. A Hap film's frames are the file's, so
+/// at a slow speed each is longer in the cue's time; a decoded film's come at
+/// its rate in the cue's time whatever the speed. (A film of 1 frame a second
+/// or fewer is read by the probe as 30 a second: its margin is then a
+/// second, short of its picture reader's 8 frames.)
+pub fn devamp_margin(info: &crate::media::ffmpeg::MediaInfo, rate: f64) -> f64 {
+    match &info.video {
+        Some(v) => margin_for(v.fps, crate::media::video::plays_as_hap(v), rate),
+        None => DEVAMP_MARGIN,
+    }
+}
+
+/// `devamp_margin` for a film of `fps` frames a second, played as Hap or not.
+pub fn margin_for(fps: f64, hap: bool, rate: f64) -> f64 {
+    if !(fps.is_finite() && fps > 0.0) {
+        return DEVAMP_MARGIN;
+    }
+    let rate = if rate.is_finite() {
+        rate.clamp(crate::show::MIN_RATE, crate::show::MAX_RATE)
+    } else {
+        1.0
+    };
+    let per_cue_sec = if hap { fps * rate } else { fps };
+    DEVAMP_MARGIN.max(8.0 / per_cue_sec)
 }
 
 impl ActiveCue {
@@ -84,9 +101,18 @@ impl Engine {
     ///
     /// `late`: how late the command doing it is here (a network command):
     /// worked out at the cue's time when it was due, as on the primary.
-    pub(super) fn devamp_course(a: &mut ActiveCue, late: f64) -> Option<bool> {
+    ///
+    /// `due`: the shared time the devamp was due, when ticking by a shared
+    /// clock (a command's, or a control cue's after its pre-wait or an
+    /// auto-follow): the cue's time then is worked out from its anchor, the
+    /// same on every computer whatever frame each did it in.
+    pub(super) fn devamp_course(a: &mut ActiveCue, late: f64, due: Option<f64>) -> Option<bool> {
         let c = a.course.clone()?;
-        let at = (a.elapsed - late).max(a.lead);
+        let at = match (due, a.anchor) {
+            (Some(due), Some(anchor)) => due - anchor,
+            _ => a.elapsed - late,
+        }
+        .max(a.lead);
         let now = a.course_time_at(at)?;
         let ahead = a.course_time_at(at + c.margin)? - now;
         let Some(d) = c.course.devamp(now, ahead) else {
@@ -94,6 +120,10 @@ impl Engine {
         };
         if let Some(total) = a.course_duration() {
             a.duration = total;
+        }
+        // Decoders started for a jump that hasn't come in yet follow it too.
+        if let Some(sc) = a.seeking.as_ref().and_then(|s| s.course.as_ref()) {
+            sc.course.take_leaves(&c.course.leaves());
         }
         log::debug!(
             "devamp: slice {} leaves after pass {} ({:.3} s of its course)",
@@ -121,40 +151,99 @@ impl Engine {
     /// at another pass here. When its readers may already be on a pass the
     /// primary's record doesn't have (the places differ within the margin),
     /// they are started again where the cue is, on the primary's course.
-    pub(super) fn take_slices_left(&mut self, show: &Show, instance: u64, left: &[[u32; 2]]) {
-        let Some(a) = self.active.iter_mut().find(|a| a.instance == instance) else {
-            return;
-        };
-        let Some(c) = a.course.clone() else { return };
+    ///
+    /// Returns the cue when its record was changed.
+    pub(super) fn take_slices_left(
+        &mut self,
+        show: &Show,
+        instance: u64,
+        left: &[[u32; 2]],
+    ) -> Option<crate::show::CueId> {
+        let a = self.active.iter_mut().find(|a| a.instance == instance)?;
+        let c = a.course.clone()?;
         let before = c.course.leaves();
         let theirs = Leaves::from_pairs(left);
         if !c.course.take_leaves(&theirs) {
-            return;
+            return None;
         }
+        let cue = a.cue_id;
         if let Some(total) = a.course_duration() {
             a.duration = total;
+        }
+        // Decoders started for a jump that hasn't come in yet follow it too.
+        if let Some(sc) = a.seeking.as_ref().and_then(|s| s.course.as_ref()) {
+            sc.course.take_leaves(&theirs);
         }
         // Where the readers may be by now, on either record.
         let (Some(now), Some(ahead)) = (
             a.course_time_at(a.elapsed),
             a.course_time_at(a.elapsed + c.margin),
         ) else {
-            return;
+            return Some(cue);
         };
         let differs = [now, ahead].iter().any(|t| {
             let (x, y) = (c.course.at_with(*t, &before), c.course.at_with(*t, &theirs));
             x.map(|p| (p.slice, p.pass)) != y.map(|p| (p.slice, p.pass))
         });
-        if differs && a.started && !a.stopping && a.seeking.is_none() {
-            let to = a.elapsed;
+        // (Also when a jump under way was got ready on the old record.)
+        if differs || a.seeking.is_some() {
+            a.restart_owed = true;
+            self.owed_restarts(show);
+        }
+        Some(cue)
+    }
+
+    /// Start again the decoders of the cues whose slices were put right as
+    /// the primary's (`restart_owed`), once each can: started, not stopping
+    /// and no jump under way. Its time goes on as it is: the decoders are
+    /// started a little ahead of it and come in in step (`cards::TAKE_UP_LEAD`,
+    /// as a file taken up from its card), never behind and running to catch
+    /// up (R21).
+    pub(super) fn owed_restarts(&mut self, show: &Show) {
+        let paused = self.paused;
+        let due: Vec<(u64, f64, crate::show::CueId)> = self
+            .active
+            .iter()
+            .filter(|a| a.restart_owed && a.started && !a.stopping && a.seeking.is_none())
+            .map(|a| {
+                let lead = if paused {
+                    0.0
+                } else {
+                    super::cards::TAKE_UP_LEAD
+                };
+                (a.instance, a.elapsed + lead, a.cue_id)
+            })
+            .collect();
+        for (instance, to, cue) in due {
+            if let Some(a) = self.active.iter_mut().find(|a| a.instance == instance) {
+                a.restart_owed = false;
+            }
             log::info!(
                 "show network: cue {}'s slices put right as the primary's: its sound and picture start again where it is",
-                a.cue_id.0
+                cue.0
             );
-            if let Err(e) = self.seek_at(show, instance, to) {
+            if let Err(e) = self.seek_at(show, instance, to, true) {
                 log::debug!("show network: slices couldn't be put right here: {e}");
             }
         }
+        // A cue that has stopped owes nothing.
+        for a in self.active.iter_mut().filter(|a| a.stopping) {
+            a.restart_owed = false;
+        }
+    }
+
+    /// Whether instance `instance`'s record of the slices it has left
+    /// differs from `left` (the primary's).
+    pub(super) fn slices_differ(&self, instance: u64, left: &[[u32; 2]]) -> bool {
+        self.active
+            .iter()
+            .find(|a| a.instance == instance)
+            .and_then(|a| a.course.as_ref())
+            .is_some_and(|c| {
+                let (ours, theirs) = (c.course.leaves(), Leaves::from_pairs(left));
+                let n = ours.0.len().max(theirs.0.len());
+                (0..n).any(|i| ours.of(i) != theirs.of(i))
+            })
     }
 
     /// Why a cue's level envelope isn't played (`Prepared::warning`).

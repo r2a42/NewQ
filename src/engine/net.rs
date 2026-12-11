@@ -85,6 +85,9 @@ enum Doubt {
     Off(u64),
     Run(TimelineKey),
     Paused,
+    /// A playing instance's record of the slices it has left differs from the
+    /// primary's (`engine::slices`).
+    Slices(u64),
 }
 
 /// The differences seen at the last heartbeat (`Engine::net_correct`), and
@@ -691,8 +694,17 @@ impl Engine {
                     Some((instance, anchor, _)) => {
                         // The primary's record of the slices left is the
                         // course: a devamp missed or done at another pass here
-                        // is put right (`engine::slices`).
-                        left.push((*instance, c.left.clone()));
+                        // is put right (`engine::slices`), once it has differed
+                        // at two heartbeats in a row (not a devamp one of them
+                        // has done and the other is about to).
+                        if self.slices_differ(*instance, &c.left) {
+                            let d = Doubt::Slices(*instance);
+                            if doubts.seen.contains(&d) {
+                                left.push((*instance, c.left.clone()));
+                            } else {
+                                seen.insert(d);
+                            }
+                        }
                         let off = anchor - c.anchor;
                         // A screen cue's own time is never moved: the screen
                         // it moves would jump (R21). The screens are put right
@@ -748,7 +760,9 @@ impl Engine {
             }
         }
         for (instance, l) in left {
-            self.take_slices_left(show, instance, &l);
+            if let Some(cue) = self.take_slices_left(show, instance, &l) {
+                done.push(format!("{}'s slices put right", name(show, cue)));
+            }
         }
         for (cue, n, anchor, slices_left) in start {
             let from = (now - anchor).max(0.0);

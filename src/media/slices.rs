@@ -366,10 +366,10 @@ impl Course {
     /// round for ever with nothing after it: the engine ends it there (a
     /// reader may have gone round already). Any other course ends by itself.
     pub fn ends_by_devamp(&self) -> bool {
+        // (A counted last slice devamped too: its devamp takes no margin
+        // either, so a reader may be a pass on, `Plan::devamp`.)
         let last = self.plan.slices.len() - 1;
-        self.plan.tail_to.is_none()
-            && self.plan.slices[last].plays.is_none()
-            && self.leaves.lock().of(last).is_some()
+        self.plan.tail_to.is_none() && self.leaves.lock().of(last).is_some()
     }
 
     pub fn at(&self, t: f64) -> Option<Place> {
@@ -530,9 +530,20 @@ impl CourseFeed {
         let leaves = self.course.leaves();
         if let Some(n) = self.course.plan.after(&self.place, &leaves)
             && self.goes_back(&n)
-            && let Ok(d) = self.spawn(n.file)
         {
-            self.next = Some((d, n));
+            match self.spawn(n.file) {
+                Ok(d) => self.next = Some((d, n)),
+                Err(e) => self.said(&e),
+            }
+        }
+    }
+
+    /// A decoder that couldn't be started, said as the cue's error (but not
+    /// one refused because the player is closing).
+    fn said(&self, e: &anyhow::Error) {
+        let words = format!("{e:#}");
+        if !words.contains("player closed") {
+            *self.error.lock() = Some(format!("a slice's decoder couldn't be started: {words}"));
         }
     }
 
@@ -561,7 +572,13 @@ impl CourseFeed {
                     if let Some((d, _)) = other {
                         self.children.release(d.id);
                     }
-                    self.spawn(n.file).ok()
+                    match self.spawn(n.file) {
+                        Ok(d) => Some(d),
+                        Err(e) => {
+                            self.said(&e);
+                            None
+                        }
+                    }
                 }
             };
             self.dry = self.current.is_none();
