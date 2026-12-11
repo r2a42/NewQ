@@ -53,6 +53,9 @@ pub struct NetGate {
     /// `net_set_lead`), so a timeline following timecode is sent where the
     /// code will be when the command is done.
     lead: f64,
+    /// How late the command being done is (`net_apply`): a devamp is worked
+    /// out at its own time, not this tick's.
+    pub(super) late: f64,
 }
 
 /// Two playing pictures are a frame apart past this (seconds; a 60 Hz frame).
@@ -383,7 +386,9 @@ impl Engine {
     pub fn net_apply(&mut self, show: &Show, cmd: &Command, late: f64) {
         self.enter();
         let mark = self.net_mark();
+        self.net.late = if late.is_finite() { late.max(0.0) } else { 0.0 };
         self.apply_one(show, cmd);
+        self.net.late = 0.0;
         if late > 0.0
             && let Some(now) = self.net_shared_time()
         {
@@ -684,11 +689,10 @@ impl Engine {
                         }
                     }
                     Some((instance, anchor, _)) => {
-                        // A slice the primary has left that this one hasn't
-                        // (a devamp missed): left here too, from its next pass.
-                        if !c.left.is_empty() {
-                            left.push((*instance, c.left.clone()));
-                        }
+                        // The primary's record of the slices left is the
+                        // course: a devamp missed or done at another pass here
+                        // is put right (`engine::slices`).
+                        left.push((*instance, c.left.clone()));
                         let off = anchor - c.anchor;
                         // A screen cue's own time is never moved: the screen
                         // it moves would jump (R21). The screens are put right
@@ -744,7 +748,7 @@ impl Engine {
             }
         }
         for (instance, l) in left {
-            self.take_slices_left(instance, &l);
+            self.take_slices_left(show, instance, &l);
         }
         for (cue, n, anchor, slices_left) in start {
             let from = (now - anchor).max(0.0);

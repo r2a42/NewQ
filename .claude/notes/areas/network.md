@@ -522,7 +522,13 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
 
   `CueNow::left` (`[slice, passes]` pairs of a cue playing as slices, unwritten when none, lenient:
   anything else reads as none). A devamp is a `Command::Control` done at its shared time, so every
-  computer works out the same pass (`engine/slices.rs`); `net_correct` gives a running instance the
-  primary's leaves (`take_slices_left`) and starts a missing one with them (`StartAt::slices_left`).
-  Test: `engine/slices_tests.rs::computers_leave_a_slice_after_the_same_pass_and_a_late_one_follows`
-  (two engines on a test-owned shared clock and manual cards, a third started from the heartbeat).
+  computer works out the same pass (`engine/slices.rs`); a late command (`net_apply(late)`,
+  `NetGate::late`) is worked out at `elapsed - late`. `net_correct` gives every running instance
+  the primary's record (`take_slices_left`: the primary's wins where they differ, and when the
+  readers may already be on a pass the primary's course doesn't have, at now or now + margin, the
+  cue is started again where it is: `Engine::seek_at`, its time not moved) and starts a missing one
+  with it (`StartAt::slices_left`; a prepared reader got ready with another record isn't taken).
+  Test: `engine/slices_tests.rs::computers_leave_a_slice_after_the_same_pass_and_put_a_different_one_right`
+  (engines on a test-owned shared clock with manual cards: a follower's command 50 ms late across a
+  pass end, one devamped wrongly by itself and put right, one joining late, waited for with the
+  shared clock held).

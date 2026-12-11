@@ -506,10 +506,39 @@ fn cue_ask(cue: &str, rest: &[&str], args: &[OscValue]) -> Option<Ask> {
 
 /// A cue's slice marker as QLab 5 gives it: the end of a slice and that
 /// slice's play count (-1 = until devamped).
-fn slice_marker_json(m: &crate::show::SliceMarker) -> Value {
+fn slice_marker_json(at: f64, plays: u32) -> Value {
     json!({
-        "time": m.at,
-        "playCount": if m.plays == 0 { -1 } else { i64::from(m.plays) },
+        "time": at,
+        "playCount": if plays == 0 { -1 } else { i64::from(plays) },
+    })
+}
+
+/// A cue's slice markers as they are played (`MediaCue::slice_plan`: in
+/// order, without those too near another or outside the in and out points),
+/// each `(time, plays)`; as written, in order, while neither the out point
+/// nor the file's length is known.
+fn played_markers(w: &mut World, c: &Cue) -> Option<Vec<(f64, u32)>> {
+    let m = c.kind.media()?;
+    let total = match w.engine.probe_state(&m.file) {
+        crate::media::ProbeState::Ready(i) => i.duration,
+        _ => None,
+    };
+    let sound = matches!(c.kind, CueKind::Audio(_));
+    Some(match m.slice_plan(total, sound) {
+        Some(plan) => plan.slices[..plan.slices.len() - 1]
+            .iter()
+            .map(|s| (s.to, s.plays.unwrap_or(0)))
+            .collect(),
+        None => {
+            let mut v: Vec<(f64, u32)> = m
+                .slice_markers
+                .iter()
+                .filter(|s| s.at.is_finite())
+                .map(|s| (s.at, s.plays))
+                .collect();
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+            v
+        }
     })
 }
 
@@ -740,10 +769,9 @@ pub fn cue_value(w: &mut World, c: &Cue, key: &str) -> Option<Value> {
         "cartposition" => json!([0, 0]),
         "infiniteloop" => json!(media?.loop_media),
         "slicemarkers" => json!(
-            media?
-                .slice_markers
-                .iter()
-                .map(slice_marker_json)
+            played_markers(w, c)?
+                .into_iter()
+                .map(|(at, plays)| slice_marker_json(at, plays))
                 .collect::<Vec<_>>()
         ),
         // The last slice plays as the cue's Loop says.
@@ -762,8 +790,8 @@ pub fn cue_value(w: &mut World, c: &Cue, key: &str) -> Option<Value> {
         k if k.starts_with("slicemarker/") => {
             let mut parts = k.split('/').skip(1);
             let i: usize = parts.next()?.parse().ok()?;
-            let mk = media?.slice_markers.get(i)?;
-            let whole = slice_marker_json(mk);
+            let (at, plays) = *played_markers(w, c)?.get(i)?;
+            let whole = slice_marker_json(at, plays);
             match parts.next() {
                 None => json!([whole]),
                 Some("time") => whole["time"].clone(),

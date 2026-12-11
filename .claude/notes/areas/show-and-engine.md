@@ -586,10 +586,12 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   the duration is the plan's total (None while a slice goes round). `course_time_at`/`cue_time_of`
   (steady speed or `ActiveCue::speed`), `slice_place`, `slices_left`, `devamp_course` (called first
   by `Engine::devamp`; sets the leaves the readers follow and the new duration), `take_slices_left`
-  (a follower), `file_place` (the waveform's playhead, plain cues too). A course cue completes at its
-  duration like a devamped loop; `scrub_length` is its duration when known; `seek` carries the
+  (a follower), `file_place` (the waveform's playhead, plain cues too). A course cue is ended at its
+  duration only when its last slice was devamped with nothing after it (`Course::ends_by_devamp`),
+  else by its readers, so Hold last frame and a timeline's keep decide (tests: `engine/slices_tests.rs`
+  `a_sliced_film_set_to_hold_…`, `timeline/tests.rs` `a_sliced_clip_set_to_hold_…`); `scrub_length` is its duration when known; `seek` carries the
   leaves; `cue_duration` counts the plan. `StartAt::slices_left` carries the primary's leaves into a
-  cue `net_correct` starts part way. Timeline clips take a course like any start (the code path only: no
-  test plays a sliced clip on a timeline). `cards.rs` (a file arriving) and a timeline's jump
+  cue `net_correct` starts part way. Timeline clips take a course like any start (a held one is
+  tested; other run-outs only by the code path). `cards.rs` (a file arriving) and a timeline's jump
   (`timeline_carry`) start the decoders again with the instance's leaves (`leaves_of`). Paste properties: markers with Time, the envelope with Levels, both only
   onto the same kind (`SAME_KIND_ONLY` in `bulk_edit` too); a template drops both (`strip_own`).

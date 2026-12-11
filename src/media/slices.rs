@@ -279,26 +279,31 @@ impl Plan {
         })
     }
 
-    /// A devamp `t` seconds into the course: the slice playing then stops
-    /// going round at the end of its pass and the cue goes on to the next
-    /// slice (or ends, or plays on, after the last). `margin` (course
-    /// seconds) is how far ahead readers may be: the pass that has begun by
-    /// `t + margin` is the one left after. Ending the cue needs no margin (the
-    /// engine ends it, as a devamp of a plain loop does). None when nothing
-    /// there would go round again.
+    /// A devamp `t` seconds into the course acts on the slice playing then:
+    /// it stops going round and the cue goes on to the next slice (or ends,
+    /// or plays on, after the last). `margin` (course seconds) is how far
+    /// ahead readers may be, and only picks which of that slice's passes is
+    /// its last: the one that has begun by `t + margin`. Ending the cue needs
+    /// no margin (the engine ends it, as a devamp of a plain loop does). None
+    /// when the slice playing doesn't go round again (an intro, a count's
+    /// last pass, or its last pass within the margin): a devamp then does
+    /// nothing, to it or to any slice after it.
     pub fn devamp(&self, t: f64, margin: f64, leaves: &Leaves) -> Option<Devamp> {
         let now = self.at(t, leaves)?;
         let last = self.slices.len() - 1;
+        if now.slice > last {
+            return None;
+        }
+        let count = self.passes(now.slice, leaves);
+        if count.is_some_and(|n| now.pass + 1 >= n) {
+            return None;
+        }
         let p = if now.slice == last && self.tail_to.is_none() {
             now
         } else {
             self.at(t + margin.max(0.0), leaves)?
         };
-        if p.slice > last
-            || self
-                .passes(p.slice, leaves)
-                .is_some_and(|n| p.pass + 1 >= n)
-        {
+        if p.slice != now.slice || count.is_some_and(|n| p.pass + 1 >= n) {
             return None;
         }
         Some(Devamp {
@@ -336,21 +341,35 @@ impl Course {
         Some(d)
     }
 
-    /// Take the leaves another computer has (the network's record), where
-    /// they say more than these.
-    pub fn take_leaves(&self, from: &Leaves) {
+    /// Take the primary's record (the network's) in place of this one's
+    /// where they differ: the primary's is the course. True when it changed.
+    pub fn take_leaves(&self, from: &Leaves) -> bool {
         let mut l = self.leaves.lock();
-        for (i, p) in from.0.iter().enumerate() {
-            if let Some(p) = p
-                && l.of(i).is_none()
-            {
-                l.set(i, *p);
-            }
+        let n = l.0.len().max(from.0.len());
+        let differ = (0..n).any(|i| l.of(i) != from.of(i));
+        if differ {
+            *l = from.clone();
         }
+        differ
+    }
+
+    /// Where course time `t` falls with `leaves` in place of this one's.
+    pub fn at_with(&self, t: f64, leaves: &Leaves) -> Option<Place> {
+        self.plan.at(t, leaves)
     }
 
     pub fn total(&self) -> Option<f64> {
         self.plan.total(&self.leaves.lock())
+    }
+
+    /// Whether its end was set by a devamp of a last slice that would go
+    /// round for ever with nothing after it: the engine ends it there (a
+    /// reader may have gone round already). Any other course ends by itself.
+    pub fn ends_by_devamp(&self) -> bool {
+        let last = self.plan.slices.len() - 1;
+        self.plan.tail_to.is_none()
+            && self.plan.slices[last].plays.is_none()
+            && self.leaves.lock().of(last).is_some()
     }
 
     pub fn at(&self, t: f64) -> Option<Place> {
@@ -404,6 +423,9 @@ pub struct CourseFeed {
     /// Units the pass had when it was begun, and those of them decoded so far.
     whole: Option<u64>,
     decoded: u64,
+    /// The next pass's decoder was asked for in this pass (once a pass, even
+    /// when it couldn't be started).
+    asked: bool,
 }
 
 /// What `CourseFeed::step` found.
@@ -446,6 +468,7 @@ impl CourseFeed {
             next: None,
             whole: None,
             decoded: 0,
+            asked: false,
         };
         feed.whole = feed.left_in_pass();
         feed.current = Some(feed.spawn(place.file)?);
@@ -500,9 +523,10 @@ impl CourseFeed {
     /// Start the decoder for the next pass now if it goes back to a slice's
     /// start, so `next_pass` has nothing to wait for.
     pub fn prefetch(&mut self) {
-        if self.next.is_some() {
+        if self.next.is_some() || self.asked {
             return;
         }
+        self.asked = true;
         let leaves = self.course.leaves();
         if let Some(n) = self.course.plan.after(&self.place, &leaves)
             && self.goes_back(&n)
@@ -550,6 +574,7 @@ impl CourseFeed {
         self.place = n;
         self.whole = self.left_in_pass();
         self.decoded = 0;
+        self.asked = false;
         Some(switched)
     }
 
@@ -596,14 +621,12 @@ impl CourseFeed {
 
 impl Drop for CourseFeed {
     fn drop(&mut self) {
-        let ids = self
-            .current
-            .take()
-            .map(|d| d.id)
-            .into_iter()
-            .chain(self.next.take().map(|(d, _)| d.id));
-        for id in ids {
-            self.children.release(id);
+        // Ended before their pipes are closed: one still decoding past the
+        // course's end would otherwise say "Error muxing a packet" as the
+        // cue's error.
+        let (current, next) = (self.current.take(), self.next.take());
+        for d in current.iter().chain(next.iter().map(|(d, _)| d)) {
+            self.children.release(d.id);
         }
     }
 }
@@ -616,10 +639,15 @@ pub struct Envelope(crate::show::Animated);
 
 impl Envelope {
     pub fn new(keys: &[crate::show::Keyframe]) -> Option<Envelope> {
+        // (Kept to the editor's range: a file edited by hand can't make +200 dB.)
         let mut keys: Vec<crate::show::Keyframe> = keys
             .iter()
             .copied()
             .filter(|k| k.t.is_finite() && k.v.is_finite())
+            .map(|k| crate::show::Keyframe {
+                v: k.v.min(crate::show::ENVELOPE_MAX_DB),
+                ..k
+            })
             .collect();
         if keys.is_empty() {
             return None;

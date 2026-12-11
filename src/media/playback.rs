@@ -115,6 +115,15 @@ impl Playback {
         }
     }
 
+    /// Where in the file the first pass begins (a jump in a loop starts
+    /// part way through its slice).
+    pub fn first_file_from(self, start: f64) -> f64 {
+        match self {
+            Playback::SliceFrom { skip, .. } => start + skip,
+            _ => start,
+        }
+    }
+
     /// The ffmpeg input options for the first pass, which a jump in a loop
     /// starts part way through the slice.
     pub fn first_input_args(self, start: f64) -> Vec<String> {

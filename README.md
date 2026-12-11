@@ -1187,13 +1187,15 @@ stays on the computer until you send it yourself.
     an outro plays once. The last slice's count is the cue's *Loop*. Each slice's
     count is written over it on the waveform (×1, ×3, loop).
   - **Devamp across slices.** A devamp (a Devamp control cue, `/cue/N/devamp`, MSC)
-    lets the slice that is going round finish its pass and moves the cue on to the
-    next slice; in the last slice it ends the cue, or with *Devamp plays on* goes on
-    to the end of the file. The sound and picture are read a little ahead, so a
-    devamp in the last second of a pass leaves after the pass after it; every
-    computer of a show network leaves after the same pass, and a computer that
-    joins later plays the slices the others are playing. A cue with no slice markers
-    devamps exactly as before.
+    acts on the slice playing: if it goes round, it finishes its pass and the cue moves
+    on to the next slice; in the last slice it ends the cue, or with *Devamp plays on*
+    goes on to the end of the file. A devamp while a slice that plays only once (an
+    intro) is playing does nothing, and says so. The sound and picture are read a
+    little ahead, so a devamp in the last second of a pass (for a film of under 8
+    frames a second, its last 8 frames) leaves after the pass after it; every computer
+    of a show network leaves after the same pass, one that got the devamp late or
+    differently is put right, and a computer that joins later plays the slices the
+    others are playing. A cue with no slice markers devamps exactly as before.
   - **Joins to the sample.** Going on from one slice to the next is the file
     itself (one decoder reads on through it); going round again starts the slice
     from its first sample, decoded ahead of time. Each pass is cut to its exact
@@ -1206,8 +1208,11 @@ stays on the computer until you send it yourself.
     time and level (from silence to +12 dB), right-click one to take it away. The
     envelope is over the file's own time, so a slice that goes round has its part
     of the envelope each pass, and it is on top of the cue's level and fades. Video
-    cues' sound has one too. It is applied as the sound is read, so a change to it
-    is heard from the next start of the cue, not on what is playing.
+    cues' sound has one too, and a cue needs no slices for it: a plain loop keeps
+    its scrubbing and its devamp. It is applied as the sound is read, so a change to
+    it is heard from the next start of the cue, not on what is playing. A loop of a
+    file whose length isn't known (no out point) can't follow it, nor has an image
+    sequence any sound: both are said at GO and on the waveform.
   - **Zoom and the playhead.** Ctrl + the wheel over the waveform (or + and −)
     zooms in about the pointer, *Fit* shows the whole file, and the slider under a
     zoomed waveform scrolls it. A white line shows where in the file a playing

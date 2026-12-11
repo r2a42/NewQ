@@ -207,11 +207,12 @@ pub fn editor(ui: &mut Ui, cue_id: CueId, ty: CueType, m: &mut MediaCue, engine:
         return;
     }
     if m.sequence.is_some() {
-        ui.label(
-            RichText::new("An image sequence has no sound.")
-                .weak()
-                .small(),
-        );
+        let words = if m.envelope.is_empty() {
+            "An image sequence has no sound."
+        } else {
+            "An image sequence has no sound: its level envelope isn't played."
+        };
+        ui.label(RichText::new(words).weak().small());
         return;
     }
     let hint = match engine.probe_state(&m.file) {
@@ -234,6 +235,17 @@ pub fn editor(ui: &mut Ui, cue_id: CueId, ty: CueType, m: &mut MediaCue, engine:
         }
     };
     let dur = hint.unwrap_or(wave.duration).max(0.001);
+    // A loop of a file whose length isn't known goes round where the file
+    // ends, which isn't known: the envelope can't follow it.
+    if !m.envelope.is_empty() && m.loop_media && m.end.is_none() && hint.is_none() {
+        ui.label(
+            RichText::new(
+                "The level envelope isn't played: this loop's file has no known length (set an out point).",
+            )
+            .small()
+            .color(ui.visuals().warn_fg_color),
+        );
+    }
     let playhead = engine.file_place(cue_id, m);
     let mode_id = egui::Id::new(("wave_edit_mode", cue_id.0));
     let view_id = egui::Id::new(("wave_edit_view", cue_id.0));
@@ -508,7 +520,8 @@ pub fn editor(ui: &mut Ui, cue_id: CueId, ty: CueType, m: &mut MediaCue, engine:
                     Stroke::new(1.5, egui::Color32::WHITE),
                 );
             }
-            ui.ctx().request_repaint();
+            // (No repaint asked for here: while a cue plays the window is
+            // drawn at its playing rate already, `app.rs`.)
         }
         if resp.hovered() || resp.dragged() {
             ui.ctx().set_cursor_icon(match mode {

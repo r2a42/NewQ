@@ -523,17 +523,28 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   (`SliceMarker { at, plays }`, file seconds, `plays` 0 = until devamped, 1 unwritten) and
   `MediaCue::envelope` (`Vec<Keyframe>`, t = file seconds, v = dB, eased in dB, `MIN_DB` silent,
   `ENVELOPE_MAX_DB` +12), both unwritten when empty, in `decodes_like`. `MediaCue::slice_plan(total,
-  sound)` -> `slices::Plan` only with markers or an envelope (an envelope alone is a one-slice
-  course, so the readers know the file place of each sample); bounded by the out point or the
-  file's length; the last slice's plays are `loop_media`/`loop_count`; `tail_to` (*Devamp plays
-  on*: sound only, last slice infinite, no keyframed speed). A cue without either plays exactly as
-  before (`Playback`/`PassFeed`, untouched).
+  sound)` -> `slices::Plan` only with markers (review ruling: an envelope alone never puts a cue
+  on this path); bounded by the out point or the file's length; the last slice's plays are `loop_media`/`loop_count`; `tail_to` (*Devamp plays
+  on*: sound only, last slice infinite, no keyframed speed). A cue without markers plays exactly as
+  before (`Playback`/`PassFeed`); its envelope is applied there by the audio reader
+  (`Sliced { course: None, .. }` -> `plain_envelope`, file place = the pass's start
+  (`Playback::first_file_from`, the tail's `PlayOn::from`) + n * rate / sr, before the stretcher).
+  Not on `Playback::WholeFile` (a loop of a file of unknown length) nor an image sequence: the
+  engine says so at GO (`Engine::envelope_unplayable`) and the editor says so.
   Course time = file seconds played from the in point, every pass counted. `Plan::at`/`after`/
   `total`/`devamp(t, margin, leaves)`; `Leaves` (after how many passes each slice was left; the
-  network's `[slice, passes]` pairs). A devamp leaves the slice playing at `t + margin` after that
-  pass (`DEVAMP_MARGIN` 1 s of cue time, > `audio::RELEASE_LOOKAHEAD` 0.8 s): readers read ahead and
-  must not have gone round already; ending the cue (last slice, no tail) takes no margin, as a plain
-  loop's devamp. `Course` (plan + `Mutex<Leaves>`, shared by a cue's voice and picture reader).
+  network's `[slice, passes]` pairs). A devamp acts on the slice playing at `t` (review ruling): if
+  it doesn't go round again (an intro, a count's last pass) nothing happens, to it or to later
+  slices; otherwise the margin only picks its last pass, the one begun by `t + margin`
+  (`engine::slices::devamp_margin`: `DEVAMP_MARGIN` 1 s, > `audio::RELEASE_LOOKAHEAD` 0.8 s, or 8
+  frames of a film under 8 fps, whose picture reader (queue + pending + current) runs that far
+  ahead; from the file, so the same on every computer). Ending the cue (last slice, no tail) takes
+  no margin, as a plain loop's devamp. The engine forces the end at the duration only then
+  (`Course::ends_by_devamp`); any other course ends by its readers, so Hold last frame and a
+  timeline's keep/join/levels-wait decide as for a file. `CourseFeed::prefetch` is asked once a
+  buffer (audio) or frame (video) after half way and tries a spawn at most once a pass (`asked`);
+  `Drop` kills its decoders before closing their pipes (else "Error muxing a packet" became the
+  cue's error). `Course` (plan + `Mutex<Leaves>`, shared by a cue's voice and picture reader).
   `CourseFeed`: one FFmpeg (`seek_args`, `-ss` to the microsecond, no `-t`) read on through the
   slices that follow in the file (the join is the file); a new one only to go back to a slice's
   start, prefetched half way through the pass and let go if a devamp changed the next pass; each
@@ -549,8 +560,6 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   `engine/slices_tests.rs`, `show/slices_tests.rs`. Untried: the Hap course path (no Hap encoder
   here), a keyframed speed along slices (both readers: written to follow `read_at_speed` and the
   `Stretcher`, not run), compressed sound's joins (only WAV is proven to the sample; the rest relies
-  on FFmpeg's `-ss`, as the plain loop does); no real sound card. An envelope alone puts a cue on
-  this path: an endless loop with an envelope then can't be scrubbed within its pass, its *Devamp
-  plays on* leaves by `DEVAMP_MARGIN`, and with neither an out point nor a known length the
-  envelope isn't applied. An older NewQ drops both fields on saving (`MediaCue` has no `extra`)
+  on FFmpeg's `-ss`, as the plain loop does); no real sound card. Envelope points are kept at or
+  under `ENVELOPE_MAX_DB` when played (`Envelope::new`). An older NewQ drops both fields on saving (`MediaCue` has no `extra`)
   and plays such a cue unsliced (an older follower too).

@@ -51,6 +51,30 @@ fn play(
     course: Arc<Course>,
     from: f64,
     envelope: Option<Envelope>,
+    each: impl FnMut(u64),
+) -> Vec<f32> {
+    play_as(
+        ff,
+        wav,
+        Some(course),
+        0.0,
+        Playback::Once { duration: None },
+        from,
+        envelope,
+        each,
+    )
+}
+
+/// `play`, with no course (as before slices): from `start` as `playback` says.
+#[allow(clippy::too_many_arguments)]
+fn play_as(
+    ff: &Ffmpeg,
+    wav: &std::path::Path,
+    course: Option<Arc<Course>>,
+    start: f64,
+    playback: Playback,
+    from: f64,
+    envelope: Option<Envelope>,
     mut each: impl FnMut(u64),
 ) -> Vec<f32> {
     let (device, rx) = Device::for_test(2);
@@ -60,8 +84,8 @@ fn play(
         .spawn_voice_sliced(
             ff,
             wav,
-            0.0,
-            Playback::Once { duration: None },
+            start,
+            playback,
             1.0,
             (None, 0),
             &[],
@@ -252,4 +276,53 @@ fn the_envelope_sets_the_level_of_each_sample_by_its_place_in_the_file() {
     let ratio = |i: usize| got[i] / (order[i] as f32 / SCALE);
     assert!((ratio(at(0.5)) - 0.501_187).abs() < 1e-4);
     assert!((ratio(at(1.2)) - 0.251_189).abs() < 1e-4);
+}
+
+/// The envelope on a sound played as before slices (no markers): by each
+/// sample's place in the file, with no out point and no length known, and
+/// through a loop jumped into part way (its first pass starts in the slice).
+#[test]
+fn the_envelope_is_played_on_a_sound_without_slices() {
+    let Some((ff, _)) = crate::media::test_media("tone_5s.wav") else {
+        return;
+    };
+    let wav = counting_wav(2);
+    let k = |t, v| Keyframe {
+        t,
+        v,
+        curve: Curve::Linear,
+    };
+    let env = Envelope::new(&[k(0.0, 0.0), k(2.0, -24.0)]).unwrap();
+    let check = |got: &[f32], order: &[u32]| {
+        assert_eq!(got.len(), order.len(), "how many frames");
+        for (i, (g, f)) in got.iter().zip(order).enumerate() {
+            let t = f64::from(*f) / f64::from(RATE);
+            let want = (*f as f32 / SCALE) * env.gain(t);
+            assert!(
+                (g - want).abs() <= want.abs() * 1e-6 + 1e-9,
+                "frame {i} (file {t:.5} s): {g} where {want} was wanted"
+            );
+        }
+    };
+    // Once, from 0.5 s, to the end of the file (no out point, no length).
+    let got = play_as(
+        &ff,
+        &wav,
+        None,
+        0.5,
+        Playback::Once { duration: None },
+        0.0,
+        Some(env.clone()),
+        |_| {},
+    );
+    check(&got, &frames(0.5, 2.0).collect::<Vec<_>>());
+    // A loop of 0.5..1.5 played twice, jumped into 0.25 s in.
+    let pb = Playback::Slice {
+        len: 1.0,
+        passes: Some(2),
+    }
+    .started_at(0.25);
+    let got = play_as(&ff, &wav, None, 0.5, pb, 0.0, Some(env.clone()), |_| {});
+    let order: Vec<u32> = frames(0.75, 1.5).chain(frames(0.5, 1.5)).collect();
+    check(&got, &order);
 }

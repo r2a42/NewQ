@@ -2654,12 +2654,14 @@ impl Engine {
     fn devamp(&mut self, show: &Show, id: CueId) -> bool {
         let targets = show.with_children(id);
         let mut hit = false;
+        // (A late network command's devamp is worked out at its own time.)
+        let late = self.net.late;
         for a in &mut self.active {
             if !targets.contains(&a.cue_id) || a.stopping {
                 continue;
             }
             // Played as slices: on to the next slice (`engine::slices`).
-            if let Some(went) = Self::devamp_course(a) {
+            if let Some(went) = Self::devamp_course(a, late) {
                 hit |= went;
                 continue;
             }
@@ -2952,6 +2954,18 @@ impl Engine {
             (None, true) => lead + to,
             _ => to.max(lead),
         };
+        self.seek_at(show, instance, to)
+    }
+
+    /// Start instance `instance`'s decoders again at its time `to` (a seek
+    /// worked out, or a follower's slices put right: `engine::slices`).
+    fn seek_at(&mut self, show: &Show, instance: u64, to: f64) -> Result<(), String> {
+        let a = self
+            .active
+            .iter()
+            .find(|a| a.instance == instance)
+            .ok_or("that cue is no longer playing")?;
+        let lead = a.lead;
         // (With the variant choice it started with.)
         let cue = show
             .cue(a.cue_id)
@@ -3315,10 +3329,14 @@ impl Engine {
         from: f64,
         m: &MediaCue,
     ) -> Option<crate::media::audio::Sliced> {
-        course.map(|c| crate::media::audio::Sliced {
-            course: c.course.clone(),
+        let envelope = m.envelope_curve();
+        if course.is_none() && envelope.is_none() {
+            return None;
+        }
+        Some(crate::media::audio::Sliced {
+            course: course.map(|c| c.course.clone()),
             from,
-            envelope: m.envelope_curve(),
+            envelope,
         })
     }
 
@@ -3434,6 +3452,7 @@ impl Engine {
                 .map(|plan| CourseNow {
                     course: crate::media::slices::Course::new(plan, leaves.clone()),
                     rate,
+                    margin: slices::devamp_margin(info),
                 }),
             _ => None,
         };
@@ -3471,6 +3490,13 @@ impl Engine {
             db_to_gain(m.volume_db)
         };
         let mut warning = None;
+        // A level envelope that can't be followed here: said, not let pass silently.
+        if !m.envelope.is_empty()
+            && matches!(cue.kind, CueKind::Audio(_) | CueKind::Video(_))
+            && (m.sequence.is_some() || (course.is_none() && playback == Playback::WholeFile))
+        {
+            warning = Some(Self::envelope_unplayable(m).into());
+        }
         let matrix = Self::matrix_for(m, info.audio_channels);
         // A loop that never ends can go on past its out point once devamped.
         // (Not with a keyframed speed: where its pass ends in the cue's time varies.)
@@ -4054,7 +4080,14 @@ impl Engine {
                 let file = matches!(cue.kind, CueKind::Video(_) | CueKind::Audio(_));
                 let (shift, lead) = if file { (at.from, at.lead) } else { (0.0, 0.0) };
                 let left = crate::media::slices::Leaves::from_pairs(&at.slices_left);
-                let ready = self.take_prepared(&cue, shift, lead);
+                // What was got ready plays the slices left as they were then:
+                // not taken for a start that has others (a follower's, from
+                // the primary's record).
+                let ready = self.take_prepared(&cue, shift, lead).filter(|p| {
+                    p.course
+                        .as_ref()
+                        .is_none_or(|c| c.course.leaves().pairs() == left.pairs())
+                });
                 let prepared = match ready {
                     Some(p) => Ok(p),
                     None => match (&cue.kind, &self.ff) {
@@ -5660,7 +5693,11 @@ impl Engine {
 
             // A loop that has been given an end (a devamp) is over when it gets there: its
             // decoders would go round for ever.
-            if (a.pass_len.is_some() || a.course.is_some())
+            // (Along slices only once its last slice was devamped with nothing
+            // after it: otherwise its readers end by themselves, and holding
+            // the last frame or a timeline's keep decide, as for a file.)
+            if (a.pass_len.is_some()
+                || a.course.as_ref().is_some_and(|c| c.course.ends_by_devamp()))
                 && a.started
                 && a.duration.is_some_and(|d| a.elapsed >= d)
             {
