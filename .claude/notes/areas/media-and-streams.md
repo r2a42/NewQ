@@ -538,8 +538,9 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   slices; otherwise the margin only picks its last pass, the one begun by `t + margin`
   (`engine::slices::devamp_margin`/`margin_for`: `DEVAMP_MARGIN` 1 s, > `audio::RELEASE_LOOKAHEAD`
   0.8 s, or 8 frames of a film under 8 fps, whose picture reader (queue + pending + current) runs
-  that far ahead, a Hap film's divided by its speed (its frames are the file's); from the file, so
-  the same on every computer. A film of 1 fps or fewer is read by the probe as 30 fps: its margin
+  that far ahead, a Hap film's (by its codec, not this computer's card) divided by its speed, the
+  slowest of a keyframed speed (its frames are the file's); from the file, so the same on every
+  computer. A film of 1 fps or fewer is read by the probe as 30 fps: its margin
   is then 1 s, short of its 8 frames). Ending the cue (last slice, no tail) takes
   no margin, as a plain loop's devamp (a counted last slice too). The engine forces the end at
   the duration only then (`Course::ends_by_devamp`: the last slice left, nothing after it); any other course ends by its readers, so Hold last frame and a
