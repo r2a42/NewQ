@@ -1421,7 +1421,19 @@ impl AudioOut {
         sliced: Option<Sliced>,
     ) -> Result<Voice> {
         // (A sliced course plays on past its last slice by its own plan.)
-        let play_on = if sliced.is_some() { None } else { play_on };
+        let play_on = if sliced.as_ref().is_some_and(|s| s.course.is_some()) {
+            None
+        } else {
+            play_on
+        };
+        // The level envelope on a voice played as before slices (`Playback`):
+        // each frame's place in the file is its pass's start and its count.
+        // (Not on a loop of a file whose length isn't known: where it goes
+        // round in the file isn't known either. The engine says so.)
+        let plain_envelope = sliced
+            .as_ref()
+            .filter(|s| s.course.is_none() && !matches!(playback, Playback::WholeFile))
+            .and_then(|s| s.envelope.clone());
         let src = matrix.map_or(2, |m| m.source_channels.clamp(1, MAX_SOURCE_CHANNELS));
         let to = self.dest(route.0, bus);
         let route = (self.sound_output(route.0, to.bus), route.1);
@@ -1530,23 +1542,19 @@ impl AudioOut {
         };
         // Along a course of slices: one decoder from a place in the file on,
         // read through the slices that follow it there.
-        let build_course = sliced.map(|sl| {
+        let build_course = sliced.and_then(|sl| {
+            let course = sl.course?;
             let (children, error) = (children.clone(), error.clone());
             let command = command.clone();
             let per_sec = sr as f64 / rate;
             let envelope = sl.envelope.clone();
-            let goes_round = sl.course.plan.slices.iter().any(|s| s.plays != Some(1));
+            let goes_round = course.plan.slices.iter().any(|s| s.plays != Some(1));
             let make = move || {
-                CourseFeed::start(
-                    &children,
-                    &error,
-                    sl.course,
-                    sl.from,
-                    per_sec,
-                    move |from| command(super::slices::seek_args(from), Vec::new()),
-                )
+                CourseFeed::start(&children, &error, course, sl.from, per_sec, move |from| {
+                    command(super::slices::seek_args(from), Vec::new())
+                })
             };
-            (make, envelope, goes_round)
+            Some((make, envelope, goes_round))
         });
         let error_t = error.clone();
         // A loop that can be released is not read far ahead, so that a release
@@ -1655,6 +1663,14 @@ impl AudioOut {
                 let Some(mut feed) = feed else { return };
                 'outer: loop {
                     let mut n: u64 = 0; // stereo frames queued this pass
+                    // Where in the file this pass begins (for the envelope).
+                    let pass_from = if feed.in_tail() {
+                        play_on.map_or(start, |p| p.from)
+                    } else if first {
+                        playback.first_file_from(start)
+                    } else {
+                        start
+                    };
                     // The first pass of a jump into a loop is short.
                     let limit = if feed.in_tail() {
                         None
@@ -1681,6 +1697,12 @@ impl AudioOut {
                             }
                             for (k, b) in frame.as_chunks::<4>().0.iter().enumerate() {
                                 samples_in[k] = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                            }
+                            if let Some(env) = &plain_envelope {
+                                let g = env.gain(pass_from + n as f64 * rate / sr as f64);
+                                for v in &mut samples_in[..src] {
+                                    *v *= g;
+                                }
                             }
                             if !emit(&mut push, &mut stretch, &samples_in[..src], src) {
                                 break 'outer;
@@ -2362,10 +2384,11 @@ pub struct PlayOn {
 /// How far ahead, in tenths of a second, a loop that can be released is read.
 pub const RELEASE_LOOKAHEAD: u64 = 8;
 
-/// A voice played along a course of slices (`media::slices`): from course
-/// time `from` (a seek), with the cue's level envelope.
+/// A voice played along a course of slices (`media::slices`) from course
+/// time `from` (a seek), and with the cue's level envelope; without a course,
+/// played as before slices, with the envelope.
 pub struct Sliced {
-    pub course: Arc<super::slices::Course>,
+    pub course: Option<Arc<super::slices::Course>>,
     pub from: f64,
     pub envelope: Option<super::slices::Envelope>,
 }
@@ -3002,15 +3025,17 @@ fn read_course(
                 feed.took(true);
                 decoded += 1;
                 left = left.map(|l| l - 1);
-                if let (Some(w), Some(l)) = (whole, left)
-                    && l * 2 <= w
-                {
-                    feed.prefetch();
-                }
                 continue;
             }
             carry.drain(..pos);
             pos = 0;
+            // Half way through the pass, the decoder for the one after it
+            // (looked at once a buffer read, not a sample).
+            if let (Some(w), Some(l)) = (whole, left)
+                && l * 2 <= w
+            {
+                feed.prefetch();
+            }
             let Some(out) = feed.stdout() else {
                 // The decoder ended early: silence to the end of the pass
                 // (or the tail is over).

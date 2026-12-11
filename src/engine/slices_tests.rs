@@ -2,8 +2,10 @@
 //! and sound cards the test drives (`AudioOut::with_manual_device`), on a
 //! shared clock the test moves (CLAUDE.md, Timing tests): the length a cue
 //! has before and after a devamp, the slice it is in, the end, a film's
-//! picture along its slices, and two computers (and a third that joins late)
-//! leaving a slice after the same pass.
+//! picture along its slices and held at its end, a slow film's devamp
+//! margin, a loop with an envelope left as it was, and computers leaving a
+//! slice after the same pass (a late command, one put right, one that joins
+//! late).
 
 use super::super::*;
 use crate::media::audio::{AudioOut, ManualMix};
@@ -229,85 +231,309 @@ fn a_film_plays_its_picture_and_sound_along_its_slices() {
     assert!(s.e.take_problems().is_empty(), "{:?}", s.e.take_problems());
 }
 
-/// Two computers fire a sliced sound at one shared time and are devamped at
-/// one (as a network command does: each ticks to its time, then does it),
-/// just before a pass's end: both leave after the same pass. A third that
-/// joins after the devamp is started part way by the primary's heartbeat
-/// (`net_correct`) and plays the same course, its outro where theirs is.
+/// Fire `id` on `s` and tick until it has started, by the test's clock.
+fn start(s: &mut Side, show: &Show, clock: &mut Clock, id: CueId) {
+    s.e.fire(show, id);
+    let fired = clock.wall();
+    while s.cue(id).is_none_or(|a| !a.started) {
+        assert!(clock.wall() < fired + 30.0, "never started");
+        let now = clock.step(0.005);
+        s.to(show, now);
+    }
+}
+
+/// A film made here at `fps` frames a second, `secs` long, with no sound.
+fn slow_film(ff: &crate::media::ffmpeg::Ffmpeg, fps: u32, secs: u32) -> Option<std::path::PathBuf> {
+    let dir = std::env::temp_dir().join(format!("newq_slices_film_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("slow_{fps}_{secs}.mp4"));
+    if !path.is_file() {
+        let made = ff
+            .command()
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("testsrc=size=160x120:rate={fps}:duration={secs}"),
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&path)
+            .output()
+            .ok()?;
+        if !made.status.success() {
+            return None;
+        }
+    }
+    Some(path)
+}
+
+/// Ticked as a single computer ticks (no shared clock): a film set to hold
+/// its last frame is held there, sliced or not; slices don't end it at its
+/// length.
 #[test]
-fn computers_leave_a_slice_after_the_same_pass_and_a_late_one_follows() {
+fn a_sliced_film_set_to_hold_its_last_frame_stays_up_past_its_length() {
+    let Some((ff, film)) = crate::media::test_media("testsrc_10s.mp4") else {
+        return;
+    };
+    for sliced in [false, true] {
+        let mut show = Show::default();
+        let mut c = show.make_cue(CueType::Video, Some(film.clone()), 0);
+        let m = c.kind.media_mut().unwrap();
+        m.end = Some(2.0);
+        if sliced {
+            m.slice_markers = vec![SliceMarker { at: 1.0, plays: 1 }];
+        }
+        m.hold_last_frame = true;
+        // (With no fade-out of its own: one fades it away at its end.)
+        m.fade_out = 0.0;
+        let id = c.id;
+        show.cues.push(c);
+        let mut e = Engine::for_tests();
+        e.ff = Some(ff.clone());
+        e.fire(&show, id);
+        let t0 = Instant::now();
+        let mut last = Instant::now();
+        let mut seen = false;
+        loop {
+            let a = e.active.iter().find(|a| a.cue_id == id);
+            if let Some(a) = a.filter(|a| a.started) {
+                assert_eq!(a.course.is_some(), sliced);
+                seen = true;
+                if a.held && a.elapsed >= 2.6 {
+                    break;
+                }
+            } else if seen {
+                panic!("sliced {sliced}: ended at its length");
+            }
+            assert!(
+                t0.elapsed() < Duration::from_secs(30),
+                "sliced {sliced}: never held"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+            let now = Instant::now();
+            e.tick(&show, now.duration_since(last).as_secs_f64());
+            last = now;
+        }
+    }
+}
+
+/// The level envelope is no reason to play a cue as slices: an endless loop
+/// with one scrubs within its pass and devamps on into the rest of the file
+/// exactly as without.
+#[test]
+fn an_envelope_leaves_a_loop_as_it_was() {
+    let Some((ff, tone)) = crate::media::test_media("tone_5s.wav") else {
+        return;
+    };
+    let run = |envelope: bool| {
+        let mut show = Show::default();
+        let mut c = show.make_cue(CueType::Audio, Some(tone.clone()), 0);
+        let m = c.kind.media_mut().unwrap();
+        m.loop_media = true;
+        m.end = Some(1.0);
+        m.play_on = true;
+        if envelope {
+            m.envelope = vec![crate::show::Keyframe {
+                t: 0.5,
+                v: -6.0,
+                curve: crate::show::Curve::Linear,
+            }];
+        }
+        let id = c.id;
+        show.cues.push(c);
+        let mut s = Side::new(&ff, 0.0);
+        let mut clock = Clock::new();
+        start(&mut s, &show, &mut clock, id);
+        let a = s.cue(id).unwrap();
+        assert!(a.course.is_none(), "not as slices");
+        assert_eq!(a.scrub_length(&show), Some(1.0), "a pass to scrub in");
+        // Devamped 0.1 s before a pass ends: the next pass boundary, as before.
+        while s.cue(id).unwrap().elapsed < 1.9 {
+            let now = clock.step(0.005);
+            s.to(&show, now);
+        }
+        s.e.control_target(&show, ControlAction::Devamp, id, "test");
+        let mut end = None;
+        while let Some(a) = s.cue(id) {
+            end = a.duration;
+            if s.cue(id)
+                .is_some_and(|a| a.duration.is_some_and(|d| a.elapsed > d - 3.0))
+            {
+                break;
+            }
+            let now = clock.step(0.005);
+            s.to(&show, now);
+            assert!(clock.wall() < 40.0, "never went on");
+        }
+        end.expect("an end")
+    };
+    let (with, without) = (run(true), run(false));
+    assert!((with - without).abs() < 1e-6, "{with} {without}");
+}
+
+/// A low frame rate film's picture is read further ahead than a second: the
+/// devamp's margin is the file's (eight frames at 2 frames a second: 4 s).
+#[test]
+fn a_slow_films_devamp_leaves_room_for_its_picture_reader() {
+    let Some((ff, _)) = crate::media::test_media("testsrc_10s.mp4") else {
+        return;
+    };
+    let Some(film) = slow_film(&ff, 2, 10) else {
+        return;
+    };
+    let mut show = Show::default();
+    let mut c = show.make_cue(CueType::Video, Some(film), 0);
+    let m = c.kind.media_mut().unwrap();
+    // 0..2 once, 2..6 until devamped, 6..8 once.
+    m.end = Some(8.0);
+    m.slice_markers = vec![
+        SliceMarker { at: 2.0, plays: 1 },
+        SliceMarker { at: 6.0, plays: 0 },
+    ];
+    let id = c.id;
+    show.cues.push(c);
+    let mut s = Side::new(&ff, 0.0);
+    let mut clock = Clock::new();
+    start(&mut s, &show, &mut clock, id);
+    while s.cue(id).unwrap().elapsed < 2.5 {
+        assert!(clock.wall() < 40.0);
+        let now = clock.step(0.005);
+        s.to(&show, now);
+    }
+    // 3.5 s before the loop's first pass ends, within 4 s: after the second.
+    s.e.control_target(&show, ControlAction::Devamp, id, "test");
+    assert_eq!(s.cue(id).unwrap().duration, Some(2.0 + 8.0 + 2.0));
+}
+
+/// A sliced sound on a primary and a follower, and on a third that is let
+/// go its own way. The follower's devamp command comes 50 ms late, across
+/// the end of a pass by the margin: worked out at the command's time, it
+/// leaves after the same pass as the primary. The third is devamped at the
+/// wrong time by itself; the primary's heartbeat puts its record right and
+/// its readers on the primary's pass. A fourth joins after the devamp and
+/// is started part way from the heartbeat, on the same course.
+#[test]
+fn computers_leave_a_slice_after_the_same_pass_and_put_a_different_one_right() {
     let Some((ff, tone)) = crate::media::test_media("tone_5s.wav") else {
         return;
     };
     let mut show = Show::default();
     let id = vamp(&mut show, CueType::Audio, &tone);
+    // A longer outro: 2..5.
+    show.cue_mut(id).unwrap().kind.media_mut().unwrap().end = Some(5.0);
     let mut p = Side::new(&ff, 0.0);
     let mut f = Side::new(&ff, 0.0);
+    let mut g = Side::new(&ff, 0.0);
     let mut clock = Clock::new();
-    for s in [&mut p, &mut f] {
+    for s in [&mut p, &mut f, &mut g] {
         s.e.tick_shared(&show, 0.0);
         s.e.load_ahead(&show, id);
     }
-    while !(p.e.prepared.len() == 1 && f.e.prepared.len() == 1) {
+    while !(p.e.prepared.len() == 1 && f.e.prepared.len() == 1 && g.e.prepared.len() == 1) {
         assert!(clock.wall() < 30.0, "never got ready");
         let now = clock.step(0.01);
-        for s in [&mut p, &mut f] {
+        for s in [&mut p, &mut f, &mut g] {
             s.to(&show, now);
         }
     }
     let fire_at = clock.now + 0.2;
-    // The loop's first pass ends at 2 s: devamped 30 ms before it.
+    // 30 ms before the margin reaches the end of the loop's second pass (3 s).
     let devamp_at = fire_at + 1.97;
-    let (mut fired, mut devamped) = (false, false);
-    let mut late: Option<Side> = None;
-    let mut doubts = net::NetCorrection::default();
-    let mut compared = 0;
+    let late = 0.05;
+    let cmd = crate::net::play::Command::Control {
+        action: ControlAction::Devamp,
+        target: id,
+        from: "OSC".into(),
+    };
+    let (mut fired, mut devamped, mut f_devamped, mut g_devamped) = (false, false, false, false);
+    let mut joiner: Option<Side> = None;
+    let mut doubts_g = net::NetCorrection::default();
+    let mut doubts_j = net::NetCorrection::default();
+    let (mut compared, mut g_compared) = (0, 0);
+    let mut now = clock.now;
     loop {
-        let now = clock.step(0.004);
-        assert!(clock.wall() < fire_at + 40.0, "never ended");
+        assert!(clock.wall() < fire_at + 60.0, "never compared");
+        // The joiner's start is waited for with the shared clock held.
+        let waiting = joiner
+            .as_ref()
+            .is_some_and(|j| j.cue(id).is_none_or(|c| !c.started));
+        if waiting {
+            std::thread::sleep(Duration::from_millis(5));
+        } else {
+            now = clock.step(0.004);
+        }
         if !fired && now >= fire_at {
-            for s in [&mut p, &mut f] {
+            for s in [&mut p, &mut f, &mut g] {
                 s.to(&show, fire_at);
                 s.e.fire(&show, id);
             }
             fired = true;
         }
         if fired && !devamped && now >= devamp_at {
-            for s in [&mut p, &mut f] {
-                s.to(&show, devamp_at);
-                s.e.control_target(&show, ControlAction::Devamp, id, "test");
-            }
+            p.to(&show, devamp_at);
+            p.e.net_apply(&show, &cmd, 0.0);
             devamped = true;
         }
-        for s in [&mut p, &mut f] {
-            s.to(&show, now);
+        if devamped && !f_devamped && now >= devamp_at + late {
+            f.to(&show, devamp_at + late);
+            f.e.net_apply(&show, &cmd, late);
+            f_devamped = true;
         }
-        if let Some(l) = &mut late {
-            l.to(&show, now);
+        if devamped && !g_devamped && now >= devamp_at + 0.5 {
+            g.to(&show, devamp_at + 0.5);
+            g.e.control_target(&show, ControlAction::Devamp, id, "by itself");
+            g_devamped = true;
         }
-        if !devamped {
+        if !waiting {
+            for s in [&mut p, &mut f, &mut g] {
+                s.to(&show, now);
+            }
+        }
+        if let Some(j) = &mut joiner {
+            j.to(&show, now);
+        }
+        if !(f_devamped && g_devamped) {
             continue;
         }
-        let (Some(a), Some(b)) = (p.cue(id), f.cue(id)) else {
-            break;
+        let Some(a) = p.cue(id) else {
+            panic!("over before it was compared: {compared} {g_compared}");
         };
-        // Both: the same end (1 + 2 + 1 s), the same slices left.
-        assert_eq!(a.duration, b.duration);
+        // The primary and the late follower: one record, one end (1 + 2 + 3 s).
+        let b = f.cue(id).expect("the follower plays");
         assert_eq!(a.slices_left(), [[1, 2]]);
-        assert_eq!(a.slices_left(), b.slices_left());
-        assert!((a.duration.unwrap() - 4.0).abs() < 1e-9, "{:?}", a.duration);
-        // The third computer, from the primary's heartbeat, in the second pass.
+        assert_eq!(b.slices_left(), a.slices_left(), "the late command");
+        assert_eq!(b.duration, a.duration);
+        assert!((a.duration.unwrap() - 6.0).abs() < 1e-9, "{:?}", a.duration);
         let ps = p.e.net_state(now);
-        if late.is_none() && now >= fire_at + 2.3 {
-            late = Some(Side::new(&ff, now));
+        // The third, put right by the heartbeat.
+        let _ = g.e.net_correct(&show, &ps, now, &mut doubts_g);
+        if let Some(c) = g.cue(id)
+            && !c.seeking()
+            && c.slices_left() == a.slices_left()
+            && let (Some(x), Some(y)) = (c.slice_place(), a.slice_place())
+            && (c.elapsed - a.elapsed).abs() < 0.01
+        {
+            assert_eq!(
+                (x.slice, x.pass),
+                (y.slice, y.pass),
+                "the third at {}",
+                c.elapsed
+            );
+            assert_eq!(c.duration, a.duration);
+            g_compared += 1;
         }
-        if let Some(l) = &mut late {
-            let _ = l.e.net_correct(&show, &ps, now, &mut doubts);
-            if let Some(c) = l.cue(id).filter(|c| c.started) {
+        // The fourth joins in the loop's last pass.
+        if joiner.is_none() && now >= fire_at + 2.3 {
+            joiner = Some(Side::new(&ff, now));
+        }
+        if let Some(j) = &mut joiner {
+            let _ = j.e.net_correct(&show, &ps, now, &mut doubts_j);
+            if let Some(c) = j.cue(id).filter(|c| c.started) {
                 assert_eq!(c.slices_left(), a.slices_left());
-                assert!((c.duration.unwrap() - 4.0).abs() < 1e-6, "{:?}", c.duration);
-                let (x, y) = (c.slice_place(), a.slice_place());
-                if let (Some(x), Some(y)) = (x, y)
+                assert!((c.duration.unwrap() - 6.0).abs() < 1e-6, "{:?}", c.duration);
+                if let (Some(x), Some(y)) = (c.slice_place(), a.slice_place())
                     && (c.elapsed - a.elapsed).abs() < 0.01
                 {
                     assert_eq!((x.slice, x.pass), (y.slice, y.pass));
@@ -315,9 +541,8 @@ fn computers_leave_a_slice_after_the_same_pass_and_a_late_one_follows() {
                 }
             }
         }
+        if compared >= 20 && g_compared >= 20 {
+            break;
+        }
     }
-    assert!(
-        compared > 10,
-        "the late computer was compared {compared} times"
-    );
 }

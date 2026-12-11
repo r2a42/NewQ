@@ -10,14 +10,31 @@
 
 use super::{ActiveCue, ActiveKind, Engine};
 use crate::media::slices::{Course, DEVAMP_MARGIN, Leaves, Place};
+use crate::show::{MediaCue, Show};
 use std::sync::Arc;
 
-/// A cue playing along a course of slices: the course its readers share and
-/// its steady speed (a keyframed one is `ActiveCue::speed`, and this is 1).
+/// A cue playing along a course of slices: the course its readers share,
+/// its steady speed (a keyframed one is `ActiveCue::speed`, and this is 1)
+/// and how far ahead of the cue's time its readers may be (`devamp_margin`).
 #[derive(Clone, Debug)]
 pub struct CourseNow {
     pub course: Arc<Course>,
     pub rate: f64,
+    pub margin: f64,
+}
+
+/// How far ahead (cue seconds) a cue's readers may be, from its file, so
+/// every computer works out the same: a second, or a film's picture reader's
+/// frames (its queue, the frame waiting and the one shown, about eight) when
+/// its frames are slower than that (under about 8 a second).
+pub fn devamp_margin(info: &crate::media::ffmpeg::MediaInfo) -> f64 {
+    let frames = info
+        .video
+        .as_ref()
+        .map(|v| v.fps)
+        .filter(|f| f.is_finite() && *f > 0.0)
+        .map_or(0.0, |fps| 8.0 / fps);
+    DEVAMP_MARGIN.max(frames)
 }
 
 impl ActiveCue {
@@ -64,10 +81,14 @@ impl ActiveCue {
 impl Engine {
     /// A devamp of a cue playing as slices; None when it isn't one. Some(true)
     /// when it went on (or will end) at the end of a pass.
-    pub(super) fn devamp_course(a: &mut ActiveCue) -> Option<bool> {
+    ///
+    /// `late`: how late the command doing it is here (a network command):
+    /// worked out at the cue's time when it was due, as on the primary.
+    pub(super) fn devamp_course(a: &mut ActiveCue, late: f64) -> Option<bool> {
         let c = a.course.clone()?;
-        let now = a.course_time_at(a.elapsed)?;
-        let ahead = a.course_time_at(a.elapsed + DEVAMP_MARGIN)? - now;
+        let at = (a.elapsed - late).max(a.lead);
+        let now = a.course_time_at(at)?;
+        let ahead = a.course_time_at(at + c.margin)? - now;
         let Some(d) = c.course.devamp(now, ahead) else {
             return Some(false);
         };
@@ -95,22 +116,54 @@ impl Engine {
             .unwrap_or_default()
     }
 
-    /// Take the slices a cue has left on the primary (`net::play::CueNow`)
-    /// into its course here: a devamp missed, or a cue started part way.
-    pub(super) fn take_slices_left(&mut self, instance: u64, left: &[[u32; 2]]) {
-        if left.is_empty() {
-            return;
-        }
+    /// Take the primary's record of the slices a cue has left
+    /// (`net::play::CueNow`) in place of this one's: a devamp missed, or done
+    /// at another pass here. When its readers may already be on a pass the
+    /// primary's record doesn't have (the places differ within the margin),
+    /// they are started again where the cue is, on the primary's course.
+    pub(super) fn take_slices_left(&mut self, show: &Show, instance: u64, left: &[[u32; 2]]) {
         let Some(a) = self.active.iter_mut().find(|a| a.instance == instance) else {
             return;
         };
         let Some(c) = a.course.clone() else { return };
         let before = c.course.leaves();
-        c.course.take_leaves(&Leaves::from_pairs(left));
-        if c.course.leaves() != before
-            && let Some(total) = a.course_duration()
-        {
+        let theirs = Leaves::from_pairs(left);
+        if !c.course.take_leaves(&theirs) {
+            return;
+        }
+        if let Some(total) = a.course_duration() {
             a.duration = total;
+        }
+        // Where the readers may be by now, on either record.
+        let (Some(now), Some(ahead)) = (
+            a.course_time_at(a.elapsed),
+            a.course_time_at(a.elapsed + c.margin),
+        ) else {
+            return;
+        };
+        let differs = [now, ahead].iter().any(|t| {
+            let (x, y) = (c.course.at_with(*t, &before), c.course.at_with(*t, &theirs));
+            x.map(|p| (p.slice, p.pass)) != y.map(|p| (p.slice, p.pass))
+        });
+        if differs && a.started && !a.stopping && a.seeking.is_none() {
+            let to = a.elapsed;
+            log::info!(
+                "show network: cue {}'s slices put right as the primary's: its sound and picture start again where it is",
+                a.cue_id.0
+            );
+            if let Err(e) = self.seek_at(show, instance, to) {
+                log::debug!("show network: slices couldn't be put right here: {e}");
+            }
+        }
+    }
+
+    /// Why a cue's level envelope isn't played (`Prepared::warning`).
+    pub(super) fn envelope_unplayable(m: &MediaCue) -> &'static str {
+        if m.sequence.is_some() {
+            "its level envelope isn't played: an image sequence has no sound"
+        } else {
+            "its level envelope isn't played: it loops a file whose length isn't known \
+             (set an out point)"
         }
     }
 

@@ -1208,3 +1208,26 @@ fn slice_markers_are_answered_as_qlab_5_gives_them_and_not_set() {
         );
     }
 }
+
+#[test]
+fn slice_markers_are_answered_as_played_sorted_and_without_the_ones_left_out() {
+    use crate::show::SliceMarker;
+    let mut show = show();
+    let mut e = Engine::for_tests();
+    let m = show.cues[0].kind.media_mut().unwrap();
+    m.end = Some(10.0);
+    // Out of order, and one 50 ms from another (under the shortest slice).
+    m.slice_markers = vec![
+        SliceMarker { at: 6.0, plays: 0 },
+        SliceMarker { at: 2.0, plays: 2 },
+        SliceMarker { at: 2.05, plays: 1 },
+    ];
+    assert_eq!(
+        answer_of(&show, &mut e, "/cue/1/sliceMarkers", vec![]),
+        Ok(json!([{"time": 2.0, "playCount": 2}, {"time": 6.0, "playCount": -1}]))
+    );
+    assert_eq!(
+        answer_of(&show, &mut e, "/cue/1/sliceMarker/1/time", vec![]),
+        Ok(json!(6.0))
+    );
+}

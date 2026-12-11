@@ -4162,3 +4162,28 @@ fn two_timeline_lists_that_stop_and_run_each_other_at_their_start_stop_and_say_s
 }
 
 mod follow;
+
+/// A clip played as slices that is set to hold its last frame: held on the
+/// timeline's clock past its content's end, not ended there (as a clip
+/// without slices is).
+#[test]
+fn a_sliced_clip_set_to_hold_is_kept_by_the_timelines_clock() {
+    let Some((mut e, path)) = with_media("testsrc_10s.mp4") else {
+        return;
+    };
+    let (mut show, g, clip) = run_out_show(CueType::Video, path, 1.5, 0.5, 0.5, RunOut::Hold, None);
+    // 0..0.5 twice, then 0.5..1.5: 2 s of content.
+    media_of(&mut show, clip).slice_markers = vec![crate::show::SliceMarker { at: 0.5, plays: 2 }];
+    e.fire(&show, g);
+    until(&mut e, &show, Some(0.0), "the clip", 10, |e| {
+        active(e, clip).is_some_and(|a| a.started)
+    });
+    assert!(active(&e, clip).unwrap().course.is_some());
+    until(&mut e, &show, Some(0.05), "the last frame", 10, |e| {
+        active(e, clip).is_some_and(|a| a.held)
+    });
+    ticks(&mut e, &show, 0.05, 20);
+    let a = active(&e, clip).expect("held, not ended at its content's end");
+    assert!(a.elapsed > 2.5, "{}", a.elapsed);
+    assert_eq!(opacity(&e, clip), Some(1.0));
+}

@@ -85,11 +85,17 @@ fn a_course_goes_round_a_slice_until_devamped_then_on() {
     let o = p.at(7.5, &l).unwrap();
     assert_eq!((o.slice, o.pass, o.file), (2, 0, 3.5));
     assert_eq!(p.at(8.0, &l), None, "over");
-    // In the intro nothing goes round yet... unless the margin reaches the loop.
+    // A devamp acts on the slice playing now: in the intro (which doesn't go
+    // round) it does nothing, even with the loop within the margin.
     assert_eq!(p.devamp(0.0, 0.5, &none), None);
+    assert_eq!(p.devamp(0.5, DEVAMP_MARGIN, &none), None);
+    assert_eq!(p.devamp(0.99, DEVAMP_MARGIN, &none), None);
+    // A counted slice whose last pass is within the margin: nothing to shorten.
+    let counted = Plan::new(0.0, 3.0, &[(1.0, 3)], Some(1), None);
+    assert_eq!(counted.devamp(1.5, DEVAMP_MARGIN, &none), None);
     assert_eq!(
-        p.devamp(0.5, DEVAMP_MARGIN, &none).map(|d| d.passes),
-        Some(1)
+        counted.devamp(0.5, DEVAMP_MARGIN, &none).map(|d| d.passes),
+        Some(2)
     );
     // Once left, the slice's last pass goes round no more.
     assert_eq!(p.devamp(5.5, DEVAMP_MARGIN, &l), None);
@@ -186,5 +192,8 @@ fn an_envelope_is_flat_outside_its_points_and_eased_between() {
     assert!((e.gain(2.0) - 0.501_187).abs() < 1e-5);
     assert_eq!(e.gain(4.0), 0.0, "silent at the floor");
     assert!(Envelope::new(&[]).is_none());
+    // A level past the editor's range (a file edited by hand) is kept to it.
+    let loud = Envelope::new(&[k(0.0, 200.0)]).unwrap();
+    assert_eq!(loud.db(0.0), crate::show::ENVELOPE_MAX_DB);
     assert!(Envelope::new(&[k(f64::NAN, 0.0)]).is_none());
 }

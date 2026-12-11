@@ -116,14 +116,13 @@ fn the_plan_is_the_markers_made_safe_and_the_loop_is_the_last_slice() {
     assert_eq!(open.slice_plan(None, true), None);
     m.slice_markers.clear();
     assert_eq!(m.slice_plan(Some(8.0), true), None);
-    // An envelope alone plays the cue as one slice (so the readers know
-    // where in the file they are).
+    // An envelope alone is no reason to play it as slices.
     m.envelope = vec![Keyframe {
         t: 1.0,
         v: -3.0,
         curve: Curve::Linear,
     }];
-    assert_eq!(m.slice_plan(Some(8.0), true).unwrap().slices.len(), 1);
+    assert_eq!(m.slice_plan(Some(8.0), true), None);
 }
 
 #[test]

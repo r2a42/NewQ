@@ -3331,7 +3331,8 @@ impl MediaCue {
         total: Option<f64>,
         sound: bool,
     ) -> Option<crate::media::slices::Plan> {
-        if self.slice_markers.is_empty() && self.envelope.is_empty() {
+        // (A level envelope alone is played as before slices: `Sliced`.)
+        if self.slice_markers.is_empty() {
             return None;
         }
         if self.sequence.is_some() {
