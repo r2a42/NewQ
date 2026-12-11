@@ -732,6 +732,8 @@ pub struct ActiveCue {
     /// again (not started yet, or a jump under way): it does once it can
     /// (`Engine::owed_restarts`).
     pub restart_owed: bool,
+    /// An owed restart that failed has been said (it is tried again quietly).
+    pub restart_failed: bool,
     /// Set once a fade cue has moved the cue's geometry: it then keeps what that says.
     live_transform: Option<LiveTransform>,
     /// Set once a fade cue has moved its sound in the room (`engine/place.rs`).
@@ -906,7 +908,11 @@ impl ActiveCue {
                 *anchor += dt;
                 return None;
             }
-            return (self.seeking.is_none()).then(|| (now - *anchor).max(0.0));
+            // (While a jump is under way its time waits for it, except a
+            // take-up that keeps its time: that goes on by the clock, the old
+            // decoders playing, until the new come in at their time.)
+            return (self.seeking.as_ref().is_none_or(|s| s.keep_time))
+                .then(|| (now - *anchor).max(0.0));
         }
         self.on_clock_of(paused, runs)
             .then_some(self.clock_time + self.clock_offset)
@@ -3472,7 +3478,20 @@ impl Engine {
                 .map(|plan| CourseNow {
                     course: crate::media::slices::Course::new(plan, leaves.clone()),
                     rate,
-                    margin: slices::devamp_margin(info, rate),
+                    // (A keyframed speed: its slowest, for a Hap film's margin.)
+                    margin: slices::devamp_margin(
+                        info,
+                        if shifted.rate.is_animated() {
+                            shifted
+                                .rate
+                                .keys
+                                .iter()
+                                .map(|k| f64::from(k.v))
+                                .fold(f64::from(shifted.rate.value), f64::min)
+                        } else {
+                            rate
+                        },
+                    ),
                 }),
             _ => None,
         };
@@ -3871,6 +3890,7 @@ impl Engine {
             pass_len: None,
             course: None,
             restart_owed: false,
+            restart_failed: false,
             speed: None,
             live_transform: None,
             live_place: None,
@@ -3992,6 +4012,7 @@ impl Engine {
             pass_len: None,
             course: None,
             restart_owed: false,
+            restart_failed: false,
             speed: None,
             live_transform: None,
             live_place: None,
@@ -5823,7 +5844,13 @@ impl Engine {
         // same on every computer whatever frame each noticed the end in.
         for (id, end) in follow {
             let mark = self.net_mark();
+            // (What it starts acts at the shared time it was due: a devamp.)
+            let was_late = self.net.late;
+            if let (Some(end), Some(now)) = (end, self.sync.map(|s| s.now)) {
+                self.net.late = (now - end).max(0.0);
+            }
             self.fire_next(show, id);
+            self.net.late = was_late;
             if let Some(end) = end {
                 self.chain_backdate(show, &mark, end);
             }
@@ -6198,7 +6225,12 @@ impl Engine {
                 g.next += 1;
             }
             let mark = self.net_mark();
+            let was_late = self.net.late;
+            if let (Some(due), Some(now)) = (due, self.sync.map(|s| s.now)) {
+                self.net.late = (now - due).max(0.0);
+            }
             self.fire(show, child);
+            self.net.late = was_late;
             if let Some(due) = due {
                 self.chain_backdate(show, &mark, due);
             }
@@ -6787,6 +6819,13 @@ fn draw_text_on_thread(
 /// so if it had to leave the sound out.
 fn apply_seek(a: &mut ActiveCue, paused: bool) -> Option<&'static str> {
     let s = a.seeking.as_mut()?;
+    // One that keeps its time (a file taken up from its card, slices put
+    // right) comes in only once the cue's time has reached where its
+    // decoders begin: its sound and picture neither ahead nor waited for, the
+    // old ones (or the card) playing until then (R21).
+    if s.keep_time && a.elapsed < s.base - 1e-9 {
+        return None;
+    }
     let mut video_ready = s.player.as_mut().is_none_or(|p| p.ready());
     // A file taken up from its card (`cards.rs`): its decoders were started a
     // little ahead of the cue, but may have taken longer than that to start.
@@ -6903,7 +6942,10 @@ fn apply_seek(a: &mut ActiveCue, paused: bool) -> Option<&'static str> {
     if let Some(d) = s.duration {
         a.duration = d;
     }
-    a.restart_auto_fade();
+    // (A take-up keeps its time: an automatic fade-out under way goes on.)
+    if !s.keep_time {
+        a.restart_auto_fade();
+    }
     note
 }
 

@@ -35,7 +35,9 @@ pub struct CourseNow {
 /// second, short of its picture reader's 8 frames.)
 pub fn devamp_margin(info: &crate::media::ffmpeg::MediaInfo, rate: f64) -> f64 {
     match &info.video {
-        Some(v) => margin_for(v.fps, crate::media::video::plays_as_hap(v), rate),
+        // (Hap by the file's codec, not by whether this computer's card
+        // takes Hap: the same margin on every computer.)
+        Some(v) => margin_for(v.fps, v.codec == "hap", rate),
         None => DEVAMP_MARGIN,
     }
 }
@@ -201,29 +203,49 @@ impl Engine {
     /// up (R21).
     pub(super) fn owed_restarts(&mut self, show: &Show) {
         let paused = self.paused;
-        let due: Vec<(u64, f64, crate::show::CueId)> = self
+        let mut due: Vec<(u64, f64, crate::show::CueId)> = Vec::new();
+        for a in self
             .active
-            .iter()
+            .iter_mut()
             .filter(|a| a.restart_owed && a.started && !a.stopping && a.seeking.is_none())
-            .map(|a| {
-                let lead = if paused {
-                    0.0
-                } else {
-                    super::cards::TAKE_UP_LEAD
-                };
-                (a.instance, a.elapsed + lead, a.cue_id)
-            })
-            .collect();
-        for (instance, to, cue) in due {
-            if let Some(a) = self.active.iter_mut().find(|a| a.instance == instance) {
+        {
+            let lead = if paused {
+                0.0
+            } else {
+                super::cards::TAKE_UP_LEAD
+            };
+            let to = a.elapsed + lead;
+            // Nearly over: it plays out as it is (as `cards::take_up`'s card).
+            if a.duration.is_some_and(|d| to >= d - 0.05) {
                 a.restart_owed = false;
+                continue;
             }
-            log::info!(
-                "show network: cue {}'s slices put right as the primary's: its sound and picture start again where it is",
-                cue.0
-            );
-            if let Err(e) = self.seek_at(show, instance, to, true) {
-                log::debug!("show network: slices couldn't be put right here: {e}");
+            due.push((a.instance, to, a.cue_id));
+        }
+        for (instance, to, cue) in due {
+            match self.seek_at(show, instance, to, true) {
+                Ok(()) => {
+                    if let Some(a) = self.active.iter_mut().find(|a| a.instance == instance) {
+                        a.restart_owed = false;
+                        a.restart_failed = false;
+                    }
+                    log::info!(
+                        "show network: cue {}'s slices put right as the primary's: its sound and picture start again where it is",
+                        cue.0
+                    );
+                }
+                // Still owed: tried again at the next ticks (said once).
+                Err(e) => {
+                    if let Some(a) = self.active.iter_mut().find(|a| a.instance == instance)
+                        && !a.restart_failed
+                    {
+                        a.restart_failed = true;
+                        log::info!(
+                            "show network: cue {}'s slices couldn't be put right here yet ({e}); tried again",
+                            cue.0
+                        );
+                    }
+                }
             }
         }
         // A cue that has stopped owes nothing.

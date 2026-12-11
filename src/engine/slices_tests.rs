@@ -591,8 +591,17 @@ fn two_playing(
     ff: &crate::media::ffmpeg::Ffmpeg,
     tone: &std::path::Path,
 ) -> (Show, CueId, Side, Side, Clock, f64) {
+    two_playing_as(ff, tone, CueType::Audio)
+}
+
+/// `two_playing`, of a cue of `ty`.
+fn two_playing_as(
+    ff: &crate::media::ffmpeg::Ffmpeg,
+    tone: &std::path::Path,
+    ty: CueType,
+) -> (Show, CueId, Side, Side, Clock, f64) {
     let mut show = Show::default();
-    let id = vamp(&mut show, CueType::Audio, tone);
+    let id = vamp(&mut show, ty, tone);
     let mut p = Side::new(ff, 0.0);
     let mut g = Side::new(ff, 0.0);
     let mut clock = Clock::new();
@@ -635,12 +644,62 @@ fn two_playing(
 /// heartbeats in a row, and is said as a correction; the follower's decoders
 /// are then started again a little ahead of where it is, its time and anchor
 /// never moved (R21).
+/// A film made here with a sound: `secs` long, 25 frames a second, a tone.
+fn film_with_sound(ff: &crate::media::ffmpeg::Ffmpeg, secs: u32) -> Option<std::path::PathBuf> {
+    let dir = std::env::temp_dir().join(format!("newq_slices_film_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("sound_{secs}.mp4"));
+    if !path.is_file() {
+        let made = ff
+            .command()
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("testsrc=size=160x120:rate=25:duration={secs}"),
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("sine=frequency=440:duration={secs}"),
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest",
+            ])
+            .arg(&path)
+            .output()
+            .ok()?;
+        if !made.status.success() {
+            return None;
+        }
+    }
+    Some(path)
+}
+
+/// The primary's record is taken only once it has differed at two
+/// heartbeats in a row, and is said as a correction; the follower's decoders
+/// are then started again a little ahead of where it is and come in only
+/// when the cue gets there: its time goes on by the shared clock all along
+/// (the old sound and picture playing meanwhile), its anchor never moves,
+/// and the new sound and picture are where the cue is, not ahead (R21). A
+/// sound cue and a film with sound.
 #[test]
 fn a_followers_different_slices_are_put_right_after_two_heartbeats_without_moving_its_time() {
     let Some((ff, tone)) = crate::media::test_media("tone_5s.wav") else {
         return;
     };
-    let (show, id, mut p, mut g, mut clock, _) = two_playing(&ff, &tone);
+    let Some(film) = film_with_sound(&ff, 6) else {
+        return;
+    };
+    for (ty, file) in [(CueType::Audio, tone), (CueType::Video, film)] {
+        put_right_in_step(&ff, &file, ty);
+    }
+}
+
+fn put_right_in_step(ff: &crate::media::ffmpeg::Ffmpeg, file: &std::path::Path, ty: CueType) {
+    let (show, id, mut p, mut g, mut clock, _) = two_playing_as(ff, file, ty);
     // At 2.3 s its readers may be past 3 s, where its own record ends the
     // vamp and the primary's doesn't: they must start again.
     while g.cue(id).unwrap().elapsed < 2.3 {
@@ -673,7 +732,8 @@ fn a_followers_different_slices_are_put_right_after_two_heartbeats_without_movin
     // Its readers on the primary's course, started ahead of where it is,
     // keeping its time.
     let seek = a.seeking.as_ref().expect("its decoders start again");
-    assert!(seek.base > elapsed, "{} {elapsed}", seek.base);
+    let base = seek.base;
+    assert!(base > elapsed, "{base} {elapsed}");
     // The old decoders play the course they had until the new come in.
     let old = a.course.as_ref().unwrap().course.clone();
     assert!(!std::sync::Arc::ptr_eq(
@@ -682,40 +742,69 @@ fn a_followers_different_slices_are_put_right_after_two_heartbeats_without_movin
     ));
     assert!(seek.keep_time);
     assert!(!a.restart_owed);
-    // Its time is the shared clock's all along: the anchor never moves.
-    let mut last = elapsed;
     let mut landed = false;
-    for _ in 0..400 {
+    let mut after = 0;
+    for _ in 0..600 {
         let now = clock.step(0.004);
         for s in [&mut p, &mut g] {
             s.to(&show, now);
         }
         let a = g.cue(id).expect("plays on");
+        // Its time is the shared clock's all along, the restart under way too.
         assert_eq!(a.anchor, anchor, "its anchor never moved");
-        // (Its time stands in `elapsed` while the jump is under way, as any
-        // jump's does; its anchor, the shared clock's, goes on.)
-        assert!(a.elapsed >= last - 1e-9, "its time went back");
-        if a.seeking.is_none() {
-            let by_clock = now - a.anchor.unwrap();
-            assert!(
-                (a.elapsed - by_clock).abs() < 1e-6,
-                "{} {by_clock}",
-                a.elapsed
-            );
-        }
-        last = a.elapsed;
+        let by_clock = now - a.anchor.unwrap();
+        assert!(
+            (a.elapsed - by_clock).abs() < 1e-6,
+            "{ty:?}: {} {by_clock}",
+            a.elapsed
+        );
         if a.seeking.is_some() {
             assert!(std::sync::Arc::ptr_eq(
                 &old,
                 &a.course.as_ref().unwrap().course
             ));
+            continue;
         }
-        landed |= a.seeking.is_none();
-        if landed && a.elapsed > elapsed + 0.6 {
+        if !landed {
+            // Came in only once the cue got to where its decoders begin.
+            landed = true;
+            assert_eq!(a.seek_base, base);
+            assert!(
+                a.elapsed >= base - 1e-9,
+                "{ty:?}: in at {} before {base}",
+                a.elapsed
+            );
+        }
+        // Its sound where the cue is (a card's buffer either way), never ahead;
+        // its picture no further on than the cue's.
+        let (voice, picture) = match &a.kind {
+            ActiveKind::Audio(vo) => (Some(vo), None),
+            ActiveKind::Video(v) => (v.voice.as_ref(), Some(v)),
+            _ => panic!("a sound or a film"),
+        };
+        let vo = voice.expect("its sound");
+        let sound = a.seek_base + vo.reached();
+        assert!(
+            sound <= a.elapsed + 0.015 && sound >= a.elapsed - 0.06,
+            "{ty:?}: its sound at {sound}, the cue at {}",
+            a.elapsed
+        );
+        if let Some(v) = picture
+            && let Some(f) = v.player.current()
+        {
+            assert!(
+                f.pts <= v.picture_at + 1.0 / 25.0 + 1e-6,
+                "{ty:?}: its picture at {} for {}",
+                f.pts,
+                v.picture_at
+            );
+        }
+        after += 1;
+        if after > 100 {
             break;
         }
     }
-    assert!(landed, "the new decoders came in");
+    assert!(landed, "{ty:?}: the new decoders came in");
     let now_course = &g.cue(id).unwrap().course.as_ref().unwrap().course;
     assert!(
         !std::sync::Arc::ptr_eq(&old, now_course),
@@ -853,4 +942,161 @@ fn the_margin_is_the_files_eight_frames_at_least_a_second() {
     assert_eq!(margin_for(2.0, true, 0.5), 8.0);
     assert_eq!(margin_for(8.0, true, 0.25), 4.0);
     assert_eq!(margin_for(f64::NAN, true, 1.0), 1.0);
+}
+
+/// A Devamp cue auto-followed from a wait (no pre-wait of its own), on two
+/// computers that tick at different moments: the wait ends when the margin
+/// is 5 ms short of a pass's end, and one of them sees that end at a tick
+/// 8 ms after it (by when the margin is past that end). Worked out at the
+/// shared time it was due, both leave after the same pass.
+#[test]
+fn an_auto_followed_devamp_picks_the_same_pass_on_computers_ticking_at_other_times() {
+    let Some((ff, tone)) = crate::media::test_media("tone_5s.wav") else {
+        return;
+    };
+    let mut show = Show::default();
+    let id = vamp(&mut show, CueType::Audio, &tone);
+    let mut w = show.make_cue(CueType::Wait, None, show.cues.len());
+    if let CueKind::Wait(wc) = &mut w.kind {
+        wc.duration = 0.995;
+    }
+    w.continue_mode = crate::show::ContinueMode::AutoFollow;
+    let wait = w.id;
+    show.cues.push(w);
+    let mut d = show.make_cue(CueType::Control, None, show.cues.len());
+    d.kind = CueKind::Control(ControlCue {
+        action: ControlAction::Devamp,
+        target: Some(id),
+        ..Default::default()
+    });
+    show.cues.push(d);
+    let mut p = Side::new(&ff, 0.0);
+    let mut f = Side::new(&ff, 0.0);
+    let mut clock = Clock::new();
+    for s in [&mut p, &mut f] {
+        s.e.tick_shared(&show, 0.0);
+        s.e.load_ahead(&show, id);
+    }
+    while !(p.e.prepared.len() == 1 && f.e.prepared.len() == 1) {
+        assert!(clock.wall() < 30.0, "never got ready");
+        let now = clock.step(0.01);
+        for s in [&mut p, &mut f] {
+            s.to(&show, now);
+        }
+    }
+    let fire_at = clock.now + 0.2;
+    for s in [&mut p, &mut f] {
+        s.to(&show, fire_at);
+        s.e.fire(&show, id);
+    }
+    clock.now = fire_at;
+    // The wait fired at the cues' 1.0 s ends at their 1.995 s; the margin
+    // then reaches 2.995, short of the loop's second pass's end: after it.
+    let fire_wait = fire_at + 1.0;
+    let due = fire_wait + 0.995;
+    let mut next_f = due + 0.008 - 0.017 * 200.0;
+    while next_f < fire_at {
+        next_f += 0.017;
+    }
+    let mut fired = false;
+    loop {
+        assert!(clock.wall() < fire_at + 30.0);
+        let now = clock.step(0.001);
+        if !fired && now >= fire_wait {
+            for s in [&mut p, &mut f] {
+                s.to(&show, fire_wait);
+                s.e.fire(&show, wait);
+            }
+            fired = true;
+        }
+        if ((now - fire_at) * 1000.0).round() as i64 % 4 == 0 {
+            p.to(&show, now);
+        }
+        if now >= next_f - 1e-9 {
+            f.to(&show, next_f);
+            next_f += 0.017;
+        }
+        if now > due + 0.1 {
+            break;
+        }
+    }
+    let (a, b) = (p.cue(id).unwrap(), f.cue(id).unwrap());
+    assert_eq!(a.slices_left(), [[1, 2]]);
+    assert_eq!(b.slices_left(), a.slices_left());
+}
+
+/// An owed restart that can't be done (here: no FFmpeg for a moment) stays
+/// owed and is done at a later tick.
+#[test]
+fn an_owed_restart_that_fails_is_tried_again() {
+    let Some((ff, tone)) = crate::media::test_media("tone_5s.wav") else {
+        return;
+    };
+    let (show, id, mut p, mut g, mut clock, _) = two_playing(&ff, &tone);
+    while g.cue(id).unwrap().elapsed < 2.3 {
+        let now = clock.step(0.004);
+        for s in [&mut p, &mut g] {
+            s.to(&show, now);
+        }
+    }
+    g.e.ff = None;
+    let mut doubts = net::NetCorrection::default();
+    let ps = p.e.net_state(clock.now);
+    for _ in 0..2 {
+        let _ = g.e.net_correct(&show, &ps, clock.now, &mut doubts);
+    }
+    let a = g.cue(id).unwrap();
+    assert!(a.slices_left().is_empty());
+    assert!(a.seeking.is_none(), "it couldn't start again");
+    assert!(a.restart_owed, "still owed");
+    for _ in 0..5 {
+        let now = clock.step(0.004);
+        for s in [&mut p, &mut g] {
+            s.to(&show, now);
+        }
+    }
+    assert!(
+        g.cue(id).unwrap().restart_owed,
+        "still owed after failing again"
+    );
+    g.e.ff = Some(ff.clone());
+    let now = clock.step(0.004);
+    for s in [&mut p, &mut g] {
+        s.to(&show, now);
+    }
+    let a = g.cue(id).unwrap();
+    assert!(!a.restart_owed);
+    assert!(
+        a.seeking.as_ref().is_some_and(|s| s.keep_time),
+        "started again"
+    );
+}
+
+/// Whether a film is Hap is its file's codec, not whether this computer's
+/// card can take Hap: every computer works out the same margin.
+#[test]
+fn a_hap_films_margin_is_the_files_on_every_computer() {
+    use crate::media::ffmpeg::{ColorMatrix, MediaInfo, VideoInfo};
+    let info = |codec: &str| MediaInfo {
+        duration: Some(10.0),
+        video: Some(VideoInfo {
+            width: 64,
+            height: 64,
+            fps: 2.0,
+            matrix: ColorMatrix::Bt709,
+            has_alpha: false,
+            bits: 8,
+            codec: codec.into(),
+            pix_fmt: String::new(),
+            coded: (64, 64),
+            interlaced: false,
+            sequence: None,
+        }),
+        has_audio: false,
+        audio_channels: 0,
+        is_still: false,
+    };
+    // (No card here takes Hap in the tests: `video::plays_as_hap` says no.)
+    assert_eq!(super::devamp_margin(&info("hap"), 0.5), 8.0);
+    assert_eq!(super::devamp_margin(&info("h264"), 0.5), 4.0);
 }

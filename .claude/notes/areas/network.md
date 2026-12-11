@@ -524,15 +524,20 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
   anything else reads as none). A devamp is a `Command::Control` done at its shared time, so every
   computer works out the same pass (`engine/slices.rs`): a devamp is worked out at the shared time
   it was due (`devamp_course(.., due)`: due − the cue's anchor), a late command's (`net_apply(late)`,
-  `NetGate::late`) and a control cue's that came due part way through a tick (its pre-wait or an
-  auto-follow; the tick's due loop sets `NetGate::late` to its overshoot) alike. `net_correct` takes
+  `NetGate::late`) and a control cue's that came due part way through a tick alike: after its
+  pre-wait (the tick's due loop sets `NetGate::late` to its overshoot), auto-followed from a cue
+  that ended (`follow`: now − where it ended by the clock) or as a group's child (`to_fire`'s due). `net_correct` takes
   the primary's record (`take_slices_left`) only once it has differed at two heartbeats in a row
   (`Doubt::Slices`), says it in its `done` list, and when the readers may already be on a pass the
   primary's course doesn't have (at now or now + margin), or a jump got ready on the old record is
   under way, the cue owes a restart (`ActiveCue::restart_owed`): `Engine::owed_restarts` (from the
   tick, and at once when it can) starts its decoders again at elapsed + `cards::TAKE_UP_LEAD` (not
-  when paused) with `keep_time`, as a file taken up from its card: its time and anchor never move
-  (R21), the new decoders come in in step. A jump's new course (`Seek::course`) is the cue's only
+  when paused) with `keep_time`, as a file taken up from its card. A failed one stays owed and is
+  tried at each tick (said once, `restart_failed`) unless the cue is nearly over. A `keep_time`
+  jump keeps the cue's time by the shared clock while it is under way (`pinned`), the old sound
+  and picture playing, and comes in only once the cue's time reaches where its decoders begin
+  (`apply_seek`): sound and picture in step, never ahead, anchor never moved (R21); nor does it
+  put an automatic fade-out's level back up. A jump's new course (`Seek::course`) is the cue's only
   once its decoders come in (`apply_seek`); a devamp or a record taken meanwhile reaches both. A
   missing cue is started with the record (`StartAt::slices_left`; a prepared reader got ready with
   another record isn't taken).
