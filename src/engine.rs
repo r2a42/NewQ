@@ -728,6 +728,10 @@ pub struct ActiveCue {
     pub speed: Option<std::sync::Arc<crate::speed::SpeedMap>>,
     /// Played as slices (`engine::slices`): its course. Then `pass_len` is None.
     pub course: Option<CourseNow>,
+    /// Its slices were put right as the primary's while it couldn't start
+    /// again (not started yet, or a jump under way): it does once it can
+    /// (`Engine::owed_restarts`).
+    pub restart_owed: bool,
     /// Set once a fade cue has moved the cue's geometry: it then keeps what that says.
     live_transform: Option<LiveTransform>,
     /// Set once a fade cue has moved its sound in the room (`engine/place.rs`).
@@ -864,6 +868,9 @@ struct Seek {
     /// was up, taken up where the cue is by now): only the decoders' start is
     /// moved, not the cue's time.
     keep_time: bool,
+    /// The course its new decoders play (`engine::slices`), the cue's once
+    /// they come in: until then the old decoders play the old one.
+    course: Option<CourseNow>,
 }
 
 impl ActiveCue {
@@ -2654,14 +2661,16 @@ impl Engine {
     fn devamp(&mut self, show: &Show, id: CueId) -> bool {
         let targets = show.with_children(id);
         let mut hit = false;
-        // (A late network command's devamp is worked out at its own time.)
+        // (A late network command's devamp, or a control cue's that was due
+        // part way through this tick, is worked out at its own time.)
         let late = self.net.late;
+        let due = self.sync.map(|s| s.now - late);
         for a in &mut self.active {
             if !targets.contains(&a.cue_id) || a.stopping {
                 continue;
             }
             // Played as slices: on to the next slice (`engine::slices`).
-            if let Some(went) = Self::devamp_course(a, late) {
+            if let Some(went) = Self::devamp_course(a, late, due) {
                 hit |= went;
                 continue;
             }
@@ -2954,12 +2963,22 @@ impl Engine {
             (None, true) => lead + to,
             _ => to.max(lead),
         };
-        self.seek_at(show, instance, to)
+        self.seek_at(show, instance, to, false)
     }
 
     /// Start instance `instance`'s decoders again at its time `to` (a seek
     /// worked out, or a follower's slices put right: `engine::slices`).
-    fn seek_at(&mut self, show: &Show, instance: u64, to: f64) -> Result<(), String> {
+    ///
+    /// `keep_time`: the cue's time goes on as it is (its decoders are started
+    /// a little ahead and come in in step, as a file taken up from its card:
+    /// R21), rather than going on from `to`.
+    fn seek_at(
+        &mut self,
+        show: &Show,
+        instance: u64,
+        to: f64,
+        keep_time: bool,
+    ) -> Result<(), String> {
         let a = self
             .active
             .iter()
@@ -3002,16 +3021,15 @@ impl Engine {
             .find(|a| a.instance == instance)
             .ok_or("that cue is no longer playing")?;
         // By a shared clock: its time goes on from `to` as of now.
-        if let (Some(anchor), Some(now)) = (&mut a.anchor, self.sync.map(|s| s.now)) {
+        if !keep_time && let (Some(anchor), Some(now)) = (&mut a.anchor, self.sync.map(|s| s.now)) {
             *anchor = now - to;
         }
         if is_image {
-            a.elapsed = to;
-            a.restart_auto_fade();
-        } else {
-            if course.is_some() {
-                a.course = course;
+            if !keep_time {
+                a.elapsed = to;
+                a.restart_auto_fade();
             }
+        } else {
             a.seeking = Some(Seek {
                 player,
                 voice,
@@ -3019,7 +3037,8 @@ impl Engine {
                 file_from,
                 spawned_at: Instant::now(),
                 duration: None,
-                keep_time: false,
+                keep_time,
+                course,
             });
         }
         Ok(())
@@ -3444,15 +3463,16 @@ impl Engine {
             None => (shifted.speed(), (shift - lead) * shifted.speed()),
         };
         let shift_file = shift_file.max(0.0);
-        // Slices, or an envelope (`media::slices`): played along a course,
-        // whose time is the file's played from the in point.
+        // Slice markers (`media::slices`): played along a course, whose time
+        // is the file's played from the in point. (A level envelope alone is
+        // played as before slices, by the voice: `Engine::sliced`.)
         let course = match &cue.kind {
             CueKind::Audio(_) | CueKind::Video(_) => shifted
                 .slice_plan(info.duration, matches!(cue.kind, CueKind::Audio(_)))
                 .map(|plan| CourseNow {
                     course: crate::media::slices::Course::new(plan, leaves.clone()),
                     rate,
-                    margin: slices::devamp_margin(info),
+                    margin: slices::devamp_margin(info, rate),
                 }),
             _ => None,
         };
@@ -3629,7 +3649,12 @@ impl Engine {
                     ) {
                         Ok(voice) => Some(voice),
                         Err(e) => {
-                            warning = Some(format!("playing without sound: {e:#}"));
+                            // (After what was said of its envelope, if anything.)
+                            let said = format!("playing without sound: {e:#}");
+                            warning = Some(match warning.take() {
+                                Some(w) => format!("{w}; {said}"),
+                                None => said,
+                            });
                             None
                         }
                     }
@@ -3845,6 +3870,7 @@ impl Engine {
             duration: Some(m.fade_in),
             pass_len: None,
             course: None,
+            restart_owed: false,
             speed: None,
             live_transform: None,
             live_place: None,
@@ -3965,6 +3991,7 @@ impl Engine {
             duration: None,
             pass_len: None,
             course: None,
+            restart_owed: false,
             speed: None,
             live_transform: None,
             live_place: None,
@@ -4847,6 +4874,9 @@ impl Engine {
         self.enter();
         // The mixer knows the show's buses before this tick gets anything ready.
         self.sync_mixing(show);
+        // Slices put right as a show network's primary's that couldn't start
+        // their decoders again then (`engine::slices`).
+        self.owed_restarts(show);
         self.tick_inner(show, dt);
         // Where the screens are, from the cues' times this tick.
         self.screens_tick(show, dt);
@@ -4940,7 +4970,13 @@ impl Engine {
             }
             for (id, reveal, at, late, clock) in due {
                 let before = self.active.len();
+                // (A control cue's action, a devamp, at the shared time it was due.)
+                let was_late = self.net.late;
+                if self.sync.is_some() {
+                    self.net.late = late;
+                }
                 self.start_with(show, id, reveal, at);
+                self.net.late = was_late;
                 // Ticking by a shared clock: what this started began when it was
                 // due (part way through the tick, or when it was fired and its
                 // file had still to be read); a timeline's clip, where its clock
@@ -6804,6 +6840,10 @@ fn apply_seek(a: &mut ActiveCue, paused: bool) -> Option<&'static str> {
         VideoStart::GoSilent => {}
     }
     let mut s = a.seeking.take()?;
+    // Its new decoders' course is its course now.
+    if let Some(c) = s.course.take() {
+        a.course = Some(c);
+    }
     let lead = a.audio_lead;
     // A file that arrived while its card was up: the card makes way.
     if let Some(card) = a.card.take() {

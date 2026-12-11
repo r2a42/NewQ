@@ -197,3 +197,74 @@ fn an_envelope_is_flat_outside_its_points_and_eased_between() {
     assert_eq!(loud.db(0.0), crate::show::ENVELOPE_MAX_DB);
     assert!(Envelope::new(&[k(f64::NAN, 0.0)]).is_none());
 }
+
+#[test]
+fn the_engine_ends_a_course_at_its_length_only_when_its_last_slice_was_devamped_with_nothing_after()
+{
+    let leave = |plan: Plan, slice: usize, passes: u32| {
+        let c = Course::new(plan, Leaves::default());
+        assert!(!c.ends_by_devamp(), "nothing devamped yet");
+        let mut l = Leaves::default();
+        l.set(slice, passes);
+        c.take_leaves(&l);
+        c.ends_by_devamp()
+    };
+    // A last slice until devamped, or counted (4 plays), devamped: ended by the engine.
+    assert!(leave(Plan::new(0.0, 2.0, &[(1.0, 1)], None, None), 1, 2));
+    assert!(leave(Plan::new(0.0, 2.0, &[(1.0, 1)], Some(4), None), 1, 2));
+    // A slice before the last devamped: the course ends by itself.
+    assert!(!leave(
+        Plan::new(0.0, 3.0, &[(1.0, 0), (2.0, 1)], Some(1), None),
+        0,
+        2
+    ));
+    // Played on to the end of the file: ends by itself.
+    assert!(!leave(
+        Plan::new(0.0, 2.0, &[(1.0, 1)], None, Some(6.0)),
+        1,
+        2
+    ));
+}
+
+/// A decoder that can't be started for a slice's next pass is said as the
+/// cue's error, not passed over in silence.
+#[test]
+fn a_decoder_that_cant_be_started_is_said() {
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let children = super::super::playback::Children::new();
+    let error = Arc::new(Mutex::new(None));
+    // 0.5..1.5 twice, at 100 units a second: 100 units (400 bytes) a pass.
+    let plan = Plan::new(0.5, 1.5, &[], Some(2), None);
+    let calls = AtomicUsize::new(0);
+    let mut feed = CourseFeed::start(
+        &children,
+        &error,
+        Course::new(plan, Leaves::default()),
+        0.0,
+        100.0,
+        move |_from| {
+            let mut c = if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                let mut c = Command::new("sh");
+                c.args(["-c", "head -c 400 /dev/zero"]);
+                c
+            } else {
+                Command::new("/nonexistent/newq-test-decoder")
+            };
+            c.stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            c
+        },
+    )
+    .unwrap();
+    let mut buf = [0u8; 4];
+    let mut steps = 0;
+    while feed.step(&mut |out| std::io::Read::read_exact(out, &mut buf).is_ok()) != Step::End {
+        steps += 1;
+        assert!(steps < 1000);
+    }
+    let said = error.lock().clone().expect("said");
+    assert!(said.contains("couldn't be started"), "{said}");
+    children.close();
+}

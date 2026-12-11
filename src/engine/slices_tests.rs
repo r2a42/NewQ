@@ -546,3 +546,311 @@ fn computers_leave_a_slice_after_the_same_pass_and_put_a_different_one_right() {
         }
     }
 }
+
+/// A counted last slice (four plays) devamped 0.3 s before a pass ends: the
+/// pass playing is its last (no margin: nothing comes after), and the cue
+/// is gone at that length, with no part of another pass played.
+#[test]
+fn a_counted_last_slice_devamped_ends_at_the_end_of_its_pass() {
+    let Some((ff, tone)) = crate::media::test_media("tone_5s.wav") else {
+        return;
+    };
+    let mut show = Show::default();
+    let mut c = show.make_cue(CueType::Audio, Some(tone), 0);
+    let m = c.kind.media_mut().unwrap();
+    m.end = Some(2.0);
+    m.slice_markers = vec![SliceMarker { at: 1.0, plays: 1 }];
+    m.loop_media = true;
+    m.loop_count = 4;
+    let id = c.id;
+    show.cues.push(c);
+    let mut s = Side::new(&ff, 0.0);
+    let mut clock = Clock::new();
+    start(&mut s, &show, &mut clock, id);
+    assert_eq!(s.cue(id).unwrap().duration, Some(5.0));
+    while s.cue(id).unwrap().elapsed < 2.7 {
+        assert!(clock.wall() < 30.0);
+        let now = clock.step(0.004);
+        s.to(&show, now);
+    }
+    s.e.control_target(&show, ControlAction::Devamp, id, "test");
+    assert_eq!(s.cue(id).unwrap().duration, Some(3.0));
+    let mut last = 0.0;
+    while let Some(a) = s.cue(id) {
+        last = a.elapsed;
+        assert!(clock.wall() < 40.0, "never ended");
+        let now = clock.step(0.004);
+        s.to(&show, now);
+    }
+    assert!(last < 3.0 + 0.01, "it played on to {last}");
+}
+
+/// A primary and a follower playing the vamp, fired at one shared time; the
+/// follower's own devamp (`Some`) at cue time 1.5, the primary's not.
+fn two_playing(
+    ff: &crate::media::ffmpeg::Ffmpeg,
+    tone: &std::path::Path,
+) -> (Show, CueId, Side, Side, Clock, f64) {
+    let mut show = Show::default();
+    let id = vamp(&mut show, CueType::Audio, tone);
+    let mut p = Side::new(ff, 0.0);
+    let mut g = Side::new(ff, 0.0);
+    let mut clock = Clock::new();
+    for s in [&mut p, &mut g] {
+        s.e.tick_shared(&show, 0.0);
+        s.e.load_ahead(&show, id);
+    }
+    while !(p.e.prepared.len() == 1 && g.e.prepared.len() == 1) {
+        assert!(clock.wall() < 30.0, "never got ready");
+        let now = clock.step(0.01);
+        for s in [&mut p, &mut g] {
+            s.to(&show, now);
+        }
+    }
+    let fire_at = clock.now + 0.2;
+    for s in [&mut p, &mut g] {
+        s.to(&show, fire_at);
+        s.e.fire(&show, id);
+    }
+    clock.now = fire_at;
+    // Both started, then the follower devamped by itself at 1.5 s.
+    loop {
+        assert!(clock.wall() < fire_at + 30.0, "never started");
+        let now = clock.step(0.004);
+        for s in [&mut p, &mut g] {
+            s.to(&show, now);
+        }
+        if g.cue(id).is_some_and(|a| a.started && a.elapsed >= 1.5)
+            && p.cue(id).is_some_and(|a| a.started)
+        {
+            break;
+        }
+    }
+    g.e.control_target(&show, ControlAction::Devamp, id, "by itself");
+    assert_eq!(g.cue(id).unwrap().slices_left(), [[1, 2]]);
+    (show, id, p, g, clock, fire_at)
+}
+
+/// The primary's record is taken only once it has differed at two
+/// heartbeats in a row, and is said as a correction; the follower's decoders
+/// are then started again a little ahead of where it is, its time and anchor
+/// never moved (R21).
+#[test]
+fn a_followers_different_slices_are_put_right_after_two_heartbeats_without_moving_its_time() {
+    let Some((ff, tone)) = crate::media::test_media("tone_5s.wav") else {
+        return;
+    };
+    let (show, id, mut p, mut g, mut clock, _) = two_playing(&ff, &tone);
+    // At 2.3 s its readers may be past 3 s, where its own record ends the
+    // vamp and the primary's doesn't: they must start again.
+    while g.cue(id).unwrap().elapsed < 2.3 {
+        let now = clock.step(0.004);
+        for s in [&mut p, &mut g] {
+            s.to(&show, now);
+        }
+    }
+    let mut doubts = net::NetCorrection::default();
+    let now = clock.now;
+    let ps = p.e.net_state(now);
+    assert!(ps.cues.iter().all(|c| c.left.is_empty()));
+    // One heartbeat: a doubt only.
+    let done = g.e.net_correct(&show, &ps, now, &mut doubts);
+    assert_eq!(g.cue(id).unwrap().slices_left(), [[1, 2]], "{done:?}");
+    assert!(!done.iter().any(|d| d.contains("slices")), "{done:?}");
+    // The same heartbeat again (the same seq): now it is taken.
+    let (anchor, elapsed) = {
+        let a = g.cue(id).unwrap();
+        (a.anchor, a.elapsed)
+    };
+    let done = g.e.net_correct(&show, &ps, now, &mut doubts);
+    assert!(
+        done.iter().any(|d| d.contains("slices put right")),
+        "{done:?}"
+    );
+    let a = g.cue(id).unwrap();
+    assert!(a.slices_left().is_empty());
+    assert_eq!(a.duration, None, "the vamp goes round again");
+    // Its readers on the primary's course, started ahead of where it is,
+    // keeping its time.
+    let seek = a.seeking.as_ref().expect("its decoders start again");
+    assert!(seek.base > elapsed, "{} {elapsed}", seek.base);
+    // The old decoders play the course they had until the new come in.
+    let old = a.course.as_ref().unwrap().course.clone();
+    assert!(!std::sync::Arc::ptr_eq(
+        &old,
+        &seek.course.as_ref().unwrap().course
+    ));
+    assert!(seek.keep_time);
+    assert!(!a.restart_owed);
+    // Its time is the shared clock's all along: the anchor never moves.
+    let mut last = elapsed;
+    let mut landed = false;
+    for _ in 0..400 {
+        let now = clock.step(0.004);
+        for s in [&mut p, &mut g] {
+            s.to(&show, now);
+        }
+        let a = g.cue(id).expect("plays on");
+        assert_eq!(a.anchor, anchor, "its anchor never moved");
+        // (Its time stands in `elapsed` while the jump is under way, as any
+        // jump's does; its anchor, the shared clock's, goes on.)
+        assert!(a.elapsed >= last - 1e-9, "its time went back");
+        if a.seeking.is_none() {
+            let by_clock = now - a.anchor.unwrap();
+            assert!(
+                (a.elapsed - by_clock).abs() < 1e-6,
+                "{} {by_clock}",
+                a.elapsed
+            );
+        }
+        last = a.elapsed;
+        if a.seeking.is_some() {
+            assert!(std::sync::Arc::ptr_eq(
+                &old,
+                &a.course.as_ref().unwrap().course
+            ));
+        }
+        landed |= a.seeking.is_none();
+        if landed && a.elapsed > elapsed + 0.6 {
+            break;
+        }
+    }
+    assert!(landed, "the new decoders came in");
+    let now_course = &g.cue(id).unwrap().course.as_ref().unwrap().course;
+    assert!(
+        !std::sync::Arc::ptr_eq(&old, now_course),
+        "the new course once in"
+    );
+    assert!(now_course.leaves().is_empty());
+}
+
+/// Put right while a jump is under way (got ready on the old record): the
+/// restart is owed, and follows once the jump has come in.
+#[test]
+fn slices_put_right_during_a_jump_start_again_after_it() {
+    let Some((ff, tone)) = crate::media::test_media("tone_5s.wav") else {
+        return;
+    };
+    let (show, id, mut p, mut g, mut clock, _) = two_playing(&ff, &tone);
+    let inst = g.cue(id).unwrap().instance;
+    let to = g.cue(id).unwrap().elapsed;
+    g.e.seek(&show, inst, to).unwrap();
+    assert!(g.cue(id).unwrap().seeking.is_some());
+    let mut doubts = net::NetCorrection::default();
+    let ps = p.e.net_state(clock.now);
+    for _ in 0..2 {
+        let _ = g.e.net_correct(&show, &ps, clock.now, &mut doubts);
+    }
+    let a = g.cue(id).unwrap();
+    assert!(a.slices_left().is_empty());
+    assert!(a.restart_owed, "owed: the jump is under way");
+    assert!(!a.seeking.as_ref().unwrap().keep_time, "still the jump");
+    let mut restarted = false;
+    for _ in 0..1000 {
+        assert!(clock.wall() < 60.0);
+        let now = clock.step(0.004);
+        for s in [&mut p, &mut g] {
+            s.to(&show, now);
+        }
+        let a = g.cue(id).expect("plays on");
+        if a.seeking.as_ref().is_some_and(|s| s.keep_time) {
+            assert!(!a.restart_owed);
+            restarted = true;
+            break;
+        }
+    }
+    assert!(restarted, "the owed restart followed the jump");
+}
+
+/// A Devamp cue with a pre-wait, fired at one shared time on two computers
+/// that tick at different moments: due when the margin has just passed a
+/// pass's end (by 5 ms), and seen by one of them at a tick 2 ms after it was
+/// due, whose last tick was 15 ms before (when the margin was short of that
+/// end). Worked out at its due time, both leave after the same pass.
+#[test]
+fn a_pre_waited_devamp_picks_the_same_pass_on_computers_ticking_at_other_times() {
+    let Some((ff, tone)) = crate::media::test_media("tone_5s.wav") else {
+        return;
+    };
+    let mut show = Show::default();
+    let id = vamp(&mut show, CueType::Audio, &tone);
+    let mut d = show.make_cue(CueType::Control, None, show.cues.len());
+    d.kind = CueKind::Control(ControlCue {
+        action: ControlAction::Devamp,
+        target: Some(id),
+        ..Default::default()
+    });
+    d.pre_wait = 1.005;
+    let devamp = d.id;
+    show.cues.push(d);
+    let mut p = Side::new(&ff, 0.0);
+    let mut f = Side::new(&ff, 0.0);
+    let mut clock = Clock::new();
+    for s in [&mut p, &mut f] {
+        s.e.tick_shared(&show, 0.0);
+        s.e.load_ahead(&show, id);
+    }
+    while !(p.e.prepared.len() == 1 && f.e.prepared.len() == 1) {
+        assert!(clock.wall() < 30.0, "never got ready");
+        let now = clock.step(0.01);
+        for s in [&mut p, &mut f] {
+            s.to(&show, now);
+        }
+    }
+    let fire_at = clock.now + 0.2;
+    for s in [&mut p, &mut f] {
+        s.to(&show, fire_at);
+        s.e.fire(&show, id);
+    }
+    clock.now = fire_at;
+    // The cues' time 1.0 (both by the shared clock): the devamp is fired, due
+    // at their 2.005 s; the margin (1 s) then reaches 3.005, past the end of
+    // the loop's second pass (3 s): it leaves after its third.
+    let fire_devamp = fire_at + 1.0;
+    let due = fire_devamp + 1.005;
+    // The primary ticks every 4 ms; the follower every 17 ms, one of its ticks
+    // 2 ms after the devamp is due.
+    let mut next_f = due + 0.002 - 0.017 * 200.0;
+    while next_f < fire_at {
+        next_f += 0.017;
+    }
+    let mut fired = false;
+    loop {
+        assert!(clock.wall() < fire_at + 30.0);
+        let now = clock.step(0.001);
+        if !fired && now >= fire_devamp {
+            for s in [&mut p, &mut f] {
+                s.to(&show, fire_devamp);
+                s.e.fire(&show, devamp);
+            }
+            fired = true;
+        }
+        if ((now - fire_at) * 1000.0).round() as i64 % 4 == 0 {
+            p.to(&show, now);
+        }
+        if now >= next_f - 1e-9 {
+            f.to(&show, next_f);
+            next_f += 0.017;
+        }
+        if now > due + 0.1 {
+            break;
+        }
+    }
+    let (a, b) = (p.cue(id).unwrap(), f.cue(id).unwrap());
+    assert_eq!(a.slices_left(), [[1, 3]]);
+    assert_eq!(b.slices_left(), a.slices_left());
+    assert_eq!(b.duration, a.duration);
+}
+
+#[test]
+fn the_margin_is_the_files_eight_frames_at_least_a_second() {
+    use super::margin_for;
+    assert_eq!(margin_for(25.0, false, 1.0), 1.0);
+    assert_eq!(margin_for(2.0, false, 1.0), 4.0);
+    // A decoded film's frames come at its rate in the cue's time at any speed;
+    // a Hap film's are the file's, longer at a slow speed.
+    assert_eq!(margin_for(2.0, false, 0.5), 4.0);
+    assert_eq!(margin_for(2.0, true, 0.5), 8.0);
+    assert_eq!(margin_for(8.0, true, 0.25), 4.0);
+    assert_eq!(margin_for(f64::NAN, true, 1.0), 1.0);
+}

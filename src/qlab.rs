@@ -518,6 +518,9 @@ fn slice_marker_json(at: f64, plays: u32) -> Value {
 /// each `(time, plays)`; as written, in order, while neither the out point
 /// nor the file's length is known.
 fn played_markers(w: &mut World, c: &Cue) -> Option<Vec<(f64, u32)>> {
+    // (Its file as the variant choice in use has it: the length is that file's.)
+    let choice = w.engine.choice_for(w.show, c);
+    let c = c.played(choice);
     let m = c.kind.media()?;
     let total = match w.engine.probe_state(&m.file) {
         crate::media::ProbeState::Ready(i) => i.duration,
