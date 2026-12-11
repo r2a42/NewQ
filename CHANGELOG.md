@@ -6,6 +6,8 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+## 0.49.0
+
 - **Content variants.** One show, several versions of its content: make a set such as
   *Language* (English, French, German) in *Settings ▸ Show ▸ Variants*, and give a video,
   sound, still or text cue its own file (or words) for each choice on its *Basics* tab. Switch
