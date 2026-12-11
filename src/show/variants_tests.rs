@@ -60,6 +60,13 @@ fn words_of(c: &Cue) -> String {
     }
 }
 
+/// A path written from the root, as loading a show in `dir` reads it: itself
+/// on Unix, on the show's drive on Windows.
+#[allow(clippy::join_absolute_paths)]
+fn as_loaded(dir: &std::path::Path, written: &str) -> PathBuf {
+    dir.join(written)
+}
+
 #[test]
 fn an_old_show_reads_with_no_variants_and_saves_the_same_bytes() {
     let dir = temp("old");
@@ -405,8 +412,10 @@ fn alternative_files_are_saved_beside_the_show_and_read_back_whole() {
         back.variant_paths(),
         vec![
             beside,
-            PathBuf::from("/m/fr.wav"),
-            PathBuf::from("/m/fr.png")
+            // (As loading reads a path written from the root: on Windows,
+            // on the show's drive.)
+            as_loaded(&dir, "/m/fr.wav"),
+            as_loaded(&dir, "/m/fr.png")
         ]
     );
 }
@@ -516,12 +525,12 @@ fn the_repairs_renumbering_keeps_each_reference_on_its_own() {
     assert_eq!(cv.set, a.id);
     let two = a.choice_called("two").unwrap();
     let three = a.choice_called("three").unwrap();
-    assert_eq!(cv.file(two), Some(&PathBuf::from("/two.mp4")));
-    assert_eq!(cv.file(three), Some(&PathBuf::from("/three.mp4")));
+    assert_eq!(cv.file(two), Some(&as_loaded(&dir, "/two.mp4")));
+    assert_eq!(cv.file(three), Some(&as_loaded(&dir, "/three.mp4")));
     let b = &show.variants[1];
     assert_eq!(b.choice_name(b.active_choice().unwrap()), "seven");
     // A set the show hasn't: as written.
     let other = show.cues[1].variants.as_ref().unwrap();
     assert_eq!(other.set, 40);
-    assert_eq!(other.file(41), Some(&PathBuf::from("/x.mp4")));
+    assert_eq!(other.file(41), Some(&as_loaded(&dir, "/x.mp4")));
 }
