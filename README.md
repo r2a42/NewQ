@@ -1314,8 +1314,9 @@ stays on the computer until you send it yourself.
   mode too), the set's buttons in Settings, a *Set variant* control cue (*Do ▸ Set variant*,
   then the set and the choice: it switches before the cue it continues into starts), OSC
   `/newq/variant/<set> <choice>` (or `/newq/variant/<set>/<choice>`): a set or choice is named
-  as written (any case), or by its place in the list as `#2`; a whole-number OSC argument is
-  always a place; a plain number is a place only when nothing is called that. Two sets, or two
+  as written (any case). Over OSC the surest way to say a choice by its place is a whole-number
+  argument (`/newq/variant/Language 2`: always the second, whatever the choices are called); a
+  plain number written as text is a place only when nothing is called that. Two sets, or two
   choices of a set, can't have the same name. And the web remote's buttons. A switch is saved
   with the show but is no step to undo, like moving the playhead: Undo and Redo leave the
   choice in use alone. **A cue playing when the choice
@@ -1544,7 +1545,8 @@ stays on the computer until you send it yourself.
   where the timeline is a timeline list's name, a timeline group's cue number, or
   the `ref` the state gives each one (`list:<id>`, `#<cue id>`; `cue_id:<id>` works
   too), as over OSC. A show with variant sets has a row of buttons per set, the choice in
-  use lit; programs can use `POST /api/variant/<set>/<choice>` (names, or `#n` for the n-th).
+  use lit; programs can use `POST /api/variant/<set>/<choice>` (names, `#n` for the n-th, or `@<id>`, which the page itself uses so a set taken out
+  between a look and a click switches nothing else).
 - **Hotkeys, MIDI notes and the cart:** give a cue its own key in its
   inspector (click *Hotkey*, then press a letter, digit or F-key; P and A are
   taken by the transport). Pressing the key fires just that cue, like the
