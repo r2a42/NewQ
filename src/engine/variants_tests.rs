@@ -302,7 +302,8 @@ fn another_shows_sets_are_taken_with_their_own_choices() {
     f.follow_show_choices(&edited);
     assert_eq!(f.choice_in(&edited, set), Some(a_second));
     // Renamed only: kept (a rename on the primary switches nothing back).
-    let mut renamed = edited.clone();
+    // (Its copy still says the first: what the engine plays stands.)
+    let mut renamed = a.clone();
     renamed.variants[0].name = "Lingua".into();
     f.take_show_variants(&renamed);
     f.follow_show_choices(&renamed);

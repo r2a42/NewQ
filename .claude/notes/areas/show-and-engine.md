@@ -506,6 +506,21 @@ See also: `remote.md` holds the one line on `src/text.rs` (text cue rendering), 
   picks. `called`: `#n` is a place, else a name (any case), else a plain number is a place;
   `sanitize_variants` renumbers repeated ids in order and makes repeated names unique
   ("French (2)"); the Settings name boxes refuse a repeated name (`name_box`, `NAME_TAKEN`).
+  Known limit: a cue that fails to read for another reason after this
+  path (a bad field elsewhere) reports serde's error at the Value it was re-read from, not at
+  the file's line and column.
+  After the second review: `follow_show_choices` first lets go of `chosen`/`switched_at` entries
+  the show no longer has, then `take_show_variants` (ids only: a rename keeps the choices; sets
+  numbered otherwise are taken afresh, which also covers a renumbering past `u32::MAX`); undo's
+  `keep_choices` keeps the higher `variant_high` (`keep_variant_high_of`); `switched_at` moves
+  in `net_shift_shared` and goes in `net_leave_shared` and `play_switch`
+  (`forget_switch_times`); `"variants": null` is None; `renumber_variants` returns its map, maps
+  `active` once from its old value, gives a repeated id's references to its first holder and
+  leaves cues and picks naming an unknown set alone; `next_variant_ids` returns the map, so
+  `add_variant_choice` finds its set by the new id. `variants_ui::apply_show_edits` (the app's
+  `ShowEdit`s): Arms first, then switches; `taken` absorbs only when the history had seen the
+  show as it was (`History::is_current`), so an Arm in the same pass stays a step. The web page
+  names sets and choices by `@id` (`choice_ids` in the state).
   **Strict reading (owner's ruling):** `Cue` deserializes through `#[serde(remote = "Self")]`
   and a hand-written `Deserialize`: a cue whose `variants` can't be read is `CueKind::Unknown`
   (its kind as written, the variants kept in `extra`), never a cue following no set;
