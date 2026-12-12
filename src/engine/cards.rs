@@ -3,7 +3,9 @@
 //! picture's place ("Media transferring", or "Media not found") or, for a
 //! sound, silence. About once a second the card is brought up to date; when
 //! the file is here, whole and verified (`net::media::local_path`), the cue
-//! takes it up where it is by then in its time: the card stays until the
+//! takes it up where it is by then in its time (where it stands, when paused
+//! or held; a take-up under way when it is paused, held or sought is started
+//! again where it is then): the card stays until the
 //! new picture has a frame at the cue's time (`apply_seek`), so the picture
 //! comes in in step and the cue's time goes on as it was. A partial file is
 //! never opened: only `Local::Here`'s path is.
@@ -89,6 +91,12 @@ impl CardState {
             looked: Some(Instant::now()),
             pending: None,
         }
+    }
+
+    /// Look at its file again at the next tick (a take-up under way was
+    /// dropped: it is started again where the cue is now).
+    pub(super) fn look_again(&mut self) {
+        self.looked = None;
     }
 }
 
@@ -352,7 +360,9 @@ impl Engine {
             _ => return false,
         };
         let (elapsed, lead, duration) = (a.elapsed, a.lead, a.duration);
-        let shift = if self.paused {
+        // (Paused, or held by a control cue: its time stands, so its decoders
+        // start where it is, not ahead of a time it won't reach meanwhile.)
+        let shift = if self.paused || a.hold {
             elapsed
         } else {
             elapsed + TAKE_UP_LEAD

@@ -13,6 +13,11 @@ use crate::media::slices::{Course, DEVAMP_MARGIN, Leaves, Place};
 use crate::show::{MediaCue, Show};
 use std::sync::Arc;
 
+/// How long (the cue's age, seconds) an owed restart that failed waits
+/// before it is tried again (as a card looks again at its file,
+/// `cards::CARD_EVERY`).
+pub(super) const RESTART_EVERY: f64 = 1.0;
+
 /// A cue playing along a course of slices: the course its readers share,
 /// its steady speed (a keyframed one is `ActiveCue::speed`, and this is 1)
 /// and how far ahead of the cue's time its readers may be (`devamp_margin`).
@@ -29,7 +34,8 @@ pub struct CourseNow {
 /// its frames are slower than that (under about 8 a second).
 ///
 /// `rate`: the cue's steady speed. A Hap film's frames are the file's, so
-/// at a slow speed each is longer in the cue's time; a decoded film's come at
+/// at a slow speed each is longer in the cue's time (at a fast one, no
+/// shorter than at its own speed); a decoded film's come at
 /// its rate in the cue's time whatever the speed. (A film of 1 frame a second
 /// or fewer is read by the probe as 30 a second: its margin is then a
 /// second, short of its picture reader's 8 frames.)
@@ -52,7 +58,9 @@ pub fn margin_for(fps: f64, hap: bool, rate: f64) -> f64 {
     } else {
         1.0
     };
-    let per_cue_sec = if hap { fps * rate } else { fps };
+    // (Faster than its own speed, a Hap film keeps the margin it has at
+    // its own speed: never less room than that for its reader.)
+    let per_cue_sec = if hap { fps * rate.min(1.0) } else { fps };
     DEVAMP_MARGIN.max(8.0 / per_cue_sec)
 }
 
@@ -204,23 +212,53 @@ impl Engine {
     pub(super) fn owed_restarts(&mut self, show: &Show) {
         let paused = self.paused;
         let mut due: Vec<(u64, f64, crate::show::CueId)> = Vec::new();
+        let mut dropped: Vec<u64> = Vec::new();
         for a in self
             .active
-            .iter_mut()
+            .iter()
             .filter(|a| a.restart_owed && a.started && !a.stopping && a.seeking.is_none())
         {
-            let lead = if paused {
+            // One that failed is tried again only a while later.
+            if a.restart_tried.is_some_and(|t| a.age - t < RESTART_EVERY) {
+                continue;
+            }
+            // (Its time stands while paused or held: no lead it won't reach.)
+            let lead = if paused || a.hold {
                 0.0
             } else {
                 super::cards::TAKE_UP_LEAD
             };
             let to = a.elapsed + lead;
             // Nearly over: it plays out as it is (as `cards::take_up`'s card).
-            if a.duration.is_some_and(|d| to >= d - 0.05) {
-                a.restart_owed = false;
+            let nearly_over = a.duration.is_some_and(|d| to >= d - 0.05);
+            // Its file gone from here meanwhile: it plays on as it is (its
+            // decoders have it open), nothing to start again from.
+            let here = show.cue(a.cue_id).is_none_or(|c| {
+                c.played(a.choice)
+                    .kind
+                    .file_media()
+                    .is_none_or(|m| self.local_media(m).is_here())
+            });
+            if nearly_over || !here {
+                dropped.push(a.instance);
+                if !here {
+                    log::info!(
+                        "show network: cue {}'s slices were put right as the primary's, but its file isn't here now: it plays on as it is",
+                        a.cue_id.0
+                    );
+                }
                 continue;
             }
             due.push((a.instance, to, a.cue_id));
+        }
+        for a in self
+            .active
+            .iter_mut()
+            .filter(|a| dropped.contains(&a.instance))
+        {
+            a.restart_owed = false;
+            a.restart_failed = false;
+            a.restart_tried = None;
         }
         for (instance, to, cue) in due {
             match self.seek_at(show, instance, to, true) {
@@ -228,22 +266,24 @@ impl Engine {
                     if let Some(a) = self.active.iter_mut().find(|a| a.instance == instance) {
                         a.restart_owed = false;
                         a.restart_failed = false;
+                        a.restart_tried = None;
                     }
                     log::info!(
                         "show network: cue {}'s slices put right as the primary's: its sound and picture start again where it is",
                         cue.0
                     );
                 }
-                // Still owed: tried again at the next ticks (said once).
+                // Still owed: tried again `RESTART_EVERY` later (said once).
                 Err(e) => {
-                    if let Some(a) = self.active.iter_mut().find(|a| a.instance == instance)
-                        && !a.restart_failed
-                    {
-                        a.restart_failed = true;
-                        log::info!(
-                            "show network: cue {}'s slices couldn't be put right here yet ({e}); tried again",
-                            cue.0
-                        );
+                    if let Some(a) = self.active.iter_mut().find(|a| a.instance == instance) {
+                        a.restart_tried = Some(a.age);
+                        if !a.restart_failed {
+                            a.restart_failed = true;
+                            log::info!(
+                                "show network: cue {}'s slices couldn't be put right here yet ({e}); tried again",
+                                cue.0
+                            );
+                        }
                     }
                 }
             }

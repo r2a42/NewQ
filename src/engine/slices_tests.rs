@@ -941,6 +941,8 @@ fn the_margin_is_the_files_eight_frames_at_least_a_second() {
     assert_eq!(margin_for(2.0, false, 0.5), 4.0);
     assert_eq!(margin_for(2.0, true, 0.5), 8.0);
     assert_eq!(margin_for(8.0, true, 0.25), 4.0);
+    // Faster than its own speed, no less than at it.
+    assert_eq!(margin_for(2.0, true, 2.0), 4.0);
     assert_eq!(margin_for(f64::NAN, true, 1.0), 1.0);
 }
 
@@ -1060,16 +1062,193 @@ fn an_owed_restart_that_fails_is_tried_again() {
         "still owed after failing again"
     );
     g.e.ff = Some(ff.clone());
-    let now = clock.step(0.004);
-    for s in [&mut p, &mut g] {
-        s.to(&show, now);
+    // Tried again at its next turn (`RESTART_EVERY` after the last).
+    let tried = g.cue(id).unwrap().restart_tried.expect("tried");
+    loop {
+        let now = clock.step(0.004);
+        for s in [&mut p, &mut g] {
+            s.to(&show, now);
+        }
+        let a = g.cue(id).unwrap();
+        if !a.restart_owed {
+            assert!(a.age - tried >= super::RESTART_EVERY);
+            break;
+        }
+        assert!(
+            a.age - tried < super::RESTART_EVERY + 0.1,
+            "not tried again"
+        );
     }
     let a = g.cue(id).unwrap();
-    assert!(!a.restart_owed);
+    assert!(a.restart_tried.is_none() && !a.restart_failed);
     assert!(
         a.seeking.as_ref().is_some_and(|s| s.keep_time),
         "started again"
     );
+}
+
+/// An owed restart that keeps failing is tried again only every
+/// `RESTART_EVERY` of the cue's time, not at every tick.
+#[test]
+fn a_failing_owed_restart_is_tried_again_only_now_and_then() {
+    let Some((ff, tone)) = crate::media::test_media("tone_5s.wav") else {
+        return;
+    };
+    let (show, id, mut p, mut g, mut clock, _) = two_playing(&ff, &tone);
+    while g.cue(id).unwrap().elapsed < 2.3 {
+        let now = clock.step(0.004);
+        for s in [&mut p, &mut g] {
+            s.to(&show, now);
+        }
+    }
+    g.e.ff = None;
+    let mut doubts = net::NetCorrection::default();
+    let ps = p.e.net_state(clock.now);
+    for _ in 0..2 {
+        let _ = g.e.net_correct(&show, &ps, clock.now, &mut doubts);
+    }
+    let a = g.cue(id).unwrap();
+    assert!(a.restart_owed && a.restart_failed);
+    let mut last = a.restart_tried.expect("its try");
+    let mut tries = 1;
+    // (Its old readers end it at 4 s: their record left the loop after two
+    // passes.)
+    while g.cue(id).unwrap().elapsed < 3.6 {
+        let now = clock.step(0.004);
+        for s in [&mut p, &mut g] {
+            s.to(&show, now);
+        }
+        let a = g.cue(id).unwrap();
+        assert!(a.restart_owed, "still owed");
+        let t = a.restart_tried.expect("tried");
+        if t != last {
+            assert!(
+                t - last >= super::RESTART_EVERY,
+                "tried again {} s after the last",
+                t - last
+            );
+            last = t;
+            tries += 1;
+        }
+    }
+    assert!(tries >= 2, "tried again now and then: {tries}");
+}
+
+/// An owed restart whose file isn't here any more (gone from the store):
+/// nothing to start again from, so it is no longer owed and the cue plays on
+/// as it is (no card drawn and thrown away at each tick).
+#[test]
+fn an_owed_restart_whose_file_has_gone_is_let_go() {
+    use crate::net::media::{Finder, Local};
+    use crate::net::store::manifest::Facts;
+    struct Gone;
+    impl Finder for Gone {
+        fn local(&self, _: &std::path::Path) -> Local {
+            Local::NotFound
+        }
+        fn facts(&self, _: &std::path::Path) -> Option<Facts> {
+            None
+        }
+        fn generation(&self) -> u64 {
+            0
+        }
+    }
+    let Some((ff, tone)) = crate::media::test_media("tone_5s.wav") else {
+        return;
+    };
+    let (show, id, mut p, mut g, mut clock, _) = two_playing(&ff, &tone);
+    while g.cue(id).unwrap().elapsed < 2.3 {
+        let now = clock.step(0.004);
+        for s in [&mut p, &mut g] {
+            s.to(&show, now);
+        }
+    }
+    g.e.set_media_finder(Some(std::sync::Arc::new(Gone)));
+    let mut doubts = net::NetCorrection::default();
+    let ps = p.e.net_state(clock.now);
+    for _ in 0..2 {
+        let _ = g.e.net_correct(&show, &ps, clock.now, &mut doubts);
+    }
+    let a = g.cue(id).unwrap();
+    assert!(a.slices_left().is_empty(), "the record is taken");
+    assert!(a.seeking.is_none());
+    assert!(!a.restart_owed, "not owed: its file isn't here");
+    assert!(!a.restart_failed && a.restart_tried.is_none());
+    let now = clock.step(0.004);
+    for s in [&mut p, &mut g] {
+        s.to(&show, now);
+    }
+    assert!(
+        matches!(g.cue(id).unwrap().kind, ActiveKind::Audio(_)),
+        "plays on"
+    );
+}
+
+/// Put right just before its old record ends (its readers left the loop
+/// after two passes: at 4 s): its decoders start again past that, and the
+/// old sound runs out before they come in. The cue isn't over: it goes on,
+/// and the new sound comes in at its time.
+#[test]
+fn a_put_right_whose_old_sound_runs_out_first_doesnt_end_the_cue() {
+    let Some((ff, tone)) = crate::media::test_media("tone_5s.wav") else {
+        return;
+    };
+    let (show, id, mut p, mut g, mut clock, _) = two_playing(&ff, &tone);
+    assert_eq!(g.cue(id).unwrap().duration, Some(4.0));
+    while g.cue(id).unwrap().elapsed < 3.85 {
+        let now = clock.step(0.004);
+        for s in [&mut p, &mut g] {
+            s.to(&show, now);
+        }
+    }
+    let mut doubts = net::NetCorrection::default();
+    let ps = p.e.net_state(clock.now);
+    for _ in 0..2 {
+        let _ = g.e.net_correct(&show, &ps, clock.now, &mut doubts);
+    }
+    let a = g.cue(id).unwrap();
+    let base = a.seeking.as_ref().expect("started again").base;
+    assert!(base > 4.05, "{base}");
+    let mut ran_out = false;
+    loop {
+        assert!(clock.wall() < 60.0, "never came in");
+        let now = clock.step(0.004);
+        for s in [&mut p, &mut g] {
+            s.to(&show, now);
+        }
+        let a = g.cue(id).expect("the cue goes on");
+        if a.seeking.is_none() {
+            assert_eq!(a.seek_base, base);
+            break;
+        }
+        if let ActiveKind::Audio(vo) = &a.kind {
+            ran_out |= vo.finished();
+        }
+    }
+    assert!(ran_out, "the old sound ran out before the new came in");
+    for _ in 0..50 {
+        let now = clock.step(0.004);
+        for s in [&mut p, &mut g] {
+            s.to(&show, now);
+        }
+    }
+    let a = g.cue(id).expect("the cue goes on");
+    assert!(a.course.as_ref().unwrap().course.leaves().is_empty());
+    let ActiveKind::Audio(vo) = &a.kind else {
+        panic!("a sound");
+    };
+    assert!(!vo.finished(), "the new sound plays");
+}
+
+/// What a cue that ended starts acts as late as it is up to
+/// `ENDED_LATE_MAX`; further behind, at this tick (as `chain_backdate`
+/// places it).
+#[test]
+fn what_follows_acts_late_only_by_a_frame_or_two() {
+    assert_eq!(due_late(0.02), 0.02);
+    assert_eq!(due_late(-0.01), 0.0);
+    assert_eq!(due_late(ENDED_LATE_MAX + 0.01), 0.0);
+    assert_eq!(due_late(f64::NAN), 0.0);
 }
 
 /// Whether a film is Hap is its file's codec, not whether this computer's
