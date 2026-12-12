@@ -406,3 +406,125 @@ fn a_carded_cue_of_unknown_length_ends_when_the_primarys_does() {
         e.tick_shared(&show, now);
     }
 }
+
+/// The cue of `id` in `e`.
+fn cue_of(e: &Engine, id: CueId) -> &crate::engine::ActiveCue {
+    e.active.iter().find(|a| a.cue_id == id).expect("it plays")
+}
+
+/// A cue held by a control cue (a parked timeline's clip is too) whose file
+/// arrives: its time stands, so its decoders start where it is, not ahead
+/// at a time it won't reach while held, and come in while it is held, its
+/// time unmoved. A take-up already under way when the cue is held is
+/// started again where it stands.
+#[test]
+fn a_held_cues_file_is_taken_up_where_it_stands() {
+    // Held, then its file arrives.
+    let Some((mut e, show, id, fake, _)) = follower("testsrc_10s.mp4", CueType::Video) else {
+        return;
+    };
+    let mut now = 100.0;
+    e.tick_shared(&show, now);
+    shared_until(&mut e, &show, &mut now, "a second of the card", |e| {
+        e.cards().len() == 1 && e.active.iter().any(|a| a.cue_id == id && a.elapsed >= 1.0)
+    });
+    e.active.iter_mut().find(|a| a.cue_id == id).unwrap().hold = true;
+    e.tick_shared(&show, now + 0.01);
+    now += 0.01;
+    let held_at = cue_of(&e, id).elapsed;
+    fake.arrive();
+    shared_until(&mut e, &show, &mut now, "the take-up", |e| {
+        cue_of(e, id).seeking()
+    });
+    let a = cue_of(&e, id);
+    let base = a.seeking.as_ref().unwrap().base;
+    assert_eq!(a.elapsed, held_at, "its time stands");
+    assert!(
+        (base - held_at).abs() < 1e-9,
+        "started where it stands: {base} for {held_at}"
+    );
+    shared_until(&mut e, &show, &mut now, "the file in while held", |e| {
+        let a = cue_of(e, id);
+        matches!(a.kind, ActiveKind::Video(_)) && !a.seeking()
+    });
+    assert!(e.cards().is_empty());
+    assert_eq!(cue_of(&e, id).elapsed, held_at, "its time still stands");
+
+    // Its file arrives, then it is held before the take-up comes in.
+    let Some((mut e, show, id, fake, _)) = follower("testsrc_10s.mp4", CueType::Video) else {
+        return;
+    };
+    let mut now = 100.0;
+    e.tick_shared(&show, now);
+    shared_until(&mut e, &show, &mut now, "a second of the card", |e| {
+        e.cards().len() == 1 && e.active.iter().any(|a| a.cue_id == id && a.elapsed >= 1.0)
+    });
+    fake.arrive();
+    shared_until(&mut e, &show, &mut now, "the take-up", |e| {
+        cue_of(e, id).seeking()
+    });
+    let a = e.active.iter_mut().find(|a| a.cue_id == id).unwrap();
+    let ahead = a.seeking.as_ref().unwrap().base;
+    assert!(ahead > a.elapsed, "started ahead while it runs");
+    a.hold = true;
+    // At the next tick it is dropped, at the one after taken up again where
+    // the cue stands (`tend_cards` looks before the jumps are seen to).
+    for _ in 0..2 {
+        now += 0.01;
+        e.tick_shared(&show, now);
+    }
+    let a = cue_of(&e, id);
+    let held_at = a.elapsed;
+    assert!(held_at < ahead, "held short of where it was started");
+    let base = a.seeking.as_ref().map(|s| s.base);
+    assert!(
+        base.is_some_and(|b| (b - held_at).abs() < 1e-9),
+        "started again where it stands: {base:?} for {held_at}"
+    );
+    shared_until(&mut e, &show, &mut now, "the file in while held", |e| {
+        let a = cue_of(e, id);
+        matches!(a.kind, ActiveKind::Video(_)) && !a.seeking()
+    });
+    assert!(e.cards().is_empty());
+    assert_eq!(cue_of(&e, id).elapsed, held_at, "its time still stands");
+}
+
+/// A cue whose file is being taken up from its card, sought meanwhile: the
+/// take-up got ready for the time it had is dropped, and the file is taken
+/// up again where the cue is now.
+#[test]
+fn a_card_sought_during_its_take_up_is_taken_up_again_at_the_new_time() {
+    let Some((mut e, show, id, fake, _)) = follower("testsrc_10s.mp4", CueType::Video) else {
+        return;
+    };
+    let mut now = 100.0;
+    e.tick_shared(&show, now);
+    shared_until(&mut e, &show, &mut now, "a second of the card", |e| {
+        e.cards().len() == 1 && e.active.iter().any(|a| a.cue_id == id && a.elapsed >= 1.0)
+    });
+    fake.arrive();
+    shared_until(&mut e, &show, &mut now, "the take-up", |e| {
+        cue_of(e, id).seeking()
+    });
+    let a = cue_of(&e, id);
+    let (inst, old) = (a.instance, a.seeking.as_ref().unwrap().base);
+    let to = old + 4.0;
+    e.seek(&show, inst, to).unwrap();
+    let a = cue_of(&e, id);
+    assert_eq!(a.elapsed, to);
+    assert!(
+        a.seeking.as_ref().is_none_or(|s| s.base >= to - 1e-9),
+        "the take-up got ready at {old} is still there for {to}"
+    );
+    shared_until(&mut e, &show, &mut now, "the take-up again", |e| {
+        cue_of(e, id).seeking()
+    });
+    let base = cue_of(&e, id).seeking.as_ref().unwrap().base;
+    assert!(base >= to, "taken up again at {base}, the cue at {to}");
+    shared_until(&mut e, &show, &mut now, "the file in", |e| {
+        let a = cue_of(e, id);
+        matches!(a.kind, ActiveKind::Video(_)) && !a.seeking()
+    });
+    let a = cue_of(&e, id);
+    assert_eq!(a.seek_base, base);
+}

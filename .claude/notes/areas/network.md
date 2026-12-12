@@ -162,8 +162,10 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
   `engine/cards.rs`: in `prepare_from` a file not `Here` gives `PreparedKind::Card` (a picture; black
   with `Show::no_transfer_cards`) or `Silent` (`ActiveKind::Wait`), with the length from the facts;
   `ActiveCue::card` (`CardState`) is redrawn about once a second (`tend_cards`); once the file is
-  `Here`, `take_up` starts decoders `TAKE_UP_LEAD` ahead as a `Seek { keep_time }` that `apply_seek`
-  turns into Video or Audio; a picture's card stays until its decoders have passed over the frames the
+  `Here`, `take_up` starts decoders `TAKE_UP_LEAD` ahead (where it is when paused or held: its
+  time stands) as a `Seek { keep_time }` that `apply_seek` turns into Video or Audio; one under
+  way when the cue is paused or held short of its start is dropped and taken up again where it
+  stands (`CardState::look_again`), and so is one when the cue is sought (`seek_at`); a picture's card stays until its decoders have passed over the frames the
   cue has gone by (in step by `Keeping::behind`; after `TAKE_UP_PATIENCE` it comes in all the same) (**never a partial file**, R20). Preloads skip files that aren't here;
   `ProbeCache` asks through the finder (`via`, `through_store`, `read_here`). Tests:
   `net/media/tests.rs` (loopback hubs), `engine/cards_tests.rs` (real media, fake finder), media rows in
@@ -526,23 +528,32 @@ See also: the blocks after the real tests also hold notes for other areas: pictu
   it was due (`devamp_course(.., due)`: due − the cue's anchor), a late command's (`net_apply(late)`,
   `NetGate::late`) and a control cue's that came due part way through a tick alike: after its
   pre-wait (the tick's due loop sets `NetGate::late` to its overshoot), auto-followed from a cue
-  that ended (`follow`: now − where it ended by the clock) or as a group's child (`to_fire`'s due). `net_correct` takes
+  that ended (`follow`: now − where it ended by the clock) or as a group's child (`to_fire`'s due), at most
+  `ENDED_LATE_MAX` late (`due_late`; further behind it acts at this tick, as `chain_backdate`
+  places what it starts). `net_correct` takes
   the primary's record (`take_slices_left`) only once it has differed at two heartbeats in a row
   (`Doubt::Slices`), says it in its `done` list, and when the readers may already be on a pass the
   primary's course doesn't have (at now or now + margin), or a jump got ready on the old record is
   under way, the cue owes a restart (`ActiveCue::restart_owed`): `Engine::owed_restarts` (from the
   tick, and at once when it can) starts its decoders again at elapsed + `cards::TAKE_UP_LEAD` (not
-  when paused) with `keep_time`, as a file taken up from its card. A failed one stays owed and is
-  tried at each tick (said once, `restart_failed`) unless the cue is nearly over. A `keep_time`
-  jump keeps the cue's time by the shared clock while it is under way (`pinned`), the old sound
+  when paused or held) with `keep_time`, as a file taken up from its card. A failed one stays owed
+  and is tried again `slices::RESTART_EVERY` (1 s of the cue's `age`) later (`restart_tried`; said
+  once, `restart_failed`); it is let go when the cue is nearly over or its file isn't here now
+  (it plays on as it is). A `keep_time` jump keeps the cue's time by the shared clock while it is
+  under way (`pinned`; a timeline's clip stays on its run's clock, `on_clock_of`), the old sound
   and picture playing, and comes in only once the cue's time reaches where its decoders begin
   (`apply_seek`): sound and picture in step, never ahead, anchor never moved (R21); nor does it
-  put an automatic fade-out's level back up. A jump's new course (`Seek::course`) is the cue's only
+  put an automatic fade-out's level back up. Paused or held short of where they begin, it is
+  dropped and owed again (taken where the cue stands). Old decoders that run out meanwhile don't
+  end the cue (`taking_up`). A jump's new course (`Seek::course`) is the cue's only
   once its decoders come in (`apply_seek`); a devamp or a record taken meanwhile reaches both. A
   missing cue is started with the record (`StartAt::slices_left`; a prepared reader got ready with
   another record isn't taken).
   Tests (`engine/slices_tests.rs`): `a_followers_different_slices_are_put_right_after_two_heartbeats_…`,
-  `slices_put_right_during_a_jump_start_again_after_it`, `a_pre_waited_devamp_picks_the_same_pass_…`
+  `slices_put_right_during_a_jump_start_again_after_it`, `a_failing_owed_restart_is_tried_again_only_now_and_then`,
+  `an_owed_restart_whose_file_has_gone_is_let_go`, `a_put_right_whose_old_sound_runs_out_first_…`
+  (and in `engine/cards_tests.rs` `a_held_cues_file_is_taken_up_where_it_stands`,
+  `a_card_sought_during_its_take_up_…`), `a_pre_waited_devamp_picks_the_same_pass_…`
   (ticks 4 ms and 17 ms apart), and `computers_leave_a_slice_after_the_same_pass_and_put_a_different_one_right`
   (engines on a test-owned shared clock with manual cards: a follower's command 50 ms late across a
   pass end, one devamped wrongly by itself and put right, one joining late, waited for with the

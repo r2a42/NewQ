@@ -734,6 +734,9 @@ pub struct ActiveCue {
     pub restart_owed: bool,
     /// An owed restart that failed has been said (it is tried again quietly).
     pub restart_failed: bool,
+    /// Its `age` when an owed restart last failed: tried again only
+    /// `slices::RESTART_EVERY` later.
+    pub restart_tried: Option<f64>,
     /// Set once a fade cue has moved the cue's geometry: it then keeps what that says.
     live_transform: Option<LiveTransform>,
     /// Set once a fade cue has moved its sound in the room (`engine/place.rs`).
@@ -886,8 +889,9 @@ impl ActiveCue {
     /// to one: one with an anchor (moved on while it is paused or held, so its
     /// time stands meanwhile), or a clip of a run whose clock follows the shared
     /// one (`runs`), whose time is its clock's while its content is on that
-    /// clock. None while it jumps (until its new decoders are there), and when
-    /// not ticking by a shared clock.
+    /// clock. None while it jumps (until its new decoders are there), unless
+    /// the jump keeps its time (a take-up), and when not ticking by a shared
+    /// clock.
     fn pinned(
         &mut self,
         now: Option<f64>,
@@ -926,7 +930,9 @@ impl ActiveCue {
             && !self.detached
             && !self.live_frozen
             && !self.held
-            && self.seeking.is_none()
+            // (A take-up that keeps its time stays on the clock: the old
+            // decoders play until the new come in at their time.)
+            && self.seeking.as_ref().is_none_or(|s| s.keep_time)
     }
 
     /// The length of the bar for the cue if it can be scrubbed: a file that
@@ -3034,6 +3040,15 @@ impl Engine {
             if !keep_time {
                 a.elapsed = to;
                 a.restart_auto_fade();
+                // A card whose file is being taken up (`cards::take_up`): got
+                // ready for the time it had, so dropped, and taken up again at
+                // the next tick where the cue is now.
+                if a.seeking.as_ref().is_some_and(|s| s.keep_time) {
+                    a.seeking = None;
+                    if let Some(c) = a.card.as_deref_mut() {
+                        c.look_again();
+                    }
+                }
             }
         } else {
             a.seeking = Some(Seek {
@@ -3891,6 +3906,7 @@ impl Engine {
             course: None,
             restart_owed: false,
             restart_failed: false,
+            restart_tried: None,
             speed: None,
             live_transform: None,
             live_place: None,
@@ -4013,6 +4029,7 @@ impl Engine {
             course: None,
             restart_owed: false,
             restart_failed: false,
+            restart_tried: None,
             speed: None,
             live_transform: None,
             live_place: None,
@@ -5159,6 +5176,9 @@ impl Engine {
             // ...and a file that ran out here a little before the clock takes
             // it to its length is over there, the same on every computer.
             let short_of_clock = short_of_clock(pinned, shared, a.duration);
+            // A take-up that keeps its time under way (`apply_seek`): the old
+            // decoders running out first don't end the cue; the new come in.
+            let taking_up = a.seeking.as_ref().is_some_and(|s| s.keep_time);
 
             match &mut a.kind {
                 ActiveKind::Video(v) => {
@@ -5246,6 +5266,7 @@ impl Engine {
                         } else if v.player.finished()
                             && audio_done
                             && !a.held
+                            && !taking_up
                             && !(short_of_clock && !goes_round && !levels_wait)
                         {
                             if v.player.is_live() {
@@ -5488,7 +5509,10 @@ impl Engine {
                         {
                             a.duration = Some(a.seek_base + at + vo.tail_len());
                         }
-                        if vo.finished() && !(short_of_clock && !goes_round && !levels_wait) {
+                        if vo.finished()
+                            && !taking_up
+                            && !(short_of_clock && !goes_round && !levels_wait)
+                        {
                             // Out of sound before its timeline moves on: silence
                             // (or round again).
                             if goes_round && !levels_wait && !a.held {
@@ -5847,7 +5871,7 @@ impl Engine {
             // (What it starts acts at the shared time it was due: a devamp.)
             let was_late = self.net.late;
             if let (Some(end), Some(now)) = (end, self.sync.map(|s| s.now)) {
-                self.net.late = (now - end).max(0.0);
+                self.net.late = due_late(now - end);
             }
             self.fire_next(show, id);
             self.net.late = was_late;
@@ -6227,7 +6251,7 @@ impl Engine {
             let mark = self.net_mark();
             let was_late = self.net.late;
             if let (Some(due), Some(now)) = (due, self.sync.map(|s| s.now)) {
-                self.net.late = (now - due).max(0.0);
+                self.net.late = due_late(now - due);
             }
             self.fire(show, child);
             self.net.late = was_late;
@@ -6824,6 +6848,18 @@ fn apply_seek(a: &mut ActiveCue, paused: bool) -> Option<&'static str> {
     // decoders begin: its sound and picture neither ahead nor waited for, the
     // old ones (or the card) playing until then (R21).
     if s.keep_time && a.elapsed < s.base - 1e-9 {
+        // Paused or held meanwhile, its time standing short of where they
+        // begin: it would never get there, and coming in now would put the
+        // picture and sound ahead of it. Dropped, and started again where it
+        // is (no lead while it stands): a card looks again at once, an owed
+        // restart is owed again.
+        if paused {
+            a.seeking = None;
+            match a.card.as_deref_mut() {
+                Some(c) => c.look_again(),
+                None => a.restart_owed = true,
+            }
+        }
         return None;
     }
     let mut video_ready = s.player.as_mut().is_none_or(|p| p.ready());
@@ -6986,6 +7022,18 @@ fn completed_follow(
     credits.push((a.cue_id, t.max(0.0)));
     if cue.is_some_and(|c| c.continue_mode == ContinueMode::AutoFollow) {
         follow.push((a.cue_id, end));
+    }
+}
+
+/// How late (seconds) what a cue that ended, or a group's child that came
+/// due, starts acts (`NetGate::late`: a devamp worked out then): as late as
+/// it is, when that is no more than `ENDED_LATE_MAX`; further behind, what
+/// it starts is placed at this tick (`chain_backdate`), and so it acts then.
+fn due_late(late: f64) -> f64 {
+    if late.is_finite() && late <= ENDED_LATE_MAX {
+        late.max(0.0)
+    } else {
+        0.0
     }
 }
 
