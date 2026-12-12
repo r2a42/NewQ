@@ -200,7 +200,32 @@ pub fn atempo_filter(rate: f64) -> String {
 struct State {
     closed: bool,
     next_id: u64,
-    live: Vec<(u64, Child)>,
+    live: Vec<Live>,
+    /// The threads reading their last words (for the tests to wait on).
+    #[cfg(all(test, unix))]
+    drains: Vec<std::thread::JoinHandle<()>>,
+}
+
+/// A running ffmpeg, and the flag that says it was cut off on purpose (its
+/// last words then aren't the cue's error).
+struct Live {
+    id: u64,
+    child: Child,
+    cut: Arc<AtomicBool>,
+}
+
+impl Live {
+    /// Cut it off on purpose: whatever it says from now on (as its pipe is
+    /// closed under it: "Error muxing a packet" on Unix, "Error closing file:
+    /// Invalid argument" on Windows, where a kill takes effect a moment
+    /// later) is not taken as an error. One that had already ended by
+    /// itself keeps its words.
+    fn cut(mut self) {
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            self.cut.store(true, Ordering::SeqCst);
+        }
+        reap(self.child);
+    }
 }
 
 /// The ffmpeg processes behind one player. Shared with its reader thread,
@@ -215,6 +240,8 @@ impl Children {
             closed: false,
             next_id: 0,
             live: Vec::new(),
+            #[cfg(all(test, unix))]
+            drains: Vec::new(),
         })))
     }
 
@@ -243,29 +270,45 @@ impl Children {
             reap(child);
             anyhow::bail!("ffmpeg stdout");
         };
-        super::video::spawn_stderr_drain(child.stderr.take(), error.clone());
+        let cut = Arc::new(AtomicBool::new(false));
+        let _drain =
+            super::video::spawn_stderr_drain(child.stderr.take(), error.clone(), cut.clone());
         let mut st = self.0.lock();
+        #[cfg(all(test, unix))]
+        st.drains.extend(_drain);
         if st.closed {
             drop(st);
-            reap(child);
+            Live { id: 0, child, cut }.cut();
             anyhow::bail!("player closed");
         }
         let id = st.next_id;
         st.next_id += 1;
-        st.live.push((id, child));
+        st.live.push(Live { id, child, cut });
         Ok((id, stdout))
     }
 
+    /// Cut off decoder `id` (its pass is over, or not wanted after all):
+    /// called before its output pipe is dropped, so nothing it says as it
+    /// goes is the cue's error, on any system (`Live::cut`).
     pub(super) fn release(&self, id: u64) {
-        let child = {
+        let live = {
             let mut st = self.0.lock();
             st.live
                 .iter()
-                .position(|(i, _)| *i == id)
-                .map(|p| st.live.remove(p).1)
+                .position(|l| l.id == id)
+                .map(|p| st.live.remove(p))
         };
-        if let Some(c) = child {
-            reap(c);
+        if let Some(l) = live {
+            l.cut();
+        }
+    }
+
+    /// Wait until every one started has said its last words.
+    #[cfg(all(test, unix))]
+    fn drained(&self) {
+        let drains = std::mem::take(&mut self.0.lock().drains);
+        for d in drains {
+            let _ = d.join();
         }
     }
 
@@ -277,8 +320,8 @@ impl Children {
             std::mem::take(&mut st.live)
         };
         let n = live.len();
-        for (_, c) in live {
-            reap(c);
+        for l in live {
+            l.cut();
         }
         // Called on the main thread as a cue ends: never expected to take long.
         let took = began.elapsed();
@@ -440,6 +483,52 @@ impl Drop for PassFeed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A decoder cut off on purpose (a slice's pass over, a pass not wanted)
+    /// may still say something as its pipe is closed under it, in whatever
+    /// words its system has ("Error closing file: Invalid argument" on
+    /// Windows, where a kill takes effect a moment later): never the cue's
+    /// error. One not cut off still says what went wrong. (A shell whose
+    /// child, holding its stderr, speaks after the shell is killed stands in
+    /// for an ffmpeg that speaks while it is being killed.)
+    #[cfg(unix)]
+    #[test]
+    fn a_decoder_cut_off_on_purpose_never_says_the_cues_error() {
+        let speaks = |after: &str| {
+            let mut c = Command::new("sh");
+            c.arg("-c")
+                .arg(format!(
+                    "(sleep {after}; echo '[out#0/f32le] Error closing file: Invalid argument' >&2) & echo started; exec sleep 30"
+                ))
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            c
+        };
+        let children = Children::new();
+        let error = Arc::new(Mutex::new(None));
+        let (id, mut out) = children.spawn(&mut speaks("0.3"), &error).unwrap();
+        // (Once the speaker is under way.)
+        let mut line = [0u8; 8];
+        std::io::Read::read_exact(&mut out, &mut line).unwrap();
+        children.release(id);
+        drop(out);
+        children.drained();
+        assert_eq!(*error.lock(), None, "a decoder cut off said the error");
+
+        // Not cut off: its words are the error.
+        let mut c = Command::new("sh");
+        c.arg("-c")
+            .arg("echo 'Invalid data found when processing input' >&2")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let (_id, _out) = children.spawn(&mut c, &error).unwrap();
+        children.drained();
+        assert_eq!(
+            error.lock().as_deref(),
+            Some("Invalid data found when processing input")
+        );
+        children.close();
+    }
 
     #[test]
     fn plans_playback() {

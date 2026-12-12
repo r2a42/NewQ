@@ -546,8 +546,13 @@ See also: `previews-and-ui.md` has `audio::LoadMeter` and `audio::cause`; `remot
   the duration only then (`Course::ends_by_devamp`: the last slice left, nothing after it); any other course ends by its readers, so Hold last frame and a
   timeline's keep/join/levels-wait decide as for a file. `CourseFeed::prefetch` is asked once a
   buffer (audio) or frame (video) after half way and tries a spawn at most once a pass (`asked`);
-  `Drop` kills its decoders before closing their pipes (else "Error muxing a packet" became the
-  cue's error). A decoder that can't be started (prefetch or `next_pass`) is said in the reader's
+  `Drop` and `next_pass` kill its decoders before closing their pipes (else "Error muxing a
+  packet" became the cue's error), and a decoder cut off on purpose never says the cue's error
+  in any words: `Children::release`/`close` set its `Live::cut` flag (unless it had ended by
+  itself) before the kill, and `video::spawn_stderr_drain` only logs a cut one's last words
+  (Windows' kill takes effect a moment later, so it said "Error closing file: Invalid argument"
+  as its pipe closed; test `playback::tests::a_decoder_cut_off_on_purpose_…`, Unix only, a shell
+  speaking after it is killed standing in). A decoder that can't be started (prefetch or `next_pass`) is said in the reader's
   error slot (`CourseFeed::said`), as the cue's problem. `Course` (plan + `Mutex<Leaves>`, shared by a cue's voice and picture reader).
   `CourseFeed`: one FFmpeg (`seek_args`, `-ss` to the microsecond, no `-t`) read on through the
   slices that follow in the file (the join is the file); a new one only to go back to a slice's

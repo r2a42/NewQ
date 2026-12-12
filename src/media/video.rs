@@ -1406,19 +1406,24 @@ impl Drop for VideoPlayer {
     }
 }
 
-/// Keep ffmpeg's stderr pipe from filling up, remembering the last error line.
+/// Keep ffmpeg's stderr pipe from filling up, remembering the last error line
+/// (not when `cut` says it was cut off on purpose: `playback::Children`).
 pub fn spawn_stderr_drain(
     stderr: Option<std::process::ChildStderr>,
     error: Arc<Mutex<Option<String>>>,
-) {
-    let Some(mut stderr) = stderr else { return };
-    let _ = std::thread::Builder::new()
+    cut: Arc<AtomicBool>,
+) -> Option<std::thread::JoinHandle<()>> {
+    let mut stderr = stderr?;
+    std::thread::Builder::new()
         .name("ffmpeg-stderr".into())
         .spawn(move || {
             // Only the tail matters (it holds the error), and a chatty ffmpeg
             // can write a lot over a long show.
             let text = super::read_tail(&mut stderr, 8192);
+            // (Read to its end, so it has ended: cut by then if on purpose.)
+            let cut = cut.load(Ordering::SeqCst);
             match last_complaint(&text) {
+                Some((line, _)) if cut => log::debug!("ffmpeg, cut off on purpose: {line}"),
                 Some((line, false)) => {
                     log::warn!("ffmpeg: {line}");
                     *error.lock() = Some(line.to_string());
@@ -1426,7 +1431,8 @@ pub fn spawn_stderr_drain(
                 Some((line, true)) => log::debug!("ffmpeg: {line}"),
                 None => {}
             }
-        });
+        })
+        .ok()
 }
 
 /// The line of FFmpeg's last words that says what went wrong: the last one
