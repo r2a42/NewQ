@@ -6,6 +6,11 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+- **Move out of group takes every selected cue.** With several cues picked, *Move out of group*
+  (the Cue menu, or right-click) now moves all of them out, each to just after its own group and
+  still in their order, where it used to move one. The right-click menu offers it for a picked set
+  too (*Move N cues out of group*).
+
 ## 0.50.0
 
 - **Audio slices and level envelopes.** A sound or video cue's waveform (its *Time & loops*

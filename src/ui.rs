@@ -5837,6 +5837,15 @@ fn cue_context_menu(
                 }
             });
         }
+        // Those that are in a group come out of it, together.
+        if c.parent.is_some()
+            && ui
+                .button(format!("Move {} cues out of group", picked.len()))
+                .clicked()
+        {
+            actions.push(Action::MoveOutOfGroup(c.id));
+            ui.close();
+        }
     } else {
         match (&c.kind, c.parent) {
             (CueKind::Group(_), _) => {
@@ -15963,7 +15972,14 @@ fn apply(action: Action, show: &mut Show, engine: &mut Engine, st: &mut UiState)
             }
         }
         Action::MoveOutOfGroup(id) => {
-            if let Some(i) = show.cue_index(id)
+            // Several picked cues all come out.
+            let picked = st.selection(show);
+            if picked.len() > 1 && picked.contains(&id) {
+                if show.move_out_cues(&picked) {
+                    st.select_many(picked, id);
+                    st.scroll_to_selected = true;
+                }
+            } else if let Some(i) = show.cue_index(id)
                 && show.move_out(i)
             {
                 select(show, st, engine, Some(id));
@@ -22766,6 +22782,26 @@ mod tests {
         );
         assert_eq!(names(&show), "G [b] [c] [a] [e] d");
         assert_eq!(st.selection(&show).len(), 2, "still selected");
+
+        // And move two of the children out again, together and in order.
+        st.select_many(vec![id(&show, "c"), id(&show, "e")], id(&show, "e"));
+        apply(
+            Action::MoveOutOfGroup(id(&show, "e")),
+            &mut show,
+            &mut e,
+            &mut st,
+        );
+        assert_eq!(names(&show), "G [b] [a] c e d");
+        assert_eq!(st.selection(&show).len(), 2, "still selected");
+        // One cue alone comes out alone, as before.
+        st.select_many(vec![id(&show, "b")], id(&show, "b"));
+        apply(
+            Action::MoveOutOfGroup(id(&show, "b")),
+            &mut show,
+            &mut e,
+            &mut st,
+        );
+        assert_eq!(names(&show), "G [a] b c e d");
     }
 
     #[test]

@@ -6751,6 +6751,28 @@ impl Show {
         true
     }
 
+    /// Move every one of `ids` that is a child out to just after its own group,
+    /// keeping their order (those that aren't in a group are left alone).
+    /// Whether any moved.
+    pub fn move_out_cues(&mut self, ids: &[CueId]) -> bool {
+        // Each lands at the end of its group's block, so the last one first
+        // leaves them in the order they were in.
+        let mut children: Vec<CueId> = self
+            .cues
+            .iter()
+            .filter(|c| c.parent.is_some() && ids.contains(&c.id))
+            .map(|c| c.id)
+            .collect();
+        children.reverse();
+        let mut any = false;
+        for id in children {
+            if let Some(i) = self.cue_index(id) {
+                any |= self.move_out(i);
+            }
+        }
+        any
+    }
+
     /// Move the cue at `idx` one place up (-1) or down (+1) the list. A group
     /// moves with its children; a top-level cue steps over a whole group; a
     /// child swaps with its siblings and leaves the group from either end.
@@ -8636,6 +8658,48 @@ mod tests {
         let c = show.cues[1].id;
         assert!(!show.move_into(1, c), "target must be a group");
         assert!(!show.move_into(1, g), "already a child");
+    }
+
+    #[test]
+    fn several_children_move_out_of_their_groups_together_in_order() {
+        let mut show = grouped();
+        assert_eq!(layout(&show), "a G1: [b] [c] d");
+        let id = |show: &Show, n: &str| show.cues.iter().find(|c| c.name == n).unwrap().id;
+        let (a, b, c, d) = (
+            id(&show, "a"),
+            id(&show, "b"),
+            id(&show, "c"),
+            id(&show, "d"),
+        );
+        // Both come out after the group, still b then c.
+        let mut both = show.clone();
+        assert!(both.move_out_cues(&[c, b]));
+        assert_eq!(layout(&both), "a G1: b c d");
+        assert!(both.cues.iter().all(|x| x.parent.is_none()));
+        // One of two comes out, the other stays; a top-level cue in the list
+        // is left alone.
+        assert!(show.move_out_cues(&[b, a, d]));
+        assert_eq!(layout(&show), "a G1: [c] b d");
+        // Nothing in a group: nothing moves.
+        assert!(!show.move_out_cues(&[a, b, d]));
+        assert!(!show.move_out_cues(&[]));
+        assert_eq!(layout(&show), "a G1: [c] b d");
+        // Children of two groups each come out after their own.
+        let mut two = named("abcdef");
+        let g1 = two.group_cue(0).unwrap();
+        let g2 = {
+            let i = two.cues.iter().position(|x| x.name == "d").unwrap();
+            two.group_cue(i).unwrap()
+        };
+        let (b, e) = (id(&two, "b"), id(&two, "e"));
+        assert!(two.move_into(two.cue_index(b).unwrap(), g1));
+        assert!(two.move_into(two.cue_index(e).unwrap(), g2));
+        assert_eq!(
+            layout(&two),
+            "GGroup of a: [a] [b] c GGroup of d: [d] [e] f"
+        );
+        assert!(two.move_out_cues(&[b, e]));
+        assert_eq!(layout(&two), "GGroup of a: [a] b c GGroup of d: [d] e f");
     }
 
     #[test]
