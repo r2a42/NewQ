@@ -10,7 +10,6 @@ release page, and a release is refused if it has none.
   (the Cue menu, or right-click) now moves all of them out, each to just after its own group and
   still in their order, where it used to move one. The right-click menu offers it for a picked set
   too (*Move N cues out of group*).
-
 - **An image cue's *Hold for* says what 0 does.** On the *Time & loops* tab, beside the field,
   a note says "0 holds it until stopped": an image with no hold time stays up until something
   stops it, so a group that plays in order waits on it.
