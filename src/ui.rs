@@ -12479,7 +12479,14 @@ fn media_inspector(
                     "Hold for"
                 });
                 let mut d = m.end.unwrap_or(0.0);
-                secs(ui, &mut d).on_hover_text("0 = until stopped");
+                ui.horizontal(|ui| {
+                    secs(ui, &mut d).on_hover_text("0 = until stopped");
+                    // A picture stays up for ever at 0: said beside the field,
+                    // since a group that plays in order waits on it.
+                    if ty == CueType::Image {
+                        ui.label(RichText::new("0 holds it until stopped").weak().small());
+                    }
+                });
                 m.end = (d > 0.0).then_some(d);
                 ui.end_row();
             } else {

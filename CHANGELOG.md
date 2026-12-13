@@ -6,6 +6,10 @@ release page, and a release is refused if it has none.
 
 ## Unreleased
 
+- **An image cue's *Hold for* says what 0 does.** On the *Time & loops* tab, beside the field,
+  a note says "0 holds it until stopped": an image with no hold time stays up until something
+  stops it, so a group that plays in order waits on it.
+
 ## 0.50.0
 
 - **Audio slices and level envelopes.** A sound or video cue's waveform (its *Time & loops*

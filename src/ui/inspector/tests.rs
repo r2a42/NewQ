@@ -1143,3 +1143,31 @@ fn the_dialog_opens_in_the_window_that_asked() {
     }
     assert!(boxes(&main));
 }
+
+#[test]
+fn an_images_hold_for_says_that_zero_holds_it_until_stopped() {
+    const NOTE: &str = "0 holds it until stopped";
+    let time_tab = |name: &str| {
+        let (_, mut show, id) = fixtures().into_iter().find(|f| f.0 == name).unwrap();
+        let ctx = egui::Context::default();
+        let mut e = Engine::for_tests();
+        let mut st = UiState {
+            selected: Some(id),
+            ..Default::default()
+        };
+        let ty = show.cue(id).unwrap().kind.cue_type();
+        st.inspector.set_tab(ty, crate::show::props::Part::Time);
+        let mut t = 1.0;
+        frame_texts(&ctx, &mut t, &mut |ui| {
+            let mut actions = Vec::new();
+            inspector(ui, &mut show, &mut e, &mut st, &mut actions);
+        })
+    };
+    let image = time_tab("image");
+    assert!(image.contains("Hold for"), "{image:?}");
+    assert!(image.contains(NOTE), "{image:?}");
+    // The other cues held for a time don't claim it.
+    let text = time_tab("text");
+    assert!(text.contains("Hold for"), "{text:?}");
+    assert!(!text.contains(NOTE), "{text:?}");
+}
