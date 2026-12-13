@@ -1234,7 +1234,7 @@ stays on the computer until you send it yourself.
   children. The playhead moves over a whole group at a time (but into a *Start
   first and enter* group), and groups can be
   collapsed in the cue list. Adding a cue while a group is selected puts it
-  inside; *Wrap in group*, *Move into group* and *Move out of group* (cue
+  inside; *Wrap in group*, *Move into group* and *Move out of group* (all the picked cues at once; cue
   menu or right-click) move cues in and out, and Ctrl+↑/↓ moves a cue within or
   out of its group. Groups don't nest. In a *Play in order* group, a picture or
   video that crossfades in starts that many seconds before the one before it ends,

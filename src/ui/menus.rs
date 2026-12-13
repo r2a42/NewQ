@@ -552,9 +552,13 @@ fn cue_menu(ui: &mut Ui, show: &Show, st: &UiState, actions: &mut Vec<Action>) {
             actions.push(Action::SetArmed(id, !c.armed));
             ui.close();
         }
+        let picked = st.selection(show).len();
+        let many = format!("Move {picked} cues out of group");
         let (label, action) = match (&c.kind, c.parent) {
             (CueKind::Group(_), _) => ("Ungroup", Action::Ungroup(id)),
             (_, None) => ("Wrap in group", Action::GroupCue(id)),
+            // With several picked, all of them come out.
+            (_, Some(_)) if picked > 1 => (many.as_str(), Action::MoveOutOfGroup(id)),
             (_, Some(_)) => ("Move out of group", Action::MoveOutOfGroup(id)),
         };
         if item(ui, C, label, None).clicked() {
